@@ -2135,6 +2135,12 @@
         "error": "Error"
       }
     },
+    "webSearchOff": {
+      "title": "La búsqueda web está desactivada",
+      "adminBody": "Un administrador desactivó la búsqueda web para su organización. Actívela en Workspace → Búsqueda web para volver a usarla.",
+      "memberBody": "La búsqueda web está desactivada para su organización, por lo que las respuestas no pueden usar la web.",
+      "openSettings": "Abrir ajustes de búsqueda web"
+    },
     "webSearchSetup": {
       "title": "La búsqueda web aún no está configurada",
       "adminBody": "Tu organización no tiene ningún proveedor de búsqueda configurado. Elige uno en Workspace → Búsqueda web para activar la búsqueda web para todos.",
@@ -5433,6 +5439,8 @@
       "verifyingConnection": "Verifying connection...",
       "sendImages": "Send images to LLM",
       "sendImagesDescription": "Control whether images are sent to the LLM during web search",
+      "enabledTitle": "Activar la búsqueda web",
+      "enabledDescription": "Desactive la búsqueda web sin eliminar los proveedores configurados. Vuelva a activarla para usarlos.",
       "imageSettingsTitle": "Imágenes",
       "imageSettingsDescription": "Lo que un asistente ve de las imágenes de las páginas web que lee",
       "maxImages": "Máximo de imágenes por página",
@@ -5448,6 +5456,8 @@
         "saveSuccessDescription": "Your changes have been applied successfully.",
         "saveError": "Failed to save web search settings",
         "imagesEnabled": "Images will be sent to LLM",
+        "enabled": "Búsqueda web activada",
+        "disabled": "Búsqueda web desactivada",
         "imagesDisabled": "Images will not be sent to LLM",
         "maxImagesUpdated": "Se enviarán hasta {{count}} imágenes por página",
         "updateError": "Failed to update setting",
@@ -5486,6 +5496,10 @@
         "deleteConfiguration": "Eliminar configuración"
       },
       "duckduckgoWarning": "Puede bloquearse o limitarse en servidores compartidos. No recomendado para equipos.",
+      "disabledNotice": {
+        "title": "La búsqueda web está desactivada.",
+        "description": "Sus proveedores están guardados pero no se usan. Active la búsqueda web para volver a usarlos."
+      },
       "notSetUp": {
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."

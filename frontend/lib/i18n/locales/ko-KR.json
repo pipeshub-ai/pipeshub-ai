@@ -2179,6 +2179,12 @@
         "error": "실패"
       }
     },
+    "webSearchOff": {
+      "title": "웹 검색이 꺼져 있습니다",
+      "adminBody": "관리자가 조직의 웹 검색을 껐습니다. 다시 사용하려면 Workspace → 웹 검색에서 켜세요.",
+      "memberBody": "조직의 웹 검색이 꺼져 있어 답변에서 웹을 사용할 수 없습니다.",
+      "openSettings": "웹 검색 설정 열기"
+    },
     "webSearchSetup": {
       "title": "웹 검색이 아직 설정되지 않았습니다",
       "adminBody": "조직에 구성된 검색 공급자가 없습니다. Workspace → 웹 검색에서 하나를 선택하면 모두가 웹 검색을 사용할 수 있습니다.",
@@ -5725,6 +5731,8 @@
       "verifyingConnection": "연결을 확인하는 중...",
       "sendImages": "LLM에 이미지 전송",
       "sendImagesDescription": "웹 검색 중 이미지를 LLM에 전송할지 여부를 제어합니다",
+      "enabledTitle": "웹 검색 사용",
+      "enabledDescription": "구성된 공급자를 삭제하지 않고 웹 검색을 끕니다. 다시 켜면 공급자를 사용할 수 있습니다.",
       "imageSettingsTitle": "이미지",
       "imageSettingsDescription": "어시스턴트가 읽는 웹 페이지의 이미지 중 무엇을 볼지",
       "maxImages": "페이지당 최대 이미지 수",
@@ -5740,6 +5748,8 @@
         "saveSuccessDescription": "변경 사항이 성공적으로 적용되었습니다.",
         "saveError": "웹 검색 설정 저장에 실패했습니다",
         "imagesEnabled": "이미지가 LLM에 전송됩니다",
+        "enabled": "웹 검색이 사용 설정되었습니다",
+        "disabled": "웹 검색이 사용 중지되었습니다",
         "imagesDisabled": "이미지가 LLM에 전송되지 않습니다",
         "maxImagesUpdated": "페이지당 최대 {{count}}개의 이미지가 전송됩니다",
         "updateError": "설정 업데이트에 실패했습니다",
@@ -5778,6 +5788,10 @@
         "deleteConfiguration": "구성 삭제"
       },
       "duckduckgoWarning": "공유 서버에서는 차단되거나 속도가 제한될 수 있어 팀에는 권장하지 않습니다.",
+      "disabledNotice": {
+        "title": "웹 검색이 꺼져 있습니다.",
+        "description": "공급자는 저장되어 있지만 사용되지 않습니다. 다시 사용하려면 웹 검색 사용을 켜세요."
+      },
       "notSetUp": {
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
