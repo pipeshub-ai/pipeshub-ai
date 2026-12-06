@@ -12,6 +12,7 @@ import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/Connect
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { buildStageTrackSteps } from './stage-track-steps';
 import { indexingStatusHint } from './indexing-reason-hint';
+import { useRecordDetailsExtras } from '@/config';
 
 interface RecordMetadataPanelProps {
   recordDetails: RecordDetailsResponse;
@@ -466,6 +467,7 @@ const RECORD_METADATA_TAB_CONTENT_STYLE: CSSProperties = {
 export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps) {
   const { t } = useTranslation();
   const { record, knowledgeBase, folder, permissions, metadata } = recordDetails;
+  const extras = useRecordDetailsExtras(recordDetails);
 
   const createdDate = formatTimestamp(
     record.sourceCreatedAtTimestamp ?? record.createdAtTimestamp,
@@ -595,6 +597,8 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
                 isLast
               />
             </Box>
+
+            {extras}
 
             {/* Document Fields */}
 
