@@ -28,6 +28,8 @@ DROPBOX_MODULES = [
 LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
 # Exceptions whose message this code builds itself, without the provider's text.
 OWN_MESSAGES = {"GroupAccessRemovalError"}
+# Provider objects that print their people (an event's actor and participants: emails and names) when printed whole.
+WHOLE_OBJECTS = {"event", "details", "actor", "participant", "participants"}
 # Calls whose result names an error's kind, type or presence, never its text. ``to_stream_error`` writes its own
 # message, and passes on only the text of errors this code authored for users.
 REDUCERS = {"error_kind", "type", "isinstance", "len", "bool", "to_stream_error"}
@@ -63,6 +65,12 @@ def _printed(args: list[ast.expr]) -> list[ast.expr]:
     return out
 
 
+def _unwrap(value: ast.expr) -> ast.expr:
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("str", "repr") and value.args:
+        return value.args[0]
+    return value
+
+
 def _parts(value: ast.expr) -> Iterator[ast.AST]:
     """Every node inside ``value``, except under calls that reduce an error to its kind or its type."""
     stack: list[ast.AST] = [value]
@@ -76,6 +84,10 @@ def _parts(value: ast.expr) -> Iterator[ast.AST]:
 
 def _leak(value: ast.expr, texts: frozenset[str]) -> str | None:
     """Why printing ``value`` would let an error's text or an email out, if it would."""
+    whole = _unwrap(value)
+    name = whole.attr if isinstance(whole, ast.Attribute) else whole.id if isinstance(whole, ast.Name) else ""
+    if name in WHOLE_OBJECTS:
+        return f"prints {ast.unparse(whole)} whole, with its members' emails and names"
     for part in _parts(value):
         text = ast.unparse(part)
         if isinstance(part, ast.Name) and part.id in texts:
@@ -114,10 +126,12 @@ def _leaks(path: Path) -> list[str]:
                 found.append(f"{where} {kind} {why}")
         if kind == "skipped" and len(args) > 1:
             error = args[1]
-            plain = isinstance(error, (ast.Constant, ast.JoinedStr)) or (
+            plain = isinstance(error, ast.Constant) or (
                 isinstance(error, ast.Call) and isinstance(error.func, ast.Name) and error.func.id == "error_kind"
             )
-            if not plain:
+            if isinstance(error, ast.JoinedStr):
+                check(where, "skipped error", [error], caught)
+            elif not plain:
                 found.append(f"{where} skipped is handed {ast.unparse(error)}, not error_kind(...)")
 
     def visit(node: ast.AST, caught: frozenset[str]) -> None:
@@ -167,11 +181,16 @@ def test_nothing_dropbox_prints_carries_an_errors_text_or_an_email(path: Path) -
         ("self.logger.error(f'failed: {response.error}')", ["response.error"]),
         ("self._health.skipped(f'files of {user.email}', e)", ["user.email", "handed e"]),
         ("self._health.skipped('group list', response.error)", ["handed response.error"]),
+        ("self._health.skipped('group list', f'{response.error}')", ["response.error"]),
+        ("self._health.skipped('group list', f'failed {error_kind(response.error)}')", []),
         ("raise RuntimeError(f'could not read: {response.error}')", ["response.error"]),
         ("self.logger.warning(f'failed: {response.error if response else \"none\"}')", ["response.error"]),
         ("detail = response.error or 'unknown'\n        self.logger.error('failed: %s', detail)", ["text of detail"]),
         ("detail = response.error or 'unknown'\n        raise ValueError(f'failed: {detail}')", ["text of detail"]),
         ("self.logger.error(f'failed: {error_kind(response.error) if response else \"none\"}')", []),
+        ("self.logger.debug(f'Processing event: {event}')", ["event whole"]),
+        ("self.logger.debug('details: %s', str(event.details))", ["event.details whole"]),
+        ("self.logger.debug(f'Processing event: {event.event_type._tag}')", []),
         ("self.logger.error(f'failed: {type(e).__name__}')", []),
         ("self._health.skipped(f'files of {user.source_user_id}', error_kind(e))", []),
     ],
@@ -231,3 +250,19 @@ def test_an_unexpected_error_keeps_its_frames_but_not_its_text(caplog: pytest.Lo
     assert record.exc_text, "the stack frames are kept"
     assert "test_dropbox_log_privacy.py" in record.exc_text
     assert record.pathname.endswith("test_dropbox_log_privacy.py"), "the line names the caller, not the helper"
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (f"RateLimitError(reason=too_many_requests, retry_after=5, member={EMAIL})", "rate_limited"),
+        ("ApiError('r', RateLimitError('too_many_write_operations'))", "rate_limited"),
+        (f"ApiError('r', SharingFileAccessError('access_denied', '{EMAIL}'))", "access_denied"),
+        (f"ApiError('r', LookupError('not_found:{EMAIL}'))", "not_found"),
+        (f"something new about {EMAIL}", "dropbox_error"),
+        (ValueError(f"member {EMAIL}"), "ValueError"),
+        (None, "unknown"),
+    ],
+)
+def test_an_errors_kind_tells_throttling_and_refusal_apart_without_its_text(error: object, kind: str) -> None:
+    assert error_kind(error) == kind

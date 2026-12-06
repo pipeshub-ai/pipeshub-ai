@@ -800,10 +800,11 @@ class DropboxPermissionsMixin:
             elif hasattr(event.details, 'is_group_owner'):
                 new_is_owner = event.details.is_group_owner
             else:
-                self.logger.warning(f"Could not extract role details from event: {event.details}")
+                self.logger.warning(
+                    f"Could not extract role details from a {type(event.details).__name__} event for group {group_id}"
+                )
         except Exception as e:
-            self.logger.warning(f"Error extracting role details: {type(e).__name__}")
-            self.logger.debug(f"Event details: {event.details}")
+            self.logger.warning(f"Error extracting role details for group {group_id}: {type(e).__name__}")
 
         # Validate we have required information
         if not group_id or not user_email or new_is_owner is None:

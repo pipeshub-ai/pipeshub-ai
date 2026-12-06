@@ -61,6 +61,10 @@ def error_kind(error: object) -> str:
     if is_cursor_reset(error):
         return "cursor_reset"
     text = str(error)
+    if "RateLimitError" in text or "too_many_" in text:
+        return "rate_limited"
+    if "access_denied" in text or "AccessError" in text:
+        return "access_denied"
     if "not_found" in text or "invalid_id" in text:
         return "not_found"
     return "dropbox_error"
