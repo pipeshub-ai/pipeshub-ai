@@ -92,7 +92,7 @@ from app.agents.agent_loop.skills.manager_factory import (
     get_builtin_seeder,
     sync_builtin_skills,
 )
-from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.auth import confirmed_role, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
@@ -735,7 +735,7 @@ async def _team_roles(graph_provider: IGraphDBProvider, user_key: str, org_id: s
 
 
 async def _is_admin(request: Request) -> bool:
-    return (await fetch_caller_role(request, request.app.container.config_service())).is_admin
+    return confirmed_role(await fetch_caller_role(request, request.app.container.config_service())).is_admin
 
 
 AskAdmin = Callable[[], Awaitable[bool]]

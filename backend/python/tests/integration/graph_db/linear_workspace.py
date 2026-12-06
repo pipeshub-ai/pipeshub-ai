@@ -14,6 +14,8 @@ fake models comes from Linear's documentation:
   by id; something the API key cannot see is "Entity not found";
 * a team filter on issues also matches the issues of the team's sub-teams, and moving
   an issue to another team moves its sub-issues with it (both seen on a live workspace);
+* a team's cycles are listed by a team filter, archived ones left out, and an issue
+  names its cycle (id, name, number; a cycle may have no name);
 * a revoked or unknown API key gets Linear's AUTHENTICATION_ERROR.
 
 To keep the fake from covering for the connector, an answer keeps only fields the query
@@ -98,12 +100,28 @@ class Document:
 
 
 @dataclass(eq=False)
+class Cycle:
+    team: Team
+    number: int
+    name: str = ""  # optional on Linear, whose UI then says "Cycle <number>"
+    starts_at: int = 0
+    ends_at: int = 0
+    completed_at: int | None = None
+    archived_at: int | None = None
+    trashed: bool = False
+    created_at: int = 0
+    updated_at: int = 0
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+
+@dataclass(eq=False)
 class Issue:
     team: Team
     title: str
     number: int
     description: str = ""
     parent: Issue | None = None
+    cycle: Cycle | None = None
     comments: list[Comment] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     documents: list[Document] = field(default_factory=list)
@@ -155,6 +173,7 @@ class LinearWorkspace:
         self.teams: list[Team] = []
         self.issues: list[Issue] = []
         self.projects: list[Project] = []
+        self.cycles: list[Cycle] = []
         self.uploads: dict[str, bytes] = {}
         self.sync_user: User | None = None
         self.token = f"lin_api_{uuid.uuid4().hex}"
@@ -185,9 +204,9 @@ class LinearWorkspace:
 
     def issue(self, team: Team, title: str, *, description: str = "", parent: Issue | None = None,
               comments: list[Comment] = (), attachments: list[Attachment] = (),
-              documents: list[Document] = ()) -> Issue:
+              documents: list[Document] = (), cycle: Cycle | None = None) -> Issue:
         now = self.tick(1000)
-        issue = Issue(team, title, next(_numbers), description, parent, list(comments), list(attachments),
+        issue = Issue(team, title, next(_numbers), description, parent, cycle, list(comments), list(attachments),
                       list(documents), created_at=now, updated_at=now)
         for child in [*issue.comments, *issue.attachments, *issue.documents]:
             child.created_at = child.updated_at = now
@@ -203,6 +222,15 @@ class LinearWorkspace:
             child.created_at = child.updated_at = now
         self.projects.append(project)
         return project
+
+    def cycle(self, team: Team, *, name: str = "", days: int = 14) -> Cycle:
+        """A cycle of *team* that started a day ago."""
+        now = self.tick(1000)
+        number = 1 + sum(1 for c in self.cycles if c.team is team)
+        cycle = Cycle(team, number, name, starts_at=now - 86_400_000, ends_at=now + (days - 1) * 86_400_000,
+                      created_at=now, updated_at=now)
+        self.cycles.append(cycle)
+        return cycle
 
     def upload(self, filename: str, content: bytes) -> str:
         url = f"https://{UPLOAD_HOST}/{self.org_id}/{uuid.uuid4()}/{filename}"
@@ -247,9 +275,9 @@ class LinearWorkspace:
             return member or user.id in self.boundary_members(team)
         return member or not user.guest
 
-    def readers(self, item: Issue | Project) -> set[str]:
-        """Emails of the users Linear shows an issue or project to: a project through any
-        of its teams."""
+    def readers(self, item: Issue | Project | Cycle) -> set[str]:
+        """Emails of the users Linear shows an issue, project or cycle to: a project through
+        any of its teams."""
         if item.trashed:
             return set()
         teams = item.teams if isinstance(item, Project) else [item.team]
@@ -413,6 +441,12 @@ class LinearWorkspace:
                 return self._project(project)
         raise EntityNotFound(args["id"])
 
+    def _root_cycles(self, args: dict[str, Any]) -> dict[str, Any]:
+        cycles = [c for c in self.cycles if self.can_see_team(self.sync_user, c.team) and not c.archived_at
+                  and _matches({"id": c.id, "team": {"id": c.team.id, "key": c.team.key}}, args.get("filter"))]
+        cycles.sort(key=lambda c: c.created_at, reverse=True)
+        return _page([self._cycle(c) for c in cycles], args)
+
     def _root_projectUpdates(self, args: dict[str, Any]) -> dict[str, Any]:
         _matches({}, args.get("filter"), allow={"updatedAt", "createdAt", "project"})
         return _page([], args)
@@ -478,6 +512,15 @@ class LinearWorkspace:
             "projectMilestones": {"nodes": []}, "comments": {"nodes": []}, "projectUpdates": {"nodes": []},
         }
 
+    def _cycle(self, cycle: Cycle) -> dict[str, Any]:
+        past = cycle.completed_at is not None or cycle.ends_at <= self.now
+        return {"id": cycle.id, "number": cycle.number, "name": cycle.name or None,
+                "startsAt": _iso(cycle.starts_at), "endsAt": _iso(cycle.ends_at),
+                "completedAt": _iso(cycle.completed_at) if cycle.completed_at else None,
+                "createdAt": _iso(cycle.created_at), "updatedAt": _iso(cycle.updated_at),
+                "isActive": not past and cycle.starts_at <= self.now, "isFuture": cycle.starts_at > self.now,
+                "isPast": past}
+
     def _comment(self, issue: Issue, comment: Comment) -> dict[str, Any]:
         return {"id": comment.id, "body": comment.body,
                 "url": f"https://linear.app/{self.url_key}/issue/{issue.identifier}#comment-{comment.id[:8]}",
@@ -493,6 +536,8 @@ class LinearWorkspace:
             "createdAt": _iso(issue.created_at), "updatedAt": _iso(issue.updated_at), "completedAt": None,
             "trashed": issue.trashed or None, "archivedAt": _iso(issue.archived_at) if issue.archived_at else None,
             "canceledAt": None, "state": {"id": "state-todo", "name": "Todo", "type": "unstarted"},
+            "cycle": {"id": issue.cycle.id, "name": issue.cycle.name or None, "number": issue.cycle.number}
+            if issue.cycle else None,
             "assignee": None, "creator": None, "team": self._team(issue.team),
             "labels": {"nodes": []},
             "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier} if issue.parent else None,

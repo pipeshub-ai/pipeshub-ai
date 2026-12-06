@@ -3404,6 +3404,31 @@ describe('Enterprise Search Controller', () => {
       expect(sent[2]).to.not.have.property('rewriteQuery')
     })
 
+    it('forwards codeVectorScope only when the caller set it', async () => {
+      const handler = search(createMockAppConfig())
+      const sent: any[] = []
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        sent.push(JSON.parse(this.body))
+        return Promise.resolve({ statusCode: 200, data: { searchResults: [], records: [] } } as any)
+      })
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      const saved = { _id: new mongoose.Types.ObjectId() }
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves(saved as any)
+
+      for (const body of [
+        { query: 'q', limit: 10, codeVectorScope: 'summary' },
+        { query: 'q', limit: 10, codeVectorScope: 'units' },
+        { query: 'q', limit: 10 },
+      ]) {
+        const req = createMockRequest({ body, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+        await handler(req, createMockResponse(), createMockNext())
+      }
+
+      expect(sent[0]).to.deep.include({ query: 'q', codeVectorScope: 'summary' })
+      expect(sent[1]).to.deep.include({ query: 'q', codeVectorScope: 'units' })
+      expect(sent[2]).to.not.have.property('codeVectorScope')
+    })
+
     it('forwards timeline only when the caller set it, and returns its periods as sent', async () => {
       const handler = search(createMockAppConfig())
       const sent: any[] = []
@@ -14502,6 +14527,65 @@ describe('Enterprise Search Controller', () => {
       it('should not let an extension override a specific unsupported content type', () => {
         expect(resolveChatAttachmentMimeType({ mimetype: 'application/zip', originalname: 'a.pdf' })).to.equal(null)
         expect(resolveChatAttachmentMimeType({ mimetype: '', originalname: 'notes.MD' })).to.equal('text/markdown')
+      })
+
+      it('should refuse a disallowed extension whatever the declared type claims', () => {
+        // A supported header must not smuggle in an .exe (the type is decided by the extension).
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'x.exe' })).to.equal(null)
+        expect(
+          resolveChatAttachmentMimeType({ mimetype: 'application/x-msdownload', originalname: 'x.exe' }),
+        ).to.equal(null)
+      })
+
+      it('should refuse a supported declared type inconsistent with the extension', () => {
+        // Name says .xlsx, header says PDF: the two disagree, so refuse.
+        expect(
+          resolveChatAttachmentMimeType({ mimetype: 'application/pdf', originalname: 'x.xlsx' }),
+        ).to.equal(null)
+      })
+
+      it('should accept a file whose extension agrees with the declared or a generic type', () => {
+        expect(resolveChatAttachmentMimeType({ mimetype: 'application/pdf', originalname: 'x.pdf' })).to.equal(
+          'application/pdf',
+        )
+        expect(
+          resolveChatAttachmentMimeType({ mimetype: 'application/octet-stream', originalname: 'x.xlsx' }),
+        ).to.equal('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        // image/jpg and image/jpeg are the same type with two spellings.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/jpg', originalname: 'photo.jpg' })).to.equal(
+          'image/jpeg',
+        )
+      })
+
+      it('should let text/plain, and a text or image label of another kind, defer to a supported extension', () => {
+        // busboy labels a part sent without a Content-Type text/plain, and the composer accepts these by extension.
+        const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'notes.md' })).to.equal('text/markdown')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'rows.csv' })).to.equal('text/csv')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'x.xlsx' })).to.equal(xlsx)
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'x.pdf' })).to.equal('application/pdf')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'photo.png' })).to.equal('image/png')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/csv', originalname: 'rows.tsv' })).to.equal(
+          'text/tab-separated-values',
+        )
+        // An image is stored as the type its bytes are, so a renamed screenshot's label is no mismatch.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/png', originalname: 'shot.jpg' })).to.equal('image/jpeg')
+        // Still refused: an unmapped extension, and a label of another kind than the extension's.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'run.exe' })).to.equal(null)
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/csv', originalname: 'x.pdf' })).to.equal(null)
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/png', originalname: 'x.xlsx' })).to.equal(null)
+      })
+
+      it('should keep accepting what it accepted before: other spellings of an extension, and a name without one', () => {
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'server.log' })).to.equal('text/plain')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/jpeg', originalname: 'photo.jfif' })).to.equal('image/jpeg')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/markdown', originalname: 'a.markdown' })).to.equal(
+          'text/markdown',
+        )
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'README' })).to.equal('text/plain')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: '.env' })).to.equal('text/plain')
+        // A trailing dot is no extension a type has: Windows drops it on save.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'run.exe.' })).to.equal(null)
       })
 
       it('should not resolve an extension that names an inherited object key', () => {

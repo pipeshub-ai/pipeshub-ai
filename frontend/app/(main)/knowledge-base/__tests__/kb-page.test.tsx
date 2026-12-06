@@ -178,7 +178,11 @@ vi.mock('@/config', async (importOriginal) => {
 
 // The chat composer at the foot of the page reads the org's models and whether web search is set up when it
 // mounts. No case here answers those reads, and a failed one shows an error toast of its own.
-vi.mock('@/chat/hooks/use-web-search-configured', () => ({ useWebSearchConfigured: () => null }));
+vi.mock('@/chat/hooks/use-web-search-configured', () => ({
+  useWebSearchConfigured: () => null,
+  useWebSearchSwitchedOff: () => false,
+  useWebSearchOrgOff: () => false,
+}));
 vi.mock('@/chat/utils/fetch-models-for-context', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/chat/utils/fetch-models-for-context')>()),
   fetchModelsForContext: async () => [],
@@ -1424,7 +1428,8 @@ describe('Knowledge base page — working with files', () => {
     expect(api.kb.streamRecord).toHaveBeenCalledWith('rec-spec', undefined);
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Close preview' }));
-    expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull();
+    // It slides out before it goes.
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull());
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
   });
 

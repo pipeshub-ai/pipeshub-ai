@@ -147,3 +147,23 @@ async def test_a_unit_that_reads_at_each_statement_never_prefetches(w: World, pg
                 assert seen["graph.access_prefetch"] == 1, seen
                 assert seen["graph.access_node_info"] >= 1, seen          # the cache's miss (the twin group's own node), read from the database
     assert found["read_committed"] == found["repeatable_read"], found
+
+
+async def test_past_the_prefetch_a_snapshot_check_reads_each_nodes_info_once_not_once_a_level(w: World, pg_db, org_ctx, monkeypatch) -> None:  # noqa: F811
+    """A check whose prefetch is over its cap reads level by level. In a snapshot unit each node's info is read once for all the check's walks (a parent's with the edge that
+    leads to it, the starts' once), not once per level and walk and again for its grants; a read-committed unit still reads each level at its own commit. Same answer."""
+    ids = await _chain(w, 12, accessRule="OPEN")
+    await w.edge("permission", ("users", "u"), ("records", ids[0]), type="USER", role="READER")
+    monkeypatch.setattr(access_module, "PREFETCH_MAX", -1)
+    found: dict[str, set[str]] = {}
+    seen: dict[str, dict] = {}
+    with org_ctx(w.org):
+        access = await pg_db.run(lambda tx: w.p._check_gate(tx, w.org, "u"), isolation="repeatable_read")
+        for iso in ("read_committed", "repeatable_read"):
+            with statements(monkeypatch) as counted:
+                rows = await pg_db.run(lambda tx: access_module.accessible_rows(tx, w.org, [ids[-1], ids[6]], [], access), isolation=iso)
+            found[iso], seen[iso] = {r["id"] for r in rows}, dict(counted)
+    assert found["read_committed"] == found["repeatable_read"] == {ids[-1], ids[6]}, found
+    assert seen["repeatable_read"].get("graph.access_parents", 0) >= 10, seen
+    assert seen["repeatable_read"].get("graph.access_node_info", 0) <= 1, seen
+    assert seen["read_committed"].get("graph.access_node_info", 0) >= 10, seen

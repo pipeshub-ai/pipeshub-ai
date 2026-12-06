@@ -17,8 +17,10 @@ from hypothesis import settings
 from hypothesis.database import DirectoryBasedExampleDatabase
 
 from tests.hang_dump import pytest_exception_interact  # noqa: F401  (a hook: pytest finds it by name)
+from tests.query_text_log import install as _install_query_text_log
 from tests.xdist_scopes import pytest_xdist_make_scheduler  # noqa: F401  (a hook: pytest finds it by name)
 
+_install_query_text_log()
 os.environ.setdefault("SECRET_KEY", "78aa78e734a5383b62cd145ce0e7037fa5496d3b899200385dd1cc44b2f70421")
 # LiteLLM fetches its model price map from GitHub when imported unless told to use the copy it ships (H9).
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -469,6 +471,19 @@ def _opik_client_ended() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _vrid_lease_binding_is_per_test() -> Iterator[None]:
+    """The lease manager that guards virtual records is a class attribute (``VectorStore.vrid_leases``), set by the service's
+    start-up. A test that runs that start-up (test_indexing_main) left it bound, and every later test in the process then
+    guarded a virtual record on a lease store that was not there: the guard reported its records busy, and deletes kept them."""
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    before = None if module is None else module.VectorStore.vrid_leases
+    yield
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    if module is not None:
+        module.VectorStore.vrid_leases = before
+
+
+@pytest.fixture(autouse=True)
 def _scope_generation_is_per_test() -> Iterator[None]:
     """The scope generation a service resolves at start is process-wide (``scope_fields._resolved``). A test that runs a
     service's start-up with a stubbed configuration leaves it unavailable (-2), and every later test in that xdist worker
@@ -559,6 +574,17 @@ def _reset_log_once() -> Iterator[None]:
     if logging_fields is not None:
         logging_fields._log_once_last.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_loop_lag_monitor_left_registered() -> Iterator[None]:
+    """A started ``LoopLagMonitor`` registers for its loop's thread; one a test never stopped must not answer
+    ``loop_held_seconds`` in the next test on that thread."""
+    yield
+    loop_lag_monitor = sys.modules.get("app.utils.loop_lag_monitor")
+    if loop_lag_monitor is not None:
+        with loop_lag_monitor._monitors_lock:
+            loop_lag_monitor._monitors.clear()
 
 
 @pytest.fixture(autouse=True)
