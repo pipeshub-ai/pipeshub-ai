@@ -102,7 +102,7 @@ def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:
     public = {n for n, f in vars(CodeGraphMixin).items() if not n.startswith("__") and callable(f)}
     # _uncounted_chunk_size takes no org: it reads the server's own setting
     assert public - {"ensure_pipeline_schema", "_pointer_page", "_sweep_orgs", "_code_scope_orgs", "_sweep", "_raise_failed",
-                     "_uncounted_chunk_size"} == {c[0] for c in CALLS}
+                     "_backfill_code_file_scope_page", "_uncounted_chunk_size"} == {c[0] for c in CALLS}
 
 
 @pytest.mark.parametrize(("name", "args"), CALLS, ids=[c[0] for c in CALLS])

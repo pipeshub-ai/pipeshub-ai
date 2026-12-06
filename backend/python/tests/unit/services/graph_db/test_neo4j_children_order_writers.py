@@ -15,9 +15,14 @@ from __future__ import annotations
 import ast
 import inspect
 import re
+from typing import TYPE_CHECKING
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # What a statement that keeps the stamps is built with: the state rewrites, the stamps themselves, or a refusal of the inputs.
 KEEPS = ("_cypher_kh_node_state", "_cypher_kh_state_for", "_cypher_kh_tree_refresh", "_cypher_kh_tree_state", "_cypher_kh_edge_order",
@@ -42,6 +47,9 @@ UNTOUCHED = {
     "backfill_app_org_ids": "an App's org",
     "backfill_block_name_folded": "Block nodes",
     "backfill_code_path_scope": "a code file's connector and group copy, and a record group's repoKey (no name, stub flag or edge)",
+    "_stamp_repo_keys_of": "a record group's repoKey (no name, stub flag or edge)",
+    "cypher_scope_fill": "a code file's connector and group copy (no name, stub flag or edge)",
+    "_mark_skipped_orgs_due": "a sync point's retryAt (no record, name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
     "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
@@ -99,13 +107,11 @@ UNTOUCHED = {
 }
 
 
-def _sources() -> dict[str, str]:
-    tree = ast.parse(inspect.getsource(neo4j_provider))
-    source = inspect.getsource(neo4j_provider)
-    return {n.name: ast.get_source_segment(source, n) or "" for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+def _sources() -> Mapping[str, str]:
+    return functions_of_source(inspect.getsource(neo4j_provider))       # parsed once per process (tests/support/function_sources.py)
 
 
-def _keeping(sources: dict[str, str]) -> set[str]:
+def _keeping(sources: Mapping[str, str]) -> set[str]:
     return {w for w in _AUDITED_CYPHER_WRITERS if any(k in sources.get(w, "") for k in KEEPS)}
 
 
@@ -184,7 +190,7 @@ MAPS_OF_ITS_OWN = {
 }
 
 
-def _map_writers(sources: dict[str, str]) -> set[str]:
+def _map_writers(sources: Mapping[str, str]) -> set[str]:
     out = set()
     for name, source in sources.items():
         for _var, op, rhs in _MAP_SET.findall(source):
@@ -254,12 +260,13 @@ NO_DOCUMENT_HANDED_OUT = {
 def _readers_handing_out_documents() -> set[str]:
     source = inspect.getsource(neo4j_provider)
     tree = ast.parse(source)
+    lines = split_lines(source)
     provider = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Neo4jProvider")
     out = set()
     for fn in provider.body:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name.startswith("_"):
             continue
-        seg = ast.get_source_segment(source, fn) or ""
+        seg = segment(lines, fn)
         for v in {a or b for a, b in _BOUND.findall(seg)}:
             if re.search(rf"properties\({v}\)|\b{v}\s*\{{\s*\.\*|collect\(\s*(?:DISTINCT\s+)?{v}\s*\)"
                          rf"|RETURN\s+(?:DISTINCT\s+)?{v}\s*(?:,|AS\b|\n|$|LIMIT)|,\s*{v}\s*(?:AS\b|\n)", seg):

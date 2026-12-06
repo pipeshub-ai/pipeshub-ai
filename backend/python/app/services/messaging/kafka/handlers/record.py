@@ -1420,6 +1420,14 @@ class RecordEventHandler(BaseEventService):
             # Find and trigger indexing for the next queued duplicate
             self.logger.debug(f"Current record {record_id} has status {indexing_status}, triggering next queued duplicate")
             await self._trigger_next_queued_duplicate(record_id, virtual_record_id)
+        elif indexing_status == ProgressStatus.FAILED.value:
+            # A refusal settled without raising: the next copy gets its own turn and its own admission decision. A
+            # handoff that fails leaves the copies QUEUED, not FAILED: with this twin failed, the stranded sweep sends them.
+            # With the sweep off nothing would, so they are failed as before, where a reindex can see them.
+            await self._trigger_next_queued_duplicate(
+                record_id, virtual_record_id,
+                fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
+            )
 
     async def _publish_code_edges_event(
         self, *, org_id: str, connector_id: str, record_group_id: str
@@ -1673,7 +1681,9 @@ class RecordEventHandler(BaseEventService):
             record_group_id,
         )
 
-    async def _trigger_next_queued_duplicate(self, record_id: str, virtual_record_id) -> None:
+    async def _trigger_next_queued_duplicate(
+        self, record_id: str, virtual_record_id, *, fail_copies_on_error: bool = True,
+    ) -> None:
         try:
             self.logger.debug(f"Looking for next queued duplicate for record {record_id}")
 
@@ -1711,6 +1721,8 @@ class RecordEventHandler(BaseEventService):
 
         except Exception as e:
             self.logger.warning(f"Failed to trigger next queued duplicate: {str(e)}")
+            if not fail_copies_on_error:
+                return
             try:
                 await self.event_processor.graph_provider.update_queued_duplicates_status(record_id, ProgressStatus.FAILED.value, virtual_record_id)
             except Exception as e:

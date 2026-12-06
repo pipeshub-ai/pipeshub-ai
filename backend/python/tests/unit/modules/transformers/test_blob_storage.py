@@ -2537,6 +2537,16 @@ class TestRelocateOnReindex:
         move.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_path_the_store_trimmed_is_not_moved(self) -> None:
+        # A name cut at 100 characters can end in a space; the document store keeps the path trimmed.
+        bs = self._bs(stored_at="org-1/PipesHub/records/conn/Team/report", computed="records/conn/Team/report ")
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree", new_callable=AsyncMock) as move:
+            await bs.apply(ctx)
+        move.assert_not_awaited()
+        assert ctx.settings["storage_path"] == "records/conn/Team/report"
+
+    @pytest.mark.asyncio
     async def test_a_failed_move_keeps_indexing_going(self) -> None:
         bs = self._bs()
         ctx = self._ctx()

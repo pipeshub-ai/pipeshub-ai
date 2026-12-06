@@ -330,7 +330,8 @@ async def test_reindex_of_a_collection_record_needs_a_role_and_publishes_by_dept
     assert (await p.reindex_single_record("k1", "ext-other", p.org))["code"] == 403                              # a user with no role on the collection
     one = await p.reindex_single_record("k1", "ext-me", p.org)
     assert one["success"] and one["userRole"] == "WRITER" and one["eventData"]["topic"] == "record-events" and one["eventData"]["eventType"] == "newRecord"
-    assert (await p.get_document("k1", "records"))["indexingStatus"] == "NOT_STARTED"                           # the terminal status is cleared for the consumer
+    # the provider leaves the status as it was: the route clears it once its own checks admit the reindex (test_reindex_admission.py)
+    assert (await p.get_document("k1", "records"))["indexingStatus"] == "COMPLETED"
     deep = await p.reindex_single_record("k1", "ext-me", p.org, depth=-1, status_filters=["FAILED"])
     assert deep["eventData"]["topic"] == "sync-events" and deep["eventData"]["payload"]["depth"] == 100 and deep["eventData"]["payload"]["statusFilters"] == ["FAILED"]
 

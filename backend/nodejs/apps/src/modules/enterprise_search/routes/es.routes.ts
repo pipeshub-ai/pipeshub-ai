@@ -77,6 +77,9 @@ import {
   updateFeedbackWith,
   updateTitle,
   streamChat,
+  CHAT_ATTACHMENT_FIELDS_BYTES,
+  CHAT_ATTACHMENT_MAX_REQUEST_BYTES,
+  CHAT_ATTACHMENT_UPLOAD_MAX_BYTES,
   uploadChatAttachments,
   uploadChatAttachmentsInternal,
   deleteChatAttachment,
@@ -259,9 +262,6 @@ import type { SessionWorkspaceService } from '../../agent-harness/application/se
 import { AGENT_HARNESS_SESSION_WORKSPACES } from '../../agent-harness/binders/tokens';
 import { rejectClientConversationHistory } from '../utils/client-history-guard';
 
-/** Max bytes per file for chat attachment uploads (PDF/JPEG/PNG). Aligned with frontend, Slack, and Python. */
-const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
-
 /** `/review` and `/init`, PipesHub's own prompt commands (SLASH2), expanded before SLASH1's user commands. */
 const pipeshubCommandsOf = (
   container: Container,
@@ -308,11 +308,17 @@ export function createConversationalRouter(container: Container): Router {
   const chatPdfUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
 
   const internalAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
   // R38AUTHZ-FU-2: a collaborator the org lets send turns reaches the harness, which admits their turn as them; one
@@ -1223,6 +1229,9 @@ export function createAgentConversationalRouter(container: Container): Router {
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
+    // A file may be a 25 MiB deck, but one upload carries what the query service takes in all.
+    maxRequestBytes:
+      CHAT_ATTACHMENT_MAX_REQUEST_BYTES + CHAT_ATTACHMENT_FIELDS_BYTES,
   });
   const turnRoleGuard = refuseNonOwnerTurns(createSessionRoles());
   const legacyAgentTurn = legacyTurnMetrics('agent', prometheusChatPathMetrics);

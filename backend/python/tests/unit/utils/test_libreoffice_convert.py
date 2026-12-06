@@ -382,3 +382,19 @@ async def test_concurrent_conversions_of_both_kinds_share_one_bound(
     assert results[:3] == [b".docx"] * 3
     assert [Path(pdf).name for pdf in results[3:]] == ["attachment.pdf"] * 3
     assert peak == 2
+
+
+async def test_a_probe_that_made_a_sample_keeps_it_to_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the next test: a sample a probe made must not reach a later test, whose profile probe would read it
+    instead of making its own (the shared-probe test's fake run leaves ``b"x"`` for pptx)."""
+
+    async def fake_run(*_args: object, **_kwargs: object) -> MagicMock:
+        return MagicMock(returncode=0, output=b"x")
+
+    monkeypatch.setattr(libreoffice_convert, "_run_libreoffice", fake_run)
+    assert await libreoffice_convert._probe_format(("pptx", "pdf"), ("odp", "sample")) is True
+    assert libreoffice_convert._probe_samples == {"pptx": b"x"}
+
+
+def test_a_test_starts_with_no_probe_sample() -> None:
+    assert libreoffice_convert._probe_samples == {}

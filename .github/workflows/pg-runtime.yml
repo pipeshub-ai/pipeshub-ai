@@ -29,6 +29,10 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
+      - 'backend/python/app/core/db/**'
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/tests/support/graph_call_overhead.py'
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
       - 'backend/python/app/connectors/sources/local_folder/**'
       - 'backend/python/app/agents/agent_loop/skills/**'
@@ -36,6 +40,8 @@ on:
       - 'backend/python/app/api/routes/skills.py'
       - 'backend/python/app/modules/pipeline/parser_identity.py'
       - 'backend/python/app/services/graph_db/**'
+      # The start-up backfill of a code path's scope runs on the PostgreSQL graph (graph_db/postgres/test_code_path_scope.py).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
