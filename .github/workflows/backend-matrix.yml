@@ -475,6 +475,8 @@ jobs:
       KAFKA_IT_BOOTSTRAP: localhost:29192
       ETCD_IT_URL: http://localhost:2389
       QDRANT_HOST: localhost
+      # The REST port (compose maps 6343:6333); gRPC stays on 6334. Unset, REST calls went to the gRPC port.
+      QDRANT_PORT: '6343'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
 
