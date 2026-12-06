@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
 from app.config import file_types
-from app.connectors.core.base.content_cache.types import StoredRow
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     AccessLimit,
     AccessRule,
     AppStatus,
@@ -21,7 +21,6 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     EntityRelations,
-    FOLDER_MIME_TYPES,
     EventTypes,
     MimeTypes,
     OriginTypes,
@@ -29,37 +28,50 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordRelations,
 )
-from app.modules.indexing import refresh_intent
-from app.connectors.services.reindex_force import user_forced_intent_id, user_forced_reindex
-from app.connectors.core.base.data_processor.record_organizations import (
-    link_record_organization,
-)
 from app.connectors.core.base.connector.listed_authenticators import (
     add_listed_authenticator,
     read_listed_authenticators,
 )
-from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
-from app.connectors.core.base.data_processor.record_people import link_record_people
-from app.connectors.core.base.data_processor.permission_sync_gate import AccessLimitOwed
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
+from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    DeindexScope,
+    load_deindex_scope,
+)
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    AccessLimitOwed,
+    note_limited,
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_processor.permission_sync_gate import gated as _gated
-from app.connectors.core.base.data_processor.permission_sync_gate import note_limited
-from app.connectors.core.base.data_processor.permission_sync_gate import permission_sync_licensed
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
-from app.connectors.core.base.data_processor.indexing_off_deindex import DeindexScope, load_deindex_scope
+from app.connectors.core.base.data_processor.record_links import (
+    addresses_linking_to,
+    link_target,
+)
+from app.connectors.core.base.data_processor.record_organizations import (
+    link_record_organization,
+)
+from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
-from app.connectors.core.base.data_processor.system_files import is_office_lock_file, is_system_file_name
+from app.connectors.core.base.data_processor.system_files import (
+    is_office_lock_file,
+    is_system_file_name,
+)
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
 )
-from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.base.data_store.graph_data_store import (
     ends_explicit_transaction,
     ensure_written,
     in_store_transaction,
-    is_transient_conflict,
     is_retryable,
     is_timeout,
+    is_transient_conflict,
     is_write_conflict,
     retried_transaction_timeout,
     retries_timeouts,
@@ -68,6 +80,9 @@ from app.connectors.core.base.data_store.graph_data_store import (
     wait_out_timeout,
     will_retry,
 )
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.sql.graph_links import move_incoming_relations
 from app.connectors.core.sync.full_sync_coverage import (
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
@@ -81,10 +96,17 @@ from app.connectors.core.sync.run_context import (
     SyncRunStats,
     current_run_stats,
     get_run_sync_id,
+    held_permission_skips,
 )
-from app.connectors.core.sql.graph_links import move_incoming_relations
-from app.connectors.core.interfaces.connector.apps import App, AppGroup
-from app.exceptions.graph_db_exceptions import GraphMemoryLimitError, RecordSchemaNarrowError
+from app.connectors.services.reindex_force import (
+    user_forced_intent_id,
+    user_forced_reindex,
+)
+from app.connectors.services.vector_cleanup_events import build_soft_delete_events
+from app.exceptions.graph_db_exceptions import (
+    GraphMemoryLimitError,
+    RecordSchemaNarrowError,
+)
 from app.models.entities import (
     AppMetadata,
     AppRole,
@@ -109,15 +131,17 @@ from app.models.entities import (
     User,
     WebpageRecord,
 )
-from app.connectors.core.base.data_processor.record_links import (
-    addresses_linking_to,
-    link_target,
-)
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
+from app.modules.indexing import refresh_intent
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
-from app.modules.indexing.record_diagnostics import FIRST_QUEUED_AT, INDEXING_ATTEMPTS, WriteKind
+from app.modules.indexing.record_diagnostics import (
+    FIRST_QUEUED_AT,
+    INDEXING_ATTEMPTS,
+    WriteKind,
+)
 from app.modules.indexing.record_diagnostics import reference as run_reference
+from app.schema.node_validator import SchemaValidationError
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
     notify_connector_slice_committed,
@@ -125,30 +149,50 @@ from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
     notify_principals_changed,
 )
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.services.featureflag.platform_settings import is_soft_delete_enabled
-from app.services.graph_db.push_claim import KB_DELETING_STATUS, PushClaim, PushExpect, PushSet
-from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, RecordVisibility, is_live_record
-from app.services.graph_db.common.utils import positive_min, record_created_at_insert_only
+from app.services.graph_db.common.record_visibility import (
+    HAS_INDEXED_COPY,
+    RecordVisibility,
+    is_live_record,
+)
+from app.services.graph_db.common.utils import (
+    positive_min,
+    record_created_at_insert_only,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     FolderChangedDuringDelete,
     IGraphDBProvider,
 )
+from app.services.graph_db.push_claim import (
+    KB_DELETING_STATUS,
+    PushClaim,
+    PushExpect,
+    PushSet,
+)
 from app.services.messaging.config import Topic
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.record_titles import (
     DELETE as TITLE_DELETE,
+)
+from app.services.messaging.record_titles import (
     UPSERT as TITLE_UPSERT,
+)
+from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
-from app.schema.node_validator import SchemaValidationError
-from app.telemetry.modules.schema_metrics import record_schema_rejection
-from app.telemetry.modules.soft_delete_metrics import record_restored, record_soft_deleted
-from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.services.messaging.utils import MessagingUtils
-from app.services.vector_db.membership import record_group_id_from_edge, remaining_record_keys
+from app.services.vector_db.membership import (
+    record_group_id_from_edge,
+    remaining_record_keys,
+)
+from app.telemetry.modules.schema_metrics import record_schema_rejection
+from app.telemetry.modules.soft_delete_metrics import (
+    record_restored,
+    record_soft_deleted,
+)
+from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -2030,11 +2074,23 @@ class DataSourceEntitiesProcessor:
         run sets it (``limit_after_skipped_writes``); the failure raises, so the write and the run fail rather than go
         on writing content under access that is no longer kept up to date. Inside a store transaction the limit is
         not written (that would hold a second connection): ``AccessLimitOwed`` is raised instead, and the writers
-        that open one call ``limit_if_licence_lapsed`` before it."""
+        that open one call ``limit_if_licence_lapsed`` before it.
+
+        Inside a sync run or a reindex batch (``held_permission_skips``), once it has skipped it skips to its end,
+        even if the licence comes back: a connector that skipped a source read earlier in it would otherwise have that
+        empty answer written as the source's access. Any other write, such as a webhook's, reads the licence every
+        time."""
         read: dict[str, Any] = {}
-        if not await self._unlicensed(connector_id, read):
-            return False
-        self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
+        held = held_permission_skips()
+        if held is None or connector_id not in held:
+            if not await self._unlicensed(connector_id, read):
+                return False
+            if held is not None:
+                held.add(connector_id)
+        if get_run_sync_id() is not None:
+            # Noted for the sync run only: a reindex or webhook skip beside a licensed run must not stop that run
+            # from lifting the limit or from replacing memberships (``lift_access_limit``, ``keep_skipped_groups``).
+            self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
         known_limited = self.__dict__.setdefault("_known_limited", set())
         if connector_id not in known_limited:
             if in_store_transaction():

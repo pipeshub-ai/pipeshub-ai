@@ -20,7 +20,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.person_identity import group_people, person_key
-from app.modules.retrieval.record_fields import ROLE_EDGES, ROLE_OF_EDGE, FieldKind
+from app.modules.retrieval.record_fields import (
+    ROLE_EDGES,
+    ROLE_OF_EDGE,
+    SINGLE_PERSON_ROLES,
+    FieldKind,
+)
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query.model import (
     AllOf,
@@ -142,7 +147,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return _field(cond, row)
     if isinstance(cond, PersonCondition):
         edges = set(ROLE_EDGES[cond.person.role]) if cond.person.role else set(ROLE_OF_EDGE)
-        return _person(row, edges, set(cond.person.ids or ()), recall=recall, role_asked=cond.person.role is not None)
+        return _person(row, edges, set(cond.person.ids or ()), recall=recall,
+                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES)
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)
@@ -163,7 +169,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
     if isinstance(cond, EntityCondition):
         if recall and cond.entity.type in EDGE_ENTITY_TYPES:
             if cond.entity.type == "person":
-                return _person(row, set(ROLE_OF_EDGE), {cond.entity.id}, recall=True, role_asked=False)
+                return _person(row, set(ROLE_OF_EDGE), {cond.entity.id}, recall=True, one_person_role=False)
             if any(o["id"] == cond.entity.id for o in row.get("organizations") or []):
                 return Verdict(True)
             return Verdict(None, frozenset({cond.entity.type}))
@@ -194,13 +200,14 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
 ROLE_CARRIERS = "roleCarriers"
 
 
-def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, role_asked: bool) -> Verdict:
+def _person(row: Row, edges: set[str], ids: set[str], *, recall: bool, one_person_role: bool) -> Verdict:
     in_role = [p for p in row.get("people") or [] if p["role"] in edges]
     if any(p["id"] in ids for p in in_role):
         return Verdict(True)
-    # Someone else in the asked role contradicts it; with no role asked, someone
-    # else in some role says nothing about an edge of this person that was missed.
-    if not recall or (role_asked and in_role):
+    # Someone else in a role that holds one person contradicts it; in a role that holds several, or with no
+    # role asked, someone else says nothing about an edge of this person that was missed. Two people in a
+    # one-person role (edges written before the writer held it to one) break that contract: no contradiction.
+    if not recall or (one_person_role and len({p["id"] for p in in_role}) == 1):
         return Verdict(False)
     carried = row.get(ROLE_CARRIERS)
     if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):

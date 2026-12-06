@@ -237,6 +237,8 @@ class TestTheOptIn:
 
 async def _create_agent(provider: Neo4jProvider) -> None:
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "email": "a@b.co"})
+    # The knowledge source is one of the org's apps (read before the create transaction these tests count).
+    provider.get_org_apps = AsyncMock(return_value=[{"_key": "c1"}])
     request = MagicMock()
     request.state.user = {"userId": "user-1", "orgId": "org-1"}
     container = request.app.container
