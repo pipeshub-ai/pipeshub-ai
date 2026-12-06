@@ -319,3 +319,83 @@ async def test_closing_the_scope_cancels_a_walk_nobody_waits_for() -> None:
     await asyncio.sleep(0)
     assert walk.cancelled()
     assert scope._reads == {}
+
+
+@pytest.mark.asyncio
+async def test_failed_shared_walk_is_evicted_when_waiters_already_left() -> None:
+    from tests.support.settle import settle
+
+    scope = ds.DatedScope(dict(SPAN))
+    started = asyncio.Event()
+    release_failure = asyncio.Event()
+    calls = 0
+
+    async def flaky_walk() -> list[DatedRow]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release_failure.wait()
+            raise RuntimeError("late graph failure")
+        return ROWS
+
+    with pytest.raises(TimeoutError):
+        await settle(ds.read_within(
+            scope, "k", flaky_walk, PERIODS[0], raise_on_error=True, logger=logging.getLogger(), timeout=0.05,
+        ))
+    assert started.is_set()
+    release_failure.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert "k" not in scope._reads
+
+    assert await settle(ds.read_within(
+        scope, "k", flaky_walk, PERIODS[0], raise_on_error=True, logger=logging.getLogger(),
+    )) == {"v1": "r1"}
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
+async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_waiter(make) -> None:
+    from tests.support.settle import settle
+
+    provider = make()
+    kb_rows = [DatedRow("kv2", "kr2", created=50 * DAY)]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    walk_kwargs: list[dict[str, object]] = []
+
+    async def gated_connector_walk(*_args: object, **kwargs: object) -> list[DatedRow]:
+        walk_kwargs.append(dict(kwargs))
+        started.set()
+        await release.wait()
+        return ROWS
+
+    async def gated_kb_walk(*_args: object, **kwargs: object) -> list[DatedRow]:
+        walk_kwargs.append(dict(kwargs))
+        await release.wait()
+        return kb_rows
+
+    provider._get_virtual_ids_for_connector = AsyncMock(side_effect=gated_connector_walk)  # type: ignore[method-assign]
+    provider._get_kb_virtual_ids = AsyncMock(side_effect=gated_kb_walk)  # type: ignore[method-assign]
+
+    with shared_dated_scope(SPAN):
+        short_search = asyncio.create_task(provider.get_accessible_virtual_record_ids(
+            "user-1", "org-1", time_range=PERIODS[0], raise_on_error=True, timeout=0.05,
+        ))
+        await settle(started.wait())
+
+        long_search = asyncio.create_task(provider.get_accessible_virtual_record_ids(
+            "user-1", "org-1", time_range=PERIODS[1], raise_on_error=True, timeout=5.0,
+        ))
+
+        with pytest.raises(TimeoutError):
+            await settle(short_search)
+
+        assert not long_search.done()
+        assert all("timeout" not in kw for kw in walk_kwargs)
+        release.set()
+        assert await settle(long_search) == {"v2": "r2", "kv2": "kr2"}
+        assert provider._get_virtual_ids_for_connector.await_count == 1
+        assert provider._get_kb_virtual_ids.await_count == 1

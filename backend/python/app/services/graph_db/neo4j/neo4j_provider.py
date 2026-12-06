@@ -1240,9 +1240,17 @@ def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
 class _TransientContainers(Exception):
     """Carries a query_failed result out of the turn memo so it is not kept."""
 
-    def __init__(self, result: AccessibleContainers) -> None:
+    def __init__(
+        self,
+        result: AccessibleContainers,
+        *,
+        timed_out: bool = False,
+        budget: float | None = None,
+    ) -> None:
         super().__init__("accessible containers query failed")
         self.result = result
+        self.timed_out = timed_out
+        self.budget = budget
 
 
 def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], node: str = "n") -> list[str]:
@@ -10543,17 +10551,36 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             deadline = deadline_after_timeout(timeout)
 
             async def compute() -> AccessibleContainers:
-                timeout_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
-                found = await self._get_accessible_containers(user_id, org_id, filters, time_range, **timeout_kw)
+                compute_budget = remaining_timeout(deadline) if deadline is not None else None
+                timeout_kw = {"timeout": compute_budget} if compute_budget is not None else {}
+                timed_out: list[bool] = []
+                found = await self._get_accessible_containers(
+                    user_id, org_id, filters, time_range, _timed_out=timed_out, **timeout_kw,
+                )
                 if found.fallback_reason == "query_failed":
-                    raise _TransientContainers(found)  # memo keeps no failure: retried next ask
+                    # memo keeps no failure: retried next ask or by longer-budget waiters
+                    raise _TransientContainers(found, timed_out=bool(timed_out), budget=compute_budget)
                 return found
 
-            if deadline is None:
-                return await memo(key, compute)
-            return await asyncio.wait_for(memo(key, compute), timeout=remaining_timeout(deadline))
-        except _TransientContainers as e:
-            return e.result
+            tried_own = False
+            while True:
+                if deadline is None:
+                    try:
+                        return await memo(key, compute)
+                    except _TransientContainers as e:
+                        if not tried_own and e.timed_out and e.budget is not None:
+                            tried_own = True
+                            continue
+                        return e.result
+                rem = remaining_timeout(deadline)
+                try:
+                    return await asyncio.wait_for(memo(key, compute), timeout=rem)
+                except _TransientContainers as e:
+                    cur_rem = remaining_timeout(deadline)
+                    if not tried_own and e.timed_out and e.budget is not None and cur_rem > e.budget:
+                        tried_own = True
+                        continue
+                    return e.result
         except TimeoutError as exc:
             error_class.log_failure(
                 self.logger, "graph.provider.failed", exc, include_error_text=False,
@@ -10569,6 +10596,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         time_range: dict[str, int] | None,
         *,
         timeout: float | None = None,
+        _timed_out: list[bool] | None = None,
     ) -> AccessibleContainers:
         unsupported = _unsupported_container_filters(filters, time_range)
         if unsupported:
@@ -10619,6 +10647,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if isinstance(apps, AccessibleContainers):
                 return apps
         except Exception as exc:
+            if isinstance(exc, TimeoutError) and _timed_out is not None:
+                _timed_out.append(True)
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="_get_accessible_containers")
             return AccessibleContainers(fallback_reason="query_failed")
@@ -10770,6 +10800,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 rem = remaining_timeout(deadline)
                 return {"timeout": rem} if rem is not None else {}
 
+            def _scope_kw() -> dict[str, float]:
+                rem = shared.remaining() if shared is not None else None
+                return {"timeout": rem} if rem is not None else {}
+
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
                 if use_cache:
                     return self._get_connector_virtual_ids_cached(
@@ -10782,9 +10816,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
                         lambda: self._get_virtual_ids_for_connector(
                             user_id, org_id, connector_id, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True, **_rem_kw(),
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_virtual_ids_for_connector(
                     user_id, org_id, connector_id, metadata_filters, time_range=time_range,
@@ -10802,9 +10837,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
                         lambda: self._get_kb_virtual_ids(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True, **_rem_kw(),
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_kb_virtual_ids(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,

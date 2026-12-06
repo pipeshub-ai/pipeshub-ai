@@ -185,6 +185,9 @@ _ACCESS_DEADLINE_SHARE = 0.4
 _POST_VECTOR_CHECK_MIN_SECONDS = 2.0
 # Reserve before the request deadline when running post-vector hit checks.
 _RESPONSE_RESERVE_SECONDS = 1.0
+# Small bounded allowance for optional access-status notices so slow notice
+# reads never starve required hit verification or delay the response.
+_NOTICE_LOOKUP_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -301,6 +304,18 @@ async def _run_access_call(
     timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
     with _access_timeout_as_unavailable():
         return await asyncio.wait_for(call(timeout_kw), timeout=limit)
+
+
+def _notice_timeout() -> float | None:
+    """Separate bounded allowance for optional access-status notices."""
+    req_left = seconds_left()
+    if req_left is not None:
+        reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+        return max(0.0, min(_NOTICE_LOOKUP_TIMEOUT_SECONDS, req_left - reserve))
+    budget = _ACCESS_BUDGET.get()
+    if budget is not None and budget.deadline is not None:
+        return _NOTICE_LOOKUP_TIMEOUT_SECONDS
+    return None
 
 
 @dataclass(frozen=True)
@@ -1245,14 +1260,21 @@ class RetrievalService:
                 )
             use_containers = containers is not None
             search_trace.note_path("container" if use_containers else "record_id", memo=remembered)
-            # The connectors this search reached, on either path: what a notice may be about.
-            notice_apps = await self._notice_apps(
-                await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
-            )
+            # Optional access notices are resolved lazily so they neither consume
+            # the permission-check budget nor run before required hit verification.
+            notice_apps_cache: list[dict[str, Any]] | None = None
 
-            def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
+            async def _get_notice_apps() -> list[dict[str, Any]]:
+                nonlocal notice_apps_cache
+                if notice_apps_cache is None:
+                    notice_apps_cache = await self._notice_apps(
+                        await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
+                    )
+                return notice_apps_cache
+
+            async def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
                 response = self._create_empty_response(message, status)
-                if notices := access_status.notices(notice_apps, empty=True):
+                if notices := access_status.notices(await _get_notice_apps(), empty=True):
                     degraded_notice.note_access(notices)
                     response["accessNotices"] = notices
                 return response
@@ -1266,11 +1288,13 @@ class RetrievalService:
             # fault. The container leg states the same condition, so it matches.
             if use_containers:
                 if containers.is_empty:
+                    response = await nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
                     self.logger.warning(f"No accessible containers for user {user_id} and org {org_id}")
-                    return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+                    return response
             elif not accessible_virtual_id_to_record_id:
+                response = await nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
                 self.logger.warning(f"No accessible documents found for user {user_id} and org {org_id}")
-                return nothing_found(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE)
+                return response
 
             # The entity filter runs inside the permission scope: what it matches in
             # records this user cannot read must change neither the answer nor "too broad".
@@ -1286,14 +1310,11 @@ class RetrievalService:
                     entity_filtered = True
                     virtual_record_ids_from_tool = _narrow_virtual_ids(virtual_record_ids_from_tool, entity_vids)
                     if not virtual_record_ids_from_tool:
-                        return nothing_found(ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE)
+                        return await nothing_found(ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE)
 
             plan = _QueryPlan()
-            plan.access_apps = notice_apps
-            plan.access_notices = access_status.notices(notice_apps)
-            degraded_notice.note_access(plan.access_notices)
 
-            def empty(message: str, status: Status) -> dict[str, Any]:
+            async def empty(message: str, status: Status) -> dict[str, Any]:
                 if entity_filtered and status in (Status.EMPTY_RESPONSE, Status.ACCESSIBLE_RECORDS_NOT_FOUND):
                     message, status = ENTITY_FILTER_NO_MATCH_MESSAGE, Status.EMPTY_RESPONSE
                 response = self._create_empty_response(message, status)
@@ -1308,8 +1329,11 @@ class RetrievalService:
                 if plan.narrowing_incomplete:
                     response["narrowingIncomplete"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
-                notices = access_status.notices(plan.access_apps, empty=True)
+                notice_apps = await _get_notice_apps()
+                plan.access_apps = notice_apps
+                notices = access_status.notices(notice_apps, empty=True)
                 if notices:
+                    plan.access_notices = notices
                     degraded_notice.note_access(notices)
                     response["accessNotices"] = notices
                 return response
@@ -1340,7 +1364,7 @@ class RetrievalService:
                 plan.narrowing_incomplete = bool(narrowing is not None and narrowing.incomplete)
                 if narrowing is not None and not narrowing.incomplete and not narrowing.values:
                     # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.
-                    return empty(
+                    return await empty(
                         "No relevant documents found for your search query. Try using different keywords or broader search terms.",
                         Status.EMPTY_RESPONSE,
                     )
@@ -1349,7 +1373,7 @@ class RetrievalService:
                 code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             filter, scope_virtual_ids = permission_filter
             if use_containers and self._planner is not None and self.vector_db_service.supports_scope_filter:
                 plan.scope_filter, plan.served_exact = await self._planner.plan_exact(org_id, user_key)
@@ -1432,7 +1456,7 @@ class RetrievalService:
                         # org-wide search. What the access check admitted stands.
                         plan.degraded, plan.degraded_reasons = kept_partial
                         if not search_results:
-                            return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                            return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
                     elif not replacement.results:
                         # The record list over-admits (RESTRICTED pages, a revoked
                         # grant still cached), so its search can be denied
@@ -1500,7 +1524,7 @@ class RetrievalService:
 
             if not search_results:
                 self.logger.debug("No search results found")
-                return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+                return await empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
 
             plain_points: set[Any] = set()
             if diversity is not None:
@@ -1559,7 +1583,7 @@ class RetrievalService:
             self.logger.debug(f"Vector DB returned {len(returned_virtual_record_ids)} unique virtualRecordIds")
 
             if not returned_virtual_record_ids:
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
 
             # Resolve only the permission-verified recordIds for the returned virtual IDs.
             # This prevents cross-connector leakage: if multiple connectors share the same
@@ -1578,7 +1602,7 @@ class RetrievalService:
 
             if not fetched_records:
                 self.logger.error("Failed to fetch records by record IDs")
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
 
             # Resolve the viewer's email here, before the maps below start sharing
             # these dicts: `virtual_to_record_map` reaches the citation builders via
@@ -1626,7 +1650,7 @@ class RetrievalService:
             unique_record_ids = {r.get("_key") for r in virtual_to_record_map.values() if r}
 
             if not unique_record_ids:
-                return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
+                return await empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             self.logger.info(f"Unique record IDs count: {len(unique_record_ids)}")
 
             file_record_ids_to_fetch = []
@@ -1999,7 +2023,11 @@ class RetrievalService:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response_data["narrowingIncomplete"] = True
+                notice_apps = await _get_notice_apps()
+                plan.access_apps = notice_apps
+                plan.access_notices = access_status.notices(notice_apps)
                 if plan.access_notices:
+                    degraded_notice.note_access(plan.access_notices)
                     response_data["accessNotices"] = plan.access_notices
 
                 # Add KB filtering info to response if KB filtering was applied
@@ -2012,7 +2040,7 @@ class RetrievalService:
                 classify_on_first_use_later(response_data, org_id, self.config_service, self.logger)
                 return response_data
             else:
-                return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+                return await empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
         except VectorSearchUnavailableError as exc:
             self.logger.error("Filtered search could not reach the vector store: %s", exc)
             return self._create_empty_response(
@@ -2587,6 +2615,7 @@ class RetrievalService:
         plan.scope_filter = None      # the enumerated ids are this path's filter
         enumerated = await self._get_accessible_virtual_ids_task(
             user_id, org_id, filters, self.graph_provider, time_range=time_range,
+            post_vector=True,
         )
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
@@ -3236,6 +3265,8 @@ class RetrievalService:
         graph_provider: IGraphDBProvider,
         time_range: dict[str, int] | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        post_vector: bool = False,
     ) -> dict[str, str]:
         """
         Separate task for getting accessible virtualRecordId -> recordId mapping (optimized version).
@@ -3254,6 +3285,7 @@ class RetrievalService:
                     raise_on_error=True, exclude_app_ids=exclude_app_ids, **kw,
                 ),
                 target=graph_provider.get_accessible_virtual_record_ids,
+                post_vector=post_vector,
             )
         except PermissionVerificationUnavailableError:
             raise
@@ -3273,11 +3305,19 @@ class RetrievalService:
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return frozenset()
+        limit = _notice_timeout()
+        if limit is not None and limit <= 0.0:
+            return frozenset()
         try:
-            gated = frozenset((await _run_access_call(
-                lambda kw: self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **kw),
-                target=self.graph_provider.get_knowledge_hub_access_v3,
-            )).get("gated_app_ids") or ())
+            if limit is None:
+                res = await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)
+            else:
+                kw = {"timeout": limit} if accepts_timeout(self.graph_provider.get_knowledge_hub_access_v3) else {}
+                res = await asyncio.wait_for(
+                    self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **kw),
+                    timeout=limit,
+                )
+            gated = frozenset((res or {}).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
             return frozenset()
@@ -3287,15 +3327,28 @@ class RetrievalService:
     async def _notice_apps(self, app_ids: Iterable[str], user_id: str, org_id: str) -> list[dict[str, Any]]:
         """The documents of the connectors a notice may be about: the ones this person is gated into, minus the demo apps they switched off. A run
         that searches several times reads each connector once (`degraded_notice.app_memo`)."""
-        ids = frozenset(app_ids) - await self._excluded_demo_apps(user_id, org_id)
-        memo = degraded_notice.app_memo()
-        need = sorted(i for i in ids if memo is None or i not in memo)
-        fetched = await access_status.read_apps(self.graph_provider, need) if need else []
-        if memo is None:
-            return fetched
-        memo.update(dict.fromkeys(need))
-        memo.update({str(a.get("id") or a.get("_key")): a for a in fetched})
-        return [a for i in sorted(ids) if (a := memo.get(i)) is not None]
+        limit = _notice_timeout()
+        if limit is not None and limit <= 0.0:
+            return []
+
+        async def _load() -> list[dict[str, Any]]:
+            ids = frozenset(app_ids) - await self._excluded_demo_apps(user_id, org_id)
+            memo = degraded_notice.app_memo()
+            need = sorted(i for i in ids if memo is None or i not in memo)
+            fetched = await access_status.read_apps(self.graph_provider, need) if need else []
+            if memo is None:
+                return fetched
+            memo.update(dict.fromkeys(need))
+            memo.update({str(a.get("id") or a.get("_key")): a for a in fetched})
+            return [a for i in sorted(ids) if (a := memo.get(i)) is not None]
+
+        if limit is None:
+            return await _load()
+        try:
+            return await asyncio.wait_for(_load(), timeout=limit)
+        except TimeoutError as exc:
+            log_failure(self.logger, "search.notice_apps_timed_out", exc, include_error_text=False)
+            return []
 
     async def _excluded_demo_apps(self, user_id: str, org_id: str) -> frozenset[str]:
         """The Acme Corp demo connectors this person has switched off, if any."""

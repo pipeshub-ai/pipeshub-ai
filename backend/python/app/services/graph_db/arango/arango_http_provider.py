@@ -29136,6 +29136,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 rem = remaining_timeout(deadline)
                 return {"timeout": rem} if rem is not None else {}
 
+            def _scope_kw() -> dict[str, float]:
+                rem = shared.remaining() if shared is not None else None
+                return {"timeout": rem} if rem is not None else {}
+
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
                 if shared is not None:
                     return read_within(
@@ -29143,9 +29147,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
                         lambda: self._get_virtual_ids_for_connector(
                             user_id, org_id, connector_id, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True, **_rem_kw(),
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_virtual_ids_for_connector(
                     user_id, org_id, connector_id, metadata_filters, time_range=time_range,
@@ -29159,9 +29164,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
                         lambda: self._get_kb_virtual_ids(
                             user_id, org_id, kb_filter, metadata_filters, time_range=shared.span,
-                            raise_on_error=True, with_dates=True, **_rem_kw(),
+                            raise_on_error=True, with_dates=True, **_scope_kw(),
                         ),
                         time_range, raise_on_error=raise_on_error, logger=self.logger,
+                        timeout=remaining_timeout(deadline),
                     )
                 return self._get_kb_virtual_ids(
                     user_id, org_id, kb_filter, metadata_filters, time_range=time_range,

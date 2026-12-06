@@ -56,6 +56,7 @@ def _point(vrid: str = "vr1") -> SimpleNamespace:
             "blockIndex": 0,
             "page_content": "how to roll back",
             "metadata": {
+                "orgId": "o1",
                 "recordId": "rec1",
                 "virtualRecordId": vrid,
                 "blockIndex": 0,
@@ -185,6 +186,8 @@ async def test_container_backfill_gap_passes_timeout_to_vrid_and_fails_fast_on_t
     ok_result = await _search(service)
 
     assert ok_result["status"] == Status.SUCCESS.value
+    assert len(ok_result["searchResults"]) == 1
+    assert ok_result["searchResults"][0]["metadata"]["virtualRecordId"] == "vr1"
     assert len(seen_timeouts) == 1
     assert seen_timeouts[0] is not None and 0 < seen_timeouts[0] <= 15.0
 
@@ -222,6 +225,13 @@ async def test_hung_post_vector_check_access_returns_503_with_access_span(
     service.graph_provider.check_access = AsyncMock(side_effect=hung_check)
 
     with collect_spans() as spans:
+        spans_at_vector: list[int] = []
+
+        async def vector_hits(*_args: object, **_kwargs: object) -> list[list[SimpleNamespace]]:
+            spans_at_vector.append(len(spans["access"]))
+            return [[_point()]]
+
+        mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=vector_hits)
         result = await settle(_search(service))
 
     assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
@@ -229,6 +239,7 @@ async def test_hung_post_vector_check_access_returns_503_with_access_span(
     assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
     assert service.graph_provider.check_access.await_count == 1
     assert "access" in spans
+    assert spans_at_vector and len(spans["access"]) > spans_at_vector[0]
 
 
 async def test_hung_search_lexical_access_budget_raises_permission_unavailable(
@@ -303,3 +314,84 @@ async def test_resolve_selection_cold_caller_timeout_returns_503_permission_unav
     assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
     assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
     assert "access" in spans
+
+
+async def test_record_id_retry_uses_post_vector_allowance_after_pre_budget_spent(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "1.0")
+    now = [100.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(deadline_mod.time, "monotonic", lambda: now[0])
+
+    async def scope_spending_pre_budget(
+        *_args: object, **_kwargs: object,
+    ) -> AccessibleContainers:
+        now[0] += 1.0  # Spend the entire pre-vector deadline during scope resolution.
+        return AccessibleContainers(app_ids=frozenset({"app1"}))
+
+    seen_vrid_timeouts: list[float | None] = []
+
+    async def vrid_retry(
+        *_args: object, timeout: float | None = None, **_kwargs: object,
+    ) -> dict[str, str]:
+        seen_vrid_timeouts.append(timeout)
+        return {"vr1": "rec1"}
+
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=scope_spending_pre_budget)
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(side_effect=vrid_retry)
+    service.graph_provider.check_access = AsyncMock(
+        return_value=AccessCheck(node_ids=frozenset({"rec1"}), records_by_vrid={"vr1": "rec1"}),
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
+
+    with (
+        deadline_mod.deadline_after(15.0),
+        patch.object(RetrievalService, "_narrow_shortfall", staticmethod(lambda **_kw: True)),
+    ):
+        result = await _search(service)
+
+    assert result["status"] == Status.SUCCESS.value
+    assert len(result["searchResults"]) == 1
+    assert seen_vrid_timeouts and seen_vrid_timeouts[0] is not None and seen_vrid_timeouts[0] > 0
+
+
+async def test_record_id_notices_do_not_starve_or_fail_search_on_timeout(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "2.0")
+    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 0.05)
+
+    order: list[str] = []
+    never = asyncio.Event()
+
+    async def check_then_record(*_args: object, **_kwargs: object) -> AccessCheck:
+        order.append("check_access")
+        return AccessCheck(node_ids=frozenset({"rec1"}), records_by_vrid={"vr1": "rec1"})
+
+    async def hung_notice_gate(*_args: object, **_kwargs: object) -> dict[str, object]:
+        order.append("notice_gate")
+        await never.wait()
+        return {"gated_app_ids": ["app1"]}
+
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"vr1": "rec1"})
+    service.graph_provider.check_access = AsyncMock(side_effect=check_then_record)
+    service.graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=hung_notice_gate)
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
+
+    with deadline_mod.deadline_after(15.0):
+        result = await settle(service.search_with_filters(
+            queries=["how do I roll back"],
+            user_id="u1",
+            org_id="o1",
+            time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
+        ))
+
+    assert result["status"] == Status.SUCCESS.value
+    assert len(result["searchResults"]) == 1
+    assert "accessNotices" not in result
+    assert order == ["check_access", "notice_gate"]

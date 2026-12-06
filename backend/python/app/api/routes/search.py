@@ -576,6 +576,35 @@ _UNINDEXED_ACCESS_TIMEOUT_SECONDS = 8.0
 # content search has already finished.
 _UNINDEXED_POST_SEARCH_WAIT_SECONDS = ENTITY_SEARCH_DEADLINE_SECONDS + 2.0
 _BY_NAME_ROUTE_MARGIN_SECONDS = 2.0
+_BY_NAME_CLEANUP_WAIT_SECONDS = 0.25
+_BACKGROUND_TITLE_TASKS: set[asyncio.Future[Any]] = set()
+
+
+def _finish_background_title_task(task: asyncio.Future[Any]) -> None:
+    _BACKGROUND_TITLE_TASKS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+def _track_background_title_task(task: asyncio.Future[Any]) -> None:
+    _BACKGROUND_TITLE_TASKS.add(task)
+    task.add_done_callback(_finish_background_title_task)
+
+
+async def _cancel_and_drain_by_name(
+    task: asyncio.Future[Any],
+    left: float | None,
+) -> None:
+    """Cancel ``task`` and drain briefly inside the route margin; detach if still pending."""
+    if not task.done():
+        task.cancel()
+    cleanup_wait = min(_BY_NAME_CLEANUP_WAIT_SECONDS, _by_name_wait_budget(left))
+    if not task.done():
+        await asyncio.wait({task}, timeout=cleanup_wait)
+    if not task.done():
+        _track_background_title_task(task)
+    elif not task.cancelled():
+        task.exception()
 
 
 def _unindexed_lookup_budget(left: float | None) -> tuple[float, float]:
@@ -756,18 +785,24 @@ async def search(
                     results = _apply_result_limit(results, limit, body.query)
                 if by_name_task is not None:
                     if results.get("status_code") not in (200, 404):
-                        by_name_task.cancel()
-                        await asyncio.wait({by_name_task})
+                        await _cancel_and_drain_by_name(by_name_task, seconds_left())
                     else:
-                        try:
-                            matches = await asyncio.wait_for(
-                                by_name_task, timeout=_by_name_wait_budget(seconds_left()),
+                        matches = None
+                        if not by_name_task.done():
+                            await asyncio.wait(
+                                {by_name_task},
+                                timeout=_by_name_wait_budget(seconds_left()),
                             )
-                        except TimeoutError as exc:
-                            by_name_task.cancel()
-                            await asyncio.wait({by_name_task})
-                            log_failure(logger, "title_lookup.failed", exc, include_error_text=False)
-                            matches = None
+                        if by_name_task.done():
+                            matches = by_name_task.result()
+                        else:
+                            await _cancel_and_drain_by_name(by_name_task, seconds_left())
+                            log_failure(
+                                logger,
+                                "title_lookup.failed",
+                                TimeoutError("Title lookup timed out"),
+                                include_error_text=False,
+                            )
                         if matches:
                             results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
@@ -821,6 +856,7 @@ async def search(
     finally:
         if by_name_task is not None and not by_name_task.done():
             by_name_task.cancel()
+            _track_background_title_task(by_name_task)
 
 
 @router.get("/health", dependencies=[Depends(deny_service_tokens)])
