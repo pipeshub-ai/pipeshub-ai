@@ -9213,10 +9213,27 @@ class TestSyncContentEmbeddedImages:
         c.pages_sync_point.delete_sync_point.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", ["QUEUED", "IN_PROGRESS", "FAILED", "AUTO_INDEX_OFF"])
+    @pytest.mark.parametrize("status", ["NOT_STARTED", "QUEUED", "IN_PROGRESS", "FAILED", "AUTO_INDEX_OFF"])
     async def test_page_not_indexed_keeps_the_file_record(self, status: str) -> None:
-        """A page whose noted image could not be inlined fails its indexing, so it ends here as FAILED."""
+        """NOT_STARTED is what a saved revision whose publish failed reads; FAILED, a page whose noted image
+        could not be inlined. Neither shows the noted revision was indexed."""
         assert (await self._sync_with_stored_image(stored_status=status))[1] == []
+
+    @pytest.mark.parametrize("connector_status", ["QUEUED", "AUTO_INDEX_OFF"])
+    def test_saving_a_new_revision_never_leaves_it_completed(self, connector_status: str) -> None:
+        """The removal's evidence: the save that stores a new page revision writes its status in the same row, as
+        NOT_STARTED (or AUTO_INDEX_OFF), so COMPLETED at that revision needs an index run after the save."""
+        from app.config.constants.arangodb import OriginTypes
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        stored = MagicMock(external_revision_id="1:c1", indexing_status="COMPLETED", is_placeholder=False,
+                           mime_type=MimeTypes.BLOCKS.value, extension=None, origin=OriginTypes.CONNECTOR.value)
+        saved = MagicMock(external_revision_id="2:c1", indexing_status=connector_status, is_placeholder=False,
+                          mime_type=MimeTypes.BLOCKS.value, extension=None, origin=OriginTypes.CONNECTOR.value)
+        outcome = DataSourceEntitiesProcessor._saved_indexing(saved, stored, reindex_restored=False)
+        assert outcome.status != "COMPLETED" and outcome.final_status != "COMPLETED"
 
     @pytest.mark.asyncio
     async def test_body_newer_than_the_listed_revision_keeps_the_file_record(self) -> None:
