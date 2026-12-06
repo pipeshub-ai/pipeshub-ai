@@ -16,7 +16,6 @@ The arrow of a group or a folder is on exactly when the browse of it (``kh_brows
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import json
 import logging
 import re
@@ -118,17 +117,15 @@ class ViewerKg:
     access: dict[str, Any]
     by: dict[str, list[int]]
     held: frozenset
-    app_sks: tuple[int, ...] = ()      # the kg keys of ``access``'s gated connectors, as VIEWER_GRANTS was asked them
-    fingerprint: str = ""              # the listing probe's fingerprint of the gate and grant rows it read (``PermissionsMixin._kh_viewer_print``)
 
     def page(self, app_id: str) -> KhGrants:
         return KhGrants(frozenset(self.by.get(app_id) or ()), self.held, self.access, by_sk="linked" in self.access)
 
 
-# The read of the global listing's probe (``kh_pages_read_grants``): (org, user key, the caller's gated connectors, when, the read). Set in the request's task before the listing
-# starts its connector pages (tasks of their own, which copy it), so each page takes it instead of reading and decoding the same gate and grants again (kh_search._run). A page
-# takes it only when the fingerprint of the gate and grant rows in its own snapshot is the probe's (the rows its own read would decode are the same); otherwise it reads them
-# in its snapshot, as before. Every global listing probes first, which replaces it; LISTING_GRANTS_AGE_S bounds what a page takes in a task that ran a listing earlier.
+# The read of the global listing's probe (``kh_pages_read_grants``): (org, user key, the caller's gated connectors, the read). Set in the request's task before the listing
+# starts its connector pages (tasks of their own, which copy it), so each page takes it instead of reading the same gate and grants again (kh_search._run); a page asks
+# in its own snapshot whether kg still serves those connectors. The grants are one state for every page, as the read by id gives every page one read of them. Every global
+# listing probes first, which replaces it; LISTING_GRANTS_AGE_S bounds what a page takes in a task that ran a listing earlier.
 _LISTING_GRANTS: ContextVar[tuple[str, str, frozenset, float, ViewerKg] | None] = ContextVar("kh_listing_grants", default=None)
 LISTING_GRANTS_AGE_S = 10.0
 
@@ -786,7 +783,7 @@ class KhListingMixin(PgBase):
         if not await self._kh_kg_trusted(tx, org, apps):
             return None
         access = {"grantee_ids": gate["grantee_ids"], "gated_app_ids": apps, "linked": {c: hs for c, hs in gate["linked"].items() if c in set(apps)}}
-        return ViewerKg(access, by, frozenset(sk for sks in by.values() for sk in sks), tuple(sorted(keys)))
+        return ViewerKg(access, by, frozenset(sk for sks in by.values() for sk in sks))
 
     @staticmethod
     async def _kh_kg_current(tx: Tx, org: str, apps: list[str]) -> bool:
@@ -803,10 +800,8 @@ class KhListingMixin(PgBase):
         return not any((org, a) in net.DISTRUSTED for a in apps)
 
     async def _kh_kg_grants(self, tx: Tx, org: str, app_id: str, user_key: str, gated_app_ids: list[str], *, read: ViewerKg | None = None) -> KhGrants | None:
-        """The page's grants from kg (:meth:`_kh_viewer_kg`), in the page's snapshot. ``read``: the listing probe's read of them, taken when this snapshot holds the same gate
-        and grant rows (their fingerprint), kg serves and this process trusts its connectors; otherwise the page reads them itself."""
-        if read is not None and (not read.fingerprint or await self._kh_viewer_print(tx, org, user_key, read.app_sks) != read.fingerprint):
-            read = None      # the gate or the grants changed since the probe (a grant revoked and drained, a membership ended): this snapshot's own read
+        """The page's grants from kg (:meth:`_kh_viewer_kg`), in the page's snapshot. ``read``: the listing probe's read of them, taken when kg still serves (and this process
+        still trusts) its connectors in this snapshot; otherwise None, for the read by id, as a read of this snapshot would answer."""
         if read is None:
             read = await self._kh_viewer_kg(tx, org, user_key, gated_app_ids)
         elif "linked" in read.access:
@@ -823,10 +818,7 @@ class KhListingMixin(PgBase):
         if org_id != org or not user_key or not kg_read.enabled() or current_or_system().kind == "system":
             return False
         try:
-            async def probe(tx: Tx) -> ViewerKg | None:
-                got = await self._kh_viewer_kg(tx, org, user_key, gated_app_ids)
-                return None if got is None else dataclasses.replace(got, fingerprint=await self._kh_viewer_print(tx, org, user_key, got.app_sks))
-            got = await self._q(probe, None, isolation="repeatable_read")
+            got = await self._q(lambda tx: self._kh_viewer_kg(tx, org, user_key, gated_app_ids), None, isolation="repeatable_read")
         except Exception as e:      # kg's read is optional, as on the page (``_kh_grants``): a failed one is the read by id's
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING, op="kh_pages_read_grants", step="kg_grants")
             return False
