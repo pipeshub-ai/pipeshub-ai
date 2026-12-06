@@ -7,6 +7,9 @@ from types import SimpleNamespace
 FK_PARENT_FIELD = "fk_parent_record_ids"
 FK_CHILD_FIELD = "fk_child_record_ids"
 
+# The field a JSON log line names its level in, and how it writes a warning.
+JSON_LOG_LEVEL = ("level", "warning")
+
 
 def postgres_sync_state() -> dict[str, object]:
     """What PostgreSQLConnector keeps for the sync in progress, which its __init__ sets."""
