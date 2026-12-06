@@ -253,7 +253,7 @@ class DropboxPermissionsMixin:
                     ))
 
         except Exception as e:
-            self.logger.warning(f"Error converting Dropbox permissions for {file_or_folder_id}: {e}")
+            self.logger.warning(f"Error converting Dropbox permissions for {file_or_folder_id}: {type(e).__name__}")
             return None
 
         return DropboxGrants(permissions, covered_emails=covered_emails)
@@ -333,7 +333,7 @@ class DropboxPermissionsMixin:
                     user_groups_batch.append((processor_group, member_permissions))
 
                 except Exception as e:
-                    self.logger.error(f"Failed to process group {group.group_name}: {e}", exc_info=True)
+                    self.logger.error(f"Failed to process group {group.group_name}: {type(e).__name__}")
                     self._health.skipped(f"members of group {group.group_name}", e)
                     continue  # Skip this group and move to the next
 
@@ -348,7 +348,7 @@ class DropboxPermissionsMixin:
             self.logger.info("Completed Dropbox user group synchronization.")
 
         except Exception as e:
-            self.logger.error(f"Fatal error in _sync_dropbox_groups: {e}", exc_info=True)
+            self.logger.error(f"Fatal error in _sync_dropbox_groups: {type(e).__name__}")
             raise
 
     async def _sync_group_changes_with_cursor(self) -> None:
@@ -419,10 +419,11 @@ class DropboxPermissionsMixin:
                             if e.group_id not in owed:
                                 owed.append(e.group_id)
                             # No traceback: the cause chained to it can quote a member's email.
+                            # Its message is built without the provider's text (group id and error class only).
                             self.logger.error(f"{e}; it will be tried again on the next run")
                             continue
                         except Exception as e:
-                            self.logger.error(f"Error processing group event: {e}", exc_info=True)
+                            self.logger.error(f"Error processing group event: {type(e).__name__}")
                             continue
 
                     # 5. Update state for the next loop iteration and for final saving
@@ -431,7 +432,7 @@ class DropboxPermissionsMixin:
                     cursor = latest_cursor_to_save
 
                 except Exception as e:
-                    self.logger.error(f"Error in group sync loop: {e}", exc_info=True)
+                    self.logger.error(f"Error in group sync loop: {type(e).__name__}")
                     has_more = False
 
             # 6. Save the final, most recent cursor back to the database
@@ -449,7 +450,7 @@ class DropboxPermissionsMixin:
             self.logger.info(f"Incremental group sync completed. Processed {events_processed} events.")
 
         except Exception as e:
-            self.logger.error(f"Fatal error in incremental group sync: {e}", exc_info=True)
+            self.logger.error(f"Fatal error in incremental group sync: {type(e).__name__}")
             raise
 
     async def _retry_owed_group_removals(self, sync_point: dict) -> tuple[list[str], list[str]]:
@@ -470,8 +471,7 @@ class DropboxPermissionsMixin:
             except Exception as e:
                 self.logger.error(
                     f"Deleted group {group_id} still could not be removed, so its members keep "
-                    f"its access; will try again next run: {e}",
-                    exc_info=True,
+                    f"its access; will try again next run: {type(e).__name__}",
                 )
                 still_to_delete.append(group_id)
 
@@ -482,8 +482,7 @@ class DropboxPermissionsMixin:
             except Exception as e:
                 self.logger.error(
                     f"The members of group {group_id} still could not be read and saved, so a member "
-                    f"removed from it keeps its access; will try again next run: {e}",
-                    exc_info=True,
+                    f"removed from it keeps its access; will try again next run: {type(e).__name__}",
                 )
                 still_to_read.append(group_id)
 
@@ -535,7 +534,7 @@ class DropboxPermissionsMixin:
         except GroupAccessRemovalError:
             raise
         except Exception as e:
-            self.logger.error(f"Error processing group event of type {getattr(event, 'event_type', 'unknown')}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group event of type {getattr(event, 'event_type', 'unknown')}: {type(e).__name__}")
 
     async def _handle_group_membership_event(self, event: TeamEvent, event_type: str) -> None:
         group_id, group_name = None, None
@@ -553,7 +552,7 @@ class DropboxPermissionsMixin:
                     member_email = user_info.email
                     member_account_id = getattr(user_info, 'account_id', None)
         except Exception as e:
-            self.logger.error(f"Failed to parse participants for event {event_type}: {e}", exc_info=True)
+            self.logger.error(f"Failed to parse participants for event {event_type}: {type(e).__name__}")
             return
 
         # 2. Validate that we have the necessary IDs
@@ -649,7 +648,7 @@ class DropboxPermissionsMixin:
             await self._process_single_group(group_id, group_name)
 
         except Exception as e:
-            self.logger.error(f"Error processing group_create event for group {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group_create event for group {group_id}: {type(e).__name__}")
 
     async def _process_single_group(self, group_id: str, group_name: str) -> None:
         """
@@ -673,7 +672,7 @@ class DropboxPermissionsMixin:
             self.logger.info(f"Successfully processed group_create event for {group_name}")
 
         except Exception as e:
-            self.logger.error(f"Failed to process single group {group_name} ({group_id}): {e}", exc_info=True)
+            self.logger.error(f"Failed to process single group {group_name} ({group_id}): {type(e).__name__}")
 
     def _create_user_group_with_permissions(self, group_id: str, group_name: str, all_members: list) -> tuple:
         """
@@ -755,7 +754,7 @@ class DropboxPermissionsMixin:
             await self._update_group_name(group_id, new_name, old_name)
 
         except Exception as e:
-            self.logger.error(f"Error processing group_rename event for group {group_id}: {e}", exc_info=True)
+            self.logger.error(f"Error processing group_rename event for group {group_id}: {type(e).__name__}")
 
     async def _update_group_name(self, group_id: str, new_name: str, old_name: str = None) -> None:
         """Update the name of an existing group in the database."""
@@ -802,7 +801,7 @@ class DropboxPermissionsMixin:
             else:
                 self.logger.warning(f"Could not extract role details from event: {event.details}")
         except Exception as e:
-            self.logger.warning(f"Error extracting role details: {e}")
+            self.logger.warning(f"Error extracting role details: {type(e).__name__}")
             self.logger.debug(f"Event details: {event.details}")
 
         # Validate we have required information
@@ -838,7 +837,7 @@ class DropboxPermissionsMixin:
         except Exception as e:
             self.logger.error(
                 f"Error processing group_change_member_role event for user {user_account_id} "
-                f"in group {group_id}: {e}", exc_info=True
+                f"in group {group_id}: {type(e).__name__}"
             )
 
     async def _update_user_group_permission(
@@ -885,8 +884,7 @@ class DropboxPermissionsMixin:
 
         except Exception as e:
             self.logger.error(
-                f"Failed to update a member's permission in group {group_id}: {e}",
-                exc_info=True,
+                f"Failed to update a member's permission in group {group_id}: {type(e).__name__}",
             )
             return False
 
@@ -972,7 +970,7 @@ class DropboxPermissionsMixin:
                                         )
 
                     except Exception as e:
-                        self.logger.error(f"Error processing a single sharing event: {e}", exc_info=True)
+                        self.logger.error(f"Error processing a single sharing event: {type(e).__name__}")
                         continue # Move to the next event
 
                 # 5. Update state for the next loop
@@ -981,7 +979,7 @@ class DropboxPermissionsMixin:
                 cursor = latest_cursor_to_save
 
             except Exception as e:
-                self.logger.error(f"Fatal error in sharing sync loop: {e}", exc_info=True)
+                self.logger.error(f"Fatal error in sharing sync loop: {type(e).__name__}")
                 has_more = False
 
         # 6. Save the final cursor
@@ -1053,4 +1051,4 @@ class DropboxPermissionsMixin:
                 self.logger.info(f"Re-sync for {external_id} did not result in an update.")
 
         except Exception as e:
-            self.logger.error(f"Error during single record re-sync for {external_id}: {e}", exc_info=True)
+            self.logger.error(f"Error during single record re-sync for {external_id}: {type(e).__name__}")
