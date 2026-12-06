@@ -20,7 +20,10 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.github.connector import GithubConnector
-from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.connectors.sources.github_teams.connector import (
+    GitHubSyncIncompleteError,
+    GitHubTeamsConnector,
+)
 
 _LOG = logging.getLogger("gh-retry")
 CID = "gh-retry-c1"
@@ -86,7 +89,7 @@ async def _run(cls, status: str, **kw) -> dict:
             patch.object(failure_notices, "notify_incomplete", inc), \
             patch.object(failure_notices, "notify_sync_failed", fl), \
             patch.object(failure_notices, "note_token_accepted", MagicMock()):
-        with pytest.raises(Exception) as ei:
+        with pytest.raises(GitHubSyncIncompleteError) as ei:
             await run_sync_task(c, CID, gp, _LOG, start_status=status)
     return {
         "exc": type(ei.value).__name__,
