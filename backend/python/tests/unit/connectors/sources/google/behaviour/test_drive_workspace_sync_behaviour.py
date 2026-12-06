@@ -5599,6 +5599,22 @@ async def test_without_a_licence_key_a_due_reach_answer_is_not_asked_and_waits(w
 
     assert not [r.path for r in ws.http.requests[since:] if r.path.endswith("/permissions")], "no sharing read"
     assert json.dumps(_reach_state(ws, "example.com"), sort_keys=True) == before, "kept for a licensed run"
+    assert LABS in domain_members(ws, "example.com"), "the stored yes still reaches labs"
+    # What "can anyone else open it" asks: without the stored yes, labs would be a definite "nobody".
+    assert LABS.lower() in ws.connector._audience_people("domain-members:example.com")[1]
+
+
+async def test_a_licence_that_cannot_be_read_does_not_rewrite_the_domain_groups(ws: Workspace) -> None:
+    two_domains(ws, reach_all=True)
+    await settle(ws)
+    assert LABS in domain_members(ws, "example.com")
+    ws.records.skips_permission_writes = AsyncMock(side_effect=RuntimeError("licence unreadable"))
+
+    # Not taken as "reaches its own domain only": the write fails, and the stored groups and in-run members stand.
+    with pytest.raises(RuntimeError):
+        await ws.connector._write_audience_groups()
+    assert LABS in domain_members(ws, "example.com")
+    assert LABS.lower() in ws.connector._audience_people("domain-members:example.com")[1]
 
 
 async def test_google_answers_that_a_share_with_a_domain_reaches_its_own_people_only(ws: Workspace) -> None:
