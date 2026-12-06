@@ -969,6 +969,8 @@ class TestRedactValues:
         ("rejected q7Rz%252541%2541", "q7Rz%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%2541%252541", "q7Rz%2541%2541", "rejected [REDACTED]"),
         ("rejected q7Rz%2541%252541%25252541", "q7Rz%2541%2541%2541", "rejected [REDACTED]"),
+        ("rejected q7Rz%252541%2542%43%44%45", "q7Rz%2541%42%43%44%45", "rejected [REDACTED]"),
+        ("rejected q7Rz%252541mXv9L%3FKsN3bY", "q7Rz%2541mXv9L?KsN3bY", "rejected [REDACTED]"),
         # A `+` of the value read as a space by the server.
         ("secret key", "secret+key", "[REDACTED]"),
         ("secret%20key", "secret+key", "[REDACTED]"),
