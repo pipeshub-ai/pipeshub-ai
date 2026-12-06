@@ -447,7 +447,9 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
-        command.input.sandboxCommand !== undefined
+        command.input.sandboxCommand !== undefined ||
+        // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+        command.input.answerChoice !== undefined
       ) {
         throw new HarnessConflictError(
           'RUN_ACTIVE',
