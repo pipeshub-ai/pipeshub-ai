@@ -63,10 +63,11 @@ def error_kind(error: object) -> str:
     text = str(error)
     if "RateLimitError" in text or "too_many_" in text:
         return "rate_limited"
-    if "access_denied" in text or "AccessError" in text:
-        return "access_denied"
-    if "not_found" in text or "invalid_id" in text:
+    # Tags, never class names: SharedFolderAccessError('invalid_id') is a missing folder, not a refusal.
+    if "not_found" in text or "invalid_id" in text or "invalid_file" in text:
         return "not_found"
+    if "access_denied" in text or "no_permission" in text:
+        return "access_denied"
     return "dropbox_error"
 
 
