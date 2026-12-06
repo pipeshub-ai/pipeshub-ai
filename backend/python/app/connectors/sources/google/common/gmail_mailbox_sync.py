@@ -129,6 +129,7 @@ class GmailMailboxSync:
         logger: Logger,
         window: MailboxWindow,
         batch_size: int = 100,
+        write_lock: asyncio.Lock | None = None,
     ) -> None:
         self.mailbox = mailbox
         self.api = api
@@ -141,6 +142,7 @@ class GmailMailboxSync:
         self.logger = logger
         self.window = window
         self.batch_size = batch_size
+        self.write_lock = write_lock
         self._batch: list[tuple[Record, list[Permission]]] = []
         self._siblings: list[tuple[str, str]] = []
         self.stats = {"threads": 0, "messages": 0, "deleted": 0, "moved": 0}
@@ -275,7 +277,13 @@ class GmailMailboxSync:
         """Writes the queued records, then the links between them (a link needs both records stored)."""
         if self._batch:
             batch, self._batch = self._batch, []
-            await self.processor.on_new_records(batch, replace_permissions=True)
+            if self.write_lock is None:
+                await self.processor.on_new_records(batch, replace_permissions=True)
+            else:
+                # Mailboxes synced side by side name the same people, so their record transactions lock
+                # the same person nodes in different orders and deadlock; one write at a time cannot.
+                async with self.write_lock:
+                    await self.processor.on_new_records(batch, replace_permissions=True)
         if self._siblings:
             siblings, self._siblings = self._siblings, []
             for previous, current in siblings:
