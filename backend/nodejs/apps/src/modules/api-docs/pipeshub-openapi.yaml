@@ -49912,6 +49912,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.` or `..` (surrounding whitespace ignored) or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only whitespace.`)
             - The parent is already 20 levels deep
               (`Folders can be nested at most 20 levels deep. ...`)
             - `kbId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
@@ -50104,6 +50105,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.` or `..` (surrounding whitespace ignored) or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only whitespace.`)
             - The parent is already 20 levels deep
               (`Folders can be nested at most 20 levels deep. ...`)
             - `kbId` or `folderId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
@@ -50255,6 +50257,7 @@ paths:
               (`HTTP_BAD_REQUEST`). This check runs before authentication.
             - `folderName` contains a format specifier (`HTTP_BAD_REQUEST`)
             - `folderName` contains `/` or `\` (`VALIDATION_ERROR`, `Folder names cannot contain "/" or "\".`)
+            - `folderName` is `.` or `..` (surrounding whitespace ignored) or only whitespace (`VALIDATION_ERROR`, `Folder names cannot be ".", ".." or only whitespace.`)
             - `kbId` or `folderId` holds a character that cannot stand in a URL path segment (`/`, `\`, `?`,
               `#`, `%`, a control character) or is `.` or `..` (`HTTP_BAD_REQUEST`)
 
@@ -50452,6 +50455,9 @@ paths:
 
         Use `files_metadata` to provide additional info like file paths and last modified timestamps.
         A path with folders (`docs/2026/a.txt`) creates those folders, as a folder upload does.
+        A path with a folder that is `.`, `..` or blank (`../a.txt`, `docs/ /a.txt`), or with an empty
+        segment (`docs//a.txt`, `/a.txt`), creates nothing: every file in the request is reported as
+        `file:failed`.
 
         **Rejected files**
 

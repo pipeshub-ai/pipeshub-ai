@@ -9,8 +9,8 @@ name: permission-conformance
 #              the default browse (split); shards 8 and 9 run the Knowledge Hub conformance again with Neo4j on the legacy browse
 #              (KH_BROWSE_MODE=legacy, the opt-out).
 #   kh-browse-cost  what a Knowledge Hub browse costs on Neo4j, as Compose ships it: statements, batch-check ids and db hits per request
-#              held to budgets (tests/integration/kh_browse_cost), and the Knowledge Hub real-graph tests run in one process with no
-#              statement slow on a cached plan (a plan kept from a smaller App).
+#              held to budgets (tests/integration/kh_browse_cost, part budgets), and the Knowledge Hub real-graph tests run in one process
+#              with no statement slow on a cached plan (a plan kept from a smaller App; part files).
 #   nightly    600 generated worlds per generator for each standing seed (7, 11, 2026).
 
 on:
@@ -328,8 +328,13 @@ jobs:
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
       github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    # The tests take about 12 minutes on a 4-CPU machine; most of it is the real-graph files, whose legacy statements take seconds to plan.
+    # The two parts ran in one job until they took 17-26 minutes of its 30: each now has a runner and a fresh Neo4j of its own. budgets
+    # cleared Neo4j's plans when done, so the files met a cache as empty as a fresh store's.
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [budgets, files]
     services:
       neo4j:
         image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
@@ -381,23 +386,28 @@ jobs:
           cd backend/python
           requirements/install.sh dev --project . --editable
 
-      # The budgets run first, on plans of their own, and clear them when done. The Knowledge Hub files then run in one process in the
-      # order that once kept a small App's plan for a large one (a batch check of 140 ids took 60-100 s on it); statement_trace fails a
-      # test during which any statement ran over its bound on a plan already made.
-      - name: Run the cost budgets and the Knowledge Hub files on one Neo4j
+      # budgets: the cost budgets, on plans of their own. files: the Knowledge Hub files in one process, in the order that once kept a
+      # small App's plan for a large one (a batch check of 140 ids took 60-100 s on it). In both, statement_trace fails a test during which
+      # any statement ran over its bound on a plan already made.
+      - name: Run the ${{ matrix.part }} on Neo4j
+        env:
+          PART: ${{ matrix.part }}
         run: |
           cd backend/python
-          sel=(
-            tests/integration/kh_browse_cost
-            tests/integration/graph_db/test_kh_browse_arrow_property_real_backends.py
-            tests/integration/graph_db/test_kh_browse_denied_children_real_backends.py
-            tests/integration/graph_db/test_kh_declared_group_cross_connector_real_backends.py
-            tests/integration/graph_db/test_permitted_entity_records_differential.py
-            tests/integration/graph_db/test_record_diagnostics_conformance.py
-            tests/integration/test_tool_bounds_neo4j_e2e.py
-            tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py
-            -m "integration and not redis_restart"
-          )
+          if [ "$PART" = budgets ]; then
+            sel=(tests/integration/kh_browse_cost)
+          else
+            sel=(
+              tests/integration/graph_db/test_kh_browse_arrow_property_real_backends.py
+              tests/integration/graph_db/test_kh_browse_denied_children_real_backends.py
+              tests/integration/graph_db/test_kh_declared_group_cross_connector_real_backends.py
+              tests/integration/graph_db/test_permitted_entity_records_differential.py
+              tests/integration/graph_db/test_record_diagnostics_conformance.py
+              tests/integration/test_tool_bounds_neo4j_e2e.py
+              tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py
+            )
+          fi
+          sel+=(-m "integration and not redis_restart")
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/kh-cost.collected" "${sel[@]}"
           pytest -p tests.integration.kh_browse_cost.statement_trace "${sel[@]}" -v -s --timeout=900 --junitxml="$RUNNER_TEMP/kh-cost-junit.xml"
 
