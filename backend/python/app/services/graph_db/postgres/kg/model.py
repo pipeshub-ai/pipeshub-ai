@@ -7,9 +7,11 @@ Input: the documents and edges of one org as they are stored (``graph.nodes``, `
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
+from app.utils.threaded import to_thread_in
 
 # collection -> the small code kg.graph_changes and kg.node_keys store (kg.coll_code)
 MAX_ID = 256            # the longest node id the vetted writers take (w_nodes_upsert); a node with a longer one is not part of the typed tables (it is as if it were not there)
@@ -287,6 +289,16 @@ def _cross_apps(k: Key, snap: Snapshot) -> set[int]:
         if other is not None and other != own and ("apps", other) in snap.sk:
             out |= {snap.sk[("apps", own)], snap.sk[("apps", other)]}
     return out
+
+
+# The projection's pure CPU work (a page's derivation, its stamps' compilation) runs here, not on the event loop it shares with the connectors service: one page is seconds of
+# Python, which held every request and sync of the service. One thread: the work is GIL-bound, so more threads would only take more turns from the loop.
+CPU = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kg-cpu")
+
+
+async def derive_off_loop(focus: set[Key], snap: Snapshot) -> Derived:
+    """:func:`derive` on :data:`CPU`."""
+    return await to_thread_in(CPU, derive, focus, snap)
 
 
 def derive(focus: set[Key], snap: Snapshot) -> Derived:

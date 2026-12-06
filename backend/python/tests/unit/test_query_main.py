@@ -1,6 +1,7 @@
 """Unit tests for app.query_main — Query service FastAPI entrypoint."""
 
 import asyncio
+import gc
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
@@ -19,6 +20,16 @@ from tests.support.host_header import POISONED_HOSTS, request_with_host
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _gc_left_as_found() -> Iterator[MagicMock]:
+    """The lifespan freezes the process's heap for good and sets the collector's thresholds: a test worker's heap stays collectable and its
+    thresholds as they were."""
+    was = gc.get_threshold()
+    with patch("app.query_main.freeze_startup_heap") as freeze:
+        yield freeze
+    gc.set_threshold(*was)
 
 
 
