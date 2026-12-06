@@ -53,6 +53,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("it.confluence_cloud.recreated_account")
 PEOPLE = {"alice": "acc-alice", "bob": "acc-bob", "dave": "acc-dave"}
 NEW_DAVE = "acc-dave-new"
+TWIN = "acc-dave-twin"
 USERS_GROUP = "g-confluence-users"
 SPACE = "space-pub"
 
@@ -122,22 +123,33 @@ async def _new_world(graph: Neo4jProvider, run: str, org_id: str, connector_id: 
     connector._jira_user_search_allowed = AsyncMock(return_value=False)
     connector._account_statuses_known = True
     return {"graph": graph, "processor": processor, "connector": connector, "run": run, "org_id": org_id,
-            "connector_id": connector_id, "user_ids": user_ids}
+            "connector_id": connector_id, "user_ids": user_ids, "user_keys": user_keys}
 
 
-def _confluence(world: dict[str, Any], *, dave: str) -> None:
-    """Confluence as the connector reads it: the user search with every email hidden (a deleted account shows as
-    "Former user"), and one group, everyone's, whose member list carries emails. ``dave`` holds dave's address."""
+def _confluence(world: dict[str, Any], *, dave: str, cut_short: bool = False, twin: bool = False,
+                emails_shown: bool = False) -> None:
+    """Confluence as the connector reads it: the user search (a deleted account shows as "Former user"), and one
+    group, everyone's, whose member list carries emails. ``dave`` holds dave's address. The search hides every email,
+    except on a read ``cut_short``, where its first page shows dave's and the next page and the member list fail.
+    ``twin``: a second account, the twin's, holds dave's address in other case. ``emails_shown``: the search shows
+    the address of dave's account and the twin's."""
     run = world["run"]
-    listed = [{"user": {"accountId": acc, "displayName": name}} for name, acc in PEOPLE.items() if name != "dave"]
-    listed += [{"user": {"accountId": PEOPLE["dave"], "displayName": "Former user" if dave == NEW_DAVE else "dave"}}]
-    listed += [{"user": {"accountId": NEW_DAVE, "displayName": "dave"}}] if dave == NEW_DAVE else []
-    members = [{"accountId": acc, "email": _email(name, run), "accountStatus": "active"}
-               for name, acc in {**PEOPLE, "dave": dave}.items()]
+    accounts = {**PEOPLE, "dave": dave}
+    shown = {"dave"} if cut_short or emails_shown else set()
+    listed = [{"user": {"accountId": acc, "displayName": name, **({"email": _email(name, run)} if name in shown else {})}}
+              for name, acc in accounts.items()]
+    if dave != PEOPLE["dave"]:
+        listed.append({"user": {"accountId": PEOPLE["dave"], "displayName": "Former user"}})
+    members = [{"accountId": acc, "email": _email(name, run), "accountStatus": "active"} for name, acc in accounts.items()]
+    if twin:
+        listed.append({"user": {"accountId": TWIN, "displayName": "twin",
+                                **({"email": _email("dave", run).upper()} if emails_shown else {})}})
+        members.append({"accountId": TWIN, "email": _email("dave", run).upper(), "accountStatus": "active"})
+    failed = MagicMock(status=500, json=MagicMock(return_value={}))
     ds = MagicMock()
-    ds.search_users = AsyncMock(side_effect=[_resp({"results": listed}), _resp({"results": []})] * 10)
+    ds.search_users = AsyncMock(side_effect=[_resp({"results": listed}), failed if cut_short else _resp({"results": []})] * 10)
     ds.get_groups = AsyncMock(return_value=_resp({"results": [{"id": USERS_GROUP, "name": "confluence-users"}]}))
-    ds.get_group_members = AsyncMock(return_value=_resp({"results": members}))
+    ds.get_group_members = AsyncMock(return_value=failed if cut_short else _resp({"results": members}))
     world["connector"]._get_fresh_datasource = AsyncMock(return_value=ds)
 
 
@@ -193,34 +205,103 @@ async def _readers(world: dict[str, Any], pages: dict[str, str]) -> dict[str, se
     return out
 
 
-async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(world: dict[str, Any]) -> None:
+async def _link_everyone(world: dict[str, Any]) -> None:
+    """Linked as the Jira lookup links users whose email the user search hides."""
+    await world["processor"].on_new_app_users([
+        AppUser(app_name=Connectors.CONFLUENCE, connector_id=world["connector_id"], source_user_id=acc,
+                org_id=world["org_id"], email=_email(name, world["run"]), full_name=name, is_active=False)
+        for name, acc in PEOPLE.items()])
+
+
+async def _restricted_to_old_dave(world: dict[str, Any], title: str) -> str:
+    """A page read in this run whose restriction names dave's old account, resolved as the connector resolves it."""
+    connector = world["connector"]
+    permission = await connector._create_permission_from_principal(
+        "user", PEOPLE["dave"], PermissionType.READ, create_pseudo_group_if_missing=True)
+    page = _page(world, title, True)
+    await world["processor"].on_new_records([(page, [permission])])
+    return page.id
+
+
+@pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
+async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(
+    world: dict[str, Any], cut_short: bool,
+) -> None:
     """dave reads "old dave" only through a restriction naming his account. It is deleted and his address given to
     a new account, which a restriction on "new dave" names: the same PipesHub user stays linked, through the new
-    account, reads "new dave" and the open page, and no longer "old dave" (not read again, nothing on it changed).
-    bob is untouched, and later syncs take nothing."""
+    account, reads "new dave", and no longer "old dave" (not read again, nothing on it changed) nor a page naming
+    the old account read later in that run. bob is untouched, and later syncs take nothing. On a read cut short the
+    old account's grants go all the same, its group membership with them, and the group's stored members are kept:
+    the space, and so every page in it, waits for the next complete group read to give dave the new account's."""
     processor, connector_id, run = world["processor"], world["connector_id"], world["run"]
-    # Linked as the Jira lookup links users whose email the user search hides.
-    await processor.on_new_app_users([
-        AppUser(app_name=Connectors.CONFLUENCE, connector_id=connector_id, source_user_id=acc, org_id=world["org_id"],
-                email=_email(name, run), full_name=name, is_active=False) for name, acc in PEOPLE.items()])
+    await _link_everyone(world)
     _confluence(world, dave=PEOPLE["dave"])
     await _sync_users_and_groups(world)
     pages = await _write_space_and_pages(world)
     before = {"alice": {"open", "old dave", "new dave"}, "bob": {"open", "bob"}, "dave": {"open", "old dave"}}
     assert await _readers(world, pages) == before
 
-    _confluence(world, dave=NEW_DAVE)
+    _confluence(world, dave=NEW_DAVE, cut_short=cut_short)
     await _sync_users_and_groups(world)
+    pages["old dave, read after"] = await _restricted_to_old_dave(world, "old dave, read after")
 
     after = {**before, "dave": {"open", "new dave"}}
-    assert await _readers(world, pages) == after
+    assert await _readers(world, pages) == ({**after, "dave": set()} if cut_short else after)
     links = {u.email: u.source_user_id for u in await processor.get_all_app_users(connector_id)}
     assert links[_email("dave", run)] == NEW_DAVE, "the user stays linked, through the new account"
     assert links[_email("bob", run)] == PEOPLE["bob"]
 
-    # Later syncs: Confluence still lists the deleted account, but the stored link names the new one.
-    remove = processor.remove_user_access_to_connector = AsyncMock(wraps=processor.remove_user_access_to_connector)
+    # Later syncs, read in full: Confluence still lists the deleted account, but the stored link names the new one.
+    remove = processor.remove_user_node_access_to_connector = AsyncMock(
+        wraps=processor.remove_user_node_access_to_connector)
+    _confluence(world, dave=NEW_DAVE)
     for _ in range(2):
         await _sync_users_and_groups(world)
         assert await _readers(world, pages) == after
     remove.assert_not_awaited()
+
+
+async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any]) -> None:
+    """A second PipesHub user, the twin, holds dave's address in other case, linked to its own account, and dave's
+    account is replaced. The email upsert cannot place two accounts on one address, so this is left as on main, with
+    the real ``on_new_app_users`` (the search shows both accounts with it): nothing is removed, every user linked before stays linked and keeps what it read,
+    over three passes, as on main."""
+    processor, graph, connector_id, run = world["processor"], world["graph"], world["connector_id"], world["run"]
+    now = get_epoch_timestamp_in_ms()
+    twin_key = f"{run}-dave-twin"
+    world["user_keys"].append(twin_key)
+    assert await graph.batch_upsert_nodes(
+        [{"id": twin_key, "userId": f"user-{twin_key}", "orgId": world["org_id"], "email": _email("dave", run).upper(),
+          "fullName": "twin", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USERS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": world["org_id"],
+          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": twin_key, "from_collection": CollectionNames.USERS.value, "to_id": connector_id,
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": TWIN, "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+    world["user_ids"]["twin"] = f"user-{twin_key}"
+    await _link_everyone(world)
+    _confluence(world, dave=PEOPLE["dave"], twin=True)
+    await _sync_users_and_groups(world)
+    pages = await _write_space_and_pages(world)
+    # A grant to dave's address goes to whichever of the two users the email lookup returns: compare with what was.
+    as_main = await _readers(world, pages)
+    assert "old dave" in as_main["dave"] | as_main["twin"]
+
+    linked_before = {u.id for u in await processor.get_all_app_users(connector_id)}
+    remove = processor.remove_user_node_access_to_connector = AsyncMock(return_value=0)
+    _confluence(world, dave=NEW_DAVE, twin=True, emails_shown=True)
+    for _ in range(3):
+        await _sync_users_and_groups(world)
+        assert linked_before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a link was lost"
+    remove.assert_not_awaited()
+    # As on main: nothing is taken away, and linking the new account moves "new dave" (its pseudo-group) to the
+    # user the lookup returns for the address.
+    after = await _readers(world, pages)
+    assert all(as_main[name] <= after[name] for name in as_main), "a user lost a page"
+    assert {name: after[name] - as_main[name] for name in after if after[name] != as_main[name]} in (
+        {"dave": {"new dave"}}, {"twin": {"new dave"}})
