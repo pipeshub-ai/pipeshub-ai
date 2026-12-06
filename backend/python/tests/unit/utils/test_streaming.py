@@ -520,6 +520,23 @@ class TestAppendTaskMarkers:
         for text in ("[source](ref1)", "[source](ref1, ref2)", "[1](ref12)"):
             assert _flatten_unusable_markdown_links(text) == text
 
+    def test_code_that_looks_like_a_link_is_left_alone(self) -> None:
+        """SWE-bench Lite django-15202: `r'^\\[(.+)\\](?::\\d{1,5})?$'` in a diff became `r'^\\(.+)\\?$'`, and
+        `d[key](arg)` became `dkey`, in the saved answer."""
+        code = "re.search(r'^\\[(.+)\\](?::\\d{1,5})?$', v)\nx = d[key](arg)\nm = a[i](b)\n"
+        for text in (
+            f"```python\n{code}```",
+            f"```diff\n{code}```\nafter",
+            f"~~~\n{code}~~~",
+            f"```python\n{code}",  # still streaming
+            "Call `handlers[name](event)` here.",
+        ):
+            assert _flatten_unusable_markdown_links(text) == text
+
+    def test_prose_around_code_is_still_flattened(self) -> None:
+        text = "[a](out/a.pdf) then\n```py\nd[k](v)\n```\nand [b](out/b.pdf) `x[0](y)`"
+        assert _flatten_unusable_markdown_links(text) == "a then\n```py\nd[k](v)\n```\nand b `x[0](y)`"
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
