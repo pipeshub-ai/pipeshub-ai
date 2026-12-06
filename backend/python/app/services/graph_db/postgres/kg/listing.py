@@ -128,6 +128,26 @@ WITH_CHILDREN = ("(r.kind = 2 OR r.folder OR EXISTS (SELECT 1 FROM kg.records k 
 # The graph nodes of the connector ``$1`` a name search can match (``graph.records_by_name``, graph_0022: a trigram index of the nodes' names): ``$2`` a pattern
 # of :func:`name_pattern`, ``$3`` nodes at most.
 NAME_NODES = "/* pipeshub:kg.listing_name_nodes */ SELECT coll, node_id FROM graph.records_by_name($1, $2, $3)"
+# A name search common enough that the walk of the sort order meets its rows at once, told before the trigram read: that read builds the whole bitmap of its pattern
+# (about 3 million entries for one common trigram of a 10M org, 330 ms) whatever its limit, only for the listing to walk anyway past NAME_HITS_MAX matches. ``$3`` rows of
+# the connector spread evenly over its keys (one seek of records_app each: the first rows by key are its oldest, often its folders), and how many of them the search keeps
+# by its own condition (``filters_sql``). Each row counts once: probes that fall in a gap of the keys (keys are shared by every node of the org) all land on the row
+# after it, so a connector whose keys hold a wide gap returns fewer rows than probes.
+def name_sample_sql(query: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(DISTINCT r.sk) AS seen, count(DISTINCT r.sk) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
+            "FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b CROSS JOIN generate_series(0, $3 - 1) AS g(i) "
+            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
+            "ORDER BY r.sk LIMIT 1) r")
+
+
+# How many of the connector's first ``$3`` rows by key are live and kept by the search (``filters_sql``): the read is bounded by the rows it reads (live or not, so a
+# connector of many deleted rows cannot stretch it), not by the matches. More than NAME_HITS_MAX of them is proof that the trigram read would hand on more than it may,
+# so the listing would walk anyway.
+def name_proof_sql(query: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_proof */ SELECT count(*) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
+            "FROM (SELECT r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $3) r")
+
+
 # The keys ('code:id') of the connector's nodes whose changes the projection has not taken yet (the capture logs a node under its connector, and under the
 # one it left), ``$3`` at most: their kg rows may still hold the names the graph no longer has, which the listing's search reads.
 NAME_PENDING = ("/* pipeshub:kg.listing_name_pending */ SELECT e AS key FROM kg.graph_changes c CROSS JOIN LATERAL unnest(c.ends) AS e "
