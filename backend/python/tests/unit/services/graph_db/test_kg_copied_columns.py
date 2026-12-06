@@ -554,17 +554,10 @@ def gone_statements() -> list[str]:
     return [g.PAGE_FREE, g.GONE_APPS]
 
 
-def permissions_statements() -> list[str]:
-    """The fingerprint of a viewer's gate and kg grants: composed once, at import, from the gate's statement and ``kh_listing.VIEWER_GRANTS``."""
-    p = importlib.import_module("app.services.graph_db.postgres.permissions")
-    return [p._VIEWER_PRINT]
-
-
 READ = "python/app/services/graph_db/postgres/kg/read.py"
 GONE = "python/app/services/graph_db/postgres/kg/gone.py"
-PERMISSIONS = "python/app/services/graph_db/postgres/permissions.py"
 RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
-            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements, PERMISSIONS: permissions_statements}
+            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:
