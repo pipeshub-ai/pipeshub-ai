@@ -4,7 +4,7 @@ from ``kg.records`` (``parent_sk``, ``group_sk``) and ``kg.links`` (the non-prim
 Only the edges are kg's. Every filter the walk applies to a document (connector, organisation, deletion, indexing status, file type) is still read from ``graph.nodes``, by the
 same predicates, so a page differs from the walk's only if kg's structure does. kg answers for a connector it serves (``read.serves``: verified, enforced, nothing waiting in the
 log), in one snapshot with that check. The walk answers instead (counted ``pipeshub_kg_hierarchy_total{what, answer}``) when the switch is off, inside a caller's own transaction, for
-the system role, when a read fails, and when a row the read passes through is another connector's (that connector's copy is not the one checked) or has no ``path`` (the stamper
+the system role, when a read fails (but for a statement past the unit's time limit, which is raised: the walk reads more), and when a row the read passes through is another connector's (that connector's copy is not the one checked) or has no ``path`` (the stamper
 could not place it: a cycle, or a chain deeper than it stores) or a ``path`` a restamp job has yet to rewrite (``fence_job``).
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import logging
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from app.core.db.errors import DbTimeout, LockTimeout
 from app.core.org_context import current_org_id, peek
 from app.services.graph_db.postgres.kg import net
 from app.services.graph_db.postgres.kg import read as kg_read
@@ -416,6 +417,14 @@ async def answer(provider: Any, what: str, transaction: str | None, fn: Callable
             out = await provider._db.run(profiled, isolation="repeatable_read", custom_plan=True)
     except Fallback as e:
         HIERARCHY.inc(what, e.reason)
+        return None
+    except DbTimeout as e:
+        if not isinstance(e, LockTimeout):
+            # a statement past the unit's time limit, or no connection in time: the walk reads more than kg's seeks, so it is raised instead of handed to the walk,
+            # which under load made every slow read a far slower one (a trash page at 10M records: 13 s of walk for each kg read past its limit)
+            HIERARCHY.inc(what, "timeout")
+            raise
+        HIERARCHY.inc(what, "slow")                     # a lock wait on kg's rows: the walk reads other tables
         return None
     except Exception:
         logger.warning("kg %s failed; the walk answers", what, exc_info=True)
