@@ -105,6 +105,17 @@ class BaseDataStore(ABC):
     ) -> Optional[Record]:
         pass
 
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many ids of one connector: ``{external id: Record}`` for those that exist."""
+        found: dict[str, Record] = {}
+        for external_id in dict.fromkeys(external_ids):
+            record = await self.get_record_by_external_id(connector_id, external_id, visibility)
+            if record is not None:
+                found[external_id] = record
+        return found
+
     @abstractmethod
     async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Optional[Record]:
         """Get record by external revision ID (e.g., etag for S3)."""

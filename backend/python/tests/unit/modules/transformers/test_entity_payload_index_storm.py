@@ -8,7 +8,7 @@ import pytest
 
 from app.modules.transformers.entity_vectorstore import EntityVectorStore
 
-FIELDS = 9
+FIELDS = 12
 
 
 def _store(present: frozenset[str] | None, delay: float = 0.005) -> EntityVectorStore:
