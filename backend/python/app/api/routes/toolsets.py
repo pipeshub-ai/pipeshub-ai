@@ -37,7 +37,6 @@ from app.api.middlewares.auth import (
     require_interactive_session_except,
     require_scopes,
 )
-from app.api.middlewares.caller_role import CallerRoleStatus, fetch_caller_role
 from app.api.middlewares.request_log import (
     add_request_log_fields,
     bind_request_log_fields,
@@ -107,7 +106,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
     raise_if_unavailable,
 )
-from app.utils.user_messages import not_found
+from app.utils.user_messages import action_failed, not_found
 
 # Re-export for client builders / token refresh .
 __all__ = [
@@ -1274,11 +1273,6 @@ async def _scope_for_new_instance(
         return toolset_store.SCOPE_PERSONAL
     if await _check_user_is_admin(user_context["user_id"], request, config_service):
         return toolset_store.SCOPE_ORG
-    if (await fetch_caller_role(request, config_service)).status is not CallerRoleStatus.VALID:
-        raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
-            detail="We couldn't confirm your role right now, so nothing was created. Please try again.",
-        )
     return toolset_store.SCOPE_PERSONAL
 
 
@@ -3512,7 +3506,10 @@ async def _resolve_agent_with_permission(
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
         user_doc_key = user.get("_key") or user.get("id")
         if not user_doc_key:
-            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="User record is malformed.")
+            logger.error("toolsets.agent_permission.user_malformed user_id=%s", user_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("check your access to this agent"),
+            )
 
         # check_agent_permission(agent_id, user_id, org_id) — correct positional order
         perm = await check_agent_permission_or_503(graph_provider, agent_key, user_doc_key, org_id)

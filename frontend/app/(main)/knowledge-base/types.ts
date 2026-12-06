@@ -267,6 +267,8 @@ export interface KnowledgeHubNode {
   recordGroupType?: string | null;
   indexingStatus?: IndexingStatus | null;
   reason?: string | null;
+  /** User id of the person who added a collection item; `null` when the item records none (connector items, apps). */
+  uploadedBy?: string | null;
   /** Chunks embedded so far and chunks needed; set only while an `IN_PROGRESS` record is embedding. */
   embedDone?: number | null;
   embedTotal?: number | null;

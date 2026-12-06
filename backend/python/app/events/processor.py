@@ -63,7 +63,11 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.routing import CodeFileRoute, plan_code_file
+from app.modules.parsers.code_parser.routing import (
+    CodeFileRoute,
+    plan_code_file,
+    repository_text_skip,
+)
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
@@ -84,6 +88,10 @@ from app.modules.parsers.push_origin import (
     record_is_push_origin,
 )
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+from app.modules.parsers.text.source_text import (
+    is_document_name,
+    is_repository_connector,
+)
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -135,7 +143,11 @@ from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR, text_file_too_large
+from app.utils.user_errors import (
+    SCANNED_DOCUMENT_NEEDS_OCR,
+    text_file_too_large,
+    unreadable_pages_note,
+)
 
 if TYPE_CHECKING:
     from app.modules.pipeline.ingress import StageIngress
@@ -630,6 +642,7 @@ class Processor:
 
             if provider == OCRProvider.VLM_OCR.value:
                 pages = ocr_result.get("pages", [])
+                unreadable_pages = ocr_result.get("unreadable_pages") or []
                 self.logger.debug(f"Processing {len(pages)} pages from VLM OCR")
 
                 # Phase 1: Parse all pages with Docling (no LLM calls yet)
@@ -717,6 +730,9 @@ class Processor:
                 ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
                 pipeline = self._pipeline()
                 await pipeline.apply(ctx)
+
+                if unreadable_pages:
+                    await self._note_unreadable_pages(recordId, unreadable_pages)
 
                 # Signal indexing complete
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2339,6 +2355,9 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(recordId)
             repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
+            # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
+            repository_connector = is_repository_connector(record.get("connectorName"))
+            as_lines = repository_connector and not is_document_name(recordName)
             record = convert_record_dict_to_record(record)
 
             # Preserve the repo-relative path so block metadata remains unique
@@ -2348,7 +2367,8 @@ class Processor:
             file_path = file_path or recordName
 
             plan = plan_code_file(
-                recordName, file_path, extension, code_binary, repository_file=repository_file
+                recordName, file_path, extension, code_binary, repository_file=repository_file,
+                repository_connector=repository_connector,
             )
 
             if plan.route is CodeFileRoute.SKIP:
@@ -2365,6 +2385,25 @@ class Processor:
                     recordName, recordId, code_binary, virtual_record_id,
                     extension=plan.parser,
                     event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and repository_file and plan.route is CodeFileRoute.STRUCTURED \
+                    and (skip := repository_text_skip(code_binary)) is not None:
+                # A data file read as lines is held to the limits any repository text file has: the structured reader had its own.
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), skip.skip_cause.value, skip.skip_reason,
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
+            if as_lines and plan.route in (CodeFileRoute.STRUCTURED, CodeFileRoute.TEXT):
+                self.logger.debug(f"{recordId} is a repository file with no code grammar; indexing its lines")
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id,
                 ):
                     yield event
                 return
@@ -2686,6 +2725,16 @@ class Processor:
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
+
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int]) -> None:
+        """Say on the record which pages OCR could not read whole; marked fresh so the end of the run keeps it."""
+        self.__dict__.setdefault("fallback_noted", set()).add(recordId)
+        try:
+            await self.graph_provider.update_node(
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": unreadable_pages_note(pages)},
+            )
+        except Exception as exc:
+            self.logger.warning("Could not note the unread pages of %s: %s", recordId, type(exc).__name__)
 
     async def _read_as_text(
         self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,

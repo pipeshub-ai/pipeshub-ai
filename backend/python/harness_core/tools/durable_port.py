@@ -139,7 +139,7 @@ class RegistryToolPort:
         granted whole names its tools at its first listing, D-LAZY-2), named in ``names`` once it has.
         ``withheld``: tools this run is never given, by name, with what a call to one is told (a sub-agent's
         coordination tools: it cannot start sub-agents, ADR-RUN-04); a held tool is never withheld."""
-        missing = [name for name in effects if not registry.has(name)]
+        missing = [name for name in effects if not registry.has(name) and not registry.is_hidden(name)]
         if missing:
             raise ValueError(f"effects name tools the registry lacks: {missing}")
         undeclared = [name for name in effects if provenance is not None and not provenance.declares(name)]
@@ -239,6 +239,10 @@ class RegistryToolPort:
             effect = self._late(name)
             if effect is not None:
                 self._effects[name] = effect
+                # The constructor refuses a granted tool without a rule; a late one still runs (recorded as unknown),
+                # but the gap is logged when the tool is admitted, even where no result is ever stamped.
+                if self._provenance is not None:
+                    _ = self._provenance.warn_if_undeclared(name)
                 integrity = self._late_integrity(name) if self._late_integrity is not None else None
                 if integrity is not None and name not in self._integrity:
                     self._integrity[name] = integrity

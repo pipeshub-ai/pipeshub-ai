@@ -167,6 +167,42 @@ echo "== Root wrapper: standalone mode downloads the files the release's compose
   check_exact "before the installer runs" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
 )
 
+echo "== Root wrapper: standalone mode downloads every file the compose file bind-mounts from its own directory =="
+(
+  work="$TMP_ROOT/standalone-mounts"; mkdir -p "$work"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  bindir="$TMP_ROOT/bin-mounts"; make_fake_curl "$bindir"
+  export FAKE_INNER="$TMP_ROOT/fake_inner.sh"; make_fake_inner "$FAKE_INNER"
+  export CURL_LOG="$TMP_ROOT/curl_mounts.log"; : >"$CURL_LOG"
+  export RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  export FAKE_COMPOSE="$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")"
+  export PIPESHUB_DIR="$work/pipeshub"
+  ec=0; out="$(PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  check_exact "the install reaches the inner installer (exit status)" "$ec" "0"
+  check "and the inner installer ran" "$out" "INNER_RAN"
+  # A missing bind-mount source is created by Compose as a root-owned directory, and Neo4j's entrypoint (the memory wrapper)
+  # then fails with "is a directory" and restarts for ever.
+  [[ -f "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "Neo4j's memory wrapper is downloaded beside the compose file" \
+    || fail "Neo4j's memory wrapper is downloaded beside the compose file"
+  check "from the same release" "$(cat "$CURL_LOG")" "/v9.9.9/deployment/docker-compose/neo4j/memory-entrypoint.sh"
+  [[ -x "$PIPESHUB_DIR/neo4j/memory-entrypoint.sh" ]] && pass "and it is executable (the container runs it as its entrypoint)" \
+    || fail "and it is executable (the container runs it as its entrypoint)"
+  # And the tree itself: the mount source is inside the compose directory and exists there, so a clone and a download agree.
+  src="$(grep -oE '^[[:space:]]*-[[:space:]]+\./neo4j/[A-Za-z0-9_./-]+:' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" | sed -E 's|^[[:space:]]*-[[:space:]]+\./||; s|:$||')"
+  [[ -n "$src" && -f "$REPO_ROOT/deployment/docker-compose/$src" ]] && pass "the mounted wrapper exists in the repository beside the compose file" \
+    || fail "the mounted wrapper exists in the repository beside the compose file"
+  bad="$(grep -nE '^[[:space:]]*-[[:space:]]+\.\./' "$REPO_ROOT/deployment/docker-compose/docker-compose.yml" || true)"
+  check_exact "no bind-mount source leaves the compose directory" "$bad" ""
+
+  export PIPESHUB_DIR="$work/missing"; : >"$CURL_LOG"
+  ec=0; out="$(FAIL_URL=neo4j/memory-entrypoint.sh PATH="$bindir:$PATH" bash "$work/install.sh" 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "a wrapper the compose file names but the release lacks stops the install" \
+    || fail "a wrapper the compose file names but the release lacks stops the install"
+  check "the refusal names the wrapper" "$out" "Failed to download neo4j/memory-entrypoint.sh, which docker-compose.yml needs"
+  check "the wrapper was the file requested" "$(cat "$CURL_LOG")" "neo4j/memory-entrypoint.sh"
+  check_exact "and the installer did not run" "$(grep -c INNER_RAN <<<"$out" || true)" "0"
+)
+
 echo "== Root wrapper: PIPESHUB_REF override wins =="
 (
   work="$TMP_ROOT/ref"; mkdir -p "$work"
@@ -460,6 +496,87 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
   check "reports container above restart threshold" "$out" "mongodb (7 restarts"
   check "report includes last exit code" "$out" "last exit 139"
   if [[ "$out" == *redis* ]]; then fail "must ignore containers under threshold"; else pass "ignores containers under threshold"; fi
+)
+
+echo "== In-tree installer: damaged Redis append-only log (real function) =="
+eval "$(extract_fn repair_redis_aof "$INNER_INSTALLER")"
+eval "$(extract_fn redis_volume_unused "$INNER_INSTALLER")"
+redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker calls, one per line
+  (
+    PROJECT_NAME="pipeshub-ai" REDIS_AOF_HEAL_TRIED=false FLAG_YES="$2" BOLD="" RESET=""
+    REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest MONGO_BACKUP_DIR="$TMP_ROOT/redis-backups"
+    REDIS_LOGS="$1" CALLS="$TMP_ROOT/redis-calls"; : >"$CALLS"
+    warn() { :; }; success() { :; }; info() { :; }
+    docker() {
+      echo "$*" >>"$CALLS"
+      case "$1" in
+        ps)
+          if [[ "$2" == -aq ]]; then echo r1; return 0; fi
+          # A container that starts on the volume while the operator answers shows up only after the copy.
+          if [[ -n "${HOLDER_AFTER_COPY:-}" ]] && grep -q 'entrypoint tar' "$CALLS"; then echo r2; return 0; fi
+          [[ -z "${PS_FAIL:-}" ]] ;;
+        logs) printf '%s\n' "$REDIS_LOGS"; return 0 ;;
+        inspect)
+          case "$*" in
+            *StartedAt*) echo 2026-12-02T12:00:00Z ;; *Mounts*) echo pipeshub-ai_redis_data ;; *) echo redis:7.4.12-bookworm ;;
+          esac
+          return 0 ;;
+        stop) return 0 ;;
+        run)
+          if [[ "$*" == *--fix* ]]; then echo "fix-stdin=$(cat)" >>"$CALLS"; return 0; fi
+          if [[ "$*" == *tar* ]]; then echo backup-bytes; return 0; fi
+          echo "AOF analyzed: filename=appendonly.aof.100.incr.aof, size=40497152, ok_up_to=40495624, ok_up_to_line=3582685, diff=1528"
+          return 1 ;;
+      esac
+    }
+    # "<closed>" stands for no terminal: stdin at end of file, so read fails.
+    rc=0
+    if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
+    else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
+    echo "rc=$rc"; cat "$CALLS"
+  )
+}
+damaged="Bad file format reading the append only file appendonly.aof.100.incr.aof: make a backup of your AOF file"
+out="$(redis_aof_case "Ready to accept connections tcp" false "")"
+check "a healthy Redis log is left alone" "$out" "rc=1"
+if [[ "$out" == *stop* || "$out" == *run* ]]; then fail "a healthy Redis is neither stopped nor checked"; else pass "a healthy Redis is neither stopped nor checked"; fi
+out="$(redis_aof_case "$damaged" true "")"
+check "only the log since Redis last started is read" "$out" "logs --since 2026-12-02T12:00:00Z r1"
+check "--yes does not cut the log" "$out" "rc=1"
+if [[ "$out" == *--fix* ]]; then fail "--yes never runs --fix"; else pass "--yes never runs --fix"; fi
+out="$(redis_aof_case "$damaged" false "n")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "declining leaves the log as it is"; else fail "declining leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "<closed>")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "no terminal to answer leaves the log as it is"; else fail "no terminal to answer leaves the log as it is"; fi
+out="$(redis_aof_case "$damaged" false "maybe")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "an answer that is not yes leaves the log as it is"; else fail "an answer that is not yes leaves the log as it is"; fi
+out="$(PS_FAIL=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a failed check for other users of the volume leaves the log as it is"; else fail "a failed check for other users of the volume leaves the log as it is"; fi
+out="$(HOLDER_AFTER_COPY=1 redis_aof_case "$damaged" false "")"
+if [[ "$out" == rc=1* && "$out" != *--fix* ]]; then pass "a container that starts during the prompt stops the cut"; else fail "a container that starts during the prompt stops the cut"; fi
+out="$(redis_aof_case "$damaged" false "yes")"
+check "an explicit yes repairs the log" "$out" "rc=0"
+out="$(redis_aof_case "$damaged" false "")"
+check "accepting repairs the log" "$out" "rc=0"
+check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
+check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
+check "--fix is answered yes" "$out" "fix-stdin=y"
+backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
+check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+
+eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
+(
+  # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
+  UPS=0
+  compose_up() { UPS=$(( UPS + 1 )); echo "up#${UPS}:$*"; (( UPS >= 3 )); }
+  apply_mongo_rseq_tunable() { return 0; }
+  repair_redis_aof() { echo "redis-repair-offered"; return 0; }
+  compose_logs_tail() { :; }; error() { :; }; warn() { :; }; success() { :; }
+  rc=0; out="$(compose_up_with_mongo_heal "up --build" --build)" || rc=$?
+  check "after MongoDB's tunable, a damaged Redis is still repaired" "$out" "redis-repair-offered"
+  check_exact "and the stack starts on the retry" "$rc" "0"
+  check "the retry after MongoDB's tunable still builds" "$out" "up#2:--build"
+  check "the retry after Redis's repair still builds" "$out" "up#3:--build"
 )
 
 # --stop must tear down ALL profile-gated containers (not just the active
@@ -1105,6 +1222,23 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   seed_env "0.6.0-slim"
   printf 'DATA_STORE=neo4j\nNEO4J_HEAP_INITIAL=1GiB\nNEO4J_HEAP_MAX=1024m\n' >>"$work/.env"
   run_installer "an initial heap equal to the maximum in other units" -- --reconfigure --yes
+
+  # An initial heap alone (or a maximum alone) is valid: the wrapper derives the other from the container's limit, so there is nothing to
+  # compare it with and the installer must not substitute a default.
+  for only in "NEO4J_HEAP_INITIAL=3G" "NEO4J_HEAP_MAX=1G"; do
+    seed_env "0.6.0-slim"
+    printf 'DATA_STORE=neo4j\n%s\nNEO4J_MEMORY_LIMIT=16G\n' "$only" >>"$work/.env"
+    run_installer "a lone ${only%%=*} is not compared with a default" -- --reconfigure --yes
+  done
+
+  # ARANGO_MEMORY_LIMIT is no longer read: an .env that sets it hears so, and does not fail.
+  seed_env "0.6.0-slim"
+  printf 'DATA_STORE=neo4j\nARANGO_MEMORY_LIMIT=6G\n' >>"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || true
+  check "an .env with ARANGO_MEMORY_LIMIT is told it is no longer read" "$out" "ARANGO_MEMORY_LIMIT in .env is no longer read"
+  seed_env "0.6.0-slim"
+  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" || true
+  check_exact "and one without it is not" "$(grep -c 'ARANGO_MEMORY_LIMIT' <<<"$out" || true)" "0"
 
   # ArangoDB does not read the Neo4j heap settings, so they must not block it.
   # A docker stub with no volumes keeps the host's own stacks from steering the

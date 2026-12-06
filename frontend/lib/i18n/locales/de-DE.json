@@ -865,6 +865,7 @@
     "clearSearch": "Suche löschen",
     "rowActions": {
       "open": "Öffnen",
+      "details": "Details",
       "preview": "Vorschau",
       "goToParent": "Zum übergeordneten Ordner",
       "goToNamed": "Zu {{name}}",
@@ -1129,6 +1130,14 @@
     "failedToLoad": "Laden fehlgeschlagen",
     "generatingTitle": "Chat wird generiert…",
     "newChat": "Neuer Chat",
+    "temporaryChat": "Temporärer Chat",
+    "temporaryChatToggleAria": "Temporären oder Inkognito-Chat starten",
+    "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
+    "temporaryChatClose": "Temporären Chat schließen",
+    "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
+    "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
+    "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
     "startChat": "Chat starten",
     "backToAgents": "Alle Agenten",
     "agentSidebarLabel": "Agent",
@@ -1371,6 +1380,7 @@
     "sidebarRunning": "Wird im Hintergrund verarbeitet",
     "sidebarRunningOpen": "Wird verarbeitet",
     "pinFailed": "Der Chat konnte nicht angeheftet werden",
+    "answerInProgressSidebar": "Warten Sie, bis die Antwort fertig ist, oder drücken Sie zuerst auf Stopp.",
     "unpinFailed": "Der Chat konnte nicht gelöst werden",
     "export": {
       "menuItem": "Exportieren",
@@ -1534,7 +1544,7 @@
         "failed": "Projekt konnte nicht gelöscht werden",
         "filesDeleted": "In das Projekt hochgeladene Dateien werden endgültig gelöscht.",
         "membersLoseAccess": "Alle, mit denen es geteilt ist, verlieren den Zugriff.",
-        "chatsKept": "Chats bleiben erhalten, gehören aber zu keinem Projekt mehr."
+        "chatsDeleted": "Die Chats aller Mitglieder im Projekt werden ebenfalls gelöscht."
       },
       "roles": {
         "owner": "Eigentümer",
@@ -1607,6 +1617,9 @@
       "uploadFailedNamedRetry": "{{name}} konnte nicht angehängt werden. Bitte versuchen Sie es erneut.",
       "unsupportedType": "Nicht unterstützter Dateityp: {{names}}. Unterstützte Typen: {{types}}.",
       "fileTooLarge": "Datei zu groß: {{names}}. Die maximale Größe beträgt {{maxMb}} MB pro Datei.",
+      "filesTooLarge": "Dateien zu groß: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximal {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Höchstens {{max}} Anhänge pro Nachricht.",
       "pasteTruncated": "\n\n[Inhalt gekürzt: der eingefügte Text überschreitet die maximale Anhangsgröße.]",
       "uploading": "Wird hochgeladen…",
@@ -2088,6 +2101,12 @@
         "error": "Fehlgeschlagen"
       }
     },
+    "webSearchOff": {
+      "title": "Die Websuche ist ausgeschaltet",
+      "adminBody": "Ein Admin hat die Websuche für Ihre Organisation ausgeschaltet. Schalten Sie sie unter Workspace → Websuche wieder ein.",
+      "memberBody": "Die Websuche ist für Ihre Organisation ausgeschaltet, daher können Antworten das Web nicht nutzen.",
+      "openSettings": "Einstellungen der Websuche öffnen"
+    },
     "webSearchSetup": {
       "title": "Die Websuche ist noch nicht eingerichtet",
       "adminBody": "Für Ihre Organisation ist kein Suchanbieter konfiguriert. Wählen Sie unter Workspace → Websuche einen aus, um die Websuche für alle zu aktivieren.",
@@ -2268,6 +2287,8 @@
         "removeUserThisOrg": "dieser Organisation",
         "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
         "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserDeleteData": "Auch ihre Daten löschen",
+        "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
         "cancelButton": "Abbrechen",
         "removeSuccess": "Benutzer erfolgreich entfernt",
@@ -2535,6 +2556,15 @@
           "alerts": "Warnungen einrichten und Protokolle für Compliance-Prüfungen exportieren"
         }
       },
+      "agentActivity": {
+        "heading": "Agentenaktivität ist in der Enterprise Edition verfügbar",
+        "message": "Sehen Sie jeden Aufruf, den Agenten und Integrationen mit den Zugriffstokens Ihres Workspace machen.",
+        "benefits": {
+          "everyCall": "Jeder Aufruf mit Person, Token, Route oder MCP-Tool, Status und Dauer",
+          "filters": "Nach Tokentyp und Status filtern und Aufrufe erkennen, die wegen eines fehlenden Bereichs abgelehnt wurden",
+          "retention": "Erfolgreiche Lesezugriffe pro Minute zusammengefasst, Einträge 30 Tage aufbewahrt"
+        }
+      },
       "usage": {
         "heading": "Nutzung & Abrechnung ist in der Enterprise Edition verfügbar",
         "message": "KI-Ausgaben sehen und steuern. Nach Benutzer, Agent, Connector und Modell verfolgen, festlegen, wie viel jeder Benutzer ausgeben darf, und Guthaben und Rechnungen verwalten.",
@@ -2668,6 +2698,10 @@
           "auditLogs": {
             "name": "Audit-Protokolle",
             "description": "Jede Aktion nach Akteur, Zeit, IP-Adresse und Ergebnis verfolgen. Filtern, warnen und exportieren."
+          },
+          "agentActivity": {
+            "name": "Agentenaktivität",
+            "description": "Die Aufrufe sehen, die Agenten mit persönlichen Zugriffstokens, OAuth-App-Tokens und Service-Tokens machen."
           },
           "usage": {
             "name": "Nutzung & Abrechnung",
@@ -3714,11 +3748,18 @@
       "fileUploadLimit": "Datei-Upload-Limit",
       "fileUploadLimitLabel": "Datei-Upload-Limit",
       "fileUploadLimitDescription": "Maximale Dateigröße für Uploads",
+      "responseLanguage": {
+        "title": "Antwortsprache",
+        "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
+        "default": "An die Frage anpassen (Standard)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Änderungen gelten sofort für alle Datei-Uploads, einschließlich Knowledge Hub und andere Backend-durchgesetzte Uploads",
       "toasts": {
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
+        "languageSaveSuccess": "Antwortsprache gespeichert",
+        "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
@@ -3850,8 +3891,11 @@
       "refreshAllInstances": "Alle aktualisieren",
       "refreshInstance": "Instanzdetails aktualisieren",
       "saveConfig": "Konfiguration speichern",
-      "continueToConfiguration": "Weiter zur Konfiguration →",
+      "continueToConfiguration": "Weiter zur Konfiguration",
+      "createConnector": "Create connector",
       "oauthSigningIn": "Schließen Sie die Anmeldung bei Ihrem Anbieter ab…",
+      "oauthNotConfirmed": "Die Anmeldung konnte nicht bestätigt werden. Wenn Sie das Fenster geschlossen haben, wählen Sie Anmelden, um es erneut zu versuchen. Wenn Sie die Anmeldung abgeschlossen haben, schließen Sie dieses Panel und öffnen Sie es erneut, um zu prüfen, ob Verbunden angezeigt wird.",
+      "oauthTimedOut": "Die Anmeldung ist nach 5 Minuten abgelaufen. Wählen Sie Anmelden, um es erneut zu versuchen.",
       "authRequiredBeforeConfig": "Schließen Sie die OAuth-Autorisierung ab, bevor Sie Synchronisierung und Filter konfigurieren",
       "backToCredentials": "Zurück zu den Anmeldedaten",
       "backFromConfigure": "Zurück",
@@ -3974,7 +4018,11 @@
         "confirm": "Konnektor entfernen",
         "alreadyRemovingTitle": "Wird bereits entfernt",
         "alreadyRemovingDescription": "Dieser Konnektor wird bereits entfernt.",
-        "successTitle": "Konnektor entfernt",
+        "startedTitle": "{{name}} wird entfernt",
+        "startedDescription": "Die Datensätze werden gelöscht. Bei einem großen Konnektor kann das einige Minuten dauern.",
+        "removedTitle": "{{name}} entfernt",
+        "revertedTitle": "{{name}} konnte nicht entfernt werden",
+        "revertedDescription": "Der Konnektor wurde wiederhergestellt. Versuchen Sie erneut, ihn zu entfernen.",
         "errorTitle": "Konnektor konnte nicht entfernt werden",
         "errorDescription": "Bitte versuchen Sie es erneut. Wenn es weiterhin auftritt, wenden Sie sich an Ihren Administrator."
       },
@@ -4182,6 +4230,10 @@
         "lastSynced": "Zuletzt synchronisiert",
         "syncEnabled": "Synchronisierung aktiviert",
         "removing": "Dieser Konnektor wird entfernt.",
+        "removalStarted": "Gestartet {{time}}",
+        "removalProgress": "Verbleibende Datensätze: {{records}} · gestartet {{time}}",
+        "removalRetrying": "Dauert länger als üblich. Automatischer neuer Versuch um {{time}}.",
+        "removalRetryingSoon": "Dauert länger als üblich. Wird automatisch erneut versucht.",
         "configureFirst": "Schließen Sie die Konfiguration ab, bevor Sie die Synchronisierung aktivieren.",
         "authenticateFirst": "Authentifizieren Sie diesen Konnektor, bevor Sie die Synchronisierung aktivieren.",
         "selected": "{{field}} ausgewählt",
@@ -4213,7 +4265,9 @@
           "queuedTooltip": "Wartet auf einen freien Synchronisierungsplatz. Die Synchronisierung startet automatisch, sobald einer frei wird.",
           "removing": "Entfernen",
           "removingTooltip": "Diese Instanz wird gelöscht."
-        }
+        },
+        "limited": "Eingeschränkt",
+        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen oder seine Inhalte öffnen. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
       },
       "localFsDesktop": {
         "offlineToast": "Öffnen Sie die PipesHub-Desktop-App auf dem Rechner, dem dieser Ordner gehört, um zu synchronisieren.",
@@ -4269,7 +4323,9 @@
         "title": "Indexierungs- und Synchronisierungsfilter",
         "description": "Indexierungsfilter gelten immer. Aktivieren oder deaktivieren Sie Optionen und passen Sie Werte nach Bedarf an. Fügen Sie nur die benötigten Synchronisierungsfilter hinzu. Listen- und Datumsfilter verwenden einen Operator und einen Wert. Entfernen Sie einen Synchronisierungsfilter, wenn Sie diese Einschränkung nicht benötigen.",
         "syncTitle": "Synchronisierungsfilter",
+        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
         "indexingTitle": "Indexierungsfilter",
+        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
         "add": "Filter hinzufügen",
         "incomplete": "Vervollständigen Sie unten für jeden Filter den Operator und den Wert, um hier eine Zusammenfassung zu sehen.",
         "empty": "Noch keine Filter. Wählen Sie über „Filter hinzufügen“ einen der unterstützten Filter aus.",
@@ -4308,6 +4364,7 @@
         "noResults": "Keine Ergebnisse gefunden",
         "loadingMore": "Weitere Optionen werden geladen…",
         "optionsLoadFailed": "Die Optionen für diesen Filter konnten nicht geladen werden. Schließen Sie die Liste und öffnen Sie sie erneut, um es noch einmal zu versuchen.",
+        "savedValueNotFound": "{{value}} (nicht gefunden)",
         "folderPaths": {
           "help": "Pfade beginnen auf der obersten Ebene. * passt auf beliebige Zeichen innerhalb eines Ordnernamens, ** auf beliebig viele Ordner, ? auf genau ein Zeichen. Alles in einem passenden Ordner wird einbezogen. Ein Muster ohne Treffer wird auf der Connector-Karte gemeldet.",
           "examples": {
@@ -4369,6 +4426,12 @@
         "typePrompt": "Geben Sie zur Bestätigung {{token}} ein."
       },
       "fields": {
+        "demo": {
+          "fullTestCompany": {
+            "label": "Vollständige Testfirma",
+            "help": "Fügt mehrere Hundert weitere Datensätze hinzu (Arbeit aus Entwicklung, Vertrieb, Support und dem ganzen Unternehmen sowie weitere Personen), um den Wissensgraphen mit größeren Datenmengen zu testen. Synchronisierung und Indexierung dauern um ein Mehrfaches länger."
+          }
+        },
         "web": {
           "url": {
             "label": "Start-URL",
@@ -5266,6 +5329,9 @@
       }
     },
     "prompts": {
+      "loadError": {
+        "title": "Die gespeicherten Prompts konnten nicht geladen werden"
+      },
       "label": "Systemprompt",
       "labelDescription": "Definieren Sie das Verhalten und die Persönlichkeit des KI-Assistenten",
       "title": "Benutzerdefinierter Systemprompt",
@@ -5312,6 +5378,8 @@
       "verifyingConnection": "Verbindung wird überprüft...",
       "sendImages": "Bilder an LLM senden",
       "sendImagesDescription": "Steuern Sie, ob Bilder während der Websuche an das LLM gesendet werden",
+      "enabledTitle": "Websuche aktivieren",
+      "enabledDescription": "Schalten Sie die Websuche aus, ohne die konfigurierten Anbieter zu löschen. Schalten Sie sie wieder ein, um sie zu nutzen.",
       "imageSettingsTitle": "Bilder",
       "imageSettingsDescription": "Was ein Assistent von den Bildern auf gelesenen Webseiten sieht",
       "maxImages": "Höchstzahl Bilder pro Seite",
@@ -5327,6 +5395,8 @@
         "saveSuccessDescription": "Ihre Änderungen wurden erfolgreich übernommen.",
         "saveError": "Websuche-Einstellungen konnten nicht gespeichert werden",
         "imagesEnabled": "Bilder werden an das LLM gesendet",
+        "enabled": "Websuche aktiviert",
+        "disabled": "Websuche deaktiviert",
         "imagesDisabled": "Bilder werden nicht an das LLM gesendet",
         "maxImagesUpdated": "Bis zu {{count}} Bilder pro Seite werden gesendet",
         "updateError": "Einstellung konnte nicht aktualisiert werden",
@@ -5365,6 +5435,10 @@
         "deleteConfiguration": "Konfiguration löschen"
       },
       "duckduckgoWarning": "Kann auf gemeinsam genutzten Servern blockiert oder gedrosselt werden. Für Teams nicht empfohlen.",
+      "disabledNotice": {
+        "title": "Die Websuche ist aus.",
+        "description": "Ihre Anbieter sind gespeichert, werden aber nicht verwendet. Aktivieren Sie die Websuche, um sie wieder zu nutzen."
+      },
       "notSetUp": {
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
@@ -6377,29 +6451,6 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
-    },
-    "agentActivity": {
-      "title": "Agentenaktivität",
-      "subtitle": "Aufrufe in diesem Arbeitsbereich mit persönlichen Zugriffstoken, OAuth-App-Token und Diensttoken, die neuesten zuerst. Erfolgreiche Lesezugriffe werden pro Minute zusammengefasst. Aufrufe aus dem angemeldeten Dashboard werden nicht erfasst, und Einträge werden 30 Tage lang aufbewahrt.",
-      "filterKind": "Tokentyp",
-      "filterStatus": "Status",
-      "allKinds": "Alle Tokentypen",
-      "allStatuses": "Alle Status",
-      "kindPat": "Persönliches Zugriffstoken",
-      "kindOauth": "OAuth-App",
-      "kindDelegated": "Diensttoken",
-      "columnUser": "Benutzer",
-      "columnToken": "Token",
-      "columnRequest": "Anfrage",
-      "columnStatus": "Status",
-      "columnTime": "Zeit",
-      "scopeDenied": "Fehlender Scope",
-      "rolledUp": "{{calls}} Aufrufe",
-      "loadMore": "Mehr laden",
-      "retry": "Erneut versuchen",
-      "loadError": "Die Agentenaktivität konnte nicht geladen werden.",
-      "emptyTitle": "Noch keine Aufrufe",
-      "emptyDescription": "Hier erscheinen Aufrufe, die mit Zugriffstoken gemacht wurden."
     }
   },
   "filePreview": {
@@ -6969,6 +7020,7 @@
     "chatLabelNoName": "Agent-Version {{version}}"
   },
   "recordView": {
+    "fullscreenBlocked": "Ihr Browser hat den Vollbildmodus nicht zugelassen.",
     "sections": {
       "documentSummary": "Überblick",
       "documentFields": "Dokument",
@@ -7159,6 +7211,9 @@
       "confirmPasswordPlaceholder": "Passwort bestätigen",
       "passwordHint": "Mindestens 8 Zeichen: Kleinbuchstaben, Großbuchstaben, Zahl, Symbol.",
       "continueButton": "Weiter",
+      "telemetryNotice": "Die PipesHub Community Edition ist kostenlos. Im Gegenzug erhalten wir beim Anlegen dieses Arbeitsbereichs Ihren Namen und Ihre E-Mail-Adresse sowie Nutzungsdaten, und unser Team kann Ihnen E-Mails zu PipesHub senden. Sie können diesen E-Mails jederzeit kostenlos widersprechen.",
+      "telemetryOptOut": "Keine E-Mails an mich",
+      "telemetryLearnMore": "Mehr erfahren",
       "savingToast": "Details werden gespeichert...",
       "savingToastDescription": "Dies dauert einige Sekunden",
       "successToast": "Konto erfolgreich erstellt!",
@@ -7239,7 +7294,9 @@
       "showPassword": "Passwort anzeigen",
       "hidePassword": "Passwort verbergen",
       "accountDisabled": "Ihr Konto wurde deaktiviert.",
-      "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben"
+      "tooManyIncorrectCredentials": "Sie haben zu oft falsche Anmeldedaten eingegeben",
+      "showOtp": "Show OTP",
+      "hideOtp": "Hide OTP"
     },
     "desktopHandoff": {
       "title": "Anmeldung an PipesHub gesendet",
@@ -7678,7 +7735,17 @@
     "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
     "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
     "notImplemented": "Der Server unterstützt dies noch nicht.",
-    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator."
+    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "stream": {
+      "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
+      "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
+      "offline": "PipesHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es dann erneut.",
+      "interrupted": "Die Verbindung zu PipesHub ist abgebrochen, bevor der Vorgang abgeschlossen war. Bitte versuchen Sie es erneut.",
+      "unavailable": "PipesHub hat gerade Probleme. Bitte versuchen Sie es in einer Minute erneut.",
+      "chatInterrupted": "Die Antwort wurde unterbrochen, bevor sie fertig war. Klicken Sie auf „Neu generieren“ oder senden Sie Ihre Nachricht erneut.",
+      "chatUnavailable": "PipesHub konnte gerade nicht antworten. Bitte versuchen Sie es in einer Minute erneut.",
+      "uploadStalled": "PipesHub hat nicht mehr geantwortet, bevor dieser Upload abgeschlossen war. Bitte laden Sie diese Dateien erneut hoch."
+    }
   },
   "errorToast": {
     "reconnecting": "Verbindung wird wiederhergestellt …",
@@ -7727,6 +7794,8 @@
     "loadingOptions": "Optionen werden geladen…",
     "refreshingOptions": "Optionen werden aktualisiert…",
     "loadingMore": "Weitere werden geladen…",
+    "loadMore": "Mehr laden",
+    "nothingYet": "Bisher keine Treffer. Es gibt noch mehr zu durchsuchen.",
     "clear": "Filter {{label}} löschen"
   },
   "moveFolder": {
@@ -7863,12 +7932,12 @@
       },
       "people": {
         "title": "Personen",
-        "description": "Beispielmitarbeitende. Ihre Namen stehen als Autoren an den Datensätzen; nur zwei von ihnen können sich anmelden.",
+        "description": "Beispielmitarbeitende. Ihre Namen stehen als Autoren an den Datensätzen; nur einige von ihnen können sich anmelden.",
         "canSignIn": "Kann sich anmelden"
       },
       "restricted": {
         "title": "Wer was sieht",
-        "description": "Wer den Demo-Connector hinzugefügt hat, kann fast alles davon lesen, und Alice und Bob können lesen, was ihre Teams lesen dürfen. Sonst kann niemand in Ihrer Organisation etwas davon lesen; die Demo in Ihren Antworten anzuzeigen, gibt keinen Zugriff. Jeden Datensatz unten können nur Mitglieder seiner Gruppe lesen, daher bekommt dieselbe Frage je nach Fragendem eine andere Antwort.",
+        "description": "Wer den Demo-Connector hinzugefügt hat, kann fast alles davon lesen, und jedes Beispielkonto kann lesen, was sein Team lesen darf. Sonst kann niemand in Ihrer Organisation etwas davon lesen; die Demo in Ihren Antworten anzuzeigen, gibt keinen Zugriff. Jeden Datensatz unten können nur Mitglieder seiner Gruppe lesen, daher bekommt dieselbe Frage je nach Fragendem eine andere Antwort.",
         "readers": "Können diese öffnen: {{names}}",
         "noReaders": "Keines der Beispielkonten kann diese öffnen."
       },
@@ -7877,7 +7946,7 @@
       },
       "accounts": {
         "title": "Beispielkonten zum Anmelden",
-        "description": "Melden Sie sich in einem anderen Browser als Alice oder Bob an, um dieselbe Frage mit anderen Berechtigungen beantwortet zu sehen.",
+        "description": "Melden Sie sich in einem anderen Browser mit einem dieser Beispielkonten an, um dieselbe Frage mit anderen Berechtigungen beantwortet zu sehen.",
         "state": {
           "checking": "Wird geprüft…",
           "active": "Kann sich anmelden",
@@ -7887,7 +7956,7 @@
         },
         "password": "Sie verwenden das Startpasswort, das bei der Installation von PipesHub gewählt wurde (PIPESHUB_DEMO_PASSWORD). PipesHub speichert es nur in verschlüsselter Form, daher kann es hier nicht angezeigt werden.",
         "lostPassword": "Hat es niemand, hilft Passwort vergessen nicht, denn .example-Adressen können keine E-Mails empfangen. Wer den Server betreibt, kann mit diesem Befehl im PipesHub-Container einen Link zum Festlegen eines neuen Passworts ausgeben:",
-        "missing": "Beispielkonten werden nur bei der Installation angelegt, wenn PIPESHUB_DEMO_PERSONAS=1 gesetzt ist. Die Demo funktioniert auch ohne sie; Sie können sich nur nicht als Alice oder Bob anmelden.",
+        "missing": "Beispielkonten werden nur bei der Installation angelegt, wenn PIPESHUB_DEMO_PERSONAS=1 gesetzt ist. Die Demo funktioniert auch ohne sie; Sie können sich nur nicht mit den Beispielkonten anmelden.",
         "retry": "Erneut versuchen"
       },
       "close": "Schließen"
@@ -7917,27 +7986,26 @@
       "unexpected": "Etwas ist schiefgelaufen.",
       "ambiguous": "Mehrere Repositories tragen diesen Namen. Wählen Sie das Repository im Suchfeld.",
       "full": "Diese Ansicht ist voll. Öffnen Sie einen Knoten, um eine neue zu beginnen.",
-      "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar."
+      "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar.",
+      "partial": "Einige Verknüpfungsgruppen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
     "title": "Code-Graph",
     "ui": {
       "back": "Zurück",
       "forward": "Vor",
       "fit": "An Ansicht anpassen",
-      "showTable": "Als Tabelle anzeigen",
+      "showTable": "Als Liste anzeigen",
       "showGraph": "Als Graph anzeigen",
       "direction": {
         "any": "Beide",
-        "inbound": "Aufrufer",
-        "outbound": "Aufgerufene"
+        "inbound": "Verwendet von",
+        "outbound": "Verwendet"
       },
       "includeTests": "Tests einbeziehen",
-      "showMore": "Mehr anzeigen",
-      "expand": "Erweitern",
-      "open": "Öffnen",
+      "expand": "Verknüpfungen zeigen",
+      "open": "Hier zentrieren",
       "nothingSelected": "Wählen Sie einen Knoten, um Details zu sehen.",
       "details": "Details",
-      "links": "Verknüpfungen: {{n}}",
       "table": {
         "caption": "Knoten in dieser Ansicht",
         "name": "Name",
@@ -7945,13 +8013,12 @@
         "file": "Datei",
         "actions": "Aktionen",
         "moreRows": "Weitere Zeilen anzeigen",
-        "callersShown": "Angezeigte Aufrufer",
-        "calleesShown": "Angezeigte Aufgerufene",
-        "focus": "Mittelpunkt"
+        "focus": "Mittelpunkt",
+        "relationship": "Beziehung"
       },
       "emptyPrompt": "Suchen Sie oben nach einer Funktion, Methode oder Klasse, um zu sehen, was sie aufruft und von wem sie aufgerufen wird.",
       "disclosure": "Zeigt nur, worauf Sie Zugriff haben.",
-      "legendInferred": "Gestrichelte Linien sind anhand des Namens abgeleitete Verknüpfungen.",
+      "legendInferred": "Gestrichelt: abgeleitete Verknüpfung",
       "disabled": "Der Code-Graph ist nicht aktiviert.",
       "search": {
         "repo": "Repository",
@@ -7961,6 +8028,7 @@
         "results": "Suchergebnisse",
         "noRepos": "Keine Code-Repositories, die Sie lesen können.",
         "noMatches": "Keine Treffer.",
+        "noneShown": "Unter den ersten durchsuchten Treffern ist keiner, den Sie öffnen können. Geben Sie mehr vom Namen ein, um die Suche einzugrenzen.",
         "chooseFirst": "Wählen Sie zuerst ein Repository",
         "minChars": "Geben Sie mindestens 2 Zeichen ein.",
         "more": "Es werden die ersten Treffer angezeigt. Geben Sie mehr ein, um die Suche einzugrenzen."
@@ -7972,20 +8040,27 @@
       "loading": "Wird geladen …",
       "legend": {
         "functions": "Funktionen und Methoden",
-        "classes": "Klassen und Schnittstellen",
-        "focus": "Mittelpunkt dieser Ansicht"
+        "classes": "Klassen und Schnittstellen"
       },
-      "openHint": "Öffnen: macht dies zum Mittelpunkt einer neuen Ansicht.",
-      "expandHint": "Erweitern: zeigt die Nachbarn hier an und behält die aktuelle Ansicht.",
+      "openHint": "Hier zentrieren: macht dies zur Mitte einer neuen Ansicht.",
+      "expandHint": "Zeigt seine Verknüpfungen hier und behält, was schon angezeigt wird.",
       "announce": {
         "opened": "{{n}} Elemente werden angezeigt.",
         "added": "{{n}} Elemente hinzugefügt."
       },
-      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Tabelle anzeigen“, um alle Knoten zu lesen und zu bedienen.",
+      "canvasHint": "Die Grafik ist für Screenreader nicht verfügbar. Nutzen Sie die Schaltfläche „Als Liste anzeigen“, um alle Knoten zu lesen und zu bedienen.",
       "selectionGone": "Das ausgewählte Element ist nicht mehr verfügbar.",
       "viewGraph": "Graph ansehen",
       "viewGraphOf": "Graph ansehen: {{repo}}",
-      "fillerNode": "{{kind}} in {{file}}"
+      "fillerNode": "{{kind}} in {{file}}",
+      "topLevelNode": "{{file}} · oberste Ebene",
+      "line": "Zeile {{n}}",
+      "relationships": "Beziehungen",
+      "relationshipsHint": "Klicken Sie eine an, um nur diese Verknüpfungen zu zeigen.",
+      "familiesLabel": "Angezeigte Verknüpfungen",
+      "moreRow": "Mehr anzeigen",
+      "countAtLeast": "{{n}}+",
+      "groupHead": "{{title}} · {{count}}"
     },
     "capped": "Die Grafik zeigt nur einen Teil dieser Ansicht. Die Tabelle listet alles auf.",
     "crowded": "Diese Ansicht wird voll. Grenzen Sie sie mit Filtern ein.",
@@ -7993,7 +8068,107 @@
       "testsOff": "Testdateien sind ausgeblendet. Liegt das Element im Testcode, schalten Sie „Tests einbeziehen“ ein."
     },
     "nothingNew": "Für diesen Knoten gibt es nichts weiter anzuzeigen.",
-    "tableOnly": "Es wird nur die Tabelle angezeigt, damit alles flüssig bleibt."
+    "tableOnly": "Es wird nur die Tabelle angezeigt, damit alles flüssig bleibt.",
+    "edge": {
+      "title": "Verknüpfung",
+      "found": "Gefunden",
+      "where": "Wo",
+      "inferredNote": "Abgeleitete Verknüpfungen werden über Typ oder Name zugeordnet, nicht über eine aufgelöste Referenz. Sie stimmen meist; prüfen Sie zur Sicherheit den Code."
+    },
+    "confidence": {
+      "EXTRACTED": "Aus dem Code gelesen",
+      "INFERRED": "Aus Typen oder Namen abgeleitet",
+      "none": "Aus der Dateistruktur"
+    },
+    "family": {
+      "calls": "Aufrufe",
+      "types": "Vererbung",
+      "imports": "Importe",
+      "members": "Mitglieder"
+    },
+    "group": {
+      "in": {
+        "calls": "Aufgerufen von",
+        "types": "Untertypen und Überschreibungen",
+        "imports": "Importiert von",
+        "members": "Gehört zu"
+      },
+      "out": {
+        "calls": "Ruft auf",
+        "types": "Erweitert, implementiert, überschreibt",
+        "imports": "Importiert",
+        "members": "Mitglieder"
+      }
+    },
+    "link": {
+      "CALLS": {
+        "out": "ruft auf",
+        "in": "aufgerufen von"
+      },
+      "INDIRECT_CALL": {
+        "out": "ruft indirekt auf",
+        "in": "indirekt aufgerufen von"
+      },
+      "INHERITS": {
+        "out": "erweitert",
+        "in": "erweitert von"
+      },
+      "IMPLEMENTS": {
+        "out": "implementiert",
+        "in": "implementiert von"
+      },
+      "OVERRIDES": {
+        "out": "überschreibt",
+        "in": "überschrieben von"
+      },
+      "IMPORTS": {
+        "out": "importiert",
+        "in": "importiert von"
+      },
+      "IMPORTS_FROM": {
+        "out": "importiert aus",
+        "in": "importiert von"
+      },
+      "EXPORTS": {
+        "out": "exportiert",
+        "in": "exportiert von"
+      },
+      "RE_EXPORTS": {
+        "out": "exportiert weiter",
+        "in": "weiter exportiert von"
+      },
+      "METHOD": {
+        "out": "hat Methode",
+        "in": "Methode von"
+      },
+      "DEFINES": {
+        "out": "definiert",
+        "in": "definiert in"
+      },
+      "CONTAINS": {
+        "out": "enthält",
+        "in": "in"
+      }
+    },
+    "code": {
+      "title": "Code",
+      "loading": "Code wird geladen…",
+      "failed": "Der Code konnte nicht geladen werden.",
+      "open": "Im Repository öffnen",
+      "atLine": "Der Code in Zeile {{n}}"
+    },
+    "path": {
+      "start": "Verbindung finden",
+      "startHint": "Finden, wie dieses Symbol ein anderes erreicht.",
+      "picking": "Verbindung von {{name}} wird gesucht. Suchen Sie oben das andere Symbol oder wählen Sie es im Graphen aus.",
+      "cancel": "Abbrechen",
+      "toHere": "Pfad hierher finden",
+      "title": "Wie {{from}} {{to}} erreicht",
+      "reversed": "{{to}} erreicht {{from}} nicht, deshalb verläuft dieser Pfad andersherum.",
+      "none": "Kein Pfad mit bis zu 6 Schritten verbindet diese beiden im Code, den Sie sehen können.",
+      "limited": "Die Suche hat aufgehört, bevor sie jede Verbindung prüfen konnte, und im geprüften Teil keinen Pfad gefunden. Die beiden können weiter außen trotzdem verbunden sein.",
+      "back": "Zurück zum Graphen"
+    }
   },
   "accessNotice": {
     "permissions_updating": "Einige Quellen aktualisieren Berechtigungen, daher können ein paar Ergebnisse einige Minuten lang fehlen.",
@@ -10736,5 +10911,168 @@
     "deniedTitle": "Nichts wurde verknüpft",
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
+  },
+  "dataExplorer": {
+    "title": "Daten-Explorer",
+    "readOnly": "Nur Lesen",
+    "clear": "Ansicht leeren",
+    "dismiss": "Schließen",
+    "gate": {
+      "offTitle": "Der Daten-Explorer ist ausgeschaltet",
+      "offBody": "Ihr Server-Betreiber kann ihn mit DATA_EXPLORER_ENABLED einschalten. Damit können Organisations-Admins die gespeicherten Daten ihrer eigenen Organisation durchsehen.",
+      "adminTitle": "Nur für Admins",
+      "adminBody": "Der Daten-Explorer zeigt jeden gespeicherten Datensatz der Organisation, daher können ihn nur Organisations-Admins öffnen."
+    },
+    "session": {
+      "subtitle": "Durchsuchen Sie den gespeicherten Graphen Ihrer Organisation: Sammlungen, Knoten und die Kanten dazwischen.",
+      "expired": "Ihre Explorer-Sitzung ist beendet. Starten Sie eine neue, um weiterzumachen.",
+      "refused": "Der Server hat die Explorer-Sitzung nicht akzeptiert. Starten Sie eine neue.",
+      "ended": "Sie haben die Explorer-Sitzung beendet.",
+      "reasonLabel": "Warum sehen Sie nach?",
+      "lengthLabel": "Sitzungsdauer",
+      "minutes": "{{n}} Min.",
+      "start": "Sitzung starten",
+      "startFailed": "Die Sitzung konnte nicht gestartet werden. Versuchen Sie es erneut.",
+      "notice": "Jede Sitzung und jeder Lesezugriff wird mit Ihrem Namen und dem gewählten Grund im Audit-Log festgehalten. Geheimnisse werden maskiert, und hier lassen sich keine Daten ändern.",
+      "timerHint": "Verbleibende Zeit dieser Explorer-Sitzung",
+      "end": "Sitzung beenden"
+    },
+    "reasons": {
+      "debugging": "Fehlersuche",
+      "debuggingHint": "Im Produkt stimmt etwas nicht",
+      "incident": "Störung",
+      "incidentHint": "Ein Ausfall oder Datenproblem wird gerade behandelt",
+      "support": "Support",
+      "supportHint": "Eine Frage aus der Organisation beantworten",
+      "development": "Entwicklung",
+      "developmentHint": "Eine Funktion bauen oder testen"
+    },
+    "sidebar": {
+      "title": "Sammlungen",
+      "refresh": "Zahlen aktualisieren",
+      "filter": "Sammlungen filtern",
+      "nodes": "Knotensammlungen",
+      "edges": "Kantensammlungen",
+      "none": "Keine",
+      "openHint": "Eine Stichprobe von {{name}} laden"
+    },
+    "query": {
+      "collection": "Sammlung",
+      "field": "Feld",
+      "op": "Vergleich",
+      "ops": {
+        "eq": "ist gleich",
+        "prefix": "beginnt mit",
+        "contains": "enthält"
+      },
+      "value": "Wert (leer lädt eine Stichprobe)",
+      "search": "Suchen",
+      "sample": "Stichprobe laden",
+      "history": "Letzte Suchen",
+      "loadMore": "Mehr laden",
+      "filterToggle": "Feldfilter",
+      "fieldsDeclared": "Felder",
+      "fieldsSeen": "In geladenen Knoten gesehen",
+      "fieldOther": "Anderes Feld…",
+      "pickField": "Aus der Liste wählen"
+    },
+    "views": {
+      "graph": "Graph",
+      "table": "Tabelle",
+      "raw": "Rohdaten"
+    },
+    "errors": {
+      "session": "Ihre Explorer-Sitzung ist beendet.",
+      "refused": "Sie haben keinen Zugriff mehr auf den Daten-Explorer.",
+      "off": "Der Daten-Explorer wurde auf diesem Server ausgeschaltet.",
+      "notFound": "Kein Knoten mit dieser ID in dieser Sammlung.",
+      "tooSlow": "Das Lesen hat zu lange gedauert. Grenzen Sie es mit einem Filter ein.",
+      "rateLimited": "Zu viele Lesezugriffe in einer Minute. Warten Sie kurz und versuchen Sie es erneut.",
+      "unavailable": "Der Speicher hat nicht geantwortet. Es wurde nichts geändert; versuchen Sie es erneut.",
+      "invalid": "Die Anfrage war ungültig. Leeren Sie die Ansicht und suchen Sie erneut.",
+      "full": "Die Ansicht enthält die meisten Knoten, die sie zeichnen kann (50.000). Blenden Sie Knoten aus oder leeren Sie die Ansicht, um mehr zu laden."
+    },
+    "inspector": {
+      "empty": "Klicken Sie auf einen Knoten, um seine Eigenschaften zu sehen. Doppelklicken Sie, um seine Nachbarn zu laden.",
+      "group": "Gruppe",
+      "missing": "Fehlt",
+      "close": "Schließen",
+      "groupBody": "{{loaded}} von {{total}} {{edge}}-Nachbarn sind gezeichnet. Laden Sie sie seitenweise.",
+      "loadMore": "Nächste Seite laden",
+      "expandAll": "Alle erweitern",
+      "focus": "Fokussieren",
+      "hide": "Ausblenden",
+      "edges": "Kanten",
+      "noEdges": "Dieser Knoten hat keine Kanten.",
+      "out": "Ausgehend",
+      "in": "Eingehend",
+      "expand": "Erweitern",
+      "properties": "Eigenschaften",
+      "noProps": "Keine gespeicherten Eigenschaften.",
+      "copied": "Kopiert",
+      "copyId": "ID kopieren",
+      "redacted": "verborgen",
+      "pending": "Noch nicht gezeichnet",
+      "pendingCount": "{{loaded}} von {{total}} geladen",
+      "edgeBadge": "Beziehung",
+      "from": "Von",
+      "to": "Nach"
+    },
+    "table": {
+      "collection": "Sammlung",
+      "label": "Bezeichnung",
+      "key": "Schlüssel",
+      "edge": "Kante",
+      "from": "Von",
+      "to": "Nach",
+      "nodes": "Knoten",
+      "edges": "Kanten",
+      "rows": "{{n}} Zeilen",
+      "empty": "Noch nichts in der Ansicht."
+    },
+    "raw": {
+      "empty": "Noch keine Antwort.",
+      "cut": "{{n}} weitere Zeichen nicht angezeigt",
+      "copy": "JSON kopieren"
+    },
+    "canvas": {
+      "label": "Graph mit {{nodes}} Knoten und {{edges}} Kanten",
+      "emptyTitle": "Mit einer Sammlung beginnen",
+      "emptyBody": "Wählen Sie links eine Sammlung oder suchen Sie einen Knoten über ein Feld. Doppelklicken Sie auf einen Knoten, um ihn zu erweitern.",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Bildschirm anpassen",
+      "relayout": "Neu anordnen",
+      "counts": "{{nodes}} Knoten · {{edges}} Kanten",
+      "large": "Große Ansicht",
+      "largeHint": "Kanten und Beschriftungen werden beim Bewegen eines großen Graphen ausgeblendet, damit er flüssig bleibt.",
+      "keys": {
+        "title": "Tastenkürzel",
+        "expand": "erweitern",
+        "hide": "ausblenden",
+        "fit": "an Bildschirm anpassen",
+        "clear": "Auswahl aufheben",
+        "find": "in Ansicht suchen",
+        "panels": "Seitenleisten aus- oder einblenden"
+      },
+      "noWebglTitle": "Dieser Browser kann den Graphen nicht zeichnen",
+      "noWebglBody": "Ein großer Graph braucht zum flüssigen Zeichnen WebGL 2, das dieser Browser oder Rechner nicht bietet (keine Grafikbeschleunigung). Alles andere funktioniert: Die Tabelle zeigt dieselben Knoten und Kanten.",
+      "openTable": "Tabelle öffnen",
+      "inView": "Kanten in der Ansicht: {{n}}"
+    },
+    "find": {
+      "placeholder": "In Ansicht suchen",
+      "count": "{{at}} von {{total}}",
+      "none": "Kein Treffer",
+      "previous": "Vorheriger Treffer",
+      "next": "Nächster Treffer",
+      "clear": "Leeren"
+    },
+    "panels": {
+      "hideCollections": "Sammlungen ausblenden",
+      "showCollections": "Sammlungen einblenden",
+      "hideDetails": "Details ausblenden",
+      "showDetails": "Details einblenden"
+    }
   }
 }

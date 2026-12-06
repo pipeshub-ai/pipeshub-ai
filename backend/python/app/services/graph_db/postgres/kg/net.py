@@ -65,6 +65,8 @@ VERIFY_SHARE = 0.2
 SKIP_RETRY_S = 30.0              # a verify that found a change waiting in the log starts again this much later, from the beginning
 VERIFY_BUDGET_S = 4.0            # seconds one connector's chunks run per pass (at least one page); the next pass goes on from the cursor. Short, so that the turns go round the connectors often
 VERIFY_TIMEOUT = "30s"           # one chunk of a verify (a page of a connector), in a snapshot of its own
+BEGIN_WAIT_S = 5.0               # how long a verify tries for a connector lock the projection holds before it leaves the connector to a later turn
+BEGIN_POLL_S = 0.25
 OVERDUE_INTERVALS = 24           # a full verify not completed within this many intervals is logged as an error and raised on the gauge
 MARKER = "3:@demote"             # the one key of a demotion request in the change log, a record that is not there. The drain never takes a row that holds it (drainer.py), so it stays until the worker has acted
 # A row of this key alone is the only one a service may insert into the change log itself (kg_0022's stamp trigger spells it too); every other row is the capture trigger's.
@@ -395,13 +397,17 @@ async def _chunk(db: KernelDB, org: str, app: str, cur: Cursor) -> str:
         return await db.run(go, isolation="repeatable_read", custom_plan=True)
 
 
-async def _begin(db: KernelDB, org: str, app: str) -> int:
-    """The write count of the connector, read under its lock: a unit that has counted and not yet committed holds the lock, so this waits for it, and what the first page reads includes it."""
-    async def go(tx: Tx) -> int:
-        await locks.lock_apps(tx, org, {app}, org_wide=False)
-        return locks.written(org, app)
+async def _begin(db: KernelDB, org: str, app: str) -> int | None:
+    """The write count of the connector, read under its lock: a unit that has counted and not yet committed holds the lock, so this waits for it, and what the first page reads includes it.
+    The lock is tried, not waited for, in a short unit per try for at most ``BEGIN_WAIT_S``: a waiter would queue ahead of the projection's next unit of the connector, and its lock
+    timeout would be a failed query. None: the projection kept the lock all that time (the scan is busy and tries again later)."""
+    async def go(tx: Tx) -> int | None:
+        return locks.written(org, app) if await locks.try_lock_apps(tx, org, {app}) else None
+    deadline = time.monotonic() + BEGIN_WAIT_S
     with bind(drainer._ctx(org)):
-        return await db.run(go, write=True)
+        while (mark := await db.run(go, write=True)) is None and time.monotonic() < deadline:  # noqa: ASYNC110 -- tried on purpose: a waiter would queue ahead of the projection
+            await asyncio.sleep(BEGIN_POLL_S)
+    return mark
 
 
 async def _principals(db: KernelDB, org: str) -> bool:
@@ -459,7 +465,9 @@ async def verify_due(db: KernelDB, org: str, states: dict[tuple[str, str], Verif
                 st.since = st.since or time.monotonic()
                 try:
                     mark = await _begin(db, org, app)
-                except Exception:                                # the lock is held longer than this unit may wait (a projection unit holds it up to its statement timeout): no scan state survives
+                except Exception:                                # a try that failed (the query's own log says why) is no more than a busy lock
+                    mark = None
+                if mark is None:                                 # the projection held the lock all along: no scan state survives
                     NET.inc("verify", "busy")
                     st.cursor, st.due = None, time.monotonic() + SKIP_RETRY_S
                     break

@@ -65,6 +65,8 @@ const {
   trailingStoppedReplyId,
 } = await import('../streaming');
 const { streamSSERequest } = await import('@/lib/api');
+const { chatExtension } = await import('@/config');
+const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
 
 const SLOT_ID = 'slot-under-test';
 
@@ -76,6 +78,7 @@ function makeSlot(overrides: Partial<ChatSlot> = {}): ChatSlot {
     agentStreamTools: null,
     projectId: null,
     isTemp: false,
+    isTemporaryChat: false,
     isInitialized: true,
     hasLoaded: true,
     messages: [],
@@ -266,6 +269,219 @@ describe('cancelStreamForSlot — Stop before the conversation id is known (firs
 
     expect(mockedCancelStream).toHaveBeenCalledWith('conv-late', runId, undefined);
     streamSpy.mockRestore();
+  });
+});
+
+describe('cancelStreamForSlot — early Stop when the stream adopts the server run id (collaborative chats)', () => {
+  let callbacks: { onRunId?: (id: string) => void; onConnected?: (data: unknown) => void } = {};
+  let streamSpy: ReturnType<typeof vi.spyOn>;
+  let beginSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    callbacks = {};
+    streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: typeof callbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    beginSpy = vi.spyOn(chatExtension.stream, 'begin').mockReturnValue({ adoptServerRunId: true } as never);
+    seedSlot({ convId: null, isTemp: true, isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'first question', { query: 'first question' } as never);
+  });
+
+  afterEach(() => {
+    streamSpy.mockRestore();
+    beginSpy.mockRestore();
+  });
+
+  it('posts the cancel with the conversation id and the server run id', async () => {
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+    callbacks.onConnected?.({ conversationId: 'conv-new', runId: 'server-run' });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-new', 'server-run', undefined);
+  });
+
+  it('settles the UI at the grace timeout after the server run id was adopted', async () => {
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(useChatStore.getState().slots[SLOT_ID]?.isStreaming).toBe(false);
+    expect(useChatStore.getState().slots[SLOT_ID]?.stopping).toBe(false);
+  });
+
+  it('still cancels the server run id when it and the conversation id arrive after the grace timeout', async () => {
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    callbacks.onRunId?.('server-run');
+    callbacks.onConnected?.({ conversationId: 'conv-late', runId: 'server-run' });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-late', 'server-run', undefined);
+  });
+});
+
+describe('cancelStreamForSlot — an acknowledgement for the client run id after the stream adopted the server one', () => {
+  let callbacks: { onRunId?: (id: string) => void } = {};
+  let streamSpy: ReturnType<typeof vi.spyOn>;
+  let beginSpy: ReturnType<typeof vi.spyOn>;
+  let answerFirst: (value: { cancelled: boolean }) => void = () => {};
+  let clientRunId: string | null | undefined;
+
+  beforeEach(() => {
+    callbacks = {};
+    streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: typeof callbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    beginSpy = vi.spyOn(chatExtension.stream, 'begin').mockReturnValue({ adoptServerRunId: true } as never);
+    mockedCancelStream.mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }));
+    seedSlot({ isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'follow-up', { query: 'follow-up' } as never);
+    clientRunId = useChatStore.getState().slots[SLOT_ID]?.runId;
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+  });
+
+  afterEach(() => {
+    streamSpy.mockRestore();
+    beginSpy.mockRestore();
+  });
+
+  it('asks again by the server run id, since the server may only have acknowledged an id nobody owns', async () => {
+    answerFirst({ cancelled: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mockedCancelStream).toHaveBeenNthCalledWith(1, 'conv-1', clientRunId, undefined);
+    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+  });
+
+  it('finishes the Stop once the server run id is acknowledged', async () => {
+    answerFirst({ cancelled: true });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(mockedCancelStream).toHaveBeenCalledTimes(2);
+    const slot = useChatStore.getState().slots[SLOT_ID];
+    expect(slot?.isStreaming).toBe(false);
+    expect(slot?.remoteRunInProgress, 'the next send is not held back').toBe(false);
+  });
+
+  it('holds the thread when the server run id is not acknowledged, since that run may still be going', async () => {
+    mockedCancelStream.mockResolvedValue({ cancelled: false });
+    answerFirst({ cancelled: true });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(mockedCancelStream.mock.calls.length).toBeGreaterThan(2);
+    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+    expect(useChatStore.getState().slots[SLOT_ID]?.remoteRunInProgress, 'sends wait for the server').toBe(true);
+  });
+
+  it('keeps retrying the server run id when the stale answer was not an acknowledgement', async () => {
+    mockedCancelStream.mockResolvedValueOnce({ cancelled: false });
+    answerFirst({ cancelled: false });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(mockedCancelStream.mock.calls.length).toBeGreaterThan(2);
+    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+  });
+});
+
+describe('cancelStreamForSlot — a Stop while the route is pending, after the stream adopted the server run id', () => {
+  type RouteCallbacks = {
+    onRunId?: (id: string) => void;
+    onLegacyTurn?: () => void;
+    onDurableRunAccepted?: (run: unknown) => void;
+  };
+  let callbacks: RouteCallbacks = {};
+  let streamSpy: ReturnType<typeof vi.spyOn>;
+  let beginSpy: ReturnType<typeof vi.spyOn>;
+  let durableCancelSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    callbacks = {};
+    streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: RouteCallbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    beginSpy = vi.spyOn(chatExtension.stream, 'begin').mockReturnValue({ adoptServerRunId: true } as never);
+    durableCancelSpy = vi.spyOn(ChatApi, 'cancelCurrentDurableRun').mockResolvedValue(undefined as never);
+    useFeatureFlagsStore.setState({ agentHarness: { useHarness: true } } as never);
+    seedSlot({ isStreaming: false, runId: null, messages: [] });
+    void streamMessageForSlot(SLOT_ID, 'follow-up', { query: 'follow-up' } as never);
+    cancelStreamForSlot(SLOT_ID);
+    callbacks.onRunId?.('server-run');
+  });
+
+  afterEach(() => {
+    streamSpy.mockRestore();
+    beginSpy.mockRestore();
+    durableCancelSpy.mockRestore();
+    useFeatureFlagsStore.setState({ agentHarness: null } as never);
+  });
+
+  it("cancels today's loop by the server run id once the route is known", async () => {
+    callbacks.onLegacyTurn?.();
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(mockedCancelStream).toHaveBeenCalledWith('conv-1', 'server-run', undefined);
+    expect(useChatStore.getState().slots[SLOT_ID]?.routePending).toBe(false);
+  });
+
+  it('cancels the durable run once the route is known', () => {
+    const run = { agentId: 'agent-1', sessionId: 'session-1', runId: 'durable-run' };
+    callbacks.onDurableRunAccepted?.(run);
+
+    expect(durableCancelSpy).toHaveBeenCalledWith('agent-1', 'session-1', 'durable-run');
+  });
+
+  it("leaves an unacknowledged cancel to today's loop when its route arrives late in the wait", async () => {
+    mockedCancelStream.mockResolvedValue({ cancelled: false });
+    await vi.advanceTimersByTimeAsync(19_000);
+    callbacks.onLegacyTurn?.();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(useChatStore.getState().slots[SLOT_ID]?.isStreaming).toBe(false);
+    expect(useChatStore.getState().slots[SLOT_ID]?.remoteRunInProgress).toBe(true);
+  });
+
+  it('settles the UI at the grace timeout when no route arrives', async () => {
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(useChatStore.getState().slots[SLOT_ID]?.isStreaming).toBe(false);
+    expect(useChatStore.getState().slots[SLOT_ID]?.stopping).toBe(false);
+  });
+});
+
+describe('cancelStreamForSlot — early Stop on a regenerate when only the connected frame names the server run', () => {
+  it('cancels the server run id once the frame arrives after the grace timer', async () => {
+    let callbacks: { onConnected?: (data: unknown) => void } = {};
+    const regenSpy = vi.spyOn(ChatApi, 'streamRegenerate').mockImplementation(((_c: string, _m: string, cb: typeof callbacks) => {
+      callbacks = cb;
+      return new Promise(() => {});
+    }) as never);
+    // Unacknowledged, so the cancel keeps retrying and the next attempt shows the id it names.
+    mockedCancelStream.mockResolvedValue({ cancelled: false });
+    seedSlot({
+      isStreaming: false,
+      runId: null,
+      messages: [
+        { role: 'user', id: 'u1', content: [{ type: 'text', text: 'q' }] },
+        { role: 'assistant', id: 'b1', content: [{ type: 'text', text: 'old answer' }], metadata: { custom: { messageId: 'b1' } } },
+      ],
+    });
+    void streamRegenerateForSlot(SLOT_ID, 'b1');
+    await vi.waitFor(() => expect(regenSpy).toHaveBeenCalled());
+
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useChatStore.getState().slots[SLOT_ID]?.runId).toBeNull();
+
+    callbacks.onConnected?.({ conversationId: 'conv-1', runId: 'server-run' });
+    await vi.advanceTimersByTimeAsync(3500);
+
+    expect(mockedCancelStream).toHaveBeenLastCalledWith('conv-1', 'server-run', undefined);
+    regenSpy.mockRestore();
   });
 });
 
@@ -921,5 +1137,118 @@ describe('cancelStreamForSlot — a run that outlived a reload (this tab streams
     cancelStreamForSlot(SLOT_ID);
 
     expect(mockedCancelStream).not.toHaveBeenCalled();
+  });
+});
+
+describe('streamMessageForSlot — temporary chat stays off the sidebar', () => {
+  it('does not enqueue a pending sidebar row when the slot is a temporary chat', async () => {
+    const streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockResolvedValue(undefined);
+    useChatStore.setState({ pendingConversations: {} });
+    seedSlot({
+      convId: null,
+      isTemp: true,
+      isTemporaryChat: true,
+      isStreaming: false,
+      runId: null,
+      messages: [],
+    });
+
+    await streamMessageForSlot(SLOT_ID, 'hello', { query: 'hello' } as never);
+
+    expect(useChatStore.getState().pendingConversations).toEqual({});
+    streamSpy.mockRestore();
+  });
+
+  it('still enqueues a pending sidebar row for a normal new chat', async () => {
+    const streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockResolvedValue(undefined);
+    useChatStore.setState({ pendingConversations: {} });
+    seedSlot({
+      convId: null,
+      isTemp: true,
+      isTemporaryChat: false,
+      isStreaming: false,
+      runId: null,
+      messages: [],
+    });
+
+    await streamMessageForSlot(SLOT_ID, 'hello', { query: 'hello' } as never);
+
+    expect(useChatStore.getState().pendingConversations[SLOT_ID]).toBeTruthy();
+    streamSpy.mockRestore();
+  });
+
+  it('does not insert a Recents row when a temporary chat completes', async () => {
+    type Cb = { onComplete?: (d: unknown) => void | Promise<void> };
+    let callbacks: Cb = {};
+    const streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: Cb) => {
+      callbacks = cb;
+      return Promise.resolve();
+    }) as never);
+    useChatStore.setState({ pendingConversations: {}, conversations: [] });
+    seedSlot({
+      convId: null,
+      isTemp: true,
+      isTemporaryChat: true,
+      isStreaming: false,
+      runId: null,
+      messages: [],
+    });
+
+    await streamMessageForSlot(SLOT_ID, 'hello', { query: 'hello' } as never);
+    const now = new Date().toISOString();
+    await callbacks.onComplete?.({
+      conversation: {
+        _id: 'temp-conv-1',
+        title: 'Temporary chat',
+        createdAt: now,
+        updatedAt: now,
+        isShared: false,
+        messages: [
+          { _id: 'u1', messageType: 'user_query', content: 'hello', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], createdAt: now, updatedAt: now },
+          { _id: 'b1', messageType: 'bot_response', content: 'hi', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], createdAt: now, updatedAt: now },
+        ],
+      },
+    });
+
+    expect(useChatStore.getState().conversations.map((c) => c.id)).not.toContain('temp-conv-1');
+    expect(useChatStore.getState().slots[SLOT_ID]?.convId).toBe('temp-conv-1');
+    streamSpy.mockRestore();
+  });
+
+  it('still inserts a Recents row when a normal new chat completes', async () => {
+    type Cb = { onComplete?: (d: unknown) => void | Promise<void> };
+    let callbacks: Cb = {};
+    const streamSpy = vi.spyOn(ChatApi, 'streamMessage').mockImplementation(((_req: unknown, cb: Cb) => {
+      callbacks = cb;
+      return Promise.resolve();
+    }) as never);
+    useChatStore.setState({ pendingConversations: {}, conversations: [] });
+    seedSlot({
+      convId: null,
+      isTemp: true,
+      isTemporaryChat: false,
+      isStreaming: false,
+      runId: null,
+      messages: [],
+    });
+
+    await streamMessageForSlot(SLOT_ID, 'hello', { query: 'hello' } as never);
+    const now = new Date().toISOString();
+    await callbacks.onComplete?.({
+      conversation: {
+        _id: 'real-conv-1',
+        title: 'Hello',
+        createdAt: now,
+        updatedAt: now,
+        isShared: false,
+        messages: [
+          { _id: 'u1', messageType: 'user_query', content: 'hello', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], createdAt: now, updatedAt: now },
+          { _id: 'b1', messageType: 'bot_response', content: 'hi', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], createdAt: now, updatedAt: now },
+        ],
+      },
+    });
+
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toContain('real-conv-1');
+    streamSpy.mockRestore();
   });
 });
