@@ -2512,6 +2512,96 @@ class TestFetchGroupMembers:
         (_, members), = c.data_entities_processor.on_new_user_groups.await_args.args[0]
         assert [u.source_user_id for u in members] == ["acc-d"]
 
+    @staticmethod
+    def _relink_conn(stored: list[tuple[str, str]], listed: list[dict], members: list[dict]) -> tuple[ConfluenceConnector, MagicMock]:
+        """Linked users kept as the graph keeps them (one link per email, overwritten by a later upsert); every
+        write the user and group syncs make recorded in order on one mock."""
+        c = _conn()
+        dep = c.data_entities_processor
+        links = {e.lower(): AppUser(app_name=Connectors.CONFLUENCE, connector_id="conn-cov-1", source_user_id=sid,
+                                    org_id="org", email=e, full_name=e, id=f"node-{e}") for sid, e in stored}
+        calls = MagicMock()
+        calls.attach_mock(AsyncMock(return_value=2), "remove")
+        calls.attach_mock(AsyncMock(side_effect=lambda users: links.update({u.email.lower(): u for u in users})), "link")
+        calls.attach_mock(AsyncMock(), "groups")
+        calls.attach_mock(AsyncMock(), "migrate")
+        dep.remove_user_access_to_connector = calls.remove
+        dep.on_new_app_users = calls.link
+        dep.on_new_user_groups = calls.groups
+        dep.migrate_group_to_user_by_external_id = calls.migrate
+        dep.get_all_app_users = AsyncMock(side_effect=lambda *a, **k: list(links.values()))
+        dep.withdraw_app_user_access = AsyncMock()
+        ds = MagicMock()
+        ds.search_users = AsyncMock(return_value=_resp(200, {"results": [{"user": u} for u in listed]}))
+        ds.get_groups = AsyncMock(return_value=_resp(200, {"results": [{"id": "g1", "name": "Group 1"}]}))
+        ds.get_group_members = AsyncMock(return_value=_resp(200, {"results": members}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        c._account_statuses_known = True
+        return c, calls
+
+    NEAR = [("acc-dd", "dd@t.com"), ("acc-co", "d@t.co"), ("acc-u", "d@u.com")]  # similar addresses, unchanged
+
+    @pytest.mark.asyncio
+    async def test_an_address_listed_on_a_new_account_loses_the_old_accounts_grants_before_it_is_linked(self) -> None:
+        """A deleted account's address given to a new account: the user's grants written for the old account go
+        before the link names the new one; unchanged accounts, similar addresses included, keep theirs."""
+        c, calls = self._relink_conn(
+            [("acc-old", "D@t.com"), *self.NEAR],
+            [{"accountId": "acc-new", "email": "d@t.com", "displayName": "D"},
+             *({"accountId": sid, "email": e, "displayName": e} for sid, e in self.NEAR)],
+            [],
+        )
+
+        await c._sync_users()
+
+        assert [m[0] for m in calls.mock_calls[:2]] == ["remove", "link"]
+        calls.remove.assert_awaited_once_with("conn-cov-1", "D@t.com")
+        calls.migrate.assert_any_await(group_external_id="acc-new", user_email="d@t.com", connector_id="conn-cov-1")
+
+    @pytest.mark.asyncio
+    async def test_an_address_a_group_shows_on_a_new_account_loses_the_old_accounts_grants_before_groups_are_saved(self) -> None:
+        """The user search hides emails, group member lists show them: the address on another active account is
+        linked to that account in place of the old one, after the old one's grants go and before groups are saved."""
+        c, calls = self._relink_conn(
+            [("acc-old", "d@t.com"), *self.NEAR],
+            [{"accountId": "acc-old", "displayName": "Former user"}, {"accountId": "acc-new", "displayName": "D"},
+             *({"accountId": sid, "displayName": e} for sid, e in self.NEAR)],
+            [{"accountId": "acc-new", "email": "d@t.com", "accountStatus": "active"},
+             *({"accountId": sid, "email": e, "accountStatus": "active"} for sid, e in self.NEAR)],
+        )
+        c._jira_user_search_allowed = AsyncMock(return_value=False)
+
+        await c._sync_users()
+        calls.remove.assert_not_awaited()
+        await c._sync_user_groups()
+
+        assert [m[0] for m in calls.mock_calls if m[0] != "migrate"] == ["remove", "link", "groups"]
+        calls.remove.assert_awaited_once_with("conn-cov-1", "d@t.com")
+        (relinked,) = calls.link.await_args.args
+        assert [(u.source_user_id, u.email) for u in relinked] == [("acc-new", "d@t.com")]
+        calls.migrate.assert_awaited_once_with(group_external_id="acc-new", user_email="d@t.com", connector_id="conn-cov-1")
+        (_, saved_members), = calls.groups.await_args.args[0]
+        assert {u.email for u in saved_members} == {"d@t.com", *(e for _, e in self.NEAR)}
+
+    @pytest.mark.asyncio
+    async def test_later_syncs_take_nothing_once_the_link_names_the_new_account(self) -> None:
+        """Confluence keeps listing the deleted account, but the stored link names the new one: nothing is removed."""
+        c, calls = self._relink_conn(
+            [("acc-new", "d@t.com"), *self.NEAR],
+            [{"accountId": "acc-old", "displayName": "Former user"}, {"accountId": "acc-new", "displayName": "D"}],
+            [{"accountId": "acc-new", "email": "d@t.com", "accountStatus": "active"}],
+        )
+        c._jira_user_search_allowed = AsyncMock(return_value=False)
+
+        for _ in range(2):
+            await c._sync_users()
+            await c._sync_user_groups()
+            await c._reconcile_inactive_app_users()
+
+        calls.remove.assert_not_awaited()
+        calls.link.assert_not_awaited()
+        c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_after_a_restart_an_inactive_account_is_never_linked(self) -> None:
         c = self._group_sync_conn([_resp(200, {"results": [
