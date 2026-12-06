@@ -407,8 +407,17 @@ CONNECTOR_ROOTS = (
     f"{PYTHON}/app/sources/external",
     *_EXTRA["root"],
 )
-# Connector framework code, which starts every connector, so it may import any connector folder.
-CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
+# Connector framework code, which starts every connector, so it may import any connector folder. The permission
+# readers in ee/ belong to many connectors and import their folders, so they count as framework code too, unless a
+# downstream roots file already lists a folder that holds them or lies inside them: that listing decides instead.
+_EE_PERMISSION_SYNC = f"{PYTHON}/app/ee/permission_sync"
+_EE_LISTED = any(
+    f"{_EE_PERMISSION_SYNC}/".startswith(f"{p}/") or f"{p}/".startswith(f"{_EE_PERMISSION_SYNC}/")
+    for p in (*_EXTRA["root"], *_EXTRA["core"])
+)
+CONNECTOR_CORE = (
+    f"{PYTHON}/app/connectors/core", *(() if _EE_LISTED else (_EE_PERMISSION_SYNC,)), *_EXTRA["core"]
+)
 # A folder inside a connector root (a framework folder or another root) would read as a connector named after it.
 _LISTED = [("root", r) for r in CONNECTOR_ROOTS] + [("core", c) for c in CONNECTOR_CORE]
 for _i, (_kind, _folder) in enumerate(_LISTED):
