@@ -152,11 +152,14 @@ async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bo
     while need and (flight := next((done for sks, done in _READING.get(key, ()) if not sks.isdisjoint(need)), None)) is not None:
         try:
             await asyncio.wait_for(flight.wait(), until - asyncio.get_running_loop().time())
+            spent = False
         except TimeoutError:
-            break                                       # this unit's transaction has been idle long enough: it reads the rest itself
-        kept = LITERALS_KEPT.at(org, epoch)
+            spent = True                                # this unit's transaction has been idle long enough: it reads the rest itself
+        kept = LITERALS_KEPT.at(org, epoch)             # also after a spent wait: the chunks the other read has kept so far are not read again
         out.update({sk: kept[sk] for sk in need if sk in kept})
         need = [sk for sk in need if sk not in kept]
+        if spent:
+            break
     LITERAL_CACHE.inc("hit", value=hit)
     LITERAL_CACHE.inc("shared", value=len(out) - hit)
     LITERAL_CACHE.inc("miss", value=len(need))

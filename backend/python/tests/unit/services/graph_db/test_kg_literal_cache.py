@@ -94,3 +94,27 @@ async def test_a_waiter_reads_itself_once_its_wait_is_spent(monkeypatch) -> None
     assert reads == [[1]] and not slow.done()
     held.set()
     await slow
+
+
+async def test_a_spent_wait_takes_the_chunks_the_other_read_kept_so_far(monkeypatch) -> None:
+    """The other unit reads in chunks and keeps each as it goes: a waiter whose wait is spent reads only the chunks not kept yet."""
+    monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
+    monkeypatch.setattr(kg_read, "SHARED_WAIT_S", 0.05)
+    monkeypatch.setattr(kg_read, "CHUNK", 2)
+    reads: list[list[int]] = []
+    first, second = asyncio.Event(), asyncio.Event()
+
+    class _Chunked(_Tx):                                # the other unit's first chunk ends at ``first``, its second at ``second``
+        async def fetchrow(self, sql: str, org: str, sks: list[int]) -> dict:
+            await (first if sks == [1, 2] else second).wait()
+            return await super().fetchrow(sql, org, sks)
+    other = asyncio.create_task(kg_read.literals(_Chunked(reads, delay=0), "o1", [1, 2, 3, 4]))
+    while not kg_read._READING:
+        await asyncio.sleep(0)
+    waiter = asyncio.create_task(kg_read.literals(_Tx(reads, delay=0), "o1", [1, 2, 3, 4]))
+    await asyncio.sleep(0)                              # the waiter waits for the other read, with nothing kept yet
+    first.set()
+    assert await waiter == {sk: (f"n{sk}", False) for sk in (1, 2, 3, 4)}
+    assert reads == [[1, 2], [3, 4]] and not other.done()
+    second.set()
+    await other
