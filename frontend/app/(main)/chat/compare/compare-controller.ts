@@ -104,17 +104,15 @@ if (typeof window !== 'undefined') {
 }
 
 let watching = false;
-/** Leaving the conversation, or losing either slot, must not leave a hidden stream running. */
+/** Losing either slot ends the turn. Merely moving to another chat does not: both streams keep running and the answers wait unchosen. */
 function watchSlots(): void {
   if (watching) return;
   watching = true;
-  useChatStore.subscribe((state, prev) => {
+  useChatStore.subscribe((state) => {
     for (const [primary, turn] of Object.entries(useCompareStore.getState().turns)) {
+      // Moving to another chat keeps the turn: both answers must still be there, unchosen, on coming back.
+      // Sending the next message without choosing is what settles it (settleBeforeSend).
       if (!state.slots[primary] || (turn.branchSlotId && !state.slots[turn.branchSlotId])) {
-        void dropCompare(primary, { cancelPrimary: false });
-      // A transient null (the page re-resolving the URL) is not a navigation, and the primary keeps
-      // running in the background like any chat; only moving to another chat drops the branch.
-      } else if (state.activeSlotId && state.activeSlotId !== prev.activeSlotId && state.activeSlotId !== primary) {
         void dropCompare(primary, { cancelPrimary: false });
       }
     }

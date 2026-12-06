@@ -322,6 +322,21 @@ describe('the toggle follows the chat', () => {
     expect(useCompareStore.getState().enabled).toBe(false);
   });
 
+  it('keeps both unchosen answers when the user goes to another chat and comes back', async () => {
+    enableCompare();
+    await runToCompletion();
+    const before = turn();
+
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+    await flush();
+    useChatStore.setState({ activeSlotId: primarySlotId });
+    await flush();
+
+    expect(turn()?.turnId).toBe(before?.turnId);
+    expect(turn()?.branchSlotId).toBe(before?.branchSlotId);
+    expect(api.count('POST /api/v1/conversations/conv-1/compare/choose')).toBe(0);
+  });
+
   it('stays on while the page only gains a query string, and switches off on another path', async () => {
     enableCompare();
     window.history.replaceState(null, '', '/chat/?conversationId=conv-1');
@@ -450,7 +465,7 @@ describe('leaving the comparison', () => {
     expect(slotOf(branchSlotId)).toBeUndefined();
   });
 
-  it('stops the branch but lets the primary keep running when the user switches conversation', async () => {
+  it('lets both streams keep running when the user switches conversation', async () => {
     enableCompare();
     streams[PRIMARY] = planOf([turnStarted()], { hang: true });
     streams[BRANCH] = planOf([], { hang: true });
@@ -458,16 +473,14 @@ describe('leaving the comparison', () => {
     await vi.waitFor(() => expect(slotOf(turn()?.branchSlotId ?? '')?.isStreaming).toBe(true));
     const branchSlotId = turn()!.branchSlotId!;
 
-    const other = useChatStore.getState().createSlot('conv-other');
-    useChatStore.getState().setActiveSlot(other);
+    useChatStore.getState().setActiveSlot(useChatStore.getState().createSlot('conv-other'));
+    await flush();
 
-    await vi.waitFor(() => expect(turn()).toBeUndefined());
-    expect(slotOf(branchSlotId)).toBeUndefined();
-    await vi.waitFor(() => {
-      expect(api.count('POST /api/v1/conversations/branch-1/cancel')).toBe(1);
-    });
+    expect(turn()?.branchSlotId).toBe(branchSlotId);
+    expect(slotOf(branchSlotId)?.isStreaming).toBe(true);
+    expect(api.count('POST /api/v1/conversations/branch-1/cancel')).toBe(0);
     expect(api.count('POST /api/v1/conversations/conv-1/cancel')).toBe(0);
-    expect(events).toContain('choose primary');
+    expect(events).not.toContain('choose primary');
   });
 
   it('removes a branch that finished being created after the turn was dropped', async () => {
@@ -488,7 +501,7 @@ describe('leaving the comparison', () => {
     });
     await send();
     await vi.waitFor(() => expect(turn()?.userMessageId).toBe('u1'));
-    useChatStore.getState().setActiveSlot(useChatStore.getState().createSlot('conv-other'));
+    controller.discardCompare(primarySlotId);
     await vi.waitFor(() => expect(turn()).toBeUndefined());
     createBranch();
     await vi.waitFor(() => expect(events.filter((e) => e === 'choose primary').length).toBeGreaterThan(0));
