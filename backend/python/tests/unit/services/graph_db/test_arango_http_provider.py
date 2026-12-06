@@ -4872,6 +4872,41 @@ class TestReindexSingleRecord:
             assert "disabled" in result["reason"]
 
     @pytest.mark.asyncio
+    async def test_a_single_upload_writes_no_status(self, connected_provider) -> None:
+        """The route clears the status once its own checks admit the reindex, so a refused one changes nothing."""
+        with patch.object(
+            connected_provider, "get_document",
+            new_callable=AsyncMock,
+            side_effect=[
+                {"id": "r1", "origin": "UPLOAD", "recordType": "FILE", "indexingStatus": "FAILED"},
+                {"id": "r1", "extension": "pdf"},  # file doc
+            ]
+        ), patch.object(
+            connected_provider, "get_user_by_user_id",
+            new_callable=AsyncMock,
+            return_value={"_key": "u1", "userId": "u1"}
+        ), patch.object(
+            connected_provider, "_get_kb_context_for_record",
+            new_callable=AsyncMock,
+            return_value={"kb_id": "kb1"}
+        ), patch.object(
+            connected_provider, "get_user_kb_permission",
+            new_callable=AsyncMock,
+            return_value="OWNER"
+        ), patch.object(
+            connected_provider, "_create_reindex_event_payload",
+            new_callable=AsyncMock,
+            return_value={"recordId": "r1"}
+        ), patch.object(
+            connected_provider, "update_indexing_status_for_record_ids",
+            new_callable=AsyncMock
+        ) as clear:
+            result = await connected_provider.reindex_single_record("r1", "u1", "org1")
+        clear.assert_not_awaited()
+        assert result["success"] is True
+        assert result["eventData"]["topic"] == "record-events"
+
+    @pytest.mark.asyncio
     async def test_depth_normalization(self, connected_provider):
         """Depth -1 should be normalized to MAX_REINDEX_DEPTH."""
         with patch.object(
@@ -5099,6 +5134,7 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
         }
 
 

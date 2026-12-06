@@ -113,6 +113,7 @@ def plan_code_file(
     content: bytes,
     *,
     repository_file: bool,
+    repository_connector: bool = False,
 ) -> CodeFilePlan:
     """Pick the reader for one file on the code path, or the reason to skip it.
 
@@ -125,9 +126,13 @@ def plan_code_file(
 
     CSV, TSV, JSON and YAML go to the parsers an upload of that type gets, with
     those parsers' own limits and nothing added here.
+
+    *repository_connector* is True for any file of a repository connector, including one its connector files as a plain ``FILE``
+    (a pushed repository): an LFS pointer is a stand-in for the file, not its content, and is refused for those as it is for
+    a ``CODE_FILE``. Nothing else in the plan depends on it.
     """
     path = file_path or record_name
-    if repository_file and len(content) <= _LFS_POINTER_MAX_BYTES \
+    if (repository_file or repository_connector) and len(content) <= _LFS_POINTER_MAX_BYTES \
             and content.startswith(_LFS_POINTER_PREFIX):
         return _skip(SkipCause.LFS_POINTER, LFS_POINTER_SKIPPED)
     if repository_file and (

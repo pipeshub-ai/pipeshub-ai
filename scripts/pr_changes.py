@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import sys
 from collections.abc import Iterable
@@ -34,6 +35,7 @@ INTEGRATION = f"{PYTHON}/tests/integration"
 # A change here runs every check.
 EVERYTHING = (
     "scripts/pr_changes.py",
+    "scripts/extra-connector-roots.txt",
     ".github/actions/pr-changes/**",
 )
 
@@ -83,7 +85,8 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    "node_unit": NODE_APP + (".github/workflows/unit-test.yml",),
+    # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
+    "node_unit": NODE_APP + ("backend/db/versions/**", "backend/db/surface.snapshot.txt", ".github/workflows/unit-test.yml"),
     "python_unit": PYTHON_APP
     + (
         # A frontend file a Python unit test checks against the API
@@ -368,12 +371,51 @@ IT_LOCAL_SYNC = (
     "frontend/package-lock.json",
 )
 
+
+def extra_connector_paths(path: str) -> dict[str, tuple[str, ...]]:
+    """Optional extra connector roots for downstream builds, read from ``path`` when it exists: one
+    ``root <path>`` (connector code, like app/connectors/sources) or ``core <path>`` (connector framework
+    code, like app/connectors/core) per line, repository-relative; blank lines and ``#`` comments skipped.
+    Only the paths' shape is checked here: the checks jobs run with only scripts/ checked out, so the folders
+    are not on disk (test_pr_changes.py checks that they exist)."""
+    out: dict[str, list[str]] = {"root": [], "core": []}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                words = line.split("#", 1)[0].split()
+                if not words:
+                    continue
+                if len(words) != 2 or words[0] not in out:
+                    raise SystemExit(f"{path}:{n}: expected 'root <path>' or 'core <path>', got {line.strip()!r}")
+                folder = words[1]
+                if folder.startswith("/") or ".." in folder.split("/"):
+                    raise SystemExit(f"{path}:{n}: {folder!r} must be a repository-relative path without '..'")
+                folder = posixpath.normpath(folder)  # ./a/b/ and a//b are a/b
+                if folder == ".":
+                    raise SystemExit(f"{path}:{n}: {words[1]!r} names no folder")
+                out[words[0]].append(folder)
+    return {kind: tuple(paths) for kind, paths in out.items()}
+
+
+_EXTRA = extra_connector_paths(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra-connector-roots.txt"))
+
 # Connector code: a folder under one of these is that connector's.
 CONNECTOR_ROOTS = (
     f"{PYTHON}/app/connectors/sources",
     f"{PYTHON}/app/sources/client",
     f"{PYTHON}/app/sources/external",
+    *_EXTRA["root"],
 )
+# Connector framework code, which starts every connector, so it may import any connector folder.
+CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
+# A folder inside a connector root (a framework folder or another root) would read as a connector named after it.
+_LISTED = [("root", r) for r in CONNECTOR_ROOTS] + [("core", c) for c in CONNECTOR_CORE]
+for _i, (_kind, _folder) in enumerate(_LISTED):
+    for _other_kind, _other in _LISTED[_i + 1:]:
+        if f"{_folder}/".startswith(f"{_other}/") or f"{_other}/".startswith(f"{_folder}/"):
+            raise SystemExit(
+                f"extra-connector-roots.txt: {_kind} {_folder} and {_other_kind} {_other} overlap; list folders that do not nest"
+            )
 # The markers whose tests exercise each connector folder's code, under any of
 # the roots. A change there runs those markers' shards and core, which starts
 # every connector and holds the agent tests that call the clients. A folder
@@ -452,6 +494,8 @@ CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "s3": ("connectors-1", "core"),
 }
 
+# Markdown under these follows its folder's rule, as it does in the runtime trees.
+_CONNECTOR_TREES = tuple(f"{tree}/" for tree in (*CONNECTOR_ROOTS, *CONNECTOR_CORE))
 _CONNECTOR_CODE = re.compile("(?:" + "|".join(map(re.escape, CONNECTOR_ROOTS)) + r")/([^/]+)/")
 _CONNECTOR_TEST = re.compile(re.escape(CONNECTOR_TESTS) + r"/([^/]+)/")
 
@@ -463,7 +507,7 @@ def _shards_of(markers: Iterable[str]) -> set[str]:
 def _integration_shards_for(path: str) -> set[str]:
     # Markdown in these trees can be what the code or the tests read (the skill
     # loader's files, the parser fixtures), so it follows its folder's rule.
-    if matches(path, DOCS) and (not path.startswith(IT_RUNTIME_TREES) or matches(path, IT_SUITE_DOCS)):
+    if matches(path, DOCS) and (not path.startswith(IT_RUNTIME_TREES + _CONNECTOR_TREES) or matches(path, IT_SUITE_DOCS)):
         return set()
     if matches(path, IT_DEMO):
         return {"demo"}
