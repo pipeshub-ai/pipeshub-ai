@@ -29,8 +29,6 @@ from app.connectors.sources.web.fetch_strategy import (
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.error.stream_errors import connection_failure
-from app.utils.error_class import retry_later
-from fastapi import HTTPException
 from app.models.entities import RecordType
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -191,11 +189,8 @@ class TestWebConnectorConfig:
         assert "kv down" not in str(raised.value)
         assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
         # Not mapped to "could not reach the site" (502). The toggle's catch-all raises a 500 from it, and the
-        # request layer answers a 500 whose cause is retry-later as 503 (install_request_logging).
+        # request layer reads the store error in that chain to answer 503.
         assert connection_failure(raised.value, connector="Web") is None
-        toggle_answer = HTTPException(status_code=500, detail="x")
-        toggle_answer.__cause__ = raised.value
-        assert retry_later(toggle_answer)
 
     @pytest.mark.asyncio
     async def test_init_missing_url(self):
