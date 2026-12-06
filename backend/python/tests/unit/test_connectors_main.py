@@ -956,14 +956,14 @@ class TestLifespan:
             patch("app.connectors_main.get_toolset_registry", return_value=toolsets),
             patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
             patch("app.connectors_main.loop_lag_monitor_from_env", return_value=monitor) as from_env,
-            patch("app.connectors_main.telemetry.bind") as bind,
+            patch("app.connectors_main.configure_envelope", new_callable=AsyncMock) as envelope,
         ):
             with contextlib.suppress(RuntimeError, asyncio.CancelledError):
                 init.side_effect = lambda: froze_first.append(_no_heap_freeze.call_count) or mock_container
-                bind.return_value.start = AsyncMock(side_effect=lambda: froze_first.append(_no_heap_freeze.call_count))
+                envelope.side_effect = lambda *_: froze_first.append(_no_heap_freeze.call_count)
                 async with lifespan(mock_app):
-                    # The imports are frozen before the container exists, and what the container built before the first task
-                    # (the telemetry pusher) starts: no work in flight is frozen with either.
+                    # The imports are frozen before the container exists, and what it built right after, before the next await
+                    # lets the background tasks it scheduled run: no work in flight is frozen with either.
                     assert froze_first == [1, 2]
                     assert _no_heap_freeze.call_count == 2
                     monitor.start.assert_called_once()
