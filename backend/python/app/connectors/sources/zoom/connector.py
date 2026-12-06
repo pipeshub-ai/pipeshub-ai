@@ -421,6 +421,7 @@ class ZoomConnector(BaseConnector):
                 self.logger.info("👥 Zoom: synced %d app users", len(app_users))
             await self._register_authenticated_identity()
 
+            self.progress.set_units("user", 0, len(users))
             refused = 0
             for zoom_user in users:
                 try:
@@ -434,6 +435,8 @@ class ZoomConnector(BaseConnector):
                     )
                     self._read_everything = False
                     continue
+                finally:
+                    self.progress.advance_units("user")
 
             if users and refused == len(users):
                 self.run_state.note(

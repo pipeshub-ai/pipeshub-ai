@@ -811,6 +811,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
             channels = await self._sync_channels()
 
             # Phase 3 — Messages per channel (per-RecordGroup sync point)
+            self.progress.set_units("channel", 0, sum(1 for rg in channels if rg.external_group_id))
             for rg in channels:
                 if rg.external_group_id:
                     try:
@@ -822,6 +823,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                             f"{rg.external_group_id}: {exc}",
                             exc_info=True,
                         )
+                    self.progress.advance_units("channel")
 
             await self._keep_unread_channels()
 

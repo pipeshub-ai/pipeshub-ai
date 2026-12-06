@@ -24,6 +24,7 @@ from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
     is_record_schema_error,
 )
+from tests.support.edition_defaults import extra_app_schema_pins
 
 # Change the rule -> this hash changes -> bump RECORD_SCHEMA_GENERATION, then update the pair below.
 PINNED = {
@@ -52,7 +53,10 @@ APPS_PINNED = {
     # a database such a build stamped still takes the merged rule.
     4: "aae66c4a49f862874e1563356442719835fc6c4acb8ac8b905da50ade1c81939",
     5: "ce687bad959023f9cf0cca71f20e3358a9f226b87fdf88aaa6e083e7699a54c2",  # 3 + roleCarriers, roleCarriersVersion, roleCarriersComplete, roleCarriersAfter, roleCarriersScan, roleCarriersClaim, roleCarriersClaimUntil
+    6: "1a60ccff81b9cb1c45e3830726e52512d5cbcf57f8e2aae8a62fe4b7de182ae9",  # 5 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
+
+APPS_PINNED.update(extra_app_schema_pins())
 
 
 def _hash(schema: dict) -> str:

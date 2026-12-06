@@ -112,3 +112,9 @@ def golden_contract_patches() -> tuple[tuple[str, object], ...]:
 # Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
 # whole install.
 WORKER_SETTINGS_PER_ORG = False
+
+
+def extra_app_schema_pins() -> dict[int, str]:
+    """App schema rule hashes, by generation, that this build adds to the shared pins
+    (tests/unit/schema/test_record_schema_generation.py). Here there are none."""
+    return {}
