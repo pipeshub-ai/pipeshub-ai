@@ -10,6 +10,7 @@ import json
 
 from gitlab_server_fake import FakeGitLab, parse_time
 from gitlab_world import API, WEB, build_acme
+from test_gitlab_full_sync_unlink_behaviour import full_sync
 
 from app.models.entities import ProjectRecord
 
@@ -194,6 +195,65 @@ async def test_a_failed_listing_during_a_full_sync_keeps_the_stored_periods(harn
 
     assert kept_id in db.kept
     assert periods(db)[f"gitlab-milestone-77-p{WEB}"].id in db.kept
+
+
+async def test_a_ticket_names_a_cadence_iteration_as_its_record_does(harness, gitlab, db) -> None:
+    """An iteration from a cadence may have no title: the ticket and the ITERATION record both use its sequence."""
+    plan(gitlab)
+    gitlab.add_issue(WEB, 2, "Pay by invoice", "2026-09-06T10:00:00Z").update(
+        iteration={"id": 54, "sequence": 7, "title": None},
+    )
+
+    await harness.sync()
+
+    assert db.records[str(WEB * 1000 + 2)].iterations == ["Iteration 7"]
+    assert periods(db)[f"gitlab-iteration-54-p{WEB}"].record_name == "Iteration 7"
+
+
+async def test_refused_iterations_stay_as_stored_until_a_listing_is_read(harness, gitlab, db) -> None:
+    """A 403 is not a gap in the sync, but it does not say the iterations are gone (a lapsed tier, a narrowed token)."""
+    plan(gitlab)
+    await harness.sync()
+    stored = {k for k in periods(db) if k.startswith("gitlab-iteration-")}
+    assert stored
+
+    gitlab.projects[WEB].iterations_status = 403
+    await harness.sync()
+
+    assert stored <= set(periods(db))
+    assert db.deleted == []
+
+    gitlab.projects[WEB].iterations_status = 200
+    gitlab.projects[WEB].iterations = []
+    await harness.sync()
+
+    assert not stored & set(periods(db)), "a listing read in full still withdraws them"
+
+
+async def test_a_full_sync_keeps_refused_periods_linked_after_the_sync_point_reset(
+    harness, gitlab, db, checkpoints,
+) -> None:
+    plan(gitlab)
+    await harness.sync()
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/milestones$", 403)
+    gitlab.projects[WEB].iterations_status = 403
+
+    removed = await full_sync(harness, checkpoints, db)
+
+    assert not {k for k in removed if k.startswith("gitlab-")}, removed
+    assert {"gitlab-milestone-501", f"gitlab-iteration-53-p{WEB}"} <= set(periods(db))
+
+
+async def test_a_full_sync_rewrites_unchanged_periods_so_their_links_come_back(harness, gitlab, db, checkpoints) -> None:
+    plan(gitlab)
+    await harness.sync()
+    writes = len(db.content_updates)
+
+    removed = await full_sync(harness, checkpoints, db)
+
+    assert set(periods(db)) <= set(db.relinks)
+    assert len(db.content_updates) == writes, "nothing changed, so nothing is reindexed"
+    assert not {k for k in removed if k.startswith("gitlab-")}
 
 
 async def test_removing_the_project_removes_its_milestones_and_iterations(harness, gitlab, db) -> None:

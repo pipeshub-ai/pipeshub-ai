@@ -95,22 +95,19 @@ class MilestonesSync:
         """
         c = self.c
         group_id = f"{repo.id}-work-items"
-        if getattr(repo, "has_issues", True) is False:
-            # GitHub hides milestones with the issues, as the issue sync mirrors.
-            raws: list[dict[str, Any]] = []
-        else:
-            res = await c.runtime.ds_call(c.data_source.list_milestones, repo.owner.login, repo.name)
-            if not res.success or not isinstance(res.data, list):
-                self.logger.warning(
-                    "Could not list the milestones of %s; they stay as stored: %s",
-                    getattr(repo, "full_name", repo.id), res.error,
-                )
-                await keep_stored_work_periods(
-                    c.data_entities_processor, c.record_sync_point, self._listing_key(repo.id),
-                    connector_id=c.connector_id,
-                )
-                return True
-            raws = [m._rawData if hasattr(m, "_rawData") else m for m in res.data]
+        # Listed even when the repository's issues are off: pull requests keep their milestones.
+        res = await c.runtime.ds_call(c.data_source.list_milestones, repo.owner.login, repo.name)
+        if not res.success or not isinstance(res.data, list):
+            self.logger.warning(
+                "Could not list the milestones of %s; they stay as stored: %s",
+                getattr(repo, "full_name", repo.id), res.error,
+            )
+            await keep_stored_work_periods(
+                c.data_entities_processor, c.record_sync_point, self._listing_key(repo.id),
+                connector_id=c.connector_id, group_external_id=group_id, record_type=RecordType.RELEASE,
+            )
+            return True
+        raws = [m._rawData if hasattr(m, "_rawData") else m for m in res.data]
         periods = [p for p in (milestone_period(raw) for raw in raws if isinstance(raw, dict)) if p]
         try:
             if periods:

@@ -56,6 +56,8 @@ class FakeRecordsDb:
         self.full_sync_seen: dict[str, set[str]] | None = None
         self.content_updates: list[str] = []
         self.kept: list[str] = []
+        self.relinks: list[str] = []
+        self.memo: dict = {}
         self.full_sync = False
 
     # ------------------------------------------------------------------ reads
@@ -201,14 +203,26 @@ class FakeRecordsDb:
                     for p in permissions
                 ]
 
-    async def on_record_content_update(self, record: Record, permissions: list[Permission] | None = None) -> None:
-        self.content_updates.append(record.external_record_id)
+    async def on_record_content_update(
+        self, record: Record, permissions: list[Permission] | None = None, *, content_changed: bool = True,
+    ) -> None:
+        if not content_changed:
+            self.relinks.append(record.external_record_id)
+        else:
+            self.content_updates.append(record.external_record_id)
+        self._saw("records", record.external_record_id)
         self.records[record.external_record_id] = record
         if permissions is not None:
             self.record_permissions[record.external_record_id] = list(permissions)
 
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync or self.full_sync_seen is not None
+
+    def full_sync_memo(self, connector_id: str) -> dict | None:
+        return self.memo if self.full_sync_running(connector_id) else None
+
+    async def get_records_by_record_type(self, connector_id: str, record_type: object) -> list[Record]:
+        return [r for r in self.records.values() if r.record_type == record_type]
 
     async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
         return self.records.get(external_record_id)
@@ -252,6 +266,7 @@ class FakeRecordsDb:
 
     def begin_full_sync(self) -> None:
         self.full_sync_seen = {"records": set(), "recordGroups": set(), "groups": set()}
+        self.memo = {}
 
     def _saw(self, collection: str, external_id: str | None) -> None:
         if self.full_sync_seen is not None and external_id:

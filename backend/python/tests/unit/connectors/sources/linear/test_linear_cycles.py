@@ -63,7 +63,7 @@ def _stored_processor(connector) -> dict[str, Record]:
         for record, _ in batch:
             stored[record.external_record_id] = record
 
-    async def content_update(record, *_args) -> None:
+    async def content_update(record, *_args, **_kwargs) -> None:
         stored[record.external_record_id] = record
 
     async def by_external_id(_connector_id, external_id, **_kw) -> Record | None:
@@ -83,6 +83,12 @@ def _stored_processor(connector) -> dict[str, Record]:
     )
     processor.on_record_deleted = AsyncMock(side_effect=deleted)
     processor.note_kept_records = MagicMock()
+    processor.full_sync_running = MagicMock(return_value=False)
+    memo: dict = {}
+    processor.full_sync_memo = MagicMock(side_effect=lambda _c: memo if processor.full_sync_running(_c) else None)
+    processor.get_records_by_record_type = AsyncMock(
+        side_effect=lambda _c, record_type: [r for r in stored.values() if r.record_type == record_type],
+    )
     return stored
 
 
@@ -138,7 +144,6 @@ async def test_an_unchanged_listing_writes_nothing_and_a_changed_cycle_is_rewrit
 
     processor.on_new_records.assert_not_awaited()
     processor.on_record_content_update.assert_not_awaited()
-    processor.note_kept_records.assert_called_once()
 
     await connector._sync_cycles_for_teams([(_team_rg(), [])])
     record = processor.on_record_content_update.await_args.args[0]
@@ -195,6 +200,7 @@ async def test_a_failed_listing_during_a_full_sync_keeps_the_stored_cycles_linke
     await connector._sync_cycles_for_teams([(_team_rg(), [])])
     processor.note_kept_records.reset_mock()
     processor.full_sync_running.return_value = True
+    connector.issues_sync_point.store.clear()  # a full sync starts with the sync points deleted
 
     with pytest.raises(RuntimeError):
         await connector._sync_cycles_for_teams([(_team_rg(), [])])

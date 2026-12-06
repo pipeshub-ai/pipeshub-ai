@@ -69,6 +69,9 @@ def _connector(milestones: list[dict] | None, *, status: int = 200) -> tuple[Mag
     c.runtime.ds_call = AsyncMock(side_effect=ds_call)
     c.data_entities_processor.on_record_content_update = AsyncMock()
     c.data_entities_processor.note_kept_records = MagicMock()
+    c.data_entities_processor.full_sync_running = MagicMock(return_value=False)
+    c.data_entities_processor.full_sync_memo = MagicMock(return_value=None)
+    c.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[])
     return c, calls
 
 
@@ -127,7 +130,6 @@ async def test_a_second_run_with_nothing_changed_writes_nothing() -> None:
 
     c.data_entities_processor.on_new_records.assert_not_awaited()
     c.data_entities_processor.on_record_content_update.assert_not_awaited()
-    assert c.data_entities_processor.note_kept_records.call_count == 2
 
 
 async def test_closing_a_milestone_rewrites_its_release() -> None:
@@ -178,19 +180,41 @@ async def test_a_failed_listing_keeps_what_is_stored_and_does_not_fail_the_repo(
 
 
 async def test_a_failed_listing_during_a_full_sync_keeps_the_stored_milestones_linked() -> None:
+    """The full sync deleted the sync points first: the stored milestones are read from the graph."""
     c, _ = _connector(None, status=502)
-    c.record_sync_point.read_sync_point = AsyncMock(return_value={"ids": '["github-milestone-9876501"]'})
+    c.record_sync_point.read_sync_point = AsyncMock(return_value=None)
     c.data_entities_processor.full_sync_running = MagicMock(return_value=True)
-    stored = Record(
-        id="rec-1", org_id="org-1", record_name="v1.0", record_type=RecordType.RELEASE,
-        external_record_id="github-milestone-9876501", version=0, origin=OriginTypes.CONNECTOR,
-        connector_name=c.connector_name, connector_id=c.connector_id,
+    c.data_entities_processor.full_sync_memo = MagicMock(return_value={})
+    mine, other_repo = (
+        Record(
+            id=record_id, org_id="org-1", record_name="v1.0", record_type=RecordType.RELEASE,
+            external_record_id=external_id, version=0, origin=OriginTypes.CONNECTOR,
+            connector_name=c.connector_name, connector_id=c.connector_id, external_record_group_id=group,
+        )
+        for record_id, external_id, group in (
+            ("rec-1", "github-milestone-9876501", "1001-work-items"),
+            ("rec-2", "github-milestone-1", "2002-work-items"),
+        )
     )
-    c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+    c.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[mine, other_repo])
 
-    assert await MilestonesSync(c).sync_milestones(make_repo()) is True
+    assert await MilestonesSync(c).sync_milestones(make_repo(repo_id=1001)) is True
 
     c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["rec-1"])
+    c.data_entities_processor.on_record_deleted.assert_not_awaited()
+
+
+async def test_milestones_are_listed_even_when_the_repos_issues_are_off() -> None:
+    """Pull requests keep their milestones: an empty stand-in listing would withdraw every stored one."""
+    c, calls = _connector([_NEXT])
+    c.record_sync_point.read_sync_point = AsyncMock(return_value={"ids": '["github-milestone-9876502"]'})
+    repo = make_repo()
+    repo.has_issues = False
+
+    assert await MilestonesSync(c).sync_milestones(repo) is True
+
+    assert [call.url.path for call in calls] == ["/repos/acme/widgets/milestones"]
+    c.data_entities_processor.on_record_deleted.assert_not_awaited()
 
 
 async def test_the_repo_sync_lists_milestones_after_its_issues() -> None:

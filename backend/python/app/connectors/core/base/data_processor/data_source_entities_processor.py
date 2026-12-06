@@ -728,6 +728,11 @@ class DataSourceEntitiesProcessor:
         """Whether a full sync of this connector is in progress, so what it does not write is unlinked after it."""
         return self._full_sync_run(connector_id) is not None
 
+    def full_sync_memo(self, connector_id: str) -> dict[str, object] | None:
+        """A dict a connector may keep reads in for the rest of the full sync in progress; None when none runs."""
+        run = self._full_sync_run(connector_id)
+        return run.memo if run is not None else None
+
     def _full_sync_run(self, connector_id: str | None) -> FullSyncSeen | None:
         runs = getattr(self, "_full_sync_runs", None)
         return runs.get(connector_id) if runs and connector_id else None

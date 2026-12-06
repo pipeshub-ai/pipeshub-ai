@@ -5,8 +5,9 @@ versions call per project per run, which lists every version, so a version gone
 from it is withdrawn. Sprints come from the sprint objects the issue search
 already returns (``work_fields.sprints_of``): the agile board API needs OAuth
 scopes the Cloud app is not granted, and the issue payloads cost no call. They
-are never a complete listing, so a sprint is never withdrawn; it goes with its
-project. A sprint the account can see only through another project's board is
+are never a complete listing, so a sprint is never withdrawn, and a full sync
+keeps the project's stored sprints its issues no longer name; a sprint goes with
+its project. A sprint the account can see only through another project's board is
 still filed in the project of the issue that names it, with that project's
 audience, so its id carries the project id: one sprint shared by two projects'
 boards is one record in each.
@@ -88,11 +89,16 @@ def version_period(version: dict[str, Any], *, project_key: str, site_url: str |
 
 
 def version_periods(versions: object, *, project_key: str, site_url: str | None) -> list[WorkPeriod] | None:
-    """Every version in the answer; None when the answer is not a list (a failed read)."""
+    """Every version in the answer; None when it is not a list of versions that can all be
+    read (a failed read). The list decides which stored versions are withdrawn, so one
+    entry that cannot be read makes the whole listing unknown, never shorter."""
     if not isinstance(versions, list):
         return None
-    periods = (version_period(v, project_key=project_key, site_url=site_url) for v in versions if isinstance(v, dict))
-    return [p for p in periods if p is not None]
+    periods = [
+        version_period(v, project_key=project_key, site_url=site_url) if isinstance(v, dict) else None
+        for v in versions
+    ]
+    return None if any(p is None for p in periods) else periods  # type: ignore[return-value]
 
 
 def sprint_period(sprint: dict[str, Any], project_id: str) -> WorkPeriod | None:
@@ -135,12 +141,6 @@ class SprintsSeen:
         self._by_project.clear()
 
 
-async def _keep_stored_versions(
-    processor: DataSourceEntitiesProcessor, sync_point: SyncPoint, *, connector_id: str, project_id: str,
-) -> None:
-    await keep_stored_work_periods(processor, sync_point, versions_sync_point_key(project_id), connector_id=connector_id)
-
-
 async def save_project_work_periods(
     processor: DataSourceEntitiesProcessor,
     sync_point: SyncPoint,
@@ -160,16 +160,24 @@ async def save_project_work_periods(
         "connector_name": connector_name, "connector_id": connector_id, "group_external_id": project_id,
         "group_type": RecordGroupType.PROJECT,
     }
-    if sprints:
-        try:
+    try:
+        if sprints:
             stats = await save_work_periods(processor, sprints, **common)
             logger.debug("Sprints of %s: %d new, %d updated, %d unchanged",
                          project_key, stats.new, stats.updated, stats.unchanged)
-        except Exception as e:
-            logger.warning("Could not save the sprints of project %s: %s", project_key, e)
+        # No issue read this run may name an older sprint; it stays with its project.
+        await keep_stored_work_periods(
+            processor, None, None, connector_id=connector_id, group_external_id=project_id,
+            record_type=RecordType.ITERATION,
+        )
+    except Exception as e:
+        logger.warning("Could not save the sprints of project %s: %s", project_key, e)
     if versions is None:
         try:
-            await _keep_stored_versions(processor, sync_point, connector_id=connector_id, project_id=project_id)
+            await keep_stored_work_periods(
+                processor, sync_point, versions_sync_point_key(project_id), connector_id=connector_id,
+                group_external_id=project_id, record_type=RecordType.RELEASE,
+            )
         except Exception as e:
             logger.warning("Could not keep the stored versions of project %s: %s", project_key, e)
         return

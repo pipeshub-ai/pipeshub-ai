@@ -33,7 +33,20 @@ def _processor(stored: dict[str, Record] | None = None) -> MagicMock:
     processor.on_new_records = AsyncMock()
     processor.on_record_content_update = AsyncMock()
     processor.note_kept_records = MagicMock()
+    processor.full_sync_running = MagicMock(return_value=False)
+    processor.full_sync_memo = MagicMock(return_value=None)
+    processor.get_records_by_record_type = AsyncMock(
+        side_effect=lambda _c, record_type: [r for r in stored.values() if r.record_type == record_type],
+    )
     return processor
+
+
+def _full_sync(processor: MagicMock) -> dict:
+    """Make ``processor`` run a full sync; the run's memo is returned."""
+    memo: dict = {}
+    processor.full_sync_running = MagicMock(return_value=True)
+    processor.full_sync_memo = MagicMock(return_value=memo)
+    return memo
 
 
 def _release(**overrides) -> WorkPeriod:
@@ -103,7 +116,7 @@ async def test_a_new_period_is_one_record_in_its_container_inheriting_it() -> No
     assert record.mime_type == MimeTypes.BLOCKS.value
 
 
-async def test_an_unchanged_period_is_not_written_but_kept_for_the_full_sync() -> None:
+async def test_an_unchanged_period_is_not_written_outside_a_full_sync() -> None:
     period = _release()
     processor = _processor({period.external_id: _stored(period)})
 
@@ -112,7 +125,24 @@ async def test_an_unchanged_period_is_not_written_but_kept_for_the_full_sync() -
     assert stats.unchanged == 1
     processor.on_new_records.assert_not_awaited()
     processor.on_record_content_update.assert_not_awaited()
-    processor.note_kept_records.assert_called_once_with("conn-1", ["rec-1"])
+
+
+async def test_a_full_sync_rewrites_an_unchanged_period_so_its_container_links_come_back() -> None:
+    """An earlier full sync that did not reach its container (one a filter left out then)
+    unlinked it; a kept note alone would leave it out of its container for good."""
+    period = _release()
+    processor = _processor({period.external_id: _stored(period, version=3)})
+    _full_sync(processor)
+
+    stats = await _save(processor, period)
+
+    assert (stats.unchanged, stats.updated, stats.new) == (1, 0, 0)
+    processor.on_record_content_update.assert_awaited_once()
+    record = processor.on_record_content_update.await_args.args[0]
+    assert processor.on_record_content_update.await_args.kwargs == {"content_changed": False}
+    assert (record.id, record.version, record.external_record_group_id) == ("rec-1", 3, "10000")
+    assert record.inherit_permissions is True
+    assert record.external_revision_id == period.fingerprint()
 
 
 @pytest.mark.parametrize("change", [
@@ -203,19 +233,70 @@ async def test_the_first_listing_deletes_nothing() -> None:
     assert remembered_work_period_ids(sync_point.data) == {"jira-version-1"}
 
 
-@pytest.mark.parametrize("full_sync", [True, False])
-async def test_a_failed_listing_keeps_the_remembered_periods_for_a_full_sync(full_sync: bool) -> None:
+async def test_a_failed_listing_outside_a_full_sync_reads_and_notes_nothing() -> None:
     kept = _release(external_id="jira-version-1")
     processor = _processor({kept.external_id: _stored(kept)})
-    processor.full_sync_running = MagicMock(return_value=full_sync)
-    sync_point = _SyncPoint({"ids": json.dumps(["jira-version-1", "jira-version-gone"])})
+    sync_point = _SyncPoint({"ids": json.dumps(["jira-version-1"])})
 
-    await keep_stored_work_periods(processor, sync_point, "k", connector_id="conn-1")
+    await _keep(processor, sync_point)
 
-    if full_sync:
-        processor.note_kept_records.assert_called_once_with("conn-1", ["rec-1"])
-    else:
-        processor.note_kept_records.assert_not_called()
+    processor.note_kept_records.assert_not_called()
+    processor.get_records_by_record_type.assert_not_awaited()
+
+
+async def _keep(processor: MagicMock, sync_point: _SyncPoint | None, group: str = "10000") -> None:
+    await keep_stored_work_periods(
+        processor, sync_point, "k" if sync_point else None, connector_id="conn-1",
+        group_external_id=group, record_type=RecordType.RELEASE,
+    )
+
+
+def _in(period: WorkPeriod, record_id: str, group: str = "10000") -> Record:
+    record = _stored(period, group=group)
+    record.id = record_id
+    return record
+
+
+async def test_a_failed_listing_in_a_full_sync_keeps_the_containers_stored_periods_after_the_reset() -> None:
+    """A full sync deletes the sync points first: the stored periods are read from the graph,
+    and remembered again so the next complete listing still withdraws the ones gone."""
+    mine, other = _release(external_id="jira-version-1"), _release(external_id="jira-version-2")
+    sprint = _release(external_id="jira-sprint-1", record_type=RecordType.ITERATION)
+    processor = _processor({
+        "jira-version-1": _in(mine, "rec-1"), "jira-version-2": _in(other, "rec-2", group="20000"),
+        "jira-sprint-1": _in(sprint, "rec-3"),
+    })
+    _full_sync(processor)
+    sync_point = _SyncPoint(None)
+
+    await _keep(processor, sync_point)
+
+    processor.note_kept_records.assert_called_once_with("conn-1", ["rec-1"])
+    assert remembered_work_period_ids(sync_point.data) == {"jira-version-1"}
+
+
+async def test_the_stored_periods_are_read_once_per_full_sync_for_every_container() -> None:
+    periods = {f"jira-version-{i}": _in(_release(external_id=f"jira-version-{i}"), f"rec-{i}", group=f"g{i}")
+               for i in range(5)}
+    processor = _processor(periods)
+    _full_sync(processor)
+
+    for i in range(5):
+        await _keep(processor, _SyncPoint(None), group=f"g{i}")
+
+    assert processor.get_records_by_record_type.await_count == 1
+    assert [c.args[1] for c in processor.note_kept_records.call_args_list] == [[f"rec-{i}"] for i in range(5)]
+
+
+async def test_a_container_with_no_stored_periods_notes_and_remembers_nothing() -> None:
+    processor = _processor()
+    _full_sync(processor)
+    sync_point = _SyncPoint(None)
+
+    await _keep(processor, sync_point)
+
+    processor.note_kept_records.assert_not_called()
+    assert sync_point.data is None
 
 
 async def test_a_sync_reads_the_stored_periods_of_a_container_in_one_read() -> None:

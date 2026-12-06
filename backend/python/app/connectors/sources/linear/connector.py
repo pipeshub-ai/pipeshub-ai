@@ -1514,6 +1514,7 @@ class LinearConnector(BaseConnector):
                 await keep_stored_work_periods(
                     self.data_entities_processor, self.issues_sync_point,
                     cycles_sync_point_key(team.external_group_id), connector_id=self.connector_id,
+                    group_external_id=team.external_group_id, record_type=RecordType.ITERATION,
                 )
         if failed:
             raise RuntimeError(f"Could not read the cycles of team(s) {', '.join(failed)}")

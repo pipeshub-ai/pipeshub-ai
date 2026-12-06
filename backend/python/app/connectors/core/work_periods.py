@@ -9,8 +9,10 @@ is never written with grants of its own, never as a record group and never as
 a parent: a ticket keeps naming its releases and iterations in its own lists.
 
 A save re-writes only what changed. The fingerprint of a period's fields is its
-revision id, so an unchanged period costs one graph read and no write; it is
-still noted as seen, so the unlink after a full sync keeps its edges.
+revision id, so an unchanged period costs one graph read and no write. A full
+sync writes it anyway, without a new version or an index event: an earlier full
+sync that did not reach its container (one a filter left out then) unlinked it,
+and only a write puts its container and inheritance edges back.
 """
 
 from __future__ import annotations
@@ -163,17 +165,18 @@ async def save_work_periods(
         by_id.setdefault(period.external_id, period)
     # One read for the container's periods: on an unchanged sync that is all the work there is.
     stored = await processor.get_records_by_external_ids(connector_id, list(by_id))
+    relink = processor.full_sync_running(connector_id)
     for period in by_id.values():
         existing = stored.get(period.external_id)
-        if existing is not None and existing.external_revision_id == period.fingerprint() \
-                and existing.external_record_group_id == group_external_id:
-            processor.note_kept_records(connector_id, [existing.id])
+        unchanged = existing is not None and existing.external_revision_id == period.fingerprint() \
+            and existing.external_record_group_id == group_external_id
+        if unchanged and not relink:
             stats.unchanged += 1
             continue
         record = _record(
             period,
             record_id=existing.id if existing else str(uuid4()),
-            version=existing.version + 1 if existing else 0,
+            version=existing.version + (0 if unchanged else 1) if existing else 0,
             org_id=processor.org_id,
             connector_name=connector_name,
             connector_id=connector_id,
@@ -183,6 +186,9 @@ async def save_work_periods(
         if existing is None:
             new_records.append((record, []))
             stats.new += 1
+        elif unchanged:
+            await processor.on_record_content_update(record, content_changed=False)
+            stats.unchanged += 1
         else:
             await processor.on_record_content_update(record)
             stats.updated += 1
@@ -226,17 +232,52 @@ async def withdraw_unlisted_work_periods(
 
 
 async def keep_stored_work_periods(
-    processor: DataSourceEntitiesProcessor, sync_point: SyncPoint, key: str, *, connector_id: str,
+    processor: DataSourceEntitiesProcessor,
+    sync_point: SyncPoint | None,
+    key: str | None,
+    *,
+    connector_id: str,
+    group_external_id: str,
+    record_type: RecordType,
 ) -> None:
-    """After a listing that failed: the periods the last listing had stay as
-    stored, and a full sync in progress must not unlink them for not having
-    written them."""
+    """After a listing that failed, or for periods no listing covers in full (Jira's
+    sprints): the container's stored periods of ``record_type`` stay as stored, and
+    a full sync in progress must not unlink them for not having written them.
+
+    A full sync starts with the connector's sync points deleted, so the stored
+    periods are read from the graph, once per run for the whole connector, not
+    from the remembered listing. They are remembered again under ``key``, so the
+    next complete listing still withdraws the ones gone from it.
+    """
     if not processor.full_sync_running(connector_id):
         return
-    for external_id in sorted(remembered_work_period_ids(await sync_point.read_sync_point(key))):
-        record = await processor.get_record_by_external_id(connector_id, external_id)
-        if record is not None:
-            processor.note_kept_records(connector_id, [record.id])
+    stored = (await _stored_work_periods(processor, connector_id, record_type)).get(group_external_id, {})
+    if not stored:
+        return
+    processor.note_kept_records(connector_id, sorted(stored.values()))
+    if sync_point is not None and key:
+        remembered = remembered_work_period_ids(await sync_point.read_sync_point(key))
+        if not set(stored) <= remembered:
+            await sync_point.update_sync_point(key, {"ids": json.dumps(sorted(remembered | set(stored)))})
+
+
+async def _stored_work_periods(
+    processor: DataSourceEntitiesProcessor, connector_id: str, record_type: RecordType,
+) -> dict[str, dict[str, str]]:
+    """``{container external id: {period external id: record id}}`` of the connector's stored
+    periods of one type, read once per full sync: a source refusing every container's
+    listing must not cost one read of them all per container."""
+    memo = processor.full_sync_memo(connector_id)
+    memo_key = f"work_periods:{record_type.value}"
+    if memo is not None and memo_key in memo:
+        return memo[memo_key]  # type: ignore[return-value]
+    by_group: dict[str, dict[str, str]] = {}
+    for record in await processor.get_records_by_record_type(connector_id, record_type):
+        if record.external_record_group_id and record.external_record_id and record.id:
+            by_group.setdefault(record.external_record_group_id, {})[record.external_record_id] = record.id
+    if memo is not None:
+        memo[memo_key] = by_group
+    return by_group
 
 
 def is_work_period(record: Record) -> bool:

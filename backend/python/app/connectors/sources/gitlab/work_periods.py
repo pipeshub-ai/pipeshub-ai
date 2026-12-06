@@ -95,14 +95,25 @@ def milestone_period(milestone: dict[str, Any], project_id: int) -> WorkPeriod |
     )
 
 
+def iteration_name(iteration: object) -> str | None:
+    """An iteration's name as GitLab shows it: its title, else, for one from a cadence,
+    which may have none, its sequence. The ITERATION record and the tickets that name
+    the iteration use this one name, so a query by it finds both."""
+    if not isinstance(iteration, dict):
+        return None
+    title = iteration.get("title")
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    sequence = iteration.get("sequence")
+    return f"Iteration {sequence}" if sequence is not None else None
+
+
 def iteration_period(iteration: dict[str, Any], project_id: int) -> WorkPeriod | None:
-    """None for an iteration without an id. One from a cadence may have no title;
-    it is named by its sequence, as GitLab shows it."""
+    """None for an iteration without an id or a name (``iteration_name``)."""
     iteration_id = iteration.get("id")
     if iteration_id is None:
         return None
-    sequence = iteration.get("sequence")
-    name = (iteration.get("title") or "").strip() or (f"Iteration {sequence}" if sequence is not None else "")
+    name = iteration_name(iteration)
     if not name:
         return None
     status = _ITERATION_STATE.get(iteration.get("state"))
@@ -138,11 +149,11 @@ class WorkPeriodsSync:
             return
         await self._sync_kind(
             project_id, "milestones", c.data_source.list_project_milestones, milestone_period, MILESTONES_SUFFIX,
-            refused_is_none=False,
+            RecordType.RELEASE, refused_is_not_a_gap=False,
         )
         await self._sync_kind(
             project_id, "iterations", c.data_source.list_project_iterations, iteration_period, ITERATIONS_SUFFIX,
-            refused_is_none=True,
+            RecordType.ITERATION, refused_is_not_a_gap=True,
         )
 
     async def _sync_kind(
@@ -152,20 +163,23 @@ class WorkPeriodsSync:
         method: Callable[..., GitLabResponse],
         to_period: Callable[[dict[str, Any], int], WorkPeriod | None],
         suffix: str,
+        record_type: RecordType,
         *,
-        refused_is_none: bool,
+        refused_is_not_a_gap: bool,
     ) -> None:
         c = self.c
         res = await c.runtime.ds_call(method, project_id=project_id)
         if not res.success:
-            # Iterations need GitLab Premium; without it the project simply has none.
-            if not (refused_is_none and res.status_code in _REFUSED):
+            if refused_is_not_a_gap and res.status_code in _REFUSED:
+                # Iterations need GitLab Premium: a refusal is not a gap in the sync, but it
+                # does not say the stored ones are gone either (a lapsed tier, a narrowed
+                # token), so they stay until a listing is read.
+                self.logger.info("GitLab refused the %s of project %s; they stay as stored", kind, project_id)
+            else:
                 c.note_failed_read(f"{kind} of project {project_id}", res)
-                await self._keep_stored(project_id, kind, suffix)
-                return
-            items: list[object] = []
-        else:
-            items = list(res.data or [])
+            await self._keep_stored(project_id, kind, suffix, record_type)
+            return
+        items = list(res.data or [])
         periods = [p for p in (to_period(_fields(item), project_id) for item in items) if p is not None]
         try:
             stats = await save_work_periods(
@@ -186,12 +200,12 @@ class WorkPeriodsSync:
             project_id, kind, stats.new, stats.updated, stats.unchanged, removed,
         )
 
-    async def _keep_stored(self, project_id: int, kind: str, suffix: str) -> None:
+    async def _keep_stored(self, project_id: int, kind: str, suffix: str, record_type: RecordType) -> None:
         c = self.c
         try:
             await keep_stored_work_periods(
                 c.data_entities_processor, c.record_sync_point, self._key(project_id, suffix),
-                connector_id=c.connector_id,
+                connector_id=c.connector_id, group_external_id=f"{project_id}-work-items", record_type=record_type,
             )
         except Exception as e:
             self.logger.warning("Could not keep the stored %s of project %s: %s", kind, project_id, e)

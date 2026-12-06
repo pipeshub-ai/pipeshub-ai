@@ -44,6 +44,7 @@ from app.models.blocks import wire_block_group_parent_children
 
 from .common.utils import parse_item_id_from_url
 from .projects import project_reader_ids
+from .work_periods import iteration_name
 from .models import GitlabLiterals, RecordUpdate
 
 # Work items split across two ACL groups: GitLab hides confidential issues from
@@ -57,8 +58,7 @@ _ISSUE_CATEGORY = {"opened": StateCategory.OPEN, "closed": StateCategory.DONE}
 
 
 def _title_of(value: object) -> str | None:
-    """A milestone's or iteration's title; None when absent (an iteration from a
-    cadence has none)."""
+    """A milestone's title; None when absent."""
     title = value.get("title") if isinstance(value, dict) else None
     return title.strip() or None if isinstance(title, str) else None
 
@@ -244,7 +244,7 @@ class IssuesSync:
             # record_people resolves ASSIGNED_TO and REPORTED_BY edges against it.
             assignees = _people(getattr(issue, "assignees", None))
             author = next(iter(_people(getattr(issue, "author", None))), None)
-            iteration = _title_of(getattr(issue, "iteration", None))
+            iteration = iteration_name(getattr(issue, "iteration", None))
             weight = getattr(issue, "weight", None)
             suffix = _WORK_ITEMS_SUFFIX if personal or not is_confidential else _CONFIDENTIAL_SUFFIX
             external_group_id = f"{issue.project_id}{suffix}"

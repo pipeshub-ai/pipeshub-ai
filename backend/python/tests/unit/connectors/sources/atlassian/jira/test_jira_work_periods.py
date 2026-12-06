@@ -101,6 +101,13 @@ class Store:
         self.on_new_records = AsyncMock(side_effect=self._new)
         self.on_record_content_update = AsyncMock(side_effect=self._update)
         self.on_record_deleted = AsyncMock(side_effect=self._delete)
+        self.memo: dict = {}
+        self.get_records_by_record_type = AsyncMock(
+            side_effect=lambda _c, record_type: [r for r in self.records.values() if r.record_type == record_type],
+        )
+
+    def full_sync_memo(self, _connector_id: str) -> dict | None:
+        return self.memo if self.full_sync else None
 
     async def _new(self, items: list) -> None:
         for record, grants in items:
@@ -108,7 +115,7 @@ class Store:
             self.records[record.external_record_id] = record
             self.writes.append(record)
 
-    async def _update(self, record: Record, *_args) -> None:
+    async def _update(self, record: Record, *_args, **_kwargs) -> None:
         self.records[record.external_record_id] = record
         self.writes.append(record)
 
@@ -211,6 +218,14 @@ class TestVersionPayload:
 
     def test_an_answer_that_is_not_a_list_is_a_failed_read(self) -> None:
         assert version_periods({"errorMessages": ["nope"]}, project_key=PROJECT_KEY, site_url=SITE) is None
+
+    @pytest.mark.parametrize("bad", [None, "10005", {"id": "10005"}, {"name": "2.6"}, {"id": "10005", "name": " "}])
+    def test_one_entry_that_cannot_be_read_makes_the_whole_listing_unknown(self, bad) -> None:
+        """The listing decides which stored versions are withdrawn: shorter is not the same as unknown."""
+        assert version_periods([*VERSIONS, bad], project_key=PROJECT_KEY, site_url=SITE) is None
+
+    def test_an_empty_listing_is_a_read_one(self) -> None:
+        assert version_periods([], project_key=PROJECT_KEY, site_url=SITE) == []
 
 
 @pytest.fixture(params=["cloud", "dc"])
@@ -324,6 +339,52 @@ class TestConnectorWritesPeriods:
         assert {r.record_type for r in store.periods().values()} == {RecordType.RELEASE, RecordType.ITERATION}
         version_ids = {store.records[f"jira-version-1000{i}"].id for i in range(1, 5)}
         assert version_ids <= set(store.kept), "a full sync must not unlink versions it could not read"
+
+    async def test_a_malformed_versions_answer_withdraws_nothing(self, flavour: str) -> None:
+        store = Store()
+        connector, read_versions = _build(flavour, store)
+        await connector._sync_project_work_periods(_project())
+        read_versions.return_value = _resp(200, [None])
+
+        await connector._sync_project_work_periods(_project())
+
+        assert store.deleted == []
+        assert {f"jira-version-1000{i}" for i in range(1, 5)} <= set(store.periods())
+
+    async def test_a_full_sync_after_the_sync_point_reset_keeps_the_versions_it_could_not_read(
+        self, flavour: str,
+    ) -> None:
+        """A full sync deletes the connector's sync points before it runs: the remembered listing is gone."""
+        store = Store()
+        connector, read_versions = _build(flavour, store)
+        await connector._sync_project_work_periods(_project())
+        connector.issues_sync_point.data.clear()
+        read_versions.return_value = _resp(500, {"errorMessages": ["try later"]})
+        store.full_sync = True
+
+        await connector._sync_project_work_periods(_project())
+
+        version_ids = {store.records[f"jira-version-1000{i}"].id for i in range(1, 5)}
+        assert version_ids <= set(store.kept)
+        assert store.deleted == []
+        assert remembered_work_period_ids(connector.issues_sync_point.data[versions_sync_point_key(PROJECT_ID)]) == {
+            f"jira-version-1000{i}" for i in range(1, 5)
+        }
+
+    async def test_a_full_sync_keeps_the_stored_sprints_no_issue_names_any_more(self, flavour: str) -> None:
+        store = Store()
+        connector, _ = _build(flavour, store)
+        await _read_issues(connector, CLOUD_SPRINTS if flavour == "cloud" else DC_SPRINTS)
+        await connector._sync_project_work_periods(_project())
+        sprint_ids = {r.id for r in store.periods().values() if r.record_type is RecordType.ITERATION}
+        assert sprint_ids
+        store.full_sync = True
+
+        await _read_issues(connector, [])
+        await connector._sync_project_work_periods(_project())
+
+        assert sprint_ids <= set(store.kept), "a sprint goes with its project, not with the issues read this run"
+        assert store.deleted == []
 
     async def test_a_failed_versions_read_does_not_fail_the_issue_sync(self, flavour: str) -> None:
         store = Store()

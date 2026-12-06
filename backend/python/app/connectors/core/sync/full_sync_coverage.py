@@ -76,6 +76,8 @@ class FullSyncSeen:
     group_memberships: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
     groups_members_unsure: set[str] = field(default_factory=set)
     groups_written_without_members: set[str] = field(default_factory=set)
+    #: Reads a step of this sync may reuse in a later one, keyed by the step: gone with the run.
+    memo: dict[str, object] = field(default_factory=dict)
 
     def add(self, collection: str, node_id: object) -> None:
         if not node_id:
