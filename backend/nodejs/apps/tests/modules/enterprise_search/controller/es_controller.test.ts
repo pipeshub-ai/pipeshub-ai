@@ -14557,6 +14557,37 @@ describe('Enterprise Search Controller', () => {
         )
       })
 
+      it('should let text/plain, and a text or image label of another kind, defer to a supported extension', () => {
+        // busboy labels a part sent without a Content-Type text/plain, and the composer accepts these by extension.
+        const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'notes.md' })).to.equal('text/markdown')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'rows.csv' })).to.equal('text/csv')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'x.xlsx' })).to.equal(xlsx)
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'x.pdf' })).to.equal('application/pdf')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'photo.png' })).to.equal('image/png')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/csv', originalname: 'rows.tsv' })).to.equal(
+          'text/tab-separated-values',
+        )
+        // An image is stored as the type its bytes are, so a renamed screenshot's label is no mismatch.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/png', originalname: 'shot.jpg' })).to.equal('image/jpeg')
+        // Still refused: an unmapped extension, and a label of another kind than the extension's.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'run.exe' })).to.equal(null)
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/csv', originalname: 'x.pdf' })).to.equal(null)
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/png', originalname: 'x.xlsx' })).to.equal(null)
+      })
+
+      it('should keep accepting what it accepted before: other spellings of an extension, and a name without one', () => {
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'server.log' })).to.equal('text/plain')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'image/jpeg', originalname: 'photo.jfif' })).to.equal('image/jpeg')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/markdown', originalname: 'a.markdown' })).to.equal(
+          'text/markdown',
+        )
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'README' })).to.equal('text/plain')
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: '.env' })).to.equal('text/plain')
+        // A trailing dot is no extension a type has: Windows drops it on save.
+        expect(resolveChatAttachmentMimeType({ mimetype: 'text/plain', originalname: 'run.exe.' })).to.equal(null)
+      })
+
       it('should not resolve an extension that names an inherited object key', () => {
         for (const name of ['file.constructor', 'file.toString', 'file.__proto__', 'file.hasOwnProperty']) {
           expect(

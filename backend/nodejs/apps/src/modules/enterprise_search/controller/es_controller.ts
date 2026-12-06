@@ -1124,13 +1124,22 @@ export const assertChatAttachmentSizes = (
   }
 };
 
+// Every extension a supported type is commonly saved with: a named file's type is decided by its extension, so a
+// spelling missing here refuses a file the browser labels correctly (Windows saves web images as .jfif and labels
+// .log text/plain).
 const CHAT_ATTACHMENT_MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
   png: 'image/png',
   txt: 'text/plain',
+  text: 'text/plain',
+  log: 'text/plain',
   md: 'text/markdown',
+  markdown: 'text/markdown',
+  mkd: 'text/markdown',
   mdx: 'text/mdx',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1175,8 +1184,8 @@ const chatAttachmentExtension = (name: string): string | undefined => {
 
 /**
  * The supported attachment type for an upload, or null. A file name with an extension decides the type: a declared
- * type is honoured only when the extension maps to the same supported type, so a `run.exe` sent as `text/plain` is
- * not stored as text, and an unknown or disallowed extension is refused whatever the header claims. A generic or
+ * type is honoured only when the extension maps to a supported type of the same kind, so a `run.exe` sent as
+ * `text/plain` is not stored as text, and an unknown or disallowed extension is refused whatever the header claims. A generic or
  * missing declared type (curl, SDKs, some browsers) falls back to the extension, so `curl -F files=@x.xlsx` is not
  * refused for a type the error says is supported. A name without an extension (`README`) keeps a supported declared
  * type, as before.
@@ -1208,7 +1217,16 @@ export const resolveChatAttachmentMimeType = (
   ) {
     return canonical;
   }
-  return canonical === fromExtension ? fromExtension : null;
+  // busboy labels a part sent without a Content-Type text/plain, so on a named file it says no more than a generic
+  // type. Text labels are loose (a .md as text/plain, a .tsv as text/csv), and an image is stored as the type its
+  // bytes are (validateAttachmentFile), so within text or images the extension decides.
+  const family = canonical.slice(0, canonical.indexOf('/') + 1);
+  return canonical === fromExtension ||
+    canonical === 'text/plain' ||
+    ((family === 'text/' || family === 'image/') &&
+      fromExtension.startsWith(family))
+    ? fromExtension
+    : null;
 };
 
 export const uploadChatAttachments =

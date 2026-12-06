@@ -917,7 +917,7 @@ const readAgentKnowledgeFilters = (
 };
 
 const agentKnowledgeSchema = z.object({
-  connectorId: z.string().trim().check(guidCheck('connectorId must be a valid UUID')),
+  connectorId: z.string().trim().min(1),
   filters: z.unknown().transform(readAgentKnowledgeFilters).optional(),
 });
 
