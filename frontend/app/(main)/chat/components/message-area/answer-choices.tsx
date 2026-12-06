@@ -39,7 +39,7 @@ export function AnswerChoices({ block, citationMaps, disabled = false, onChoose 
               disabled={disabled}
               onClick={() => onChoose(option.id, index + 1)}
               data-testid="answer-choice"
-              style={{ height: 'auto', minHeight: 32, whiteSpace: 'normal', textAlign: 'left', cursor: disabled ? 'default' : 'pointer' }}
+              style={{ height: 'auto', minHeight: 44, whiteSpace: 'normal', textAlign: 'left', cursor: disabled ? 'default' : 'pointer' }}
             >
               {name}
             </Button>

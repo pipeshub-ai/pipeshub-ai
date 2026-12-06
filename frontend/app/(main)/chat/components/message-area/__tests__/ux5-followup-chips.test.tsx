@@ -98,6 +98,8 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { MessageList } from '../message-list';
+import { FollowupChips } from '../followup-chips';
+import type { CitationMaps } from '../response-tabs/citations/types';
 import { ChatInput } from '../../chat-input';
 import { ChatApi } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
@@ -304,6 +306,26 @@ describe('FU: follow-ups that arrive after the run ended', () => {
     await waitFor(() => expect(screen.getAllByTestId('answer-choice')).toHaveLength(2));
     expect(screen.getByText('Use another copy')).toBeTruthy();
     expect(chipLabels()).toEqual(['Draft a reply to finance']);
+  });
+
+  it('names a choice from the answer\'s readable citations, beside questions or alone', async () => {
+    const maps = {
+      citations: { c1: { recordId: 'r1', recordName: 'Refund policy' } },
+      sources: { r1: 'c1' },
+      sourcesOrder: ['r1'],
+      citationsOrder: {},
+    } as unknown as CitationMaps;
+    const choices = { id: 'blk1', label: 'Use another copy', options: [{ id: 'o1', recordId: 'r1' }, { id: 'o2' }] };
+    openConversation();
+    for (const questions of [[{ text: 'Draft a reply to finance' }], []]) {
+      getTimeline.mockResolvedValue(timeline({ followups: [] }));
+      getFollowups.mockResolvedValue(Object.assign(questions, { choices }));
+      render(<Theme><FollowupChips citationMaps={maps} /></Theme>);
+      await waitFor(() =>
+        expect(screen.getAllByTestId('answer-choice').map((b) => b.textContent)).toEqual(['Refund policy', 'Option 2']),
+      );
+      cleanup();
+    }
   });
 
   it('shows the block alone when the run has no suggested questions', async () => {

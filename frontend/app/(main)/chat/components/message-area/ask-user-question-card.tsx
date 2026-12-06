@@ -210,26 +210,30 @@ function sameAnswer(a: AskUserQuestionAnswer, b: AskUserQuestionAnswer): boolean
   );
 }
 
-/** Resume text for a submit: only questions the model has not been answered yet,
- *  or whose answer the user changed since. Everything is sent when nothing was sent before. */
+/** The questions a resume answers: those the model has not been answered yet, or whose answer the user changed
+ *  since. All of them when nothing was sent before. */
+function resumeQuestions(
+  normalized: AskUserQuestionPayload,
+  answers: Record<string, AskUserQuestionAnswer>,
+  sentAnswers?: Record<string, AskUserQuestionAnswer>,
+): AskUserQuestionItem[] {
+  if (!sentAnswers || Object.keys(sentAnswers).length === 0) return normalized.questions;
+  const questions = normalized.questions.filter((q) => {
+    const sent = q.uuid ? sentAnswers[q.uuid] : undefined;
+    const current = answerForQuestion(q, answers, normalized.questions);
+    return !sent || !current || !sameAnswer(sent, current);
+  });
+  return questions.length > 0 ? questions : normalized.questions;
+}
+
+/** Resume text for a submit: only the questions `resumeQuestions` keeps. */
 export function buildResumeMessage(
   payload: AskUserQuestionPayload,
   answers: Record<string, AskUserQuestionAnswer>,
   sentAnswers?: Record<string, AskUserQuestionAnswer>,
 ): string {
   const normalized = normalizeAskUserQuestionPayload(payload);
-  if (!sentAnswers || Object.keys(sentAnswers).length === 0) {
-    return buildAnswerMessage(normalized, answers);
-  }
-  const questions = normalized.questions.filter((q) => {
-    const sent = q.uuid ? sentAnswers[q.uuid] : undefined;
-    const current = answerForQuestion(q, answers, normalized.questions);
-    return !sent || !current || !sameAnswer(sent, current);
-  });
-  return buildAnswerMessage(
-    { ...normalized, questions: questions.length > 0 ? questions : normalized.questions },
-    answers,
-  );
+  return buildAnswerMessage({ ...normalized, questions: resumeQuestions(normalized, answers, sentAnswers) }, answers);
 }
 
 /** True when `text` is the synthetic follow-up query built by `buildAnswerMessage`. */
@@ -245,46 +249,45 @@ const MAX_CARD_ANSWER_ID_CHARS = 128;
 const MAX_CARD_ANSWER_TEXT_CHARS = 2000;
 
 /**
- * The choices in a reply's `User selections:` text, named by the card's own question uuid and option ids, so two
- * options that read the same stay apart. One item per question in `text` (a resume carries only what is new or
- * changed). A question is left out, and the server reads it from the text, when it has no uuid, no pick, a pick that is
- * not one of the card's options or that is past what the server takes.
+ * The choices of a reply's `User selections:` text, named by the card's own question uuid and option ids, so two
+ * options that read the same stay apart. `text` must be the reply `buildResumeMessage` makes of these answers (with
+ * the same `sentAnswers`): the items are built from the same questions, one per answered question. The server reads
+ * the reply from the ids alone when they check, so when any answered question cannot be named (no uuid, a pick that is
+ * not one of the card's options, or past what the server takes) nothing is named and the server reads the text.
  */
 export function buildCardAnswers(
   payload: AskUserQuestionPayload,
   answers: Record<string, AskUserQuestionAnswer>,
   text: string,
+  sentAnswers?: Record<string, AskUserQuestionAnswer>,
 ): CardAnswerChoice[] {
-  if (!isAskUserQuestionResumeQuery(text)) return [];
-  const questions = normalizeAskUserQuestionPayload(payload).questions;
+  const normalized = normalizeAskUserQuestionPayload(payload);
+  const questions = resumeQuestions(normalized, answers, sentAnswers);
+  if (text !== buildAnswerMessage({ ...normalized, questions }, answers)) return [];
+  const uuids = new Set((payload.questions ?? []).map((q) => q.uuid).filter(Boolean));
   const items: CardAnswerChoice[] = [];
-  let from = 0;
-  for (const line of text.split('\n')) {
-    const match = line.match(SELECTION_LINE);
-    if (!match) continue;
-    const findFrom = (test: (item: AskUserQuestionItem) => boolean) =>
-      questions.findIndex((item, i) => i >= from && test(item));
-    const exact = findFrom((item) => item.question === match[1]);
-    const index = exact >= 0 ? exact : findFrom((item) => sameText(item.question, match[1]));
-    if (index < 0) continue;
-    from = index + 1;
-    const q = questions[index];
-    const questionUuid = (payload.questions ?? [])[index]?.uuid;
-    if (!questionUuid || questionUuid.length > 64) continue;
+  for (const q of questions) {
     const a = answerForQuestion(q, answers, questions);
     const ids = [...new Set((a?.selectedOptionIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
-    if (ids.length === 0 || ids.length > MAX_CARD_ANSWER_IDS) continue;
+    if (ids.length === 0) continue;
     const known = new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
-    if (!ids.every((id) => known.has(id) && id.length <= MAX_CARD_ANSWER_ID_CHARS)) continue;
     const typed = ids
       .filter((id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput)
       .map((id) => a?.userInputs?.[id]?.trim() ?? '')
       .filter(Boolean)
       .join(LIST_SEPARATOR);
-    if (typed.length > MAX_CARD_ANSWER_TEXT_CHARS) continue;
-    items.push({ questionUuid, optionIds: ids, ...(typed ? { text: typed } : {}) });
+    if (
+      !uuids.has(q.uuid) ||
+      q.uuid.length > 64 ||
+      ids.length > MAX_CARD_ANSWER_IDS ||
+      !ids.every((id) => known.has(id) && id.length <= MAX_CARD_ANSWER_ID_CHARS) ||
+      typed.length > MAX_CARD_ANSWER_TEXT_CHARS
+    ) {
+      return [];
+    }
+    items.push({ questionUuid: q.uuid, optionIds: ids, ...(typed ? { text: typed } : {}) });
   }
-  return items.slice(0, MAX_CARD_ANSWER_ITEMS);
+  return items.length > MAX_CARD_ANSWER_ITEMS ? [] : items;
 }
 
 function findQuestion(
@@ -294,6 +297,9 @@ function findQuestion(
 ): AskUserQuestionItem | undefined {
   return (
     questions.find((item) => item.question === questionText) ??
+    // A card of records is answered under the template, by place: the next one from where this line falls.
+    questions.find((item, i) => i >= fallbackIndex && askedText(item) === questionText) ??
+    questions.find((item) => askedText(item) === questionText) ??
     questions.find((item) => sameText(item.question, questionText)) ??
     questions[fallbackIndex]
   );
@@ -321,7 +327,7 @@ function splitSelections(raw: string, q: AskUserQuestionItem): string[] {
   if (!text) return [];
   if (!q.multiSelect) return [text];
 
-  const known = [NO_PREFERENCE_LABEL, ...q.options.map((o) => optionLabel(o))]
+  const known = [NO_PREFERENCE_LABEL, ...q.options.map((o) => (o.recordId ? recordOptionText(q, o) : optionLabel(o)))]
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
   const lower = text.toLowerCase();
@@ -376,7 +382,8 @@ export function parseAnswerMessage(
         selectedOptionIds.push(NO_PREFERENCE_ID);
         continue;
       }
-      const opt = findOption(q.options, label);
+      // A record is said by its place ("Option N"), never by its title.
+      const opt = q.options.find((o) => o.recordId && recordOptionText(q, o) === label) ?? findOption(q.options, label);
       if (opt) {
         selectedOptionIds.push(optionId(opt));
       } else {

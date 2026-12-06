@@ -56,6 +56,14 @@ describe('answer choices', () => {
     fireEvent.click(screen.getAllByTestId('answer-choice')[0]!);
     expect(onChoose).not.toHaveBeenCalled();
   });
+
+  it('keeps every option at least 44px tall to tap, and lets a long name wrap', () => {
+    view();
+    for (const button of screen.getAllByTestId('answer-choice')) {
+      expect(parseFloat(button.style.minHeight)).toBeGreaterThanOrEqual(44);
+      expect(button.style.height).toBe('auto');
+    }
+  });
 });
 
 describe('the block from a saved message', () => {

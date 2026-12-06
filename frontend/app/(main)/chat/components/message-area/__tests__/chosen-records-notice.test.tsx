@@ -4,22 +4,28 @@
  * part), in every locale, and never twice.
  */
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
-import { i18n } from '@/lib/i18n';
+import { I18nextProvider } from 'react-i18next';
 import '@/lib/__tests__/test-i18n';
+import { createInstance } from 'i18next';
+import { locales } from '@/lib/i18n/locales';
 import { createAGUIEventHandler } from '../../../agui-event-handler';
 import type { MessagePart } from '../../../types';
 import { RunNotices } from '../agent-activity';
 
 const LOCALES = ['en-US', 'en-IN', 'de-DE', 'es-ES', 'hi-IN', 'ko-KR', 'zh-CN', 'zh-SG', 'zh-TW', 'cs-CZ'];
 const NOTICE: MessagePart = { type: 'notice', code: 'chosen_records_unavailable', runId: 'run-1' };
-const notes = () => screen.queryAllByRole('note').map((note) => note.textContent);
-
-beforeEach(async () => {
-  await i18n.changeLanguage('en-US');
+// Every locale's own words, to compare each rendered notice with.
+const multilingual = createInstance();
+void multilingual.init({
+  lng: 'en-US',
+  fallbackLng: false,
+  resources: Object.fromEntries(Object.entries(locales).map(([lng, translation]) => [lng, { translation }])),
+  initAsync: false,
 });
+const notes = () => screen.queryAllByRole('note').map((note) => note.textContent);
 
 afterEach(() => cleanup());
 
@@ -43,12 +49,13 @@ describe('the answer says when an earlier choice of records could not be loaded'
 
   it('every locale words it (no key shows through)', async () => {
     for (const locale of LOCALES) {
-      await i18n.changeLanguage(locale);
-      render(<Theme><RunNotices parts={[NOTICE]} /></Theme>);
+      await multilingual.changeLanguage(locale);
+      render(<I18nextProvider i18n={multilingual}><Theme><RunNotices parts={[NOTICE]} /></Theme></I18nextProvider>);
       const [text, ...rest] = notes();
       expect(rest, locale).toHaveLength(0);
-      expect(text, locale).toBeTruthy();
-      expect(text, locale).not.toMatch(/agentActivity\./);
+      const words = multilingual.getFixedT(locale)('agentActivity.notice.chosenRecordsUnavailable');
+      expect(words, locale).not.toMatch(/agentActivity\./);
+      expect(text, locale).toBe(words);
       cleanup();
     }
   });

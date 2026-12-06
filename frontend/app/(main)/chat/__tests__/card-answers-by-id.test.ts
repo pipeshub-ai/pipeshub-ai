@@ -154,25 +154,57 @@ describe('the choices a card reply names by id', () => {
     };
     const text = buildResumeMessage(payload, answers, sent);
     expect(text).not.toContain('Which one should I use?');
-    expect(buildCardAnswers(payload, answers, text)).toEqual([
+    expect(buildCardAnswers(payload, answers, text, sent)).toEqual([
       { questionUuid: 'q-format', optionIds: ['fmt-chart'] },
       { questionUuid: 'q-topics', optionIds: ['t-1', 't-2'] },
     ]);
   });
 
-  it('leaves out a question that has no uuid', () => {
-    const payload = card(which, { ...format, uuid: undefined } as unknown as ReturnType<typeof ask>);
-    const answers = { 'q-which': pick('q-which', ['rec-a']) };
-    const text = 'User selections:\n1. "Which one should I use?" → Report\n2. "Which format?" → Chart';
-    expect(buildCardAnswers(payload, answers, text)).toEqual([{ questionUuid: 'q-which', optionIds: ['rec-a'] }]);
+  it('names the question the text answers, when two questions read the same', () => {
+    const first = ask('q-1', 'Which one should I use?', [{ id: 'a', label: 'Report A' }, { id: 'b', label: 'Report B' }]);
+    const second = ask('q-2', 'Which one should I use?', [{ id: 'x', label: 'Summary X' }, { id: 'y', label: 'Summary Y' }]);
+    const payload = card(first, second);
+    const sent = { 'q-1': pick('q-1', ['a']), 'q-2': pick('q-2', ['x']) };
+    const answers = { ...sent, 'q-2': pick('q-2', ['y']) };
+    const text = buildResumeMessage(payload, answers, sent);
+    expect(text).toBe('User selections:\n1. "Which one should I use?" → Summary Y');
+    expect(buildCardAnswers(payload, answers, text, sent)).toEqual([{ questionUuid: 'q-2', optionIds: ['y'] }]);
   });
 
-  it('leaves out a question whose pick is not one of the card\'s options', () => {
+  it('names nothing when the text is not the reply these answers make', () => {
+    const payload = card(which, format);
+    const sent = { 'q-which': pick('q-which', ['rec-a']), 'q-format': pick('q-format', ['fmt-table']) };
+    const answers = { ...sent, 'q-format': pick('q-format', ['fmt-chart']) };
+    expect(buildCardAnswers(payload, answers, buildResumeMessage(payload, answers, sent))).toEqual([]);
+  });
+
+  it('names nothing when one answered question cannot be named: the server would read only the ids', () => {
+    const multi = ask('q-multi', 'Which sources?', [
+      { id: 's-1', label: 'Mail' },
+      { id: 's-other', label: 'Another source', isUserInput: true },
+    ], true);
+    const payload = card(which, multi);
+    const answers = {
+      'q-which': pick('q-which', ['rec-a']),
+      'q-multi': pick('q-multi', ['s-other', SOMETHING_ELSE], { 's-other': 'x'.repeat(1000), [SOMETHING_ELSE]: 'y'.repeat(1000) }),
+    };
+    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toEqual([]);
+  });
+
+  it('names nothing when an answered question has no uuid, and leaves out one with no answer', () => {
+    const payload = card(which, { ...format, uuid: undefined } as unknown as ReturnType<typeof ask>);
+    const answers = { 'q-which': pick('q-which', ['rec-a']) };
+    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toEqual([
+      { questionUuid: 'q-which', optionIds: ['rec-a'] },
+    ]);
+    const both = { ...answers, 'q-format': pick('q-format', ['fmt-chart']) };
+    expect(buildCardAnswers(payload, both, buildAnswerMessage(payload, both))).toEqual([]);
+  });
+
+  it('names nothing when a pick is not one of the card\'s options', () => {
     const payload = card(which, format);
     const answers = { 'q-which': pick('q-which', ['not-an-option']), 'q-format': pick('q-format', ['fmt-table']) };
-    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toEqual([
-      { questionUuid: 'q-format', optionIds: ['fmt-table'] },
-    ]);
+    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toEqual([]);
   });
 
   it('names nothing for text that is not a card reply', () => {
@@ -186,7 +218,9 @@ describe('the choices a card reply names by id', () => {
     const many = Array.from({ length: 14 }, (_, i) => ask(`q-${i}`, `Question ${i}?`, [{ id: `o-${i}`, label: 'Yes' }]));
     const payload = card(...many);
     const answers = Object.fromEntries(many.map((q, i) => [q.uuid, pick(q.uuid, [`o-${i}`])]));
-    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toHaveLength(12);
+    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toEqual([]);
+    const twelve = card(...many.slice(0, 12));
+    expect(buildCardAnswers(twelve, answers, buildAnswerMessage(twelve, answers))).toHaveLength(12);
 
     const wide = ask('q-wide', 'Which of these?', Array.from({ length: 9 }, (_, i) => ({ id: `w-${i}`, label: `W${i}` })), true);
     const wideAnswers = { 'q-wide': pick('q-wide', Array.from({ length: 9 }, (_, i) => `w-${i}`)) };
@@ -248,6 +282,28 @@ describe('the request a card reply sends', () => {
     const request = buildStreamChatRequestForSlot(slotId, 'Please use the first report');
     expect(request).not.toHaveProperty('answers');
     expect(request?.query).toBe('Please use the first report');
+  });
+
+  it('a new choice that reads like the refused one is a new turn; the same choice again keeps its turn', async () => {
+    const payload = card(which);
+    const slotId = openCard(payload);
+    const runIds: string[] = [];
+    streamMessageForSlot.mockImplementation((...args: unknown[]) => {
+      const options = args[3] as { runId: string; onSendOutcome: (o: unknown) => void };
+      runIds.push(options.runId);
+      options.onSendOutcome({ failed: { retry: false, code: 'REFUSED' } });
+      return Promise.resolve();
+    });
+    const send = (id: string) => {
+      const answers = { 'q-which': pick('q-which', [id]) };
+      return answerQuestionCard(slotId, buildAnswerMessage(payload, answers), answers);
+    };
+    await send('rec-a');
+    await send('rec-b');
+    await send('rec-b');
+    expect(runIds).toHaveLength(3);
+    expect(runIds[1]).not.toBe(runIds[0]);
+    expect(runIds[2]).toBe(runIds[1]);
   });
 
   it('sends no answers when no choice can be named', async () => {
