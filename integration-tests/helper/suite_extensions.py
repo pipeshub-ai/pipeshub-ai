@@ -9,11 +9,12 @@ finds there:
 * ``admin_route_table.py`` may define ``NODE_ADMIN_ROUTES``,
   ``PYTHON_ADMIN_ROUTES``, ``ADMIN_BODIES``, ``PYTHON_CONDITIONAL_ADMIN``,
   ``PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY`` and ``SWITCHED_OFF``;
-* ``admin_route_table.py`` may also add handlers to ``PYTHON_BEHIND_NODE_ADMIN``;
 * ``admin_route_conditional_table.py`` may define ``CONDITIONAL_ROUTES`` and
   ``WORLD_GROUPS``;
 * ``admin_route_conditional_world.py`` may define ``BUILDERS``: a group name of
   its ``WORLD_GROUPS`` -> a function that takes the ``World`` and makes it;
+* ``connector_sharing.py`` may define ``sharing(client, connector_id)``, which tells a simulator suite who may use a
+  team connector on a build that manages that (``helper/connector_sharing.py``);
 * ``schemas/edges/<file>.yaml`` adds fields to the edge schema of that name
   (``validation/graph_edge_validator.py``).
 

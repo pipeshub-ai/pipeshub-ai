@@ -4,7 +4,7 @@
 
 Shared by the postgres_sim, mariadb_sim and snowflake_sim suites (``connectors/<name>/sim_world.py``). The SQL
 connectors write no per-object permissions: a sync holds what the source account may see, and who may open it is who
-may use the connector. On a stack that manages that (``GET /api/v1/connectors/<id>/access`` answers) a new connector
+may use the connector. On a stack that manages that (an extension supplies ``helper/connector_sharing.py``) a new connector
 is open to its creator only until it is shared; elsewhere a team connector is open to every member of the org.
 
 After a sync the simulator's oracle says what the account's sync must hold. The differences:
@@ -35,6 +35,7 @@ import pytest
 import pytest_asyncio
 import requests
 from app.config.constants.arangodb import AppStatus
+from helper import connector_sharing
 from helper.kb_sharing import create_team, delete_team
 from helper.second_user import NO_ACCESS_STATUSES, SecondUser, log_in, source_user_account
 from helper.source_credentials import source_unavailable
@@ -182,6 +183,7 @@ class SqlSimWorld:
         self.granted_users: set[str] = set()
         self.granted_teams: set[str] = set()
         self.managed = False
+        self.sharing: connector_sharing.Sharing | None = None
         self.last_report: dict[str, dict[str, int]] = {}
         self.last_counts: dict[str, int] = {}
 
@@ -217,7 +219,8 @@ class SqlSimWorld:
         ))
         assert instance.connector_id, "Connector must have a valid ID"
         self.connector_id = instance.connector_id
-        self.managed = self.client.request("GET", f"/api/v1/connectors/{self.connector_id}/access").status_code == 200
+        self.sharing = connector_sharing.for_connector(self.client, self.connector_id)
+        self.managed = self.sharing is not None
         self.set_filters(sync_filters, indexing=indexing, manual_indexing=manual_indexing)
         return await self.enable() if enable else None
 
@@ -257,21 +260,15 @@ class SqlSimWorld:
 
     # ---- who the connector is given to ----------------------------------------------------------------
 
-    def _access_call(self, method: str, path: str, body: dict[str, Any]) -> None:
-        for attempt in range(8):
-            resp = self.client.request(method, f"/api/v1/connectors/{self.connector_id}/access{path}", json=body)
-            if resp.status_code not in (429, 502, 503):
-                break
-            time.sleep(min(3 * (attempt + 1), 15))
-        assert resp.status_code < 300, f"{method} access{path} {body}: HTTP {resp.status_code} {resp.text[:300]}"
-
     def share_with_everyone(self, enabled: bool) -> None:
-        self._access_call("PUT", "/everyone", {"enabled": enabled})
+        assert self.sharing, "no sharing on this stack"
+        self.sharing.everyone(enabled)
         self.everyone = enabled
 
     def _members(self, method: str, users: list[str], teams: list[str]) -> None:
-        self._access_call(method, "/members", {"userIds": [self.people.users[u].user_id for u in users],
-                                               "teamIds": [self.people.teams[t] for t in teams]})
+        assert self.sharing, "no sharing on this stack"
+        self.sharing.members(method, [self.people.users[u].user_id for u in users],
+                             [self.people.teams[t] for t in teams])
 
     def grant(self, users: tuple[str, ...] = (), teams: tuple[str, ...] = ()) -> None:
         self._members("POST", list(users), list(teams))

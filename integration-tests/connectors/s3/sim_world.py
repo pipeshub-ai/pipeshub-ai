@@ -15,7 +15,7 @@ other connectors of a shared simulator read, and it removes its buckets and its 
 After a sync the simulator's oracle (``/_sim/s3/expected`` for that key) says what a complete sync holds: every
 current object of every bucket the key may list, and the folders their keys imply. The connector writes no
 per-object permissions: who may open its records is who may use the connector. On a stack that manages that
-(``GET /api/v1/connectors/<id>/access`` answers), a new connector is open to its creator only until it is shared with
+(an extension supplies ``helper/connector_sharing.py``), a new connector is open to its creator only until it is shared with
 people, teams or everyone; elsewhere a team connector is open to every member of the org. Every probed person opens
 every record (``GET /api/v1/knowledgeBase/record/:id``) and must get exactly that. The differences:
 
@@ -47,6 +47,7 @@ import requests
 from app.config.constants.arangodb import AppStatus
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from helper import connector_sharing
 from helper.kb_sharing import create_team, delete_team
 from helper.second_user import NO_ACCESS_STATUSES, SecondUser, log_in, source_user_account
 from helper.source_credentials import source_unavailable
@@ -247,6 +248,7 @@ class S3World:
         self.everyone = False
         self.granted_users: set[str] = set()
         self.granted_teams: set[str] = set()
+        self.sharing: connector_sharing.Sharing | None = None
         self.managed: bool | None = None
         self.probe = ["admin", "member-01", "member-02"]
         self.last_report: dict[str, dict[str, int]] = {}
@@ -386,7 +388,8 @@ class S3World:
         ))
         assert instance.connector_id, "Connector must have a valid ID"
         self.connector_id = instance.connector_id
-        self.managed = self._access_view() is not None
+        self.sharing = connector_sharing.for_connector(self.client, self.connector_id)
+        self.managed = self.sharing is not None
         self.set_filters(sync_filters, manual_indexing=manual_indexing)
         if not enable:
             return None
@@ -432,38 +435,25 @@ class S3World:
 
     # ---- who the connector is given to ----------------------------------------------------------------
 
-    def _access_view(self) -> dict[str, Any] | None:
-        resp = self.client.request("GET", f"/api/v1/connectors/{self.connector_id}/access")
-        if resp.status_code == 429:
-            time.sleep(5)
-            return self._access_view()
-        return resp.json() if resp.status_code == 200 else None
-
-    def _access_call(self, method: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        for attempt in range(8):
-            resp = self.client.request(method, f"/api/v1/connectors/{self.connector_id}/access{path}", json=body)
-            if resp.status_code in (429, 502, 503) and attempt < 7:
-                time.sleep(min(3 * (attempt + 1), 15))
-                continue
-            assert resp.status_code < 300, f"{method} access{path} {body}: HTTP {resp.status_code} {resp.text[:300]}"
-            return resp.json()
-        return {}
-
     def share_with_everyone(self, enabled: bool) -> None:
-        self._access_call("PUT", "/everyone", {"enabled": enabled})
+        assert self.sharing, "no sharing on this stack"
+        self.sharing.everyone(enabled)
         self.everyone = enabled
+
+    def _members(self, method: str, users: list[str], teams: list[str]) -> None:
+        assert self.sharing, "no sharing on this stack"
+        self.sharing.members(method, [self.people.users[u].user_id for u in users],
+                             [self.people.teams[t] for t in teams])
 
     def grant(self, users: Iterable[str] = (), teams: Iterable[str] = ()) -> None:
         users, teams = list(users), list(teams)
-        self._access_call("POST", "/members", {"userIds": [self.people.users[u].user_id for u in users],
-                                               "teamIds": [self.people.teams[t] for t in teams]})
+        self._members("POST", users, teams)
         self.granted_users |= set(users)
         self.granted_teams |= set(teams)
 
     def revoke(self, users: Iterable[str] = (), teams: Iterable[str] = ()) -> None:
         users, teams = list(users), list(teams)
-        self._access_call("DELETE", "/members", {"userIds": [self.people.users[u].user_id for u in users],
-                                                 "teamIds": [self.people.teams[t] for t in teams]})
+        self._members("DELETE", users, teams)
         self.granted_users -= set(users)
         self.granted_teams -= set(teams)
 

@@ -38,6 +38,7 @@ import pytest
 import pytest_asyncio
 import requests
 from app.config.constants.arangodb import AppStatus
+from helper import connector_sharing
 from helper.kb_sharing import create_team, delete_team
 from helper.second_user import NO_ACCESS_STATUSES, SecondUser, log_in, source_user_account
 from helper.source_credentials import source_unavailable
@@ -250,6 +251,7 @@ class World:
         self.granted_users: set[str] = set()
         self.granted_teams: set[str] = set()
         self.managed: bool | None = None
+        self.sharing: connector_sharing.Sharing | None = None
         self.probe = ["admin", "member-01", "member-02"]
         self.last_report: dict[str, dict[str, int]] = {}
         # Every file and folder the source has had while this test compared: a record of one that is gone is STALE.
@@ -316,7 +318,8 @@ class World:
         assert instance.connector_id, "Connector must have a valid ID"
         self.connector_id = instance.connector_id
         # A personal connector is its creator's alone on every stack.
-        self.managed = scope == "personal" or self._access_view() is not None
+        self.sharing = None if scope == "personal" else connector_sharing.for_connector(self.client, self.connector_id)
+        self.managed = scope == "personal" or self.sharing is not None
         self.set_filters(sync_filters, manual_indexing=manual_indexing)
         if not enable:
             return None
@@ -366,41 +369,25 @@ class World:
 
     # ---- who the connector is given to ----------------------------------------------------------------
 
-    def _access_view(self) -> dict[str, Any] | None:
-        for attempt in range(8):
-            resp = self.client.request("GET", f"/api/v1/connectors/{self.connector_id}/access")
-            if resp.status_code not in (429, 502, 503):
-                break
-            time.sleep(min(3 * (attempt + 1), 15))
-        # A stack without the route answers 200 with the web app's page.
-        is_json = "json" in resp.headers.get("content-type", "")
-        return resp.json() if resp.status_code == 200 and is_json else None
-
-    def _access_call(self, method: str, path: str, body: dict[str, Any]) -> None:
-        for attempt in range(8):
-            resp = self.client.request(method, f"/api/v1/connectors/{self.connector_id}/access{path}", json=body)
-            if resp.status_code not in (429, 502, 503):
-                break
-            time.sleep(min(3 * (attempt + 1), 15))
-        assert resp.status_code < 300, f"{method} access{path} {body}: HTTP {resp.status_code} {resp.text[:300]}"
-
     def share_with_everyone(self, enabled: bool) -> None:
-        self._access_call("PUT", "/everyone", {"enabled": enabled})
+        assert self.sharing, "no sharing on this stack"
+        self.sharing.everyone(enabled)
         self.everyone = enabled
 
-    def _members(self, users: list[str], teams: list[str]) -> dict[str, Any]:
-        return {"userIds": [self.people.users[u].user_id for u in users],
-                "teamIds": [self.people.teams[t] for t in teams]}
+    def _members(self, method: str, users: list[str], teams: list[str]) -> None:
+        assert self.sharing, "no sharing on this stack"
+        self.sharing.members(method, [self.people.users[u].user_id for u in users],
+                             [self.people.teams[t] for t in teams])
 
     def grant(self, users: Iterable[str] = (), teams: Iterable[str] = ()) -> None:
         users, teams = list(users), list(teams)
-        self._access_call("POST", "/members", self._members(users, teams))
+        self._members("POST", users, teams)
         self.granted_users |= set(users)
         self.granted_teams |= set(teams)
 
     def revoke(self, users: Iterable[str] = (), teams: Iterable[str] = ()) -> None:
         users, teams = list(users), list(teams)
-        self._access_call("DELETE", "/members", self._members(users, teams))
+        self._members("DELETE", users, teams)
         self.granted_users -= set(users)
         self.granted_teams -= set(teams)
 
