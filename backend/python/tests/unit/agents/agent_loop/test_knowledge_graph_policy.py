@@ -26,6 +26,7 @@ from app.core import org_context
 from app.services.featureflag import platform_settings
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from tests.support.log_capture import assert_not_logged
 
 _TAXONOMY = {"department", "category", "subcategory", "topic", "language"}
 
@@ -354,7 +355,8 @@ class TestDomainPackKinds:
         with caplog.at_level(logging.WARNING):
             policy = await self._decide(_Apps(fail=True))
         assert policy.entity_kinds == ()
-        assert "domain-pack kinds left out" in caplog.text and "store unreachable" not in caplog.text
+        assert "domain-pack kinds left out" in caplog.text
+        assert_not_logged(caplog.records, "store unreachable")
 
     async def test_a_kind_named_as_an_entity_type_stays_that_type(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.modules.record_index import packs

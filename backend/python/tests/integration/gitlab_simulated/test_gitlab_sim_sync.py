@@ -296,6 +296,10 @@ async def test_milestones_and_iterations_are_records_and_one_gitlab_deletes_is_w
     await world.sync()
     assert await world.names("RELEASE") == ["Q3 plan", "v1.0", "v2.0"]
     assert await world.names("ITERATION") == ["Iteration 2", "Sprint 1"]
+    diff = await world.diff()
+    assert diff.clean(), diff  # each has the audience of the project's issues
     gl.delete_milestone(p, own)
     await world.sync()
     assert await world.names("RELEASE") == ["Q3 plan", "v2.0"]
+    diff = await world.diff()
+    assert diff.clean(), diff

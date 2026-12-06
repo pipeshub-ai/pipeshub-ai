@@ -109,7 +109,7 @@ async def test_they_follow_the_project_when_its_audience_changes(project: Projec
     await project.processor.on_new_record_groups([(project.group, [_grant(project.emails["cal"])])])
 
     ticket_readers = await project.readers(project.ticket.external_record_id)
-    assert "cal" in ticket_readers
+    assert ticket_readers == {"cal"}, "the group's grants are replaced, not added to"
     for period in project.periods:
         assert await project.readers(period.external_id) == ticket_readers, period.name
 
