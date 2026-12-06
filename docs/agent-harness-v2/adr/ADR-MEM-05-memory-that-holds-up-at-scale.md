@@ -138,9 +138,11 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     the semantic match D8 would build. Rejected: counting restated facts. Both places that see a restatement (D3's
     `memoryKey` and the after-turn pass's known-list skip) match exact normalised keys, so they never see a
     paraphrase; they count only lexical-reach misses, which `pinnedMiss` already counts.
-  - **Labelled empty lookups, the production half of the measure D8 waits on.** In the reference deployment,
-    people who opt in see their own empty lookups (the query only) and mark whether a memory they had answered it.
-    Each person labels only their own, so no one reads another person's memory.
+  - **Labelled lookups, the production half of the measure D8 waits on.** In the reference deployment, people who
+    opt in see their own lookups, empty or not: the query and the memories it returned. For each they mark whether
+    a memory they had answered it and was not returned. A non-empty lookup can miss too, when it returns a memory
+    that shares a word ("prefer") and misses the one that answers ("ThinkPad"). Everything shown was already given
+    to that person's own run, so no one sees memory they could not see before.
   - The recall suite gains a *paraphrase slice* (at least 40 cases whose request and answering memory share no
     `memoryTerms` token, the tokens BM25 actually scores) and an *absent slice* (at least 40 cases where nothing
     stored answers). The lexical baseline on both is measured, not assumed. The slices measure what D8 would add and
@@ -156,6 +158,16 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     memories and, when the agent's memory policy is `agent`, the `agent`-scope memories of that `agentKey` whoever
     wrote them, as `eligible` lists them today. A text index on MongoDB, `tsvector` with a GIN index on PostgreSQL,
     a scan in memory.
+  - **One serving rule, `servableTo(run)`, named once and used by every path** (admission, `recall_memories`, D2's
+    search, D8's filter and check). It is today's admission rule written down in one place, not a new rule:
+    - `recallableFor`: owner for `user`; owner and conversation for `session`; `agentKey` alone for `agent`;
+    - current: not superseded, not tombstoned;
+    - not suppressed: `recall` is not `false` (D7);
+    - no `user` memory in a shared conversation (SS2), whatever else matches;
+    - the memory's source label passes for this reader (`passingTurns`).
+
+    The store applies the parts it can index (scope, owner, conversation, `agentKey`, current, `recall`, the
+    shared-conversation exclusion) before ranking; the source-label check runs on the candidates after.
   - Admission and `recall_memories` take up to 100 candidates from it, merge them with the newest 50, and BM25-rank
     the union as today.
   - The shared contract suite covers it on every store: a match older than the newest 200 is found, another person's
@@ -173,9 +185,10 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - At `propose`, a match against current memories on the key a tombstone uses (owner, scope, the conversation for
     `session` scope, and `memoryKey`, the normalised content) returns the existing id. An `agent` memory matches on
     `agentKey` and `memoryKey`, whoever wrote it.
-  - So the same fact in a second conversation is stored again as that conversation's `session` memory, which is the
-    only way the second conversation can recall it (`recallableFor` requires the conversation to match).
-  - Nothing new is stored; `memory.proposed` logs `duplicateOf`.
+  - On a key hit nothing new is stored and `memory.proposed` logs `duplicateOf`.
+  - The same fact said in a second conversation does not hit the key, because the key holds the conversation for
+    `session` scope. It is stored as that conversation's own `session` memory, the only way the second conversation
+    can recall it (`recallableFor` requires the conversation to match).
   - Rejected: a cosine threshold. It needs embeddings, and the literature uses one only for entity resolution.
 - **The after-turn pass sees the related memories, not only the recalled ones.** Its "known" list adds up to 10
   results of D2's search over the person's message: mem0's top-10-similar, lexical.
@@ -227,7 +240,8 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 ### D7. Each answer shows the memories it was given (MEM-05g)
 
 - **A "Memories given to the assistant" disclosure on the answer** lists the memories pinned into the run and any
-  `recall_memories` found. The run journals these as `x.pipeshub.memory.recalled`; it gains the found ids.
+  that `recall_memories` showed the model. The run journals these as `x.pipeshub.memory.recalled`; it gains the ids
+  the lookup rendered (`rendered.shown`), not every id it found, since the 4,000-character bound can drop some.
   - Each row offers Edit, "Don't use this again" and Delete.
 - **"Don't use this again"** sets `recall: false`: kept and listed, never pinned or found. ChatGPT's suppress-without-
   delete is the model. Turning it back on is a toggle on the Memories page.
@@ -237,8 +251,8 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 ### D8. Semantic recall when the measured gap says so (MEM-05h, conditional)
 
 - **Trigger, pre-registered:** both of these, in the reference deployment, over a 30-day window:
-  - *Paraphrase misses are real in use:* at least 500 lookups, and of at least 50 labelled empty lookups, at least
-    one in five had a stored memory that answered it.
+  - *Paraphrase misses are real in use:* at least 500 lookups, and of at least 50 labelled lookups, at least one in
+    five missed a stored memory that answered it.
   - *Dense retrieval closes them:* in the eval harness, a prototype of the shape below recalls at least 30 points
     more than the measured lexical baseline on D1's paraphrase slice, and wrongly recalls on no more than 10% of the
     absent slice.
@@ -248,12 +262,12 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - Vectors are stored through `IVectorDBService` in a per-org memory collection, on all four stores.
   - Candidates are the union of lexical and dense top-k, fused by RRF, then optionally a cross-encoder reranks to the
     20.
-  - The reader's predicate is `recallableFor`, the one admission uses: owner for `user` memories; owner and
-    conversation for `session`; `agentKey` alone for `agent`, whoever wrote it. The dense query applies it as a
-    filter before top-k, so memories the reader may not receive cannot crowd out the ones they may.
-  - After retrieval the fused set is checked again with the same predicate and the current-version check:
-    MemLeak's hard gate, with the scope-aware predicate instead of bare owner equality, which would drop the
-    `agent` memories D2 serves. The pre-filter is for recall; this check is for access.
+  - The dense query applies `servableTo`'s indexable parts (D2) as a filter before top-k, so memories the run may
+    not receive cannot crowd out the ones it may: in a shared conversation, the person's `user` memories never take
+    the slots of the `agent` memories it is served.
+  - After fusion the whole of `servableTo` runs again, including the source-label check (`passingTurns`): MemLeak's
+    hard gate, with the scope-aware rule instead of bare owner equality, which would drop the `agent` memories D2
+    serves. The pre-filter is for recall; this check is for access.
   - Erasure deletes the vectors with the memory. A change of embedding model re-embeds.
 - Rejected now: building it on vendor benchmark numbers that plain retrieval matches.
 
@@ -354,6 +368,6 @@ Where the evidence is weak:
 - MemLeak is small and synthetic.
 - MEME cascade scores swing with the reader model: 1.83 to 82.32 on the same oracle evidence.
 - No content-free production signal separates a paraphrase miss from a fact never stored; D8's production half
-  rests on people labelling their own empty lookups, and its one-in-five bar is a judgement.
+  rests on people labelling their own lookups, and its one-in-five bar is a judgement.
 - The AEPD and CNIL documents were read through summaries, and the Writer sycophancy papers through press coverage.
 - Microsoft's own pages disagree on whether Purview retention covers Copilot memory.
