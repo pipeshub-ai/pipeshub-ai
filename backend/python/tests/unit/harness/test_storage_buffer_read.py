@@ -95,3 +95,24 @@ async def test_a_chunked_body_is_refused_once_the_read_passes_max_bytes(monkeypa
 
     with pytest.raises(StoredObjectTooLarge):
         await _read(chunked, monkeypatch, max_bytes=2 << 20)
+
+
+@pytest.mark.asyncio
+async def test_a_length_over_the_cap_is_refused_before_any_of_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer names a length over the cap and then sends nothing: the refusal must come from the length alone."""
+    import asyncio
+
+    sent = asyncio.Event()
+
+    async def length_only(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/octet-stream", "Content-Length": str(64 << 20)})
+        await response.prepare(request)
+        await sent.wait()  # never sends the body while the reader waits
+        return response
+
+    try:
+        with pytest.raises(StoredObjectTooLarge):
+            # A hang backstop only: without the length check the read would wait for a body that never comes.
+            await asyncio.wait_for(_read(length_only, monkeypatch, max_bytes=1 << 20), 20)
+    finally:
+        sent.set()
