@@ -9,6 +9,8 @@ Skips without a Neo4j: set NEO4J_IT_URI and NEO4J_IT_PASSWORD (see real_graph.py
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import uuid
@@ -39,7 +41,7 @@ from tests.integration.real_graph import backend_unavailable, connect_neo4j
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module"), pytest.mark.timeout(900)]
 log = logging.getLogger("tool-bounds-e2e")
 BIG, ATT = 5000, 1200
 RG, REC, USR, APP = (CollectionNames.RECORD_GROUPS.value, CollectionNames.RECORDS.value,
@@ -70,13 +72,7 @@ async def _node_count(g: Any) -> int:  # noqa: ANN401
     return (await g.client.execute_query("MATCH (n) RETURN count(n) AS n"))[0]["n"]
 
 
-@pytest.fixture
-async def w(monkeypatch) -> AsyncIterator[W]:
-    try:
-        g = await connect_neo4j(log, monkeypatch)
-    except Exception as exc:
-        backend_unavailable("neo4j", exc)
-    before = await _node_count(g)
+async def _seed(g: Any) -> W:  # noqa: ANN401
     run = uuid.uuid4().hex[:8]
     w = W()
     w.g, w.run, w.org, w.app = g, run, f"org-{run}", f"app-{run}"
@@ -153,15 +149,78 @@ async def w(monkeypatch) -> AsyncIterator[W]:
     assert await g.batch_create_edges(
         [e(w.user, USR, w.app, APP, syncState="COMPLETED", lastSyncUpdate=now, isExternalUser=False)],
         collection=CollectionNames.USER_APP_RELATION.value)
-    yield w
-    # Every node the seed wrote carries the test's org or App (a record's type node has its org and no connectorId), or its run suffix.
-    mine = "n.orgId = $o OR n.connectorId = $a OR n.id IN [$a, $u] OR n.id ENDS WITH $sfx"
-    params = {"o": w.org, "a": w.app, "u": w.user, "sfx": f"-{run}"}
-    await g.client.execute_query(f"MATCH (n) WHERE {mine} DETACH DELETE n", parameters=params)
-    left = await g.client.execute_query(f"MATCH (n) WHERE {mine} RETURN count(n) AS n", parameters=params)
+    return w
+
+
+# Every node the seed wrote carries the test's org or App (a record's type node has its org and no connectorId), or its run suffix.
+_MINE = "n.orgId = $o OR n.connectorId = $a OR n.id IN [$a, $u] OR n.id ENDS WITH $sfx"
+
+
+def _mine(w: W) -> dict[str, str]:
+    return {"o": w.org, "a": w.app, "u": w.user, "sfx": f"-{w.run}"}
+
+
+async def _drop(w: W, before: int) -> None:
+    await w.g.client.execute_query(f"MATCH (n) WHERE {_MINE} DETACH DELETE n", parameters=_mine(w))
+    left = await w.g.client.execute_query(f"MATCH (n) WHERE {_MINE} RETURN count(n) AS n", parameters=_mine(w))
     assert left[0]["n"] == 0, left
     # The tests run one at a time on their store (as CI runs this file), so the store is back to what it held before the seed.
-    assert await _node_count(g) == before
+    assert await _node_count(w.g) == before
+
+
+async def _digest(w: W) -> str:
+    """Every node of the world with its labels and properties, and every relationship from one with its type and properties."""
+    rows = await w.g.client.execute_query(
+        f"MATCH (n) WHERE {_MINE} OPTIONAL MATCH (n)-[r]->(m) "
+        "WITH n, collect([type(r), m.id, properties(r)]) AS out "
+        "RETURN n.id AS id, labels(n) AS labels, properties(n) AS p, out ORDER BY id",
+        parameters=_mine(w))
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+
+
+# Seeding the 6,200-record world takes seconds, so the tests that only read share one; a test that writes to the world (a stamp, an
+# edge, a rename) gets a world of its own. The shared world's digest at the end must equal the one taken after the seed.
+_WRITERS = {
+    "test_a_wide_folders_window_reads_its_edges_in_order_from_the_children_order_index",
+    "test_a_window_with_two_edges_to_one_child_is_not_taken_for_the_last",
+    "test_a_stub_whose_order_stamp_is_stale_is_still_listed",
+    "test_a_child_a_writer_moves_to_the_front_is_on_the_first_page",
+}
+
+
+async def _connect(mp: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    try:
+        return await connect_neo4j(log, mp)
+    except Exception as exc:
+        backend_unavailable("neo4j", exc)
+
+
+@pytest.fixture(scope="module")
+async def _shared() -> AsyncIterator[W]:
+    with pytest.MonkeyPatch.context() as mp:
+        g = await _connect(mp)
+        before = await _node_count(g)
+        w = await _seed(g)
+        try:
+            seeded = await _digest(w)
+            yield w
+            assert await _digest(w) == seeded, "a test that shares the world wrote to it: add it to _WRITERS"
+        finally:
+            await _drop(w, before)
+
+
+@pytest.fixture
+async def w(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, _shared: W) -> AsyncIterator[W]:
+    if request.node.originalname not in _WRITERS:
+        yield _shared
+        return
+    g = await _connect(monkeypatch)
+    before = await _node_count(g)
+    world = await _seed(g)
+    try:
+        yield world
+    finally:
+        await _drop(world, before)
 
 
 def bfs(w, start, d) -> dict[str, int]:
