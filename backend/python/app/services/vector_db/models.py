@@ -2,6 +2,9 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
+import numpy as np
+from numpy.typing import NDArray
+
 FilterValue = str | int | float | bool | list[str | int | float | bool]
 
 
@@ -228,10 +231,25 @@ def _as_str_list(value: Any) -> list[str]:  # noqa: ANN401
     return []
 
 
+@dataclass(frozen=True)
+class WireCosts:
+    """What one point costs on a store's wire while a flush is serialised: upper bounds, each with its reason in the store's own
+    ``wire_costs`` (the contract test asserts the sum against the bytes the store's client library emits)."""
+
+    per_point: int  # fixed bytes: ids, framing, the text's own wrapper
+    dense_per_dim: float  # bytes per dimension of the dense vector
+    sparse_per_nnz: int  # bytes per non-zero of the sparse vector
+    payload_factor: float  # multiple of the payload's JSON length (without its text)
+    per_key: int  # bytes per payload and metadata key (stores that name each field)
+    text_escaped: bool  # text goes out JSON-escaped (quotes, backslashes, control characters) rather than as raw UTF-8
+    per_flush: int  # fixed bytes of the largest single request or statement of a flush, charged once per flush (0 where per_point covers it)
+
+
 @dataclass
 class VectorPoint:
     id: str
-    dense_vector: list[float] | None = None
+    # A row of float32 is as good as a list: every store adapter encodes either, and the list is what a provider returns.
+    dense_vector: list[float] | NDArray[np.float32] | None = None
     sparse_vector: SparseVector | None = None
     payload: dict[str, Any] = field(default_factory=dict)
 

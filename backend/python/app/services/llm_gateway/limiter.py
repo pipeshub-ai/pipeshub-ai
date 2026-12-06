@@ -1,18 +1,25 @@
-"""A counting semaphore that holds across event loops.
+"""Caps that hold across event loops: a counting semaphore, and two byte gates built the same way.
 
 An ``asyncio.Semaphore`` binds to one loop, so a cap built from them multiplies with the loops
 that call it (the server loop and the worker loop here; each service's own loops elsewhere).
-This one is guarded by a thread lock, and waiters on any loop are served in arrival order.
+These are guarded by a thread lock, and waiters on any loop are served in arrival order.
+
+``ByteBudget`` bounds the bytes a process holds in vector buffers, and ``WireSlots`` the bytes a flush
+needs while a store serialises it. Both are first come, first served, and a request larger than the whole
+limit is granted alone, when nothing else is held, so it never waits forever.
 """
 
 import asyncio
 import contextlib
+import logging
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from typing import NamedTuple
+
+logger = logging.getLogger(__name__)
 
 
 class SlotTimings(NamedTuple):
@@ -111,3 +118,267 @@ class CrossLoopSemaphore:
             with self._lock:
                 self._released += 1
                 self._hold_s += time.perf_counter() - granted
+
+
+class _ByteGate:
+    """A byte counter with a limit, shared by threads and loops, granting waiters strictly in arrival order.
+
+    A request fits when ``in_use + n <= limit``; one larger than the limit fits only when nothing is in use.
+    The grant is counted under the lock when it is decided, so a waiter that is cancelled afterwards (or whose
+    loop has closed) hands the bytes back instead of leaking them.
+    """
+
+    def __init__(self, limit: int) -> None:
+        if limit < 1:
+            raise ValueError("a byte gate needs a positive limit")
+        self._limit = limit
+        self._used = 0
+        self._high_water = 0
+        self._lock = threading.Lock()
+        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[int], int]] = deque()
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    @property
+    def waiting(self) -> int:
+        with self._lock:
+            return len(self._waiters)
+
+    @property
+    def high_water(self) -> int:
+        with self._lock:
+            return self._high_water
+
+    def _fits(self, n: int) -> bool:
+        return self._used + n <= self._limit or self._used == 0
+
+    def _take_locked(self, n: int) -> None:
+        self._used += n
+        self._high_water = max(self._high_water, self._used)
+
+    def _on_waiting(self) -> None:
+        """Called, outside the lock, when a request has to wait."""
+
+    def _on_grants_left_waiters(self) -> None:
+        """Called, outside the lock, after a grant that left others waiting."""
+
+    async def _acquire(self, n: int) -> None:
+        if n < 0:
+            raise ValueError("cannot take a negative number of bytes")
+        if n == 0:
+            return
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if not self._waiters and self._fits(n):
+                self._take_locked(n)
+                return
+            future: asyncio.Future[int] = loop.create_future()
+            entry = (loop, future, n)
+            self._waiters.append(entry)
+        self._on_waiting()
+        try:
+            await future
+        except asyncio.CancelledError:
+            if future.done() and not future.cancelled():
+                self._give(n)  # granted in the same instant we were cancelled: the bytes are ours to return
+            else:
+                with self._lock:
+                    with contextlib.suppress(ValueError):  # not found: already granted; the delivery sees the cancelled future and gives them back
+                        self._waiters.remove(entry)
+                    head_moved = bool(self._waiters)
+                if head_moved:
+                    self._grant_waiters()  # the head may have been the one that did not fit
+            raise
+
+    def _give(self, n: int) -> None:
+        if n <= 0:
+            return
+        with self._lock:
+            if n > self._used:
+                raise ValueError("returned more bytes than were taken")
+            self._used -= n
+        self._grant_waiters()
+
+    def _grant_waiters(self) -> None:
+        granted: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[int], int]] = []
+        with self._lock:
+            while self._waiters:
+                loop, future, n = self._waiters[0]
+                if future.cancelled():
+                    self._waiters.popleft()
+                    continue
+                if not self._fits(n):
+                    break
+                self._waiters.popleft()
+                self._take_locked(n)
+                granted.append((loop, future, n))
+            left = bool(self._waiters)
+        for loop, future, n in granted:
+            try:
+                loop.call_soon_threadsafe(self._deliver, future, n)
+            except RuntimeError:
+                self._give(n)  # that waiter's loop has closed; it will never resume
+        if granted and left:
+            self._on_grants_left_waiters()
+
+    def _deliver(self, future: asyncio.Future[int], n: int) -> None:
+        if future.done():
+            self._give(n)
+        else:
+            future.set_result(n)
+
+
+class Reservation:
+    """Bytes of a ``ByteBudget``. Shrinks, splits and releases; never grows."""
+
+    def __init__(self, budget: "ByteBudget", nbytes: int) -> None:
+        self._budget = budget
+        self._nbytes = nbytes
+        self._live = True
+
+    @property
+    def nbytes(self) -> int:
+        with self._budget._lock:
+            return self._nbytes
+
+    @property
+    def released(self) -> bool:
+        with self._budget._lock:
+            return not self._live
+
+    def resize_down(self, n: int) -> None:
+        """Keep ``n`` bytes and give the rest back now (wakes waiters). The only resize: a reservation never grows."""
+        with self._budget._lock:
+            if not self._live:
+                raise ValueError("the reservation is released")
+            if n < 0 or n > self._nbytes:
+                raise ValueError("a reservation can only shrink")
+            freed = self._nbytes - n
+            self._nbytes = n
+        self._budget._give(freed)
+
+    def split(self, n: int) -> "Reservation":
+        """Take ``n`` of these bytes into a reservation of their own; the total held is unchanged."""
+        with self._budget._lock:
+            if not self._live:
+                raise ValueError("the reservation is released")
+            if n < 0 or n > self._nbytes:
+                raise ValueError("cannot split off more than the reservation holds")
+            self._nbytes -= n
+            return Reservation(self._budget, n)
+
+    def release(self) -> None:
+        """Give every byte back. Safe to call again."""
+        with self._budget._lock:
+            if not self._live:
+                return
+            self._live = False
+            freed, self._nbytes = self._nbytes, 0
+        self._budget._give(freed)
+
+
+class ReservationHold:
+    """The explicit hand-over slot between the code that reserves and the code that pushes: ``put`` once, ``take`` once.
+
+    A reservation still in the slot when ``release`` is called (the batch failed before anyone took it) is released.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reservation: Reservation | None = None
+        self._put = False
+
+    def put(self, reservation: Reservation) -> None:
+        with self._lock:
+            if self._put:
+                raise ValueError("the hold already received a reservation")
+            self._put = True
+            self._reservation = reservation
+
+    def take(self) -> Reservation | None:
+        """The reservation, once; ``None`` when nothing was put or it was already taken."""
+        with self._lock:
+            out, self._reservation = self._reservation, None
+            return out
+
+    def release(self) -> None:
+        held = self.take()
+        if held is not None:
+            held.release()
+
+
+class ByteBudget(_ByteGate):
+    """The bytes a process may hold in vector buffers (``vector_budget()``): process-wide, cross-loop, first come first served.
+
+    ``reserve(n)`` waits for room. ``buffer_share`` (default all of ``capacity``) is what buffers may hold; a request
+    above it is granted alone when nothing is held, so ``held <= buffer_share + one oversized grant``.
+    """
+
+    def __init__(self, capacity: int, buffer_share: int | None = None) -> None:
+        share = capacity if buffer_share is None else buffer_share
+        super().__init__(share)
+        self._capacity = capacity
+        self._listeners: list[Callable[[], None]] = []
+
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
+    @property
+    def held(self) -> int:
+        with self._lock:
+            return self._used
+
+    async def reserve(self, n: int) -> Reservation:
+        await self._acquire(n)
+        return Reservation(self, n)
+
+    def add_pressure_listener(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Call ``fn`` (from whatever thread triggered it) when a reservation has to wait, and again when a grant leaves
+        others waiting. Returns the function that removes it. ``fn`` must not block."""
+        with self._lock:
+            self._listeners.append(fn)
+
+        def remove() -> None:
+            with self._lock, contextlib.suppress(ValueError):
+                self._listeners.remove(fn)
+
+        return remove
+
+    def _notify(self) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for fn in listeners:
+            try:
+                fn()
+            except Exception:
+                logger.warning("byte_budget.listener_failed", exc_info=True)
+
+    def _on_waiting(self) -> None:
+        self._notify()
+
+    def _on_grants_left_waiters(self) -> None:
+        self._notify()
+
+
+class WireSlots(_ByteGate):
+    """A process-wide byte gate for the transient a store builds while it serialises one flush.
+
+    ``take(n)`` waits first come first served; ``n`` above the limit is granted alone when nothing is in use. The bytes
+    are separate from the ``ByteBudget``, so a flush never waits on buffer space.
+    """
+
+    @property
+    def in_use(self) -> int:
+        with self._lock:
+            return self._used
+
+    @asynccontextmanager
+    async def take(self, n: int) -> AsyncGenerator[None, None]:
+        await self._acquire(n)
+        try:
+            yield
+        finally:
+            self._give(n)
