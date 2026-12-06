@@ -103,3 +103,11 @@ async def nextcloud_connector(
     await destructor(
         nextcloud_source, pipeshub_client, graph_provider, state, connector_type="Nextcloud"
     )
+
+
+# The nextcloud_sim suite, against the connectors-simulator's Nextcloud simulator (sim_world.py).
+from connectors.nextcloud.sim_world import (  # noqa: E402, F401 - fixtures of the nextcloud_sim suite
+    nextcloud_sim,
+    nextcloud_sim_people,
+    nextcloud_world,
+)

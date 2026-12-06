@@ -22,6 +22,8 @@
     "github_teams_sim": "Estimated, not measured in CI: 27 tests took about 40 min of pytest time on one Neo4j leg on a shared dev stack (2026-12-04), mostly waiting behind other connectors' syncs; about 15 min a leg on an idle CI stack, so 30 across both. Replace with the minutes from the first nightly that runs it.",
     "google_drive_workspace_sim": "Estimated, not measured in CI: about 13 min per test on one Neo4j leg on a shared dev stack (2026-12-04), 15 tests, most of it waiting behind other connectors' syncs; counted as 195 across both legs until a nightly measures it. Replace with the minutes from the first nightly that runs it.",
     "dropbox_sim": "Measured on a shared dev stack (Neo4j, 2026-12-05), not in CI: the whole suite (33 tests) took 90 min of pytest time; shard 1 runs only its default cases (13, no DROPBOX_SIM_ALL), 16.8 min on that stack (11 passed, 2 strict xfails), so ~35 across both legs is assumed. Replace with the minutes from the first nightly that runs it."
+    "zammad_sim": "Estimated, not measured: the suite is new (24 tests against the Zammad simulator, two or three syncs of a small installation each, one permission query per probed person after each). Sized from bookstack_sim (27 tests, 18.5 min across both legs) plus about 2 min per leg to make the 14 probed people's accounts; on a local stack one Neo4j leg took 3.7 min of pytest time. Replace with the minutes from the first nightly that runs it.",
+    "nextcloud_sim": "Measured on a private OSS stack on the shared test VM (Neo4j leg only, 2026-12-05), not in CI: the default cases (14 of 19, no NEXTCLOUD_SIM_ALL) took 15.4 min of pytest time, including the probed people's accounts; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
   },
   "minutes": {
     "notion": 71.0,
@@ -65,5 +67,7 @@
     "google_drive_workspace_sim": 195.0,
     "notion_sim": 60.0,
     "dropbox_sim": 35.0
+    "zammad_sim": 30.0,
+    "nextcloud_sim": 31.0
   }
 }
