@@ -3,7 +3,7 @@
 * a trial holder that dies: its lease lapses at 60 s, another waiting job gets the next trial, the dead holder's
   late settle is dropped and does not move the state;
 * an unreadable breaker Redis: the gateway pauses the call (ProviderUnavailableError, sent=False) without calling
-  the model, within the 2 s op timeout;
+  the model, after two reads of at most the 2 s op timeout each;
 * the charging rate is per size class: 100 small successes do not make a large-class failure chargeable.
 """
 
