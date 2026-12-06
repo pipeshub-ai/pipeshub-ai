@@ -639,6 +639,42 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # Whether /user/list names deactivated users is not documented, so the listing proves the
             # authenticator present but never absent. A user without an email is an unidentified row.
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
+            # The account each address is linked through now, to tell when an address moved to another account.
+            stored = {
+                u.email.lower(): u
+                for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+                if u.email and u.source_user_id
+            }
+            listed: set[tuple[str, str]] = set()  # (address, account key) of every user listed this run
+            held_back: list[AppUser] = []  # listed users whose address is linked through another account
+
+            def moved(u: AppUser) -> bool:
+                return stored.get(u.email.lower(), u).source_user_id != u.source_user_id
+
+            async def save(app_users: list[AppUser]) -> int:
+                """Link these listed users and move what their pseudo-groups held to them; how many were saved."""
+                # Save batch to database
+                if app_users:
+                    await self.data_entities_processor.on_new_app_users(app_users)
+                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
+
+                    # For each user with email, migrate pseudo-group permissions (Confluence-specific)
+                    for user in app_users:
+                        if user.email and "@" in user.email and user.source_user_id:
+                            try:
+                                await self.data_entities_processor.migrate_group_to_user_by_external_id(
+                                    group_external_id=user.source_user_id,
+                                    user_email=user.email,
+                                    connector_id=self.connector_id
+                                )
+                            except Exception as e:
+                                # Log error but continue with other users
+                                self.logger.warning(
+                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                                    exc_info=True
+                                )
+                                continue
+                return len(app_users)
 
             # Paginate through all users
             while True:
@@ -703,28 +739,9 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if app_user:
                         app_users.append(app_user)
 
-                # Save batch to database
-                if app_users:
-                    await self.data_entities_processor.on_new_app_users(app_users)
-                    total_synced += len(app_users)
-                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
-
-                    # For each user with email, migrate pseudo-group permissions (Confluence-specific)
-                    for user in app_users:
-                        if user.email and "@" in user.email and user.source_user_id:
-                            try:
-                                await self.data_entities_processor.migrate_group_to_user_by_external_id(
-                                    group_external_id=user.source_user_id,
-                                    user_email=user.email,
-                                    connector_id=self.connector_id
-                                )
-                            except Exception as e:
-                                # Log error but continue with other users
-                                self.logger.warning(
-                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
-                                    exc_info=True
-                                )
-                                continue
+                listed.update((u.email.lower(), u.source_user_id) for u in app_users)
+                held_back += [u for u in app_users if moved(u)]
+                total_synced += await save([u for u in app_users if not moved(u)])
 
                 # Move to next page
                 start += len(users_data)
@@ -733,6 +750,20 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 if len(users_data) < batch_size and not has_next:
                     listing.finish()
                     break
+
+            # A user key "will never change for a given user"
+            # (https://developer.atlassian.com/server/confluence/renamable-users-in-confluence-5-2/), so an address now
+            # on another key went to a new account, e.g. after its user was deleted
+            # (https://confluence.atlassian.com/doc/delete-or-disable-users-138318.html). The person's own grants were
+            # written for the old key, and a page restricted to it is not read again while it is unchanged: they go
+            # before the new key is linked; spaces and groups are written again later this sync. One address can be on
+            # two accounts (https://confluence.atlassian.com/conf86/import-a-space-from-confluence-cloud-1295819332.html),
+            # so an old key still listed with the address keeps it. When the listing was cut, an old key on a page not
+            # read counts as gone: the person may lose grants until their pages are read again, never keep an old key's.
+            for email in {stored[u.email.lower()].email for u in held_back
+                          if (u.email.lower(), stored[u.email.lower()].source_user_id) not in listed}:
+                await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, email)
+            total_synced += await save(held_back)
 
             self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
 

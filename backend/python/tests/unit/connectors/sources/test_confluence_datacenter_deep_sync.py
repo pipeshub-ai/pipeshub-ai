@@ -48,6 +48,7 @@ def _make_mock_deps():
     dep = MagicMock()
     dep.org_id = "org-conf-1"
     dep.on_new_app_users = AsyncMock()
+    dep.get_all_app_users = AsyncMock(return_value=[])
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
@@ -244,6 +245,7 @@ class TestSyncUsers:
 
         # Should not raise but break the loop
         await connector._sync_users()
+
 
 
 # ===========================================================================
