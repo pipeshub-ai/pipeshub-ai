@@ -247,8 +247,8 @@ class TestSyncUsers:
         await connector._sync_users()
 
 
-def _linked(key: str, email: str) -> AppUser:
-    return AppUser(id=f"node-{key}", app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id="conn-conf-1",
+def _linked(key: str, email: str, node: str = "") -> AppUser:
+    return AppUser(id=node or f"node-{key}", app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id="conn-conf-1",
                    source_user_id=key, email=email, full_name=key)
 
 
@@ -262,81 +262,147 @@ def _listing(*pages: list[tuple[str, str]], cut: bool = False) -> MagicMock:
     return ds
 
 
+class _Links:
+    """The stored links as ``batch_upsert_app_users`` keeps them: one per user node, found by address, whose source
+    id the last save of that address overwrites."""
+
+    def __init__(self, *links: AppUser) -> None:
+        self.links = list(links)
+
+    def get(self) -> list[AppUser]:
+        return [u.model_copy() for u in self.links]
+
+    def save(self, users: list[AppUser]) -> None:
+        for user in users:
+            mine = [u for u in self.links if u.email.lower() == user.email.lower()]
+            if mine:
+                for u in mine:
+                    u.source_user_id = user.source_user_id
+            else:
+                self.links.append(_linked(user.source_user_id, user.email))
+
+    def keys(self, email: str) -> list[str]:
+        return sorted(u.source_user_id for u in self.links if u.email.lower() == email)
+
+
 class TestAnAddressGivenToANewAccount:
-    """A user key never changes, so an address listed on another key than the one it is linked through went to a
-    new account: what the old key was granted is the old account's, not the person's now."""
+    """A user key never changes, so an address whose one link names another key than the one account listed with it
+    went to a new account: that user's grants were the old account's, and go before the new key is linked."""
 
     @staticmethod
-    def _connector(stored: list[AppUser], ds: MagicMock) -> tuple[ConfluenceDataCenterConnector, list[tuple]]:
+    def _connector(links: _Links, ds: MagicMock) -> tuple[ConfluenceDataCenterConnector, list[tuple]]:
         connector = _make_connector()
         calls: list[tuple] = []
         dep = connector.data_entities_processor
-        dep.get_all_app_users = AsyncMock(return_value=stored)
-        dep.remove_user_access_to_connector = AsyncMock(side_effect=lambda c, e: calls.append(("remove", e)) or 2)
-        dep.on_new_app_users = AsyncMock(side_effect=lambda users: calls.append(
-            ("link", sorted(u.source_user_id for u in users))))
+
+        def link(users: list[AppUser]) -> None:
+            calls.append(("link", [u.source_user_id for u in users]))
+            links.save(users)
+
+        dep.get_all_app_users = AsyncMock(side_effect=lambda *a, **kw: links.get())
+        dep.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda c, node: calls.append(("strip", node)) or 2)
+        dep.remove_user_access_to_connector = AsyncMock(side_effect=AssertionError("by node only"))
+        dep.on_new_app_users = AsyncMock(side_effect=link)
         dep.migrate_group_to_user_by_external_id = AsyncMock(
             side_effect=lambda **kw: calls.append(("migrate", kw["group_external_id"])))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
         return connector, calls
 
+    @staticmethod
+    def _strips(calls: list[tuple]) -> list[tuple]:
+        return [c for c in calls if c[0] == "strip"]
+
     @pytest.mark.asyncio
-    async def test_drops_the_persons_grants_before_the_new_key_is_linked(self) -> None:
+    async def test_strips_the_old_users_grants_by_node_before_the_new_key_is_linked(self) -> None:
         # Same domain, a longer address, the same local part elsewhere: other people, each on their own key.
         near = [("k-dd", "dd@x.com"), ("k-co", "d@x.co"), ("k-y", "d@y.com")]
-        stored = [_linked("k-old", "D@x.com"), *(_linked(k, e) for k, e in near)]
-        connector, calls = self._connector(stored, _listing([*near, ("k-new", "d@x.com")]))
+        links = _Links(_linked("k-old", "D@x.com", "node-d"), *(_linked(k, e) for k, e in near))
+        connector, calls = self._connector(links, _listing([*near, ("k-new", "d@x.com")]))
 
         await connector._sync_users()
 
-        assert [c for c in calls if c[0] == "remove"] == [("remove", "D@x.com")]
-        # Grants go first, then the new key is linked and its pseudo-group moved to the person.
-        assert calls.index(("remove", "D@x.com")) < calls.index(("link", ["k-new"])) < calls.index(("migrate", "k-new"))
-        assert ("link", ["k-co", "k-dd", "k-y"]) in calls
+        assert self._strips(calls) == [("strip", "node-d")]
+        assert calls.index(("strip", "node-d")) < calls.index(("link", ["k-new"])) < calls.index(("migrate", "k-new"))
+        assert ("link", ["k-dd", "k-co", "k-y"]) in calls
+        assert links.keys("d@x.com") == ["k-new"], "the link stays, now naming the new key"
 
     @pytest.mark.asyncio
-    async def test_an_address_on_two_listed_accounts_takes_nothing(self) -> None:
-        """Data Center allows one address on two accounts: the linked key, listed on a later page with the same
-        address, still holds it, so nothing is taken whichever key the link names afterwards."""
-        connector, calls = self._connector([_linked("k-a", "a@x.com")],
-                                           _listing([("k-b", "a@x.com")], [("k-a", "A@x.com")]))
+    async def test_an_old_key_listed_with_another_address_does_not_hold_this_one(self) -> None:
+        links = _Links(_linked("k-old", "a@x.com", "node-a"))
+        connector, calls = self._connector(links, _listing([("k-new", "a@x.com"), ("k-old", "b@x.com")]))
 
         await connector._sync_users()
 
-        assert not [c for c in calls if c[0] == "remove"]
-        assert ("link", ["k-a"]) in calls and ("link", ["k-b"]) in calls
+        assert self._strips(calls) == [("strip", "node-a")]
 
     @pytest.mark.asyncio
-    async def test_an_old_key_listed_with_another_address_does_not_keep_this_one(self) -> None:
-        connector, calls = self._connector([_linked("k-old", "a@x.com")],
-                                           _listing([("k-new", "a@x.com"), ("k-old", "b@x.com")]))
+    async def test_a_failed_removal_links_nothing_and_the_next_pass_strips_and_links(self) -> None:
+        links = _Links(_linked("k-old", "d@x.com", "node-d"))
+        connector, calls = self._connector(links, _listing([("k-new", "d@x.com")]))
+        connector.data_entities_processor.remove_user_node_access_to_connector = AsyncMock(
+            side_effect=RuntimeError("store down"))
 
+        with pytest.raises(RuntimeError):
+            await connector._sync_users()
+        assert links.keys("d@x.com") == ["k-old"] and not [c for c in calls if c[0] == "link"]
+
+        connector, calls = self._connector(links, _listing([("k-new", "d@x.com")]))
         await connector._sync_users()
-
-        assert [c for c in calls if c[0] == "remove"] == [("remove", "a@x.com")]
+        assert self._strips(calls) == [("strip", "node-d")] and links.keys("d@x.com") == ["k-new"]
 
     @pytest.mark.asyncio
-    async def test_a_later_sync_takes_nothing_once_the_link_names_the_new_account(self) -> None:
-        connector, calls = self._connector([_linked("k-new", "d@x.com")], _listing([("k-new", "d@x.com")]))
-
-        await connector._sync_users()
-
-        assert not [c for c in calls if c[0] == "remove"]
-        assert ("link", ["k-new"]) in calls
+    async def test_later_passes_remove_nothing(self) -> None:
+        links = _Links(_linked("k-old", "d@x.com", "node-d"))
+        for n in range(3):
+            connector, calls = self._connector(links, _listing([("k-new", "d@x.com")]))
+            await connector._sync_users()
+            assert len(self._strips(calls)) == (1 if n == 0 else 0)
+            assert links.keys("d@x.com") == ["k-new"]
 
     @pytest.mark.asyncio
-    async def test_a_cut_listing_counts_an_unread_old_key_as_gone(self) -> None:
-        """The old key may sit on a page that was not read; its grants go rather than stay with someone it may not name."""
-        connector, calls = self._connector([_linked("k-old", "d@x.com")], _listing([("k-new", "d@x.com")], cut=True))
+    async def test_a_listing_cut_short_acts_on_what_was_listed(self) -> None:
+        links = _Links(_linked("k-old", "d@x.com", "node-d"))
+        connector, calls = self._connector(links, _listing([("k-new", "d@x.com")], cut=True))
 
         await connector._sync_users()
 
-        assert calls[0] == ("remove", "d@x.com")
-        assert ("link", ["k-new"]) in calls
+        assert self._strips(calls) == [("strip", "node-d")]
+        assert links.keys("d@x.com") == ["k-new"], "the old key resolves to nobody once the new one is linked"
+
+    # Data Center allows one address on two accounts. (stored keys, listed pages): every shape of a shared address.
+    SHARED = {
+        "two_stored_one_listed": (["k-a", "k-b"], [[("k-c", "s@x.com")]]),
+        "one_stored_two_listed_new_first": (["k-a"], [[("k-b", "s@x.com"), ("k-a", "s@x.com")]]),
+        "one_stored_two_listed_old_first": (["k-a"], [[("k-a", "s@x.com"), ("k-b", "s@x.com")]]),
+        "one_stored_two_listed_new_on_a_later_page": (["k-a"], [[("k-a", "s@x.com")], [("k-b", "s@x.com")]]),
+        "one_stored_two_listed_old_on_a_later_page": (["k-a"], [[("k-b", "s@x.com")], [("k-a", "s@x.com")]]),
+        "one_stored_two_new_listed": (["k-a"], [[("k-b", "s@x.com")], [("k-c", "s@x.com")]]),
+        "two_stored_two_listed": (["k-a", "k-b"], [[("k-b", "s@x.com"), ("k-c", "s@x.com")]]),
+    }
+
+    @staticmethod
+    async def _as_main(stored: list[str], pages: list, cut: bool) -> list[str]:
+        """The links main's sync leaves: every listed user saved in listing order."""
+        links = _Links(*(_linked(k, "s@x.com", f"node-{i}") for i, k in enumerate(stored)))
+        links.save([_linked(k, e) for rows in pages for k, e in rows])
+        return links.keys("s@x.com")
+
+    @pytest.mark.parametrize("cut", [False, True], ids=["read_in_full", "cut_short"])
+    @pytest.mark.parametrize("shape", list(SHARED))
+    @pytest.mark.asyncio
+    async def test_an_address_held_by_two_accounts_is_left_as_it_was(self, shape: str, cut: bool) -> None:
+        stored, pages = self.SHARED[shape]
+        links = _Links(*(_linked(k, "s@x.com", f"node-{i}") for i, k in enumerate(stored)))
+        for _ in range(3):
+            want = await self._as_main([u.source_user_id for u in links.links], pages, cut)
+            connector, calls = self._connector(links, _listing(*pages, cut=cut))
+            await connector._sync_users()
+            assert not self._strips(calls)
+            assert links.keys("s@x.com") == want
 
     @pytest.mark.asyncio
     async def test_a_failed_read_of_the_links_fails_the_user_sync(self) -> None:
-        connector, calls = self._connector([], _listing([("k-new", "d@x.com")]))
+        connector, calls = self._connector(_Links(), _listing([("k-new", "d@x.com")]))
         connector.data_entities_processor.get_all_app_users = AsyncMock(side_effect=RuntimeError("store down"))
 
         with pytest.raises(RuntimeError):
