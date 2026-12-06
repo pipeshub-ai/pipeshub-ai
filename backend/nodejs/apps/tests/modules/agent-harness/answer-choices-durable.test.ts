@@ -282,10 +282,15 @@ describe('answer choices kept with a durable run', () => {
       expect((await agentRun.picker.resolve({ ...who, agentKey: 'agent-x' }, answers(['o1']))).kind).to.equal('chosen');
     });
 
-    it('refuses a block already picked from before asking anything else; the admission of the turn marks it', async () => {
-      const { picker, calls } = picks(completed(), { picked: true });
-      expect((await picker.resolve(who, answers(['o1']))).kind).to.equal('already_chosen');
-      expect(calls).to.deep.equal([]);
+    it('leaves a block already picked from to the admission, even while its turn runs: a retry of that turn under its key is replayed there, and any other pick is refused there', async () => {
+      // A lost response's retry must reach the admission's replay, never a refusal made before it.
+      for (const active of [false, true]) {
+        const { picker, calls } = picks(completed(), { picked: true, active });
+        const resolved = await picker.resolve(who, answers(['o1']));
+        expect(resolved.kind, `active=${active}`).to.equal('chosen');
+        if (resolved.kind === 'chosen') expect(resolved.choice.blockId).to.equal('blk1');
+        expect(calls).to.deep.equal([]);
+      }
     });
 
     it('does not pick while another task runs in the conversation', async () => {

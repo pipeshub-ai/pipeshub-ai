@@ -17,11 +17,12 @@ export type DurableAnswerChoiceResolution =
   | { kind: 'none' }
   /** `answers` names a block but does not check against it, or its question is not on record: the ids are ignored. */
   | { kind: 'refused' }
-  /** The block was already picked from: it runs once. */
-  | { kind: 'already_chosen' }
   /** Another task is running in this conversation: a re-answer is not queued behind it. */
   | { kind: 'busy' }
-  /** The pick to carry on the turn; the turn's admission marks the block picked, or refuses it. */
+  /**
+   * The pick to carry on the turn; the turn's admission marks the block picked, or refuses it. A block already picked
+   * from is left to the admission too: a retry of the turn that picked it, under its key, is replayed there.
+   */
   | { kind: 'chosen'; choice: DurableAnswerChoice };
 
 const CARD_REPLY_PREFIX = 'User selections:';
@@ -101,10 +102,12 @@ export class DurableAnswerChoices {
     ) {
       return { kind: 'refused' };
     }
-    if (found.picked) return { kind: 'already_chosen' };
+    const choice = { blockId: block.id, options, question };
+    // Picked already: only the admission tells a retry of that turn (replayed) from another pick (refused).
+    if (found.picked) return { kind: 'chosen', choice };
     if ((await this.executions.getActive(who.orgId, who.sessionId)) !== null) {
       return { kind: 'busy' };
     }
-    return { kind: 'chosen', choice: { blockId: block.id, options, question } };
+    return { kind: 'chosen', choice };
   }
 }

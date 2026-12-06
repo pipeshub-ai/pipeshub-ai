@@ -23,7 +23,6 @@ import {
   HarnessUnavailableError,
 } from '../domain/errors';
 import { RunInputSnapshot, RunReplyTarget } from '../domain/execution';
-import { answerChoiceUsed } from '../domain/followups';
 import {
   sessionRepositorySchema,
   type SessionRepository,
@@ -788,10 +787,6 @@ export function chatTurnMiddleware(
             ),
           ),
         );
-        return;
-      }
-      if (pick.kind === 'already_chosen') {
-        next(transportError(answerChoiceUsed()));
         return;
       }
       if (pick.kind === 'busy') {

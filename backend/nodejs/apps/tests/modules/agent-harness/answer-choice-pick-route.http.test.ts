@@ -1,7 +1,7 @@
 /**
  * A pick from an answer-choices block on the chat send route: looked up only for an org whose harness is on, never
  * looked up for a request the route then refuses for its own reasons, and refused when its admission finds the block
- * picked from already.
+ * picked from already (the admission replays a retry under the same key first).
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -57,17 +57,8 @@ describe('a pick from an answer-choices block on the chat send route', () => {
     expect(http.submit.called).to.equal(false);
   });
 
-  it('answers 409 when the block was picked from already, whether the lookup or the admission finds it', async () => {
+  it('answers 409 when the admission finds the block picked from already (another tab, or an earlier turn under another key)', async () => {
     recordOrgHarnessReader(async () => true);
-    const used = sinon.stub().resolves({ kind: 'already_chosen' });
-    http = await startChatTurnHarness({ publicSurface: 'web', answerChoices: { resolve: used } });
-    const early = await http.post(PATH, 'session', BODY);
-    expect(early.status).to.equal(409);
-    expect(await early.text()).to.include('This choice was already used');
-    expect(http.submit.called).to.equal(false);
-    await http.close();
-
-    // Picked by another tab between the lookup and this admission: the admission refuses it.
     http = await startChatTurnHarness({
       publicSurface: 'web',
       answerChoices: { resolve: sinon.stub().resolves(chosen) },
