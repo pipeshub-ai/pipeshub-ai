@@ -22,6 +22,8 @@ export interface ConversationFixture {
   /** False on a store that refuses access-version bumps (PostgreSQL keeps none). */
   aclVersions: boolean;
   newId(): string;
+  /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
+  stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
 }
 
 const CHAT: SessionScope = { kind: 'chat' };
@@ -996,6 +998,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
       expect(await repo.closeShareRequests(ref, { ver: 'another-version', state: 'dismissed' }), 'another version').to.deep.equal([]);
       expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed' })).to.deep.equal([carol]);
+    });
+
+    it('a quiet close returns the asks it closes, and a repeated close returns none', async () => {
+      const org = fx.newId(), dana = fx.newId(), bob = fx.newId();
+      const { ref, ver } = await answerOf(org, dana);
+      const v = ver ?? 'legacy';
+      await repo.addShareRequest(ref, ver, ask(bob, v), null);
+      const before = await fx.stampsOf?.(ref);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob], quiet: true })).to.deep.equal([bob]);
+      if (fx.stampsOf) expect(await fx.stampsOf(ref), 'a quiet close moves no stamp').to.deep.equal(before);
+      expect(await repo.closeShareRequests(ref, { ver: v, state: 'dismissed', by: [bob] }), 'already closed').to.deep.equal([]);
     });
 
     it('asks made in another membership than the one given are closed as void, and no others; their sender may ask again', async () => {

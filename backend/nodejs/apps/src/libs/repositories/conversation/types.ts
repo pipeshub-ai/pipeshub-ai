@@ -1444,6 +1444,11 @@ export interface ConversationRepository {
       by?: readonly string[];
       /** A membership (`ShareRequestDto.memberSince`), or null for one no row dates: an ask with no membership stays. */
       notSince?: string | null;
+      /**
+       * Write no change stamp: neither the row's `changeRev` nor the chat's `rev` moves, so no reader's feed or live
+       * update hears of it. For a close its sender must not be able to tell from an ask still open.
+       */
+      quiet?: boolean;
     },
     tx?: Tx,
   ): Promise<string[]>;

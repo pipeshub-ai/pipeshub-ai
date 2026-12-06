@@ -63,6 +63,38 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
 
+  it('a quiet close of share asks moves neither the chat\'s rev nor the row\'s change stamp; a plain one moves both', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const dana = new mongoose.Types.ObjectId().toHexString();
+    const bob = new mongoose.Types.ObjectId().toHexString();
+    const carol = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: dana, initiator: dana, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [a] = await repo.appendMessages(s._id, org, [{ messageType: 'bot_response', content: 'The launch is on the 3rd.', requestedBy: dana } as never]);
+    if (!a) throw new Error('appendMessages returned no message');
+    const ref = { orgId: org, sessionId: s._id, messageId: a._id };
+    const ver = (a.labelVer as string | undefined) ?? 'legacy';
+    for (const by of [bob, carol]) {
+      expect(await repo.addShareRequest(ref, a.labelVer as string | undefined, { by, at: new Date(), ver, state: 'open' }, null)).to.equal(true);
+    }
+    const stamps = async () => {
+      const m = await ChatSessionMessage.findById(a._id).lean<{ changeRev?: number; updatedAt?: Date }>();
+      return { rev: (await ChatSession.findById(s._id).lean<{ rev?: number }>())?.rev, changeRev: m?.changeRev, updatedAt: m?.updatedAt?.getTime() };
+    };
+    const before = await stamps();
+    expect(await repo.closeShareRequests(ref, { ver, state: 'dismissed', by: [bob], quiet: true })).to.deep.equal([bob]);
+    expect(await stamps(), 'quiet').to.deep.equal(before);
+    // Another org's id closes nothing, quiet or not.
+    expect(await repo.closeShareRequests({ ...ref, orgId: new mongoose.Types.ObjectId().toHexString() }, { ver, state: 'dismissed', quiet: true })).to.deep.equal([]);
+    expect(await repo.closeShareRequests(ref, { ver, state: 'dismissed', by: [carol] })).to.deep.equal([carol]);
+    const after = await stamps();
+    expect(after.rev).to.be.greaterThan(before.rev as number);
+    expect(after.changeRev).to.be.greaterThan(before.changeRev as number);
+  });
+
   it('clearing the share link removes the stored field', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
