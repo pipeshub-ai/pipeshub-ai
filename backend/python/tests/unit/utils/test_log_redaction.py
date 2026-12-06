@@ -975,6 +975,13 @@ class TestRedactValues:
         # Decoded by the server, then each byte encoded a different number of times.
         ("rejected %3D%26%2525253F%252525259a2%255Ca%25255D", "=&?%9%612\\a]", "rejected [REDACTED]"),
         ("prefix t%61%62le", "a%62", "prefix t[REDACTED]le"),
+        # Overlapping candidates: the plain `aba` that the escape check drops does not hide the next.
+        ("ab%61%62a", "a%62a", "[REDACTED]"),
+        ("aba%62%61", "a%62a", "ab[REDACTED]"),
+        # A long value that decodes to under 4 characters, echoed decoded: masked where it stands alone.
+        ("rejected k9z", "%6B9z", "rejected [REDACTED]"),
+        ("rejected k9z.", "%6B9z", "rejected [REDACTED]."),
+        ("the k9zone is down", "%6B9z", "the k9zone is down"),
     ])
     def test_a_value_with_its_own_escapes_is_found_at_every_occurrence(self, text: str, value: str, expected: str) -> None:
         from app.utils.log_redaction import redact_values

@@ -478,12 +478,13 @@ def _decoded_forms(value: str) -> set[str]:
     return forms
 
 
-def _spans_in_view(form: str, view: _View, *, short: bool) -> list[tuple[int, int]]:
+def _spans_in_view(form: str, view: _View, *, short: bool, plain_alone: bool = False) -> list[tuple[int, int]]:
     """Where a decoded ``view`` holds ``form``, as stretches of the text it came from. A form of 4
     or more characters of a long value counts anywhere. A shorter form, or a short value's, counts
     only where the text spelled part of it with an escape, since the text as written is searched
     already and a plain `ab` in `table` is not `a%62`; a short value's also only where it stands
-    alone."""
+    alone. With ``plain_alone``, a shorter form of a long value also counts with no escape where it
+    stands alone, as a server that decoded `%6B9z` echoes `k9z`."""
     if not short and len(form) >= _MIN_UNBOUNDED_VALUE_CHARS:
         return [(view.starts[start], view.ends[end - 1]) for start, end in _covered_by(form, view.text)]
     if short:
@@ -495,9 +496,13 @@ def _spans_in_view(form: str, view: _View, *, short: bool) -> list[tuple[int, in
         while at != -1:
             found.append((at, at + len(form)))
             at = view.text.find(form, at + 1)
+    alone = (
+        {m.span(1) for m in re.finditer(_STANDS_ALONE.format(re.escape(form)), view.text)}
+        if plain_alone and not short else set()
+    )
     return [
         (view.starts[start], view.ends[end - 1]) for start, end in found
-        if view.escapes_before[end] > view.escapes_before[start]
+        if view.escapes_before[end] > view.escapes_before[start] or (start, end) in alone
     ]
 
 
@@ -541,7 +546,7 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
         view = _url_decoded(text, **decoding)
         for v in values:
             for form in _decoded_forms(v):
-                spans += _spans_in_view(form, view, short=_is_short(v))
+                spans += _spans_in_view(form, view, short=_is_short(v), plain_alone=True)
     return spans
 
 
