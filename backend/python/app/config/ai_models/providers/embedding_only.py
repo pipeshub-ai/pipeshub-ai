@@ -1,12 +1,8 @@
 """Embedding-only providers: Sentence Transformers, Jina AI, Voyage, HuggingFace (default)."""
 
-from app.ai_mode.contract import env_deployment_floor
 from app.config.ai_models.registry import AIModelProviderBuilder
 from app.config.ai_models.types import ModelCapability
-from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
-    PRIVATE_MODE_EMBEDDING_MODEL,
-)
+from app.config.constants.ai_models import fallback_embedding_model
 
 from .common_fields import (
     API_KEY,
@@ -30,7 +26,7 @@ from .common_fields import (
     .with_capabilities([ModelCapability.EMBEDDING]) \
     .with_icon("/icons/ai-models/huggingface-color.svg") \
     .with_color("#FFD21E") \
-    .with_model_name(PRIVATE_MODE_EMBEDDING_MODEL if env_deployment_floor() else DEFAULT_EMBEDDING_MODEL) \
+    .with_model_name(fallback_embedding_model()) \
     .build_decorator()
 class DefaultEmbeddingProvider:
     """No fields — system-provided embedding model."""

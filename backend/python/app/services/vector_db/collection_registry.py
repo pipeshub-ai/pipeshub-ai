@@ -578,9 +578,9 @@ class CollectionRegistry:
         self, name: str, ctx: RecordContext, embedding_size: int
     ) -> None:
         existing = await self._manifest_store.get(name, fresh=True)
-        if existing is not None and not same_embedder(existing.embedding_model, ctx.embedding_model):
-            info = await self._vector_db_service.get_collection_info(name)
-            if info.exists and info.points_count:
+        # No entry is an index the manifest never named: judged like an entry that names no model.
+        if not same_embedder(existing.embedding_model if existing else None, ctx.embedding_model):
+            if await self._holds_points(name):
                 # Recording the new model would relabel vectors of the old one: the write is refused instead.
                 raise EmbedderMismatchError(name)
         await self._manifest_store.record(
@@ -592,6 +592,10 @@ class CollectionRegistry:
                 embedding_model=ctx.embedding_model,
             )
         )
+
+    async def _holds_points(self, name: str) -> bool:
+        info = await self._vector_db_service.get_collection_info(name)
+        return bool(info.exists and info.points_count)
 
     async def _existing_dimension(self, name: str) -> int | None:
         info = await self._vector_db_service.get_collection_info(name)
@@ -831,7 +835,10 @@ class CollectionRegistry:
         ]
         models = {entry.name: entry.embedding_model for entry in managed}
         for name in candidates:
-            if not same_embedder(models.get(name), ctx.embedding_model):
+            stored = models.get(name)
+            # An index that names no model is judged only once it holds vectors: before the first write there is
+            # nothing to mismatch, and the search answers "nothing indexed yet".
+            if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points(name)):
                 # Scores against another model's vectors mean nothing: an explicit error, never an empty result.
                 raise EmbedderMismatchError(name)
         existing: list[str] = []

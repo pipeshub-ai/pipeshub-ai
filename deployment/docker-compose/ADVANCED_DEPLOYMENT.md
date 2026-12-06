@@ -988,7 +988,7 @@ model volume by hand, where huggingface.co is reachable:
 docker compose -p <project> run --rm --no-deps pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'
 ```
 
-Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it, else `BAAI/bge-large-en-v1.5`, which the app uses while no embedding model is saved (a first install, before the stack has started, counts as none saved). `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
+Both also fetch or check the embedding model the install will use when it is not the pinned one: the saved embedding model when the bundled server runs it. With none saved (a first install, before the stack has started, counts as none saved) the app uses `BAAI/bge-m3` in a Private mode, which is already in the pinned set, so nothing extra is fetched. `python -m app.ai_mode.prefetch --check` lists what is missing. On an air-gapped host, run the fetch on a
 connected machine with `HF_HOME` set to an empty folder and copy that folder into the `<project>_pipeshub_hf_cache` volume; the installer's check then finds the models and
 downloads nothing. A missing model fails its component with an `ai_mode.model_missing` log line that names the
 command.

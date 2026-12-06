@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
+from app.ai_mode.contract import InvalidAiModeEnv
 from app.ai_mode.prefetch import (
     PREFETCH_COMMAND,
     missing_model_message,
@@ -43,13 +44,13 @@ from app.capacity.budget_policy import EMBED_WEIGHT, QUERY_EMBED_WEIGHT, Demand,
 from app.capacity.member_budget import AdmissionTimeout
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     EMBEDDING_PRIORITY_QUERY,
     EMBEDDING_SERVER_PORT,
     LOCAL_EMBEDDING_PROVIDERS,
     TOKENIZE_MAX_CHARS,
     TOKENIZE_MAX_ITEMS,
     embedder_in_use,
+    fallback_embedding_model,
 )
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -1456,15 +1457,16 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
     return embedder_in_use(ai_models)[0] in _LOCAL_EMBEDDING_PROVIDERS
 
 
-async def _saved_builtin_model(config_service: ConfigurationService | None) -> str | None:
-    """The model the built-in ("default") provider embeds with: a saved entry's (a Private-mode install saves bge-m3),
-    or the default model when none is saved. None for another provider or when the settings cannot be read."""
+async def _saved_local_model(config_service: ConfigurationService | None) -> str | None:
+    """The model this server runs for the saved embedding entry (the built-in, huggingFace or sentenceTransformers
+    provider), or the fallback when none is saved: the one to warm, never a model the install does not use. None for a
+    hosted provider or when the settings cannot be read."""
     try:
         ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)  # type: ignore[union-attr]
     except Exception:
         return None
     provider, model = embedder_in_use(ai_models)
-    return model if provider == "default" else None
+    return model if provider in _LOCAL_EMBEDDING_PROVIDERS else None
 
 
 async def _warm_local_reranker() -> None:
@@ -1517,7 +1519,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     reranker_warm = spawn_detached(_warm_local_reranker(), name="reranker-warm")
     if await _local_model_in_use(config_service):
         try:
-            await model_manager.warmup(await _saved_builtin_model(config_service) or DEFAULT_EMBEDDING_MODEL)
+            await model_manager.warmup(await _saved_local_model(config_service) or fallback_embedding_model())
             logger.info("Default embedding model ready")
         except Exception as exc:
             logger.error(
@@ -1563,12 +1565,23 @@ from app.utils.request_context import set_service_suffix
 
 set_service_suffix("-es")
 
+
+async def _invalid_ai_mode_env(request: Request, exc: InvalidAiModeEnv) -> JSONResponse:
+    """A deployment floor that names no mode: no model is named or served for it, and the answer says why."""
+    logger.error("embedding_server.invalid_ai_mode_env", extra={"reason_code": exc.reason_code})
+    return JSONResponse(
+        status_code=503,
+        content={"status": "unhealthy", "error": str(exc), "reason_code": exc.reason_code,
+                 "timestamp": get_epoch_timestamp_in_ms()},
+    )
+
+
 app = FastAPI(
     title="Embedding Server API",
     description="OpenAI-compatible API for local dense embedding models",
     version="1.0.0",
     lifespan=lifespan,
-    exception_handlers={RequestValidationError: input_free_422},
+    exception_handlers={RequestValidationError: input_free_422, InvalidAiModeEnv: _invalid_ai_mode_env},
 )
 
 # Size caps: refuse before the body is buffered. The indexing client sends at
@@ -1612,7 +1625,7 @@ async def health_check() -> JSONResponse:
             content={
                 "status": status,
                 "loaded_models": loaded,
-                "default_model": DEFAULT_EMBEDDING_MODEL,
+                "default_model": fallback_embedding_model(),
                 **_precision_fields(precision_selector.decision),
                 "cpu": {
                     "effective_cpus": effective_cpu_count(),
@@ -1624,6 +1637,8 @@ async def health_check() -> JSONResponse:
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
+    except InvalidAiModeEnv:
+        raise
     except Exception:
         logger.exception("Health check failed")
         return JSONResponse(
@@ -1660,7 +1675,7 @@ async def list_models() -> ModelListResponse:
     if not models:
         models.append(
             ModelListItem(
-                id=DEFAULT_EMBEDDING_MODEL, created=created,
+                id=fallback_embedding_model(), created=created,
                 precision_intent=_intent_of_decision(), precision_next=_next_precision(),
             )
         )

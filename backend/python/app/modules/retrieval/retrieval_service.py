@@ -25,10 +25,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
     embedder_in_use,
+    fallback_embedding_model,
 )
 
 # from langchain_cohere import CohereEmbeddings
@@ -908,7 +908,7 @@ class RetrievalService:
             return embedder_in_use(ai_models)[1]
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
-            return DEFAULT_EMBEDDING_MODEL
+            return fallback_embedding_model()
 
     def _query_embedding_model(self) -> str | None:
         """The model this search's query vectors come from: the instance built for it just before."""

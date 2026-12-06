@@ -44,14 +44,14 @@ def test_a_saved_builtin_entry_embeds_with_the_model_it_names(model) -> None:
 
 
 async def test_the_embedding_server_warms_the_model_the_saved_entry_names() -> None:
-    from app.embedding_main import _saved_builtin_model
+    from app.embedding_main import _saved_local_model
 
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"embedding": [
         {"provider": "default", "isDefault": True, "configuration": {"model": PRIVATE_MODE_EMBEDDING_MODEL}},
     ]})
-    assert await _saved_builtin_model(config) == PRIVATE_MODE_EMBEDDING_MODEL
+    assert await _saved_local_model(config) == PRIVATE_MODE_EMBEDDING_MODEL
     config.get_config = AsyncMock(return_value={"embedding": [{"provider": "openAI", "configuration": {"model": "x"}}]})
-    assert await _saved_builtin_model(config) is None
+    assert await _saved_local_model(config) is None
     config.get_config = AsyncMock(side_effect=RuntimeError("down"))
-    assert await _saved_builtin_model(config) is None
+    assert await _saved_local_model(config) is None

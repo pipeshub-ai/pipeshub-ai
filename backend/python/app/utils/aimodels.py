@@ -23,13 +23,13 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config.constants.ai_models import (
     AZURE_EMBEDDING_API_VERSION,
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_REASONING_EFFORT,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
     OPENROUTER_BASE_URL,
     REASONING_EFFORT_VALUES,
     REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     AzureOpenAILLM,
+    fallback_embedding_model,
     iter_model_names,
 )
 from app.services.model_identity.transport.client_paths import (
@@ -512,11 +512,9 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
 
 
 def get_default_embedding_model() -> Embeddings:
-    embeddings = get_embedding_server_embeddings(DEFAULT_EMBEDDING_MODEL)
-    return _decorate_embeddings(
-        embeddings, "default", DEFAULT_EMBEDDING_MODEL,
-        {"configuration": {"model": DEFAULT_EMBEDDING_MODEL}},
-    )
+    model = fallback_embedding_model()
+    embeddings = get_embedding_server_embeddings(model)
+    return _decorate_embeddings(embeddings, "default", model, {"configuration": {"model": model}})
 
 logger = create_logger("aimodels")
 
@@ -998,7 +996,7 @@ def _get_embedding_model_impl(
     elif provider == EmbeddingProvider.DEFAULT.value:
         # The model the entry was saved with (the built-in service's offer at the time); raw client:
         # get_embedding_model() decorates the result once.
-        return get_embedding_server_embeddings(model_name or DEFAULT_EMBEDDING_MODEL)
+        return get_embedding_server_embeddings(model_name)
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings

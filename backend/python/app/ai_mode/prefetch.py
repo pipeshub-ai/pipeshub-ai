@@ -24,6 +24,7 @@ import sys
 import threading
 from typing import Final
 
+from app.ai_mode.contract import InvalidAiModeEnv
 from app.config.constants.ai_models import (
     LOCAL_EMBEDDING_PROVIDERS,
     PRIVATE_MODE_EMBEDDING_MODEL,
@@ -128,7 +129,7 @@ def _saved_settings() -> object:
 
 def embedder() -> str | None:
     """The model the app embeds with (``embedder_in_use``) when the bundled server runs it, else None. Settings that
-    cannot be read count as none saved: the app's fallback, the default model."""
+    cannot be read count as none saved: the app's fallback (``fallback_embedding_model``)."""
     try:
         settings = _saved_settings()
     except Exception:
@@ -168,7 +169,11 @@ def missing(embedding_model: str | None = None) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    used = embedder()
+    try:
+        used = embedder()
+    except InvalidAiModeEnv as error:
+        print(error, file=sys.stderr)  # noqa: T201 - CLI
+        return 1
     if argv[:1] == ["--check"]:
         gaps = missing(used)
         for repo in gaps:

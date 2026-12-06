@@ -13,13 +13,13 @@ from langchain_core.embeddings import Embeddings
 from langchain_openai.embeddings import OpenAIEmbeddings
 
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EMBEDDING_SERVER_URL,
     EMBEDDING_PRIORITY_HEADER,
     EMBEDDING_PRIORITY_QUERY,
     EMBEDDING_SERVER_MAX_RETRIES,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
     PARSE_CLASS_HEADER,
+    fallback_embedding_model,
 )
 from app.exceptions.indexing_exceptions import EmbeddingPrecisionUnknownError
 from app.modules.parse_engine.pools import current_class
@@ -122,7 +122,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         trust_remote_code: bool = False,
         backpressure_coordinator: "BackpressureCoordinator | None" = None,
     ) -> None:
-        self.model = model or DEFAULT_EMBEDDING_MODEL
+        self.model = model or fallback_embedding_model()
         self.max_retries = max_retries if max_retries is not None else _embedding_server_max_retries()
         self.timeout = timeout if timeout is not None else _embedding_server_timeout()
         self.trust_remote_code = trust_remote_code

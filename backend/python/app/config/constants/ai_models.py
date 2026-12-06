@@ -2,6 +2,8 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Any
 
+from app.ai_mode.contract import env_deployment_floor
+
 AZURE_EMBEDDING_API_VERSION = "2024-02-01"
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-large-en-v1.5"
 # What the built-in embedding service offers a new install set up in a Private mode (PIPESHUB_AI_MODE): multilingual,
@@ -28,19 +30,27 @@ def iter_model_names(configuration: Mapping[str, Any] | None) -> list[str]:
     return [name.strip() for name in str(raw).split(",") if name.strip()]
 
 
+def fallback_embedding_model() -> str:
+    """The model the built-in provider embeds with when no saved entry names one: ``PRIVATE_MODE_EMBEDDING_MODEL`` on
+    an install held to a Private mode (``PIPESHUB_AI_MODE``), else ``DEFAULT_EMBEDDING_MODEL``, which existing indexes
+    were built with. The deployment's floor, not the mode an admin picks, so switching the mode never changes the model
+    an index was built with. A floor that names no mode raises ``InvalidAiModeEnv``: never read as cloud."""
+    return PRIVATE_MODE_EMBEDDING_MODEL if env_deployment_floor() else DEFAULT_EMBEDDING_MODEL
+
+
 def embedder_in_use(ai_models: object) -> tuple[str, str]:
     """``(provider, model)`` the app embeds with, given the saved AI model settings: the default embedding entry, else
-    the first. An entry that names no model, or no saved entry at all, embeds with ``DEFAULT_EMBEDDING_MODEL``; with no
-    entry that is the built-in ("default") provider. Search, the embedding server's warm-up and the Private-mode model
-    prefetch all resolve it here."""
+    the first. An entry that names no model, or no saved entry at all, embeds with ``fallback_embedding_model()``; with
+    no entry that is the built-in ("default") provider. Search, the embedding server's warm-up and the Private-mode
+    model prefetch all resolve it here."""
     configs = ai_models.get("embedding") if isinstance(ai_models, dict) else None
     entries = [c for c in configs if isinstance(c, dict)] if isinstance(configs, list) else []
     if not entries:
-        return "default", DEFAULT_EMBEDDING_MODEL
+        return "default", fallback_embedding_model()
     chosen = next((c for c in entries if c.get("isDefault")), entries[0])
     # The first name, stripped, as the app picks it (``select_model_name``).
     names = iter_model_names(chosen.get("configuration"))
-    return str(chosen.get("provider") or ""), names[0] if names else DEFAULT_EMBEDDING_MODEL
+    return str(chosen.get("provider") or ""), names[0] if names else fallback_embedding_model()
 
 
 EMBEDDING_SERVER_PORT = 8002
