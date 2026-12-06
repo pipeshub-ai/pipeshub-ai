@@ -265,6 +265,7 @@ from app.services.graph_db.common.utils import (
     within_param,
 )
 from app.services.graph_db.conditions import (
+    CONTAINS_TEXT,
     EQ,
     GE,
     IS_NULL,
@@ -2650,7 +2651,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise ValueError("after_key needs sort_field='_key'")
         try:
             label = collection_to_label(collection)
-            where_clauses, parameters = self._condition_clauses(conditions)
+            where_clauses, parameters = self._condition_clauses(conditions, collection=collection)
             parameters.update({"skip": skip, "limit": limit})
             if filters:
                 for field, value in filters.items():
@@ -5944,8 +5945,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return bool(rows)
 
     @staticmethod
-    def _condition_clauses(conditions: Sequence[Cond], var: str = "n") -> tuple[list[str], dict[str, Any]]:
-        """``WHERE`` terms and parameters for ``conditions`` on ``var`` (field names are parameters, never inlined)."""
+    def _condition_clauses(
+        conditions: Sequence[Cond], var: str = "n", collection: str | None = None,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """``WHERE`` terms and parameters for ``conditions`` on ``var`` (field names are parameters, never inlined).
+
+        ``collection`` names the JSON-encoded fields (stored here as JSON text): ``contains_text`` treats them as the
+        objects they are, never as text."""
+        json_fields = JSON_ENCODED_FIELDS.get(collection, frozenset()) if collection else frozenset()
         clauses: list[str] = []
         parameters: dict[str, Any] = {}
         no_value = {
@@ -5953,11 +5960,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             NOT_TRUE: "coalesce({f}, false) <> true", NOT_FALSE: "coalesce({f} = false, false) = false",
         }
         for i, cond in enumerate(conditions):
+            # A document's `_key` is the node's `id` here.
+            name = "id" if cond.field == "_key" else cond.field
             # A plain name is written as a property, so the planner can use an index on it; any other through a parameter.
-            if _PLAIN_PROPERTY.fullmatch(cond.field):
-                field = f"{var}.`{cond.field}`"
+            if _PLAIN_PROPERTY.fullmatch(name):
+                field = f"{var}.`{name}`"
             else:
-                parameters[f"f{i}"] = cond.field
+                parameters[f"f{i}"] = name
                 field = f"{var}[$f{i}]"
             if cond.op in no_value:
                 clauses.append(no_value[cond.op].format(f=field))
@@ -5972,6 +5981,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             elif cond.op == GE:
                 # A comparison across types is null, which WHERE drops: only a number passes.
                 clauses.append(f"coalesce({field} >= $v{i}, false)")
+            elif cond.op == CONTAINS_TEXT:
+                if name in json_fields:
+                    clauses.append("false")
+                    continue
+                # toLower of a non-string raises, and AND does not short-circuit: CASE tests the type first.
+                clauses.append(
+                    f"CASE WHEN {field} IS :: STRING NOT NULL THEN replace(toLower(replace({field}, 'İ', 'i')), 'ς', 'σ') "
+                    f"CONTAINS replace(toLower(replace($v{i}, 'İ', 'i')), 'ς', 'σ') ELSE false END"
+                )
             else:
                 clauses.append(f"({field} IS NULL OR {field} <= $v{i})")
         return clauses, parameters
@@ -5991,7 +6009,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         label = collection_to_label(collection)
         self.validator.validate_node_update(collection, updates)
         neo4j_updates = self._arango_to_neo4j_node(updates, collection)
-        clauses, parameters = self._condition_clauses(conditions)
+        clauses, parameters = self._condition_clauses(conditions, collection=collection)
         parameters.update({"key": key, "updates": neo4j_updates})
         unset_clause = ""
         for j, name in enumerate(unset):
@@ -6122,7 +6140,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         while this waited is seen by the check."""
         if not keys:
             return []
-        clauses, parameters = self._condition_clauses(conditions)
+        clauses, parameters = self._condition_clauses(conditions, collection=collection)
         parameters["keys"] = list(dict.fromkeys(keys))
         if unless_edges:
             clauses.append(f"NOT {self._edge_exists_cypher(unless_edges, ignore_edges, parameters)}")
@@ -6157,7 +6175,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         for key, updates in updates_by_key.items():
             self.validator.validate_node_update(collection, dict(updates))
             rows_in.append({"k": key, "u": self._arango_to_neo4j_node(dict(updates), collection)})
-        clauses, parameters = self._condition_clauses(conditions)
+        clauses, parameters = self._condition_clauses(conditions, collection=collection)
         parameters["rows"] = rows_in
         rows = await self.client.execute_query(
             f"""
@@ -28300,90 +28318,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             },
             txn_id=transaction,
         )
-
-    async def get_user_app_ids(
-        self,
-        user_key: str,
-        transaction: str | None = None,
-        *,
-        org_id: str | None = None,
-    ) -> list[str]:
-        """Get list of app IDs the user has access to.
-
-        Only feeds Knowledge Hub browse/search (see `knowledge_hub_service.py`),
-        so hidden KBs (e.g. a project's linked file collection) are excluded
-        here rather than threading an extra flag through every caller.
-
-        Scoped to ``org_id`` (else the request's bound organisation): the user and every app returned are of it.
-        With no organisation the answer is empty.
-        """
-        org = request_org(org_id)
-        if not org:
-            return []
-        try:
-            query = """
-            MATCH (u:User {id: $user_key})
-            WHERE u.orgId = $org_id
-            // an app is of the organisation when stamped with it, or unstamped and linked to it alone by the org relation
-            OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(app1:App)
-            WHERE __APP1_IN_ORG__
-            // Only a team of the request's organisation counts, with the user and the app of it
-            OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)-[:USER_APP_RELATION]->(app2:App)
-            WHERE team.orgId = $org_id AND u.orgId = $org_id AND __APP2_IN_ORG__
-            // Connectors the user authenticated as another source account
-            OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(linked_src:User|SourceAccount) WHERE coalesce(linked_src.state, '') <> 'withdrawn'
-            OPTIONAL MATCH (app3:App {id: linked.connectorId})
-            WHERE __APP3_IN_ORG__
-            WITH collect(DISTINCT app1) + collect(DISTINCT app2) + collect(DISTINCT app3) AS app_list
-            UNWIND app_list AS app
-            WITH app WHERE app IS NOT NULL AND coalesce(app.isHidden, false) = false
-            RETURN DISTINCT app.id AS app_id
-            """.replace("__APP1_IN_ORG__", cypher_app_in_org("app1", "$org_id")
-                ).replace("__APP2_IN_ORG__", cypher_app_in_org("app2", "$org_id")
-                ).replace("__APP3_IN_ORG__", cypher_app_in_org("app3", "$org_id"))
-            results = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org},
-                txn_id=transaction
-            )
-            return [r["app_id"] for r in results if r.get("app_id")] if results else []
-        except Exception:
-            raise
-
-    async def get_user_permission_app_ids(
-        self,
-        user_key: str,
-        org_id: str,
-        transaction: str | None = None
-    ) -> list[str]:
-        """Get app IDs the user can access via a direct or team-based PERMISSION
-        grant (i.e. sharing).
-
-        Only feeds Knowledge Hub browse/search (see `knowledge_hub_service.py`),
-        so hidden KBs (e.g. a project's linked file collection) are excluded
-        here rather than threading an extra flag through every caller.
-        """
-        try:
-            query = """
-            MATCH (u:User {id: $user_key})
-            OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(app1:App)
-            WHERE app1.orgId = $org_id
-            OPTIONAL MATCH (u)-[:PERMISSION {type: 'USER'}]->(team:Teams)
-                            -[:PERMISSION {type: 'TEAM'}]->(app2:App)
-            WHERE app2.orgId = $org_id AND team.orgId = $org_id
-            WITH collect(DISTINCT app1) + collect(DISTINCT app2) AS app_list
-            UNWIND app_list AS app
-            WITH app WHERE app IS NOT NULL AND coalesce(app.isHidden, false) = false
-            RETURN DISTINCT app.id AS app_id
-            """
-            results = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction
-            )
-            return [r["app_id"] for r in results if r.get("app_id")] if results else []
-        except Exception:
-            raise
 
     async def get_knowledge_hub_context_permissions(
         self,

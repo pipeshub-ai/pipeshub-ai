@@ -918,21 +918,6 @@ class IdentityMixin(PgBase):
         rows = await self._id_rows("/* pipeshub:graph.get_user_apps */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])", [org, gated], transaction)
         return [_arango(_doc(r["doc"]), "apps") for r in rows]
 
-    async def get_user_app_ids(self, user_key: str, transaction: str | None = None, *, org_id: str | None = None) -> list[str]:
-        """Apps the user is linked to, directly, through a team, or by authenticating as another account; hidden ones left out."""
-        if org_id is not None and org_id != current_org_id():     # a request of another org than the one the read is bound to: nothing
-            return []
-        rows = await self._id_rows("""/* pipeshub:graph.get_user_app_ids */ WITH ids AS (
-              SELECT e.to_id AS app FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'apps'
-              UNION SELECT t.to_id FROM graph.edges p JOIN graph.nodes tm ON tm.org_id = p.org_id AND tm.coll = 'teams' AND tm.id = p.to_id
-                JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'userAppRelation' AND t.from_coll = 'teams' AND t.from_id = tm.id AND t.to_coll = 'apps'
-                WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2 AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
-              UNION SELECT l.doc->>'connectorId' FROM graph.edges l WHERE l.org_id = $1 AND l.coll = 'authenticatedAs' AND l.from_coll = 'users' AND l.from_id = $2
-                AND NOT EXISTS (SELECT 1 FROM graph.nodes s WHERE s.org_id = $1 AND s.coll = l.to_coll AND s.id = l.to_id AND s.doc->>'state' = 'withdrawn'))
-            SELECT DISTINCT a.id FROM ids JOIN graph.nodes a ON a.org_id = $1 AND a.coll = 'apps' AND a.id = ids.app
-            WHERE NOT coalesce((a.doc->>'isHidden')::boolean, false)""", [current_org_id(), user_key], transaction)
-        return [r["id"] for r in rows]
-
     # ---- connector instances -------------------------------------------------------------------------------------
     @_soft(list, flag=True)
     async def get_user_connector_instances(self, collection: str, user_id: str, org_id: str, team_scope: str, personal_scope: str, transaction: str | None = None, *,
