@@ -20,7 +20,6 @@ import json
 import logging
 import re
 import time
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -109,25 +108,6 @@ VIEWER_GRANTS = """/* pipeshub:kg.viewer_grants */ SELECT m.app_sk, array_agg(DI
       AND m.app_sk = ANY($3::bigint[]) AND (c.via <> 'org' OR m.gtype = ANY($4::text[])) AND (c.app_sk = 0 OR m.app_sk = c.app_sk) OFFSET 0) m
     GROUP BY m.app_sk"""
 APP_KEYS = "/* pipeshub:kg.app_keys */ SELECT sk, id FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = ANY($2::text[])"
-
-
-@dataclass(frozen=True)
-class ViewerKg:
-    """The viewer's gate and kg grants of every gated connector (``by``: connector id -> node keys), as one snapshot read them (``KhListingMixin._kh_viewer_kg``)."""
-    access: dict[str, Any]
-    by: dict[str, list[int]]
-    held: frozenset
-
-    def page(self, app_id: str) -> KhGrants:
-        return KhGrants(frozenset(self.by.get(app_id) or ()), self.held, self.access, by_sk="linked" in self.access)
-
-
-# The read of the global listing's probe (``kh_pages_read_grants``): (org, user key, the caller's gated connectors, the read). Set in the request's task before the listing
-# starts its connector pages (tasks of their own, which copy it), so each page takes it instead of reading the same gate and grants again (kh_search._run); a page asks
-# in its own snapshot whether kg still serves those connectors. The grants are one state for every page, as the read by id gives every page one read of them. Every global
-# listing probes first, which replaces it; LISTING_GRANTS_AGE_S bounds what a page takes in a task that ran a listing earlier.
-_LISTING_GRANTS: ContextVar[tuple[str, str, frozenset, float, ViewerKg] | None] = ContextVar("kh_listing_grants", default=None)
-LISTING_GRANTS_AGE_S = 10.0
 
 
 @dataclass(frozen=True)
@@ -475,8 +455,7 @@ class KhListingMixin(PgBase):
                 user_key=user_key, grants_out=grants_out, limit=limit, sort_field=sort_field, order=order, after=after, direction=direction, filters=filters, include_total=include_total,
                 include_scope=include_scope, via_parent_id=via_parent_id, transaction=transaction, name_parents=name_parents, by_class=snapshot)
         # Every gated connector's grants (`_kh_grants`); a row's own grant is this App's.
-        gset = await self._kh_grants(app_id, org_id, grantee_ids, gated_app_ids, granted_ids, grants_by_connector, user_key, transaction, by_class=snapshot,
-                                     listing=grants_out is not None)
+        gset = await self._kh_grants(app_id, org_id, grantee_ids, gated_app_ids, granted_ids, grants_by_connector, user_key, transaction, by_class=snapshot)
         if grants_out is not None and not gset.by_sk:      # grants read from kg are keys: the merged page's naming reads them per node (``name_knowledge_hub_parents``)
             grants_out[app_id] = sorted(gset.own)
         access, held = gset.access, gset
@@ -745,19 +724,15 @@ class KhListingMixin(PgBase):
         raise KnowledgeHubListingNotReady
 
     async def _kh_grants(self, app_id: str, org_id: str, grantee_ids: list[str], gated_app_ids: list[str], granted_ids: list[str] | None,
-                         grants_by_connector: dict[str, list[str]] | None, user_key: str | None, transaction: str | None, *, by_class: bool, listing: bool = False) -> KhGrants:
+                         grants_by_connector: dict[str, list[str]] | None, user_key: str | None, transaction: str | None, *, by_class: bool) -> KhGrants:
         """The viewer's grants for a page of ``app_id``. A page that reads them itself (``user_key``, no grants given) in its own snapshot (``by_class``) reads them from kg when
-        kg serves every gated connector (:meth:`_kh_kg_grants`); otherwise, and for the grants a caller gives, by node id (``_kh_v3_page_grants``). ``listing``: a page of the
-        global listing, which takes its probe's read (:data:`_LISTING_GRANTS`) when it is this viewer's."""
+        kg serves every gated connector (:meth:`_kh_kg_grants`); otherwise, and for the grants a caller gives, by node id (``_kh_v3_page_grants``)."""
         if by_class and user_key and granted_ids is None and grants_by_connector is None and kg_read.enabled() and current_or_system().kind != "system":
             org = current_org_id()
             got = None
             if org_id == org:
-                memo = _LISTING_GRANTS.get() if listing else None
-                fresh = memo is not None and memo[:3] == (org, user_key, frozenset(gated_app_ids)) and time.monotonic() - memo[3] < LISTING_GRANTS_AGE_S
-                read = memo[4] if fresh else None
                 try:      # in a savepoint of the page's snapshot: a failed statement of it leaves the snapshot usable for the read by id
-                    got = await self._kq(lambda tx: kg_read.in_savepoint(tx, lambda t: self._kh_kg_grants(t, org, app_id, user_key, gated_app_ids, read=read)), transaction)
+                    got = await self._kq(lambda tx: kg_read.in_savepoint(tx, lambda t: self._kh_kg_grants(t, org, app_id, user_key, gated_app_ids)), transaction)
                 except Exception as e:      # kg's read is optional: a failed one is the read by id's, as the check's own kg read is the walk's
                     error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_grants", step="kg_grants")
             if got is not None:
@@ -766,65 +741,42 @@ class KhListingMixin(PgBase):
         return KhGrants(frozenset(every.get(app_id) or ()), frozenset(g for ids in every.values() for g in ids),
                         {"grantee_ids": grantee_ids, "gated_app_ids": gated_app_ids, "by_connector": every})
 
-    async def _kh_viewer_kg(self, tx: Tx, org: str, user_key: str, gated_app_ids: list[str]) -> ViewerKg | None:
-        """The viewer's grants as kg keys (:data:`VIEWER_GRANTS`) and the gate the access check reads the rest by (``_check_gate``), in ``tx``'s snapshot. None, for the read by
-        id, unless kg serves every connector the viewer is gated into (``drainer.serving_apps``, ``serves`` for each: current, enforced, verified by this code, the principals'
+    async def _kh_kg_grants(self, tx: Tx, org: str, app_id: str, user_key: str, gated_app_ids: list[str]) -> KhGrants | None:
+        """The viewer's grants as kg keys (:data:`VIEWER_GRANTS`), in the page's snapshot, and the gate the access check reads the rest by (``_check_gate``). None, for the read
+        by id, unless kg serves every connector the viewer is gated into (``drainer.serving_apps``, ``serves`` for each: current, enforced, verified by this code, the principals'
         copy finished) and this process distrusts none of them once their grants are read."""
         gate = await self._check_gate(tx, org, user_key)
         if "linked" not in gate:      # the user is no node of the graph: no grants, as the read by id says
-            return ViewerKg({**gate, "gated_app_ids": list(gated_app_ids)}, {}, frozenset())
+            return KhGrants(access={**gate, "gated_app_ids": list(gated_app_ids)})
         # the gate of this snapshot, within the caller's: a connector the caller was gated into and this snapshot is not has no grant, as the read by id buckets them
         gated = set(gate["gated_app_ids"])
         apps = [a for a in gated_app_ids if a in gated]
-        if not await self._kh_kg_current(tx, org, apps):
+        if apps and set(apps) - await drainer.serving_apps(tx, org, apps):
             return None
         keys = {r["sk"]: r["id"] for r in await tx.fetch(APP_KEYS, org, apps)} if apps else {}
         by = {keys[r["app_sk"]]: r["sks"] for r in await tx.fetch(VIEWER_GRANTS, org, user_key, sorted(keys), list(ORG_SHARE_PERMISSION_TYPES))} if keys else {}
-        if not await self._kh_kg_trusted(tx, org, apps):
-            return None
-        access = {"grantee_ids": gate["grantee_ids"], "gated_app_ids": apps, "linked": {c: hs for c, hs in gate["linked"].items() if c in set(apps)}}
-        return ViewerKg(access, by, frozenset(sk for sks in by.values() for sk in sks))
-
-    @staticmethod
-    async def _kh_kg_current(tx: Tx, org: str, apps: list[str]) -> bool:
-        """kg serves every one of ``apps`` in ``tx``'s snapshot (``drainer.serving_apps``, kept on a snapshot unit)."""
-        return not (apps and set(apps) - await drainer.serving_apps(tx, org, apps))
-
-    @staticmethod
-    async def _kh_kg_trusted(tx: Tx, org: str, apps: list[str]) -> bool:
-        """This process distrusts none of ``apps`` (``net``), asked after the grants are read: a connector distrusted while they were read is the read by id's."""
+        # after the grants are read: a connector distrusted while they were read is the read by id's
         for a in apps if net.DISTRUSTED else ():
             if await net.distrusted(tx, org, a):
-                return False
-        # and after the last await: a check that read a connector's state let another task distrust one the loop had already passed
-        return not any((org, a) in net.DISTRUSTED for a in apps)
-
-    async def _kh_kg_grants(self, tx: Tx, org: str, app_id: str, user_key: str, gated_app_ids: list[str], *, read: ViewerKg | None = None) -> KhGrants | None:
-        """The page's grants from kg (:meth:`_kh_viewer_kg`), in the page's snapshot. ``read``: the listing probe's read of them, taken when kg still serves (and this process
-        still trusts) its connectors in this snapshot; otherwise None, for the read by id, as a read of this snapshot would answer."""
-        if read is None:
-            read = await self._kh_viewer_kg(tx, org, user_key, gated_app_ids)
-        elif "linked" in read.access:
-            apps = read.access["gated_app_ids"]
-            if not await self._kh_kg_current(tx, org, apps) or not await self._kh_kg_trusted(tx, org, apps):
                 return None
-        return None if read is None else read.page(app_id)
+        wanted = set(apps)
+        # and after the last await: a check that read a connector's state let another task distrust one the loop had already passed
+        if any((org, a) in net.DISTRUSTED for a in wanted):
+            return None
+        access = {"grantee_ids": gate["grantee_ids"], "gated_app_ids": apps, "linked": {c: hs for c, hs in gate["linked"].items() if c in wanted}}
+        return KhGrants(frozenset(by.get(app_id) or ()), frozenset(sk for sks in by.values() for sk in sks), access, by_sk=True)
 
     async def kh_pages_read_grants(self, user_key: str, org_id: str, gated_app_ids: list[str]) -> bool:
         """Whether each page of a global listing can read the viewer's grants from kg now (the page's own read, :meth:`_kh_kg_grants`, answers); otherwise the listing reads them by
-        node id once, for every page. The read is kept for the listing's pages (:data:`_LISTING_GRANTS`)."""
+        node id once, for every page."""
         org = current_org_id()
-        _LISTING_GRANTS.set(None)
         if org_id != org or not user_key or not kg_read.enabled() or current_or_system().kind == "system":
             return False
         try:
-            got = await self._q(lambda tx: self._kh_viewer_kg(tx, org, user_key, gated_app_ids), None, isolation="repeatable_read")
+            return await self._q(lambda tx: self._kh_kg_grants(tx, org, "", user_key, gated_app_ids), None, isolation="repeatable_read") is not None
         except Exception as e:      # kg's read is optional, as on the page (``_kh_grants``): a failed one is the read by id's
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, level=logging.WARNING, op="kh_pages_read_grants", step="kg_grants")
             return False
-        if got is not None:
-            _LISTING_GRANTS.set((org, user_key, frozenset(gated_app_ids), time.monotonic(), got))
-        return got is not None
 
     async def name_knowledge_hub_parents(self, rows: list[dict[str, Any]], org_id: str, access: dict[str, Any], *, transaction: str | None = None,
                                          user_key: str | None = None) -> None:

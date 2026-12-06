@@ -147,62 +147,49 @@ async def test_a_page_that_finds_kg_behind_reads_by_node_id_and_names_the_same_p
     assert k0["k0"] == {i: (parent, arrow) for rows, _, _ in want for i, parent, arrow in rows}["k0"] == ("F", False), k0
 
 
-def statements(monkeypatch, *sites: str) -> dict[str, int]:
-    """How many statements of each site (``pipeshub:<site>``) run from here on."""
-    n = dict.fromkeys(sites, 0)
-    real = uow.Tx._run
-
-    async def counted(self, op, sql, *a, **kw):  # noqa: ANN202
-        for site in sites:
-            if f"pipeshub:{site} */" in sql[:120]:
-                n[site] += 1
-        return await real(self, op, sql, *a, **kw)
-    monkeypatch.setattr(uow.Tx, "_run", counted)
-    return n
-
-
-async def test_all_records_reads_the_viewers_kg_grants_once_for_every_connector_page(pg_db, monkeypatch, reads) -> None:
-    """The listing's probe reads the viewer's gate and kg grants once; each connector's page takes that read (it asks in its own snapshot whether kg still serves) instead
-    of reading the same gate and grants again."""
+async def test_a_grant_revoked_and_drained_after_the_probe_opens_nothing_attached_below_it(pg_db, monkeypatch, reads) -> None:
+    """u1's grant on folder F is revoked, a record k9 is attached below F (it inherits from F), and kg drains it all, between the listing's probe and its first page: kg serves
+    every connector again, and F keeps u2's grant (so its class still opens it to F's holders), so only u1's grant rows tell the probe's read from the page's. Neither F, its
+    children nor k9 are listed; A1 still is."""
     p, org = prov(pg_db), new_org()
-    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "F"), kgg._perm("u1", "users", "A1")])
-    want = await as_before(p, all_records(p, org, "u1", limit=50))
-    n = statements(monkeypatch, "kg.viewer_grants", "kg.app_keys")
-    reads.clear()
-    got = await all_records(p, org, "u1", limit=50)
-    assert got == want and len(reads) == 2 and all(reads), (got, want, reads)
-    assert n == {"kg.viewer_grants": 1, "kg.app_keys": 1}, n
-
-
-async def test_a_grant_revoked_and_drained_after_a_listing_is_not_seen_by_the_next_one(pg_db, reads) -> None:
-    """A listing keeps its probe's grants for its pages only: the next listing of the same viewer, in the same task, reads them again."""
-    p, org = prov(pg_db), new_org()
-    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "L1"), kgg._perm("u1", "users", "A1")])
-    assert {"L1", "A1"} <= seen(await all_records(p, org, "u1", limit=50))
-    with ctx(org):
-        await p.batch_delete_edges([{"from_id": "u1", "from_collection": "users", "to_id": "L1", "to_collection": "records"}], "permission")
-    await drain_org(pg_db, org)
-    reads.clear()
-    got = seen(await all_records(p, org, "u1", limit=50))
-    assert "A1" in got and "L1" not in got and reads and all(reads), (got, reads)
-
-
-async def test_a_page_given_a_listings_grants_reads_by_node_id_when_kg_fell_behind_since(pg_db, monkeypatch, reads) -> None:
-    """The probe's grants were read while kg served every connector; a grant written after it and not drained yet makes kg stop serving: each page then reads by node id
-    in its own snapshot and sees the new grant."""
-    p, org = prov(pg_db), new_org()
-    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "A1")])
+    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "F"), kgg._perm("u2", "users", "F"), kgg._perm("u1", "users", "A1")])
+    assert {"F", "k0", "A1"} <= seen(await all_records(p, org, "u1", limit=50))
     real = p.kh_pages_read_grants
 
-    async def then_write(*a: Any) -> bool:  # noqa: ANN401
+    async def then_revoke_attach_drain(*a: Any) -> bool:  # noqa: ANN401
         ok = await real(*a)
         with ctx(org):
-            await p.batch_create_edges([kgg._perm("u1", "users", "L3")], "permission")
+            await p.batch_delete_edges([{"from_id": "u1", "from_collection": "users", "to_id": "F", "to_collection": "records"}], "permission")
+            await p.batch_upsert_nodes([{**kgg._rec("k9", "app1"), "orgId": org}], "records")
+            await p.batch_create_edges([kgg.edge("F", "records", "k9", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+            await p.batch_create_edges([kgg.edge("k9", "records", "F", "records")], "inheritPermissions")
+        await drain_org(pg_db, org)
         return ok
-    monkeypatch.setattr(p, "kh_pages_read_grants", then_write)
+    monkeypatch.setattr(p, "kh_pages_read_grants", then_revoke_attach_drain)
     reads.clear()
     got = seen(await all_records(p, org, "u1", limit=50))
-    assert {"A1", "L3"} <= got and reads and not any(reads), (got, reads)
+    assert "A1" in got and not ({"F", "k0", "k1", "k9"} & got) and reads and all(reads), (got, reads)
+
+
+async def test_a_grant_whose_type_changes_after_the_probe_is_read_as_the_page_sees_it(pg_db, monkeypatch, reads) -> None:
+    """The organisation's grant on F is an organisation share (type ORG) when the probe reads it, and a USER grant (which the organisation's members do not get) once kg has
+    drained the change, before the first page. The grant keeps its node and principal: only its type changed, which the page's own read takes, so F is not listed."""
+    p, org = prov(pg_db), new_org()
+    await kgg.world(p, pg_db, org, [kgg._perm(org, "organizations", "F", "records", "ORG"), kgg._perm("u1", "users", "A1")])
+    assert {"F", "A1"} <= seen(await all_records(p, org, "u1", limit=50))
+    real = p.kh_pages_read_grants
+
+    async def then_retype_drain(*a: Any) -> bool:  # noqa: ANN401
+        ok = await real(*a)
+        with ctx(org):
+            await p.batch_delete_edges([{"from_id": org, "from_collection": "organizations", "to_id": "F", "to_collection": "records"}], "permission")
+            await p.batch_create_edges([kgg._perm(org, "organizations", "F", "records", "USER")], "permission")
+        await drain_org(pg_db, org)
+        return ok
+    monkeypatch.setattr(p, "kh_pages_read_grants", then_retype_drain)
+    reads.clear()
+    got = seen(await all_records(p, org, "u1", limit=50))
+    assert "A1" in got and not ({"F", "k0", "k1"} & got) and reads and all(reads), (got, reads)
 
 
 # a connector kg holds current but does not serve (``kg.read.serves``): its keys are not vouched for, so every page reads the grants by node id
