@@ -105,8 +105,15 @@ class KnowledgeVisibilityPolicy:
         key = await self.user_key()
         if not key:
             return set()
+        edges = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
+        mentioned_from: dict[str, set[str]] = {}
+        for edge in edges:
+            if edge["type"] in _PEOPLE_EDGES | {"mentionsEntity"} | _TOPIC_EDGES and edge["fromKind"] == "record":
+                mentioned_from.setdefault(f"{edge['toKind']}:{edge['toId']}", set()).add(edge["fromId"])
         record_ids = [pair[1] for _nid, pair in parsed if pair[0] in RECORD_KINDS]
-        access = await self._graph.check_access(key, self._org_id, node_ids=record_ids) if record_ids else None
+        # A lone entity is still visible when a record the caller can read mentions it.
+        asked = list(dict.fromkeys([*record_ids, *(rid for ids in mentioned_from.values() for rid in ids)]))
+        access = await self._graph.check_access(key, self._org_id, node_ids=asked) if asked else None
         readable = set(access.node_ids) if access else set()
         if readable and self._outside_limit:
             readable -= await self._outside_limit(set(readable))
@@ -120,12 +127,6 @@ class KnowledgeVisibilityPolicy:
         # Human members of a team the Teams page would list. Service accounts are already absent.
         co_members = {m["id"] for t in team_rows for m in t.get("members") or [] if m.get("id")}
 
-        edges = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
-        mentioned_from: dict[str, set[str]] = {}
-        for edge in edges:
-            if edge["type"] in _PEOPLE_EDGES | {"mentionsEntity"} | _TOPIC_EDGES and edge["fromKind"] == "record":
-                mentioned_from.setdefault(f"{edge['toKind']}:{edge['toId']}", set()).add(edge["fromId"])
-
         own_groups = {e["toId"] for e in edges
                       if e["type"] == "memberOf" and e["fromKind"] == "user" and e["fromId"] == key
                       and e["toKind"] in {"group", "role"}}
@@ -136,10 +137,9 @@ class KnowledgeVisibilityPolicy:
                 out.add(nid)
             elif kind == "team" and ident in team_ids:
                 out.add(nid)
-            elif kind in {"user", "person"} and (
-                ident == key or ident == self._user_id or ident == "me" or ident in co_members
-                or _supported(nid, mentioned_from, readable)
-            ):
+            elif kind == "user" and ident in {key, self._user_id, "me"}:
+                out.add(nid)
+            elif kind in {"user", "person"} and (ident == key or ident in co_members or _supported(nid, mentioned_from, readable)):
                 out.add(nid)
             elif kind in {"group", "role"} and ident in own_groups:
                 out.add(nid)

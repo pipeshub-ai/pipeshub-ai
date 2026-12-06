@@ -153,6 +153,10 @@ class KWorld:
         for gid, group in self.spec.synced_groups.items():
             rows.append({"kind": "group", "id": gid, "label": group["name"], "stored": group["name"],
                          "members": list(group["members"]), "org": org_id})
+        rows.append({"kind": "record", "id": "R3", "label": "Ben only", "records": ["R3"], "org": org_id})
+        rows.append({"kind": "person", "id": "me", "label": "Not Me", "org": org_id})
+        rows.append({"kind": "team", "id": "T2", "label": "Beta", "org": org_id})
+        rows.append({"kind": "team", "id": "T1", "label": "Alpha", "org": org_id})
         return rows
 
 
@@ -528,3 +532,28 @@ def test_forbidden_reads_are_not_used() -> None:
     graph = world()
     assert expand(graph, "ada", ["record:R1", "team:T1", "user:ada"]).status_code == 200
     assert not any(name in graph.calls for name in FORBIDDEN_CALLS)
+
+
+def test_search_returns_only_nodes_the_caller_can_see() -> None:
+    graph = world()
+    assert search(graph, "ada", "Ben only").json()["nodes"] == []
+    assert search(graph, "ada", "Not Me").json()["nodes"] == []
+    assert search(graph, "ada", "Beta").json()["nodes"] == []
+    assert {n["id"] for n in search(graph, "ada", "Alpha").json()["nodes"]} == {"team:T1"}
+
+
+def test_person_me_is_not_the_caller() -> None:
+    graph = world()
+    assert revalidate(graph, "ada", ["person:me"]).json()["visible"] == []
+    assert revalidate(graph, "ada", ["user:me"]).json()["visible"] == ["user:me"]
+
+
+def test_an_admins_access_path_does_not_borrow_another_team() -> None:
+    spec = persona()
+    spec.acl["admin"] = {"R1"}
+    spec.grants.append({"principalKind": "team", "principalId": "T2", "target": "record:R1"})
+    res = access_path(KWorld(spec), "admin", "record:R1", role="admin")
+    assert res.status_code == 200, res.text
+    ids = {n["id"] for n in res.json()["nodes"]}
+    assert "team:T1" not in ids and "team:T2" not in ids
+    assert "user:admin" in ids and "record:R1" in ids

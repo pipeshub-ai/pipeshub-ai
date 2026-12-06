@@ -177,4 +177,4 @@ async def access_path(request: Request, body: AccessPathRequest) -> JSONResponse
 
 @router.post("/search")
 async def search(request: Request, body: KnowledgeSearchRequest) -> JSONResponse:
-    return await _run(request, "search", body, lambda s, access, policy: s.search(body))
+    return await _run(request, "search", body, lambda s, access, policy: s.search(body, policy=policy))

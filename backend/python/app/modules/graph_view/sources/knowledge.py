@@ -205,8 +205,9 @@ class KnowledgeSource:
     async def access_path(self, node_id: str) -> dict:
         key = await self._user_key()
         grants = await self._graph.knowledge_grants(org_id=self._org_id, target=node_id)
+        # The chain is the caller's own membership, never every team an admin can list.
         teams, _n = await self._graph.get_user_teams(
-            key, org_id=self._org_id, is_org_admin=self._is_admin, include_service_accounts=False, limit=500,
+            key, org_id=self._org_id, is_org_admin=False, include_service_accounts=False, limit=500,
         )
         mine = {t["id"] for t in teams}
         edges_raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
@@ -269,16 +270,29 @@ class KnowledgeSource:
         for edge in edges:
             if edge["type"] == _MEMBERSHIP and edge["fromId"] == key and edge["toKind"] in {"group", "role"}:
                 own_groups.add(edge["toId"])
+        team_ids = {t["id"] for t in teams}
+        member_ids = {m["id"] for t in teams for m in t.get("members") or [] if m.get("id")}
         nodes = []
         for row in catalog:
+            kind, ident = row.get("kind"), row.get("id")
             label = str(row.get("label") or "")
-            if needle not in label.casefold():
+            if not kind or not ident or needle not in label.casefold():
                 continue
-            if row["kind"] in {"named_entity", "topic"} and not (set(row.get("records") or []) & readable):
+            if kind in {"named_entity", "topic"} and not (set(row.get("records") or []) & readable):
                 continue
-            if row["kind"] == "group" and row["id"] not in own_groups:
+            elif kind in {"group", "role"} and ident not in own_groups:
                 continue
-            nodes.append(GraphNode(id=_nid(row["kind"], row["id"]), kind=row["kind"], label=label).model_dump(exclude_none=True))
+            elif kind == "team" and ident not in team_ids:
+                continue
+            elif kind in {"record", "record_group", "app"} and ident not in readable:
+                continue
+            elif kind == "person" and ident not in member_ids:
+                continue
+            elif kind == "user" and ident not in member_ids and ident not in {key, self._user_id, "me"}:
+                continue
+            elif kind not in {"named_entity", "topic", "group", "role", "team", "record", "record_group", "app", "user", "person"}:
+                continue
+            nodes.append(GraphNode(id=_nid(kind, ident), kind=kind, label=label).model_dump(exclude_none=True))
             if len(nodes) >= limit:
                 break
         return {"nodes": nodes}

@@ -152,13 +152,19 @@ class GraphViewService:
         build = getattr(self._sources[req.source], "access_path", None)
         if build is None:
             raise GraphViewError(404, NOT_FOUND)
-        return await build(req.nodeId)
+        payload = await build(req.nodeId)
+        shown = await policy.visible([n["id"] for n in payload.get("nodes") or []])
+        payload["nodes"] = [n for n in payload.get("nodes") or [] if n["id"] in shown]
+        payload["edges"] = [e for e in payload.get("edges") or [] if e.get("from") in shown and e.get("to") in shown]
+        return payload
 
-    async def search(self, req: KnowledgeSearchRequest) -> dict:
+    async def search(self, req: KnowledgeSearchRequest, *, policy: VisibilityPolicy) -> dict:
         find = getattr(self._sources[req.source], "search", None)
         if find is None:
             raise GraphViewError(404, NOT_FOUND)
-        return await find(req.query, req.limit)
+        found = await find(req.query, req.limit)
+        shown = await policy.visible([n["id"] for n in found.get("nodes") or []])
+        return {"nodes": [n for n in found.get("nodes") or [] if n["id"] in shown]}
 
     async def revalidate(self, req: RevalidateRequest, *, policy: VisibilityPolicy) -> dict:
         ids = list(dict.fromkeys(req.nodeIds))
