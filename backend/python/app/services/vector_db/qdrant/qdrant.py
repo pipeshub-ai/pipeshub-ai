@@ -41,6 +41,7 @@ from qdrant_client.http.models import (  # type: ignore
     ProductQuantization,
     ProductQuantizationConfig,
     Range,
+    ReadConsistencyType,
     ScalarQuantization,
     ScalarQuantizationConfig,
     ScalarType,
@@ -74,7 +75,10 @@ from app.services.vector_db.filters import (
     keep_org_in_overwrite,
     require_filter_org,
 )
-from app.services.vector_db.interface.vector_db import IVectorDBService
+from app.services.vector_db.interface.vector_db import (
+    IVectorDBService,
+    strong_reads_active,
+)
 from app.services.vector_db.layout_autotune.model import (
     BALANCED_HNSW_MEMORY,
     BALANCED_QUANTIZATION,
@@ -107,6 +111,7 @@ from app.services.vector_db.models import (
     VectorDBHealth,
     VectorDBMemoryReport,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.qdrant import layout_tuning
 from app.services.vector_db.qdrant.config import QdrantConfig
@@ -118,6 +123,7 @@ from app.services.vector_db.qdrant.utils import (
     QdrantUtils,
     env_number,
 )
+from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
 from app.utils.logger import create_logger
 
@@ -683,6 +689,15 @@ def _missing_sparse_idf(info: object, config: CollectionConfig) -> bool:
     return getattr(sparse, "modifier", None) != Modifier.IDF
 
 
+class PreparedGrpcPoints(list):
+    """The protos ``QdrantService.prepare_points`` built, with the points they were built from (for the fallback in
+    ``upsert_points``). A list to everything else."""
+
+    def __init__(self, protos: list, source: list[VectorPoint]) -> None:
+        super().__init__(protos)
+        self.source = source
+
+
 class QdrantService(IVectorDBService):
     """Fully-async Qdrant provider implementing IVectorDBService."""
 
@@ -1066,6 +1081,7 @@ class QdrantService(IVectorDBService):
 
         await self.client.create_collection(**create_kwargs)  # type: ignore
         self._forget_dense_quantization(collection_name)
+        self._forget_replication(collection_name)
         logger.info(f"Created Qdrant collection '{collection_name}'")
 
     async def reconcile_storage_layout(
@@ -1151,6 +1167,58 @@ class QdrantService(IVectorDBService):
 
     def _forget_dense_quantization(self, collection_name: str) -> None:
         self._quantization_cache().pop(collection_name, None)
+
+    def _replication_cache(self) -> dict[str, int]:
+        return self.__dict__.setdefault("_replication_factors", {})
+
+    def _forget_replication(self, collection_name: str) -> None:
+        self._replication_cache().pop(collection_name, None)
+
+    async def _replication_factor(self, collection_name: str) -> int:
+        """The collection's replication factor, read once and kept until it is created or deleted through this service.
+
+        A failed read raises and is not cached, so a caller that needs the answer never reads as if there were one replica.
+        """
+        cache = self._replication_cache()
+        known = cache.get(collection_name)
+        if known is not None:
+            return known
+        raw = await self.get_collection(collection_name)
+        factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
+        cache[collection_name] = factor
+        return factor
+
+    async def _read_options(self, collection_name: str) -> dict:
+        """``consistency=ALL`` for an id read inside ``strong_reads()`` on a replicated collection; nothing otherwise, so a
+        read outside the block sends today's request byte for byte."""
+        if strong_reads_active() and await self._replication_factor(collection_name) > 1:
+            return {"consistency": ReadConsistencyType.ALL}
+        return {}
+
+    def _grpc_wire(self) -> bool:
+        """Whether upserts go over gRPC (the client's ``prefer_grpc``), which is when a write's protos are built up front."""
+        if self._client_kwargs is not None:
+            return bool(self._client_kwargs.get("prefer_grpc"))
+        return bool(getattr(self._client_override, "_prefer_grpc", False))
+
+    def wire_costs(self) -> WireCosts:
+        if self._grpc_wire():
+            # packed float32; sparse varint index <= 5 B + float 4 B; a Struct string costs <= 1.2x its JSON; a number up to 8 B
+            # more than its JSON, covered by per_point for up to 16 numeric scalars (the builders put no numeric array in a payload)
+            return WireCosts(per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0)
+        # a float's repr is <= 24 characters + ","; sparse index <= 10 digits + value <= 24 + two separators
+        return WireCosts(per_point=64, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
+
+    async def prepare_points(self, points: list[VectorPoint]) -> list:
+        """Over gRPC, the protos ``upsert_points`` sends, built on the ``vector-wire`` executor (a flush of 500 x 3,072 dims
+        takes about 40 ms of pure CPU, too long for the event loop and wrong inside the governed call). REST sends today's
+        ``Batch`` es, which cost less than a millisecond to build, so the points are returned as they are."""
+        if not self._grpc_wire() or not points:
+            return points
+        source = list(points)
+        loop = asyncio.get_running_loop()
+        built = await loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        return PreparedGrpcPoints(built, source)
 
     async def _dense_quantization(self, collection_name: str) -> Optional[DenseQuantization]:
         """The collection's quantization as search tunes for it, cached for ``_QUANTIZATION_CACHE_SECONDS``.
@@ -1257,6 +1325,7 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         await self.client.delete_collection(collection_name)  # type: ignore
         self._forget_dense_quantization(collection_name)
+        self._forget_replication(collection_name)
         logger.info(f"Deleted Qdrant collection '{collection_name}'")
 
     async def create_index(
@@ -1412,6 +1481,7 @@ class QdrantService(IVectorDBService):
             ids=list(ids),
             with_payload=True,
             with_vectors=False,
+            **await self._read_options(collection_name),
         )
         return [VectorPoint(id=str(p.id), payload=p.payload or {}) for p in raw_points]
 
@@ -1424,6 +1494,7 @@ class QdrantService(IVectorDBService):
             ids=list(ids),
             with_payload=False,
             with_vectors=False,
+            **await self._read_options(collection_name),
         )
         return {str(p.id) for p in raw_points}
 
@@ -1543,6 +1614,18 @@ class QdrantService(IVectorDBService):
             f"(batch_size={batch_size})"
         )
 
+        if isinstance(points, PreparedGrpcPoints):
+            await self._upsert_prepared(collection_name, points, batch_size)
+        else:
+            await self._upsert_points_as_batches(collection_name, points, batch_size)
+
+        elapsed = time.perf_counter() - start
+        logger.debug(
+            f"Upsert complete: {len(points)} points in {elapsed:.2f}s "
+            f"({len(points)/elapsed:.0f} pts/s)"
+        )
+
+    async def _upsert_points_as_batches(self, collection_name: str, points: list[VectorPoint], batch_size: int) -> None:
         for i in range(0, len(points), batch_size):
             # Batch, not a list of PointStruct: the client's per-point
             # inference check is CPU on the indexing event loop, and at
@@ -1554,11 +1637,28 @@ class QdrantService(IVectorDBService):
                     points=batch,
                 )
 
-        elapsed = time.perf_counter() - start
-        logger.debug(
-            f"Upsert complete: {len(points)} points in {elapsed:.2f}s "
-            f"({len(points)/elapsed:.0f} pts/s)"
-        )
+    async def _upsert_prepared(self, collection_name: str, prepared: "PreparedGrpcPoints", batch_size: int) -> None:
+        """Send the protos ``prepare_points`` built, as they are. The client reports once per process that gRPC points are
+        deprecated for ``upsert``; they are what we mean to send, and no warnings filter is changed for these calls.
+
+        If a client upgrade stops accepting them (a ``TypeError`` before anything was sent), the call is made again from
+        the points they were built from, as ``Batch`` es.
+        """
+        sent = False
+        try:
+            for i in range(0, len(prepared), batch_size):
+                # the client reports the deprecation of ``grpc.PointStruct`` once per process; no warnings filter is touched here, as a
+                # filter saved and restored around an await would undo what other tasks install meanwhile
+                await self.client.upsert(  # type: ignore
+                    collection_name=collection_name,
+                    points=list(prepared[i : i + batch_size]),
+                )
+                sent = True
+        except TypeError:
+            if sent:
+                raise
+            logger.warning("qdrant.prepared_points_refused", extra={"points": len(prepared)})
+            await self._upsert_points_as_batches(collection_name, prepared.source, batch_size)
 
     async def delete_points(
         self,
