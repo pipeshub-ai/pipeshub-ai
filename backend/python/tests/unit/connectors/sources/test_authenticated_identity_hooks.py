@@ -1263,6 +1263,7 @@ class TestJiraCloudSyncOrder:
         conn.drop_authenticator_link_if_listed = step("drop")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
         conn._stored_app_users = []
         conn._link_app_users = partial(JiraConnector._link_app_users, conn)

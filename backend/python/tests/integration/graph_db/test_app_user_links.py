@@ -59,7 +59,7 @@ async def _seed_neo4j(p, i: dict[str, str]) -> None:
         await q("CREATE (:App {id: $id, type: 'ONEDRIVE'})", parameters={"id": app})
     await q("CREATE (:Organization {id: $id})", parameters={"id": i["orgA"]})
     for user, org, app, sid in _links(i):
-        await q("CREATE (:User {id: $id, orgId: $org})", parameters={"id": user, "org": org})
+        await q("CREATE (:User {id: $id, orgId: $org, email: $email})", parameters={"id": user, "org": org, "email": f"{user}@x.com"})
         await q(
             "MATCH (u:User {id: $u}), (a:App {id: $a}) CREATE (u)-[:USER_APP_RELATION {sourceUserId: $s}]->(a)",
             parameters={"u": user, "a": app, "s": sid},
@@ -86,7 +86,7 @@ async def _seed_arango(p, i: dict[str, str]) -> None:
         bind_vars={"p": i["person"], "a": i["app1"]},
     )
     for user, org, app, sid in _links(i):
-        await q("INSERT {_key: @k, orgId: @o} INTO users", bind_vars={"k": user, "o": org})
+        await q("INSERT {_key: @k, orgId: @o, email: @e} INTO users", bind_vars={"k": user, "o": org, "e": f"{user}@x.com"})
         await q(
             "INSERT {_from: CONCAT('users/', @u), _to: CONCAT('apps/', @a), sourceUserId: @s} INTO userAppRelation",
             bind_vars={"u": user, "a": app, "s": sid},
@@ -96,6 +96,8 @@ async def _seed_arango(p, i: dict[str, str]) -> None:
 async def _check(p, i: dict[str, str]) -> None:
     got = {link["id"]: link["sourceUserId"] for link in await p.get_app_user_links(i["orgA"], i["app1"])}
     assert got == {i["member"]: "src-member", i["guest"]: "src-guest"}
+    emails = {link["id"]: link["email"] for link in await p.get_app_user_links(i["orgA"], i["app1"])}
+    assert emails == {i["member"]: f"{i['member']}@x.com", i["guest"]: f"{i['guest']}@x.com"}  # guests' too
     assert {link["id"] for link in await p.get_app_user_links(i["orgB"], i["app1"])} == {i["stranger"]}
     assert {link["id"] for link in await p.get_app_user_links(i["orgA"], i["app2"])} == {i["otherapp"]}
     assert await p.get_app_user_links(i["orgA"], "no-such-app") == []
