@@ -63,7 +63,8 @@ async def test_notices_are_returned_while_a_call_is_measured(monkeypatch: pytest
     assert rows == [{"a": 1}] and notices == EXPECTED, "a measured call must not swallow the notifications"
 
 
-async def test_a_caller_that_asks_for_none_gets_the_same_rows_and_nothing_extra() -> None:
+async def test_a_caller_that_asks_for_none_gets_the_same_rows_and_reads_the_summary_once() -> None:
+    """The summary is read once, for the server time of the slow-query record (``note_server_ms``); nothing is added to the rows, and no list is filled."""
     runner = _runner(_summary(HINT))
     assert await _client()._run_and_read(runner, "RETURN 1", {}, plain=True) == [{"a": 1}]
-    runner.run.return_value.consume.assert_not_awaited()
+    runner.run.return_value.consume.assert_awaited_once()
