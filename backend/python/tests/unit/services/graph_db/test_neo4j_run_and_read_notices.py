@@ -68,3 +68,36 @@ async def test_a_caller_that_asks_for_none_gets_the_same_rows_and_reads_the_summ
     runner = _runner(_summary(HINT))
     assert await _client()._run_and_read(runner, "RETURN 1", {}, plain=True) == [{"a": 1}]
     runner.run.return_value.consume.assert_awaited_once()
+
+
+async def test_a_measured_call_reads_the_summary_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The figures of the call and the notifications come from the one summary the rows' read took, not a second ``consume``."""
+    monkeypatch.setattr(gcm, "metrics_enabled", lambda: True)
+    runner = _runner(_summary(NO_DATA, HINT))
+    notices: list[str] = []
+    with gcm.graph_call("neo4j", "run", name="summary_once"):
+        assert await _client()._run_and_read(runner, "RETURN 1", {}, plain=False, notices=notices) == [{"a": 1}]
+    runner.run.return_value.consume.assert_awaited_once()
+    assert notices == EXPECTED
+
+
+async def test_a_summary_that_cannot_be_read_is_logged_at_debug_and_costs_the_figure_not_the_rows(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    runner = _runner(_summary(HINT))
+    runner.run.return_value.consume = AsyncMock(side_effect=RuntimeError("summary lost secret-text"))
+    client = _client()
+    client.logger = logging.getLogger("tests.neo4j_run_and_read_notices")
+    with caplog.at_level(logging.DEBUG):
+        rows = await client._run_and_read(runner, "RETURN 1", {}, plain=False)
+    assert rows == [{"a": 1}]
+    said = [r for r in caplog.records if getattr(r, "op", None) == "result_summary"]
+    assert len(said) == 1 and said[0].levelno == logging.DEBUG
+    assert "secret-text" not in caplog.text, "the driver's text stays out of the log"
+
+
+async def test_a_caller_that_asked_for_notifications_still_fails_when_the_summary_cannot_be_read() -> None:
+    runner = _runner(_summary(HINT))
+    runner.run.return_value.consume = AsyncMock(side_effect=RuntimeError("lost"))
+    with pytest.raises(RuntimeError):
+        await _client()._run_and_read(runner, "RETURN 1", {}, plain=False, notices=[])

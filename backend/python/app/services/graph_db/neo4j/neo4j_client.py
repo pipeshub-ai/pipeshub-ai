@@ -184,11 +184,18 @@ def _logged(op: str):  # noqa: ANN202
     return lambda method: logged(timed(method))
 
 
+def _server_ms(summary: Any) -> float | None:  # noqa: ANN401
+    """The server's own time for a statement (time to the first row plus time to the last), or None when the summary does not say."""
+    available = getattr(summary, "result_available_after", None)
+    if available is None:
+        return None
+    return float(available) + float(getattr(summary, "result_consumed_after", None) or 0)
+
+
 def _note_summary(call: object, summary: Any, run_ms: float) -> None:  # noqa: ANN401
     """What the server said about a statement: its own time, how long ``run`` took before it started, what it changed."""
     available = getattr(summary, "result_available_after", None)
-    consumed = getattr(summary, "result_consumed_after", None)
-    server = None if available is None else float(available) + float(consumed or 0)
+    server = _server_ms(summary)
     pool = None if available is None else max(0.0, run_ms - float(available))
     call.note_server(server, pool)
     counters = getattr(summary, "counters", None)
@@ -928,20 +935,25 @@ class Neo4jClient:
         missing or still building is a notification, not an error). A caller that asks for them gets them whether or not a call is measured."""
         call = graph_call_metrics.current_call()
         if call is None:
-            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices)
+            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices, logger=self.logger)
         started = time.perf_counter()
         result = await runner.run(statement, parameters)
         run_ms = (time.perf_counter() - started) * 1000.0
-        rows = await self._rows(result, plain=plain, notices=notices)
-        try:
-            _note_summary(call, await result.consume(), run_ms)
-        except Exception as e:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
-            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.DEBUG, backend="neo4j",
-                                    op="result_summary", include_error_text=False)
+        read: list[Any] = []
+        rows = await self._rows(result, plain=plain, notices=notices, summary=read, logger=self.logger)
+        if read:      # the summary _rows read, not a second read of it
+            try:
+                _note_summary(call, read[0], run_ms)
+            except Exception as e:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.DEBUG, backend="neo4j",
+                                        op="result_summary", include_error_text=False)
         return rows
 
     @staticmethod
-    async def _rows(result: "AsyncResult", *, plain: bool, notices: list[str] | None = None) -> list[dict[str, Any]]:
+    async def _rows(
+        result: "AsyncResult", *, plain: bool, notices: list[str] | None = None, summary: list[Any] | None = None,
+        logger: logging.Logger | None = None,
+    ) -> list[dict[str, Any]]:
         if not plain:
             rows = await result.data()
         else:
@@ -951,18 +963,22 @@ class Neo4jClient:
         # waited for a pooled connection or the event loop), and the notifications a caller asked for. A timing never fails the query;
         # a caller that asked for notifications does not go without them.
         try:
-            summary = await result.consume()
-        except Exception:
+            read = await result.consume()
+        except Exception as e:
             if notices is not None:
                 raise
-            summary = None
+            error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
+                                    backend="neo4j", op="result_summary", include_error_text=False)
+            return rows
         if summary is not None:
-            try:
-                note_server_ms((summary.result_available_after or 0) + (summary.result_consumed_after or 0))
-            except Exception:
-                logging.getLogger(__name__).debug("could not record the server time of a statement", exc_info=True)
-            if notices is not None:
-                notices.extend(_notice_code(s) for s in summary.gql_status_objects if s.is_notification)
+            summary.append(read)      # the caller that measures the call reads the figures from this one
+        try:
+            note_server_ms(int(_server_ms(read) or 0))      # a summary that gives no time reports 0
+        except Exception as e:
+            error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
+                                    backend="neo4j", op="server_ms", include_error_text=False)
+        if notices is not None:
+            notices.extend(_notice_code(s) for s in read.gql_status_objects if s.is_notification)
         return rows
 
     async def _run_autocommit(
