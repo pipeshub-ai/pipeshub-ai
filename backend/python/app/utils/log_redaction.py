@@ -338,6 +338,7 @@ def redact_secrets_in_text(text: str) -> str:
 # all through the text. A text that has one inside a word is withheld whole (`WITHHELD`) when the value
 # could still be a secret there (`_could_be_a_secret`); `1` in `401` or `id` in `invalid` is not.
 _MIN_UNBOUNDED_VALUE_CHARS = 4
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 # `%2541` is an escape too: the `%` of a value's own `%41`, encoded.
 _TEXT_ESCAPE = re.compile(r"%(?:25(?=[0-9A-Fa-f]{2}))?[0-9A-Fa-f]{2}")
 WITHHELD = "[withheld: the text repeats a credential too short to mask]"
@@ -378,8 +379,11 @@ def _covered_by(value: str, text: str) -> list[tuple[int, int]]:
     return stretches
 
 
-def _url_decoded(text: str, *, plus_is_space: bool) -> tuple[str, list[int], list[int]]:
+def _url_decoded(
+    text: str, *, plus_is_space: bool, one_level: bool = False,
+) -> tuple[str, list[int], list[int]]:
     """``text`` as a URL (or, with ``plus_is_space``, a form) decodes it, one character per byte,
+    reading `%2541` as one escape, or with ``one_level`` as a `%` then `41`,
     and where in ``text`` each byte starts and ends. Every encoder keeps a different set of
     characters raw and writes hex in either case, so a value is looked for here, not as each
     encoder would write it."""
@@ -402,7 +406,7 @@ def _url_decoded(text: str, *, plus_is_space: bool) -> tuple[str, list[int], lis
             ends.extend([at + offset + 1] * len(encoded))
 
     copied_to = 0
-    for escape in _TEXT_ESCAPE.finditer(text):
+    for escape in (_PERCENT_ESCAPE if one_level else _TEXT_ESCAPE).finditer(text):
         plain(text[copied_to:escape.start()], copied_to)
         chars.append(chr(int(escape.group()[-2:], 16)))
         starts.append(escape.start())
@@ -412,10 +416,15 @@ def _url_decoded(text: str, *, plus_is_space: bool) -> tuple[str, list[int], lis
     return "".join(chars), starts, ends
 
 
-def _decodings(text: str) -> list[bool]:
-    """How ``text`` can be decoded, as ``plus_is_space`` for `_url_decoded`: as a URL if it has an
-    escape, and as a form if it has a `+`."""
-    return [plus_is_space for plus_is_space, sign in ((False, "%"), (True, "+")) if sign in text]
+def _decodings(text: str) -> list[dict[str, bool]]:
+    """How ``text`` can be decoded, as arguments for `_url_decoded`: as a URL if it has an escape,
+    as a form if it has a `+`, and each also one level only if it has a `%25`, which is the encoded
+    `%` of a value's own escape or a `%` a server encoded after it decoded the value."""
+    return [
+        {"plus_is_space": plus_is_space, "one_level": one_level}
+        for plus_is_space, sign in ((False, "%"), (True, "+")) if sign in text
+        for one_level in ((False, True) if "%25" in text else (False,))
+    ]
 
 
 def _as_bytes(value: str) -> str:
@@ -430,11 +439,12 @@ def _is_short(value: str) -> bool:
     return len(value) < _MIN_UNBOUNDED_VALUE_CHARS
 
 
-def _decoded_form(value: str) -> str:
-    """``value`` as a decoded view of a text holds it: decoded by the same `_url_decoded`, so each
+def _decoded_forms(value: str) -> set[str]:
+    """``value`` as a decoded view of a text can hold it. Decoded by the same `_url_decoded`, each
     escape it holds itself (`%41`, `%2541`) is the byte the text's copy decodes to, whether the text
-    left that `%` raw or encoded it, or a server decoded the value before it echoed it."""
-    return _url_decoded(value, plus_is_space=False)[0]
+    left that `%` raw or encoded it, or a server decoded the value first. Decoded one level (each
+    `%XX` once), it is what the view of a text that encoded the whole value (`quote`) holds."""
+    return {_url_decoded(value, plus_is_space=False, one_level=one_level)[0] for one_level in (False, True)}
 
 
 def _spans_in_view(form: str, view: str, starts: list[int], ends: list[int], *, short: bool) -> list[tuple[int, int]]:
@@ -483,10 +493,11 @@ def _value_spans(values: set[str], text: str) -> list[tuple[int, int]]:
         for form in {v, _as_bytes(v)}
         for span in _spans_in({(form, _is_short(v))}, text)
     ]
-    for plus_is_space in _decodings(text):
-        view, starts, ends = _url_decoded(text, plus_is_space=plus_is_space)
+    for decoding in _decodings(text):
+        view, starts, ends = _url_decoded(text, **decoding)
         for v in values:
-            spans += _spans_in_view(_decoded_form(v), view, starts, ends, short=_is_short(v))
+            for form in _decoded_forms(v):
+                spans += _spans_in_view(form, view, starts, ends, short=_is_short(v))
     return spans
 
 
@@ -495,9 +506,11 @@ def _withholds(masked: str, short_secrets: list[str]) -> bool:
     unmasked = masked.replace(REDACTED, "\0")  # so a short value can't match inside the mask itself
     if any(form in unmasked for v in short_secrets for form in {v, _as_bytes(v)}):
         return True
-    for plus_is_space in _decodings(unmasked):
-        view, starts, ends = _url_decoded(unmasked, plus_is_space=plus_is_space)
-        if any(_spans_in_view(_decoded_form(v), view, starts, ends, short=False) for v in short_secrets):
+    for decoding in _decodings(unmasked):
+        view, starts, ends = _url_decoded(unmasked, **decoding)
+        if any(
+            _spans_in_view(form, view, starts, ends, short=False) for v in short_secrets for form in _decoded_forms(v)
+        ):
             return True
     return False
 

@@ -933,6 +933,8 @@ class TestRedactValues:
         ("q7Rz%41mXv%42LpT4wKsN3bY", "q7Rz%2541mXv%42LpT4wKsN3bY"),  # one of its own escapes encoded, one not
         ("a%41b%42c%43d%44e%45f", "a%41b%42c%2543d%44e%45f"),  # past four of them, still each its own way
         ("q7Rz%2541mXv%42Lp%43T4%44wK%45sN3bY", "q7Rz%2541mXv%2542Lp%43T4%44wK%45sN3bY"),  # `%2541` in the value
+        ("q7Rz%2541mXv%42Lp%43T4%44wK%45sN3bY", "q7Rz%252541mXv%2542Lp%2543T4%2544wK%2545sN3bY"),  # all of it quoted
+        ("q7Rz9%9%41|?ZX", "q7Rz9%259A%7C%3FZX"),  # a server decoded it, then quoted the `%` it left
     ])
     def test_a_value_a_url_holds_percent_encoded_is_masked(self, value: str, in_url: str) -> None:
         from app.utils.log_redaction import redact_values
@@ -979,6 +981,46 @@ class TestRedactValues:
         from app.utils.log_redaction import redact_values
 
         assert redact_values(text, (value,)) == expected
+
+    def test_a_value_is_masked_in_every_encoding_a_server_echoes(self) -> None:
+        """Seeded random values (own escapes, `%`, `?`, `#`, `+`, spaces, non-ASCII) in each way a
+        server can echo them; none may survive."""
+        import random
+        import re
+        import urllib.parse
+
+        from app.utils.log_redaction import redact_values
+
+        def mixed_hex(text: str) -> str:
+            return re.sub(r"%[0-9A-F]{2}", lambda m: m.group() if rng.random() < 0.5 else m.group().lower(), text)
+
+        encodings = {
+            "raw": lambda v: v,
+            "quote": lambda v: urllib.parse.quote(v, safe=""),
+            "quote, default safe": urllib.parse.quote,
+            "form": urllib.parse.quote_plus,
+            "mixed hex case": lambda v: mixed_hex(urllib.parse.quote(v, safe="")),
+            "some characters": lambda v: "".join(
+                urllib.parse.quote(c, safe="") if rng.random() < 0.5 else c for c in v
+            ),
+            "decoded, then quoted": lambda v: urllib.parse.quote(urllib.parse.unquote(v), safe=""),
+        }
+        rng = random.Random(7)
+        leaks = []
+        for _ in range(300):
+            value = "".join(rng.choice("abcXYZ0129%?# +/&=[]|^\\äé") for _ in range(rng.randint(8, 18)))
+            if rng.random() < 0.4:
+                # A literal `%` can sit right before one: `9%9%41` decodes to `9%9A`.
+                value = value[:3] + rng.choice(["", "%", "%9"]) + "%" + rng.choice("2456") + rng.choice("1AbE") + value[3:]
+            value = value.strip() or "abcdefgh"
+            for name, encode in encodings.items():
+                if name == "decoded, then quoted" and "\ufffd" in urllib.parse.unquote(value):
+                    continue  # not UTF-8 once decoded, so no server echoes it that way
+                masked = redact_values(f"rejected {encode(value)} for project PA", (value,))
+                if masked not in (f"rejected {REDACTED} for project PA", WITHHELD):
+                    leaks.append((name, value, masked))
+
+        assert leaks == []
 
     @pytest.mark.parametrize("repeated", ["Q", "%51"])
     def test_a_repetitive_value_in_a_long_text_takes_linear_time(self, repeated: str) -> None:
