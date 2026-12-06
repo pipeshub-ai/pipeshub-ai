@@ -290,3 +290,13 @@ class TestRecordQuery:
         assert (policy.record_query, policy.label) == (False, "full")
         if graph is not None:
             assert graph.asked == ["get_record_query_candidates"]
+
+
+@pytest.mark.parametrize("mode", list(KnowledgeGraphMode))
+def test_a_record_group_narrows_a_search_in_every_mode_and_opens_no_listing_when_off(mode: KnowledgeGraphMode) -> None:
+    policy = KnowledgeGraphPolicy(mode=mode)
+    assert "record_group" in policy.scope_types
+    if mode is KnowledgeGraphMode.OFF:
+        assert policy.scope_types == {"record_group"} and policy.entity_types == frozenset()
+    else:
+        assert policy.scope_types == policy.entity_types

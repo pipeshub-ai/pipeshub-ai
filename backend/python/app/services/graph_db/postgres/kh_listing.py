@@ -57,6 +57,8 @@ WITHIN_MAX = 10_000
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
 NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
+NAME_PROOF_MAX = 50_000     # rows (by key, live or not) a name search reads at most to prove it matches more than NAME_HITS_MAX (``_kh_name_hits``)
+NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) that size the proof: at least three quarters distinct rows, half of them live and matched
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
 CLASS_MAX = 50_000          # classes of a connector a count evaluates
 # The classes one window of the flat listing asks about (``class_sets`` with ``only``) when the connector has more than CLASS_MAX: a window holds at most WINDOW_MAX rows, so
@@ -486,7 +488,7 @@ class KhListingMixin(PgBase):
             within = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
             scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
-            scope = await self._kh_name_hits(org, app_id, filters, transaction)
+            scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction)
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
         if author_ids := kh_author_ids(filters):
@@ -708,7 +710,7 @@ class KhListingMixin(PgBase):
             return wide(max(0, min(depth, len(levels)) - 1))
         return sorted((seen - {app_sk}) | {r["sk"] for r in unplaced})
 
-    async def _kh_name_hits(self, org: str, app_id: str, filters: dict[str, Any], transaction: str | None) -> list[int] | None:
+    async def _kh_name_hits(self, org: str, app_id: str, app_sk: int, filters: dict[str, Any], transaction: str | None) -> list[int] | None:
         """The rows of the connector a name search can match, found by the trigram index of the graph nodes' names (``kgl.name_pattern``): every row the search keeps
         and some more, which the page's own conditions (the search's among them) drop. None, so that the page walks its sort order as before, when the search has
         nothing the index can look up, matches more than NAME_HITS_MAX nodes, or runs as a job (the vetted read is the services' only). Called for a page that
@@ -716,12 +718,27 @@ class KhListingMixin(PgBase):
         The org is the session's: ``graph.records_by_name`` reads ``app.org_id`` itself.
         The index reads the graph's names and the search's condition kg's, which differ for a node whose change the drain has not projected: those nodes (the
         connector's keys in the change log, read in the same snapshot as the rows, since a drain projects and acknowledges in one commit) are candidates too, so
-        a row still listed under its old name is found by it, as the walk finds it. More than NAME_HITS_MAX of them, or a key that cannot be read, walks."""
+        a row still listed under its old name is found by it, as the walk finds it. More than NAME_HITS_MAX of them, or a key that cannot be read, walks.
+        A search the connector's own rows prove would match more than NAME_HITS_MAX walks before the index is read, as it would after it: the read costs the whole bitmap
+        of the pattern whatever its limit. A sample of NAME_SAMPLE rows spread over the keys says how many rows the proof must read (none when at least a quarter of the
+        probes land on rows already seen, or fewer than half of the rows are live and match), and the proof reads at most NAME_PROOF_MAX rows by key, live or not, and
+        counts the live matches.
+        Either way the page lists the same rows."""
         pattern = kgl.name_pattern(filters.get("search_query"))
         if pattern is None or current_or_system().kind == "system" or not 0 < len(app_id) <= 200:      # the function's own argument check
             return None
 
+        async def common(tx: Any) -> bool:  # noqa: ANN401
+            p = kgl.Params([org, app_sk, NAME_SAMPLE])
+            s = (await indexed_fetch(tx, kgl.name_sample_sql(filters["search_query"], p), *p.values))[0]
+            if s["seen"] * 4 < NAME_SAMPLE * 3 or s["hits"] * 2 < s["seen"]:      # a quarter of the probes on rows already seen: keys too gapped to judge by
+                return False
+            q = kgl.Params([org, app_sk, min(NAME_PROOF_MAX, 2 * NAME_HITS_MAX * s["seen"] // s["hits"])])
+            return (await indexed_fetch(tx, kgl.name_proof_sql(filters["search_query"], q), *q.values))[0]["hits"] > NAME_HITS_MAX
+
         async def read(tx: Any) -> list[int] | None:  # noqa: ANN401
+            if await common(tx):
+                return None
             nodes = await tx.fetch(kgl.NAME_NODES, app_id, pattern, NAME_HITS_MAX + 1)
             if len(nodes) > NAME_HITS_MAX:
                 return None
@@ -1219,7 +1236,7 @@ class KhListingMixin(PgBase):
                 "id": c["id"], "name": d.get("name") or d.get("recordName") or d.get("groupName"), "nodeType": _node_type(coll, d), "parentId": None, "parentType": None,
                 "parentName": None, "parentIsInternal": False, "origin": "COLLECTION" if app_doc.get("type") == "KB" else "CONNECTOR", "connector": d.get("connector") or app_doc.get("type"),
                 "connectorId": d.get("connectorId") or app_id, "recordType": d.get("recordType"), "recordGroupType": d.get("groupType"), "indexingStatus": d.get("indexingStatus"),
-                "reason": d.get("reason"), "embedDone": d.get("embedDone"), "embedTotal": d.get("embedTotal"), "createdAt": c["created_ms"], "updatedAt": c["updated_ms"],
+                "reason": d.get("reason"), "uploadedBy": d.get("uploadedBy"), "embedDone": d.get("embedDone"), "embedTotal": d.get("embedTotal"), "createdAt": c["created_ms"], "updatedAt": c["updated_ms"],
                 "sizeInBytes": d.get("sizeInBytes") if d.get("sizeInBytes") is not None else (int(f["size"]) if f and f["size"] not in (None, "") else None),
                 "mimeType": d.get("mimeType"), "extension": f["ext"] if f else d.get("extension"), "webUrl": d.get("webUrl"), "sharingStatus": d.get("sharingStatus"),
                 "isInternal": bool(d.get("isInternal")), "isPlaceholder": bool(c["placeholder"]), "hasChildren": False, "userRole": None,

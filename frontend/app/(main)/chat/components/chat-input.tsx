@@ -53,7 +53,7 @@ import {
 import {
   WebSearchSetupDialog,
 } from '@/chat/components/chat-panel/web-search-setup-dialog';
-import { useWebSearchConfigured } from '@/chat/hooks/use-web-search-configured';
+import { useWebSearchConfigured, useWebSearchOrgOff, useWebSearchSwitchedOff } from '@/chat/hooks/use-web-search-configured';
 import {
   getQueryModeConfig,
   PROVIDER_FRIENDLY_NAMES,
@@ -152,7 +152,6 @@ import type {
   AttachmentRef,
 } from '@/chat/types';
 import {
-  CHAT_ATTACHMENT_MAX_BYTES,
   CHAT_ATTACHMENT_MAX_FILES,
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
@@ -184,6 +183,7 @@ import {
   SUPPORTED_FILE_TYPES,
   ACCEPTED_MIME_TYPES,
   ACCEPTED_EXTENSIONS,
+  attachmentMaxBytes,
   isFileTypeSupported,
   pasteFallbackExtension,
 } from '../utils/attachment-file-types';
@@ -433,6 +433,9 @@ export function ChatInput({
   // Only an unconfigured org (known, not merely loading) blocks the switch. A chat with its own agent
   // searches with the provider that agent was built with, whatever the org default is.
   const webSearchNotSetUp = useWebSearchConfigured() === false && !isAgentChat;
+  // The org switch also takes web search from an agent chat: its own provider is not used while it is off.
+  const agentChatWebSearchOff = useWebSearchOrgOff() && isAgentChat;
+  const webSearchSwitchedOff = (useWebSearchSwitchedOff() && !isAgentChat) || agentChatWebSearchOff;
   const [isCompactToolbar, setIsCompactToolbar] = useState(false);
   const [isCompactMenuOpen, setIsCompactMenuOpen] = useState(false);
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -679,14 +682,14 @@ export function ChatInput({
       : settings.agentCapabilities;
     return {
       internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
-      webSearch: isAgentChat ? scopedWebSearch : ownCaps.webSearch && !webSearchNotSetUp,
+      webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
       onToggleInternalSearch: (enabled: boolean) => {
         if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { internalSearch: enabled });
         else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { internalSearch: enabled });
         else if (!isAgentChat) setAgentCapabilities({ internalSearch: enabled });
       },
       onToggleWebSearch: (enabled: boolean) => {
-        if (enabled && webSearchNotSetUp) {
+        if (enabled && (webSearchNotSetUp || agentChatWebSearchOff)) {
           setIsPlusMenuOpen(false);
           setIsMobilePlusMenuOpen(false);
           setIsWebSearchSetupOpen(true);
@@ -702,7 +705,7 @@ export function ChatInput({
       agentHasWebSearch: isAgentChat
         ? (agentHasWebSearch && canPersistScoped ? undefined : false)
         : undefined,
-      webSearchNotSetUp,
+      webSearchNotSetUp: webSearchNotSetUp || agentChatWebSearchOff,
       // A project chat always runs on the classic loop (its knowledge is the loop's), so it shows no switch. With
       // the org's harness on but new runs refused, the switch stays and says why, instead of vanishing.
       ...(!isProjectChat && (harnessOffered || harnessOn)
@@ -738,11 +741,12 @@ export function ChatInput({
     agentHasInternalSearch,
     agentHasWebSearch,
     webSearchNotSetUp,
+    agentChatWebSearchOff,
   ]);
 
   const showPlusMenuFilterBadge = hasNonDefaultSearchCapabilities(
     plusMenuCapabilities.internalSearch,
-    plusMenuCapabilities.webSearch || webSearchNotSetUp,
+    plusMenuCapabilities.webSearch || webSearchNotSetUp || agentChatWebSearchOff,
   );
 
   // Context key for the active (agent-scoped or assistant) chat. All
@@ -2141,19 +2145,29 @@ export function ChatInput({
     }
 
     const sizeValid: File[] = [];
-    const sizeRejected: File[] = [];
+    // By the cap of each file's type: a presentation may be larger than the rest.
+    const sizeRejected = new Map<number, File[]>();
     for (const f of typeValid) {
-      if (f.size > CHAT_ATTACHMENT_MAX_BYTES) {
-        sizeRejected.push(f);
+      const maxBytes = attachmentMaxBytes(f);
+      if (f.size > maxBytes) {
+        sizeRejected.set(maxBytes, [...(sizeRejected.get(maxBytes) ?? []), f]);
       } else {
         sizeValid.push(f);
       }
     }
-    if (sizeRejected.length > 0) {
+    // One toast for every limit: a second toast would replace the first, and its files would vanish unexplained.
+    const sizeGroups = Array.from(sizeRejected, ([maxBytes, rejected]) => ({
+      names: rejected.map((f) => f.name).join(', '),
+      maxMb: Math.round(maxBytes / (1024 * 1024)),
+    }));
+    if (sizeGroups.length === 1) {
+      toast.error(t('chat.attachments.fileTooLarge', sizeGroups[0]));
+    } else if (sizeGroups.length > 1) {
       toast.error(
-        t('chat.attachments.fileTooLarge', {
-          names: sizeRejected.map((f) => f.name).join(', '),
-          maxMb: Math.round(CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)),
+        t('chat.attachments.filesTooLarge', {
+          groups: sizeGroups
+            .map((group) => t('chat.attachments.filesTooLargeGroup', group))
+            .join(t('chat.attachments.filesTooLargeSeparator')),
         })
       );
     }
@@ -4134,7 +4148,11 @@ export function ChatInput({
       initialPanel={mobileOptionsPanel}
     />
 
-    <WebSearchSetupDialog open={isWebSearchSetupOpen} onOpenChange={setIsWebSearchSetupOpen} />
+    <WebSearchSetupDialog
+      open={isWebSearchSetupOpen}
+      onOpenChange={setIsWebSearchSetupOpen}
+      switchedOff={webSearchSwitchedOff}
+    />
 
     {/* Mobile "+" menu sheet — attach files & Internal Search / Web Search toggles */}
     <PlusMenuSheet

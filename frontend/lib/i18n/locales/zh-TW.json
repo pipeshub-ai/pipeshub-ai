@@ -1754,6 +1754,9 @@
       "uploadFailedNamedRetry": "無法附加 {{name}}。請重試。",
       "unsupportedType": "不支援的檔案類型：{{names}}。支援的類型：{{types}}。",
       "fileTooLarge": "檔案過大：{{names}}。每個檔案上限為 {{maxMb}} MB。",
+      "filesTooLarge": "檔案過大：{{groups}}。",
+      "filesTooLargeGroup": "{{names}}（上限 {{maxMb}} MB）",
+      "filesTooLargeSeparator": "；",
       "tooManyFiles": "每則訊息最多 {{max}} 個附件。",
       "pasteTruncated": "\n\n[內容已截斷：貼上的文字超過附件大小上限。]",
       "uploading": "上傳中…",
@@ -2183,6 +2186,12 @@
         "done": "已完成",
         "error": "失敗"
       }
+    },
+    "webSearchOff": {
+      "title": "網頁搜尋已關閉",
+      "adminBody": "管理員已為您的組織關閉網頁搜尋。請在 Workspace → 網頁搜尋中重新開啟。",
+      "memberBody": "您的組織已關閉網頁搜尋，因此回答無法使用網路。",
+      "openSettings": "開啟網頁搜尋設定"
     },
     "webSearchSetup": {
       "title": "網頁搜尋尚未設定",
@@ -5750,6 +5759,8 @@
       "verifyingConnection": "正在驗證連線...",
       "sendImages": "傳送圖片給 LLM",
       "sendImagesDescription": "控制在網頁搜尋期間是否將圖片傳送給 LLM",
+      "enabledTitle": "啟用網頁搜尋",
+      "enabledDescription": "關閉網頁搜尋而不刪除已設定的供應商。重新開啟即可繼續使用。",
       "imageSettingsTitle": "圖片",
       "imageSettingsDescription": "助理讀取網頁時可看到的圖片",
       "maxImages": "每頁最多圖片數",
@@ -5765,6 +5776,8 @@
         "saveSuccessDescription": "您的變更已成功套用。",
         "saveError": "無法儲存網頁搜尋設定",
         "imagesEnabled": "圖片將會傳送給 LLM",
+        "enabled": "網頁搜尋已啟用",
+        "disabled": "網頁搜尋已停用",
         "imagesDisabled": "圖片將不會傳送給 LLM",
         "maxImagesUpdated": "每頁最多傳送 {{count}} 張圖片",
         "updateError": "無法更新設定",
@@ -5803,6 +5816,10 @@
         "deleteConfiguration": "刪除設定"
       },
       "duckduckgoWarning": "在共用伺服器上可能被封鎖或限速，不建議團隊使用。",
+      "disabledNotice": {
+        "title": "網頁搜尋已關閉。",
+        "description": "您的供應商已儲存但未被使用。開啟「啟用網頁搜尋」即可重新使用。"
+      },
       "notSetUp": {
         "title": "網路搜尋尚未設定。",
         "description": "請在下方選擇一個供應商來開啟。在此之前，組織中的任何人都無法在聊天中搜尋網路。"

@@ -56,11 +56,18 @@ import {
   ConflictError,
   GatewayTimeoutError,
   InternalServerError,
+  LargePayloadError,
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import {
+  CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+  CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+} from '../../storage/mimetypes/file-types.generated';
 import { logLevelFor } from '../../../libs/utils/error.middleware.utils';
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { abortOnClientClose } from '../../../libs/utils/release-on-close';
 import {
   AICommandOptions,
   AIServiceCommand,
@@ -1067,7 +1074,6 @@ export const validateAttachmentFile = async (
   return actualMime ? { ...passthrough, mimeType: actualMime } : passthrough;
 };
 
-/** Shared with `projects/controller/project.controller.ts` — project file uploads reuse this same chat-attachment pipeline. */
 export const SUPPORTED_CHAT_ATTACHMENT_MIMETYPES = new Set([
   'image/jpeg',
   'image/jpg',
@@ -1080,7 +1086,64 @@ export const SUPPORTED_CHAT_ATTACHMENT_MIMETYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx
   'text/csv',
   'text/tab-separated-values', // .tsv
+  // PowerPoint, and the types that follow it into the file-type registry (`chat_max_bytes`).
+  ...Object.values(CHAT_ATTACHMENT_MIME_TO_CANONICAL),
 ]);
+
+/** Per file, unless the registry gives its type a cap of its own (a deck carries its pictures and fonts). */
+export const CHAT_ATTACHMENT_DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** The largest file any chat attachment type may be: what multer has to let through. */
+export const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = Math.max(
+  CHAT_ATTACHMENT_DEFAULT_MAX_BYTES,
+  ...Object.values(CHAT_ATTACHMENT_MAX_BYTES),
+);
+
+/** What one upload may carry in all, as the query service enforces it: ten files at the default cap, or two decks. */
+export const CHAT_ATTACHMENT_MAX_REQUEST_BYTES =
+  10 * CHAT_ATTACHMENT_DEFAULT_MAX_BYTES;
+
+/** The multipart framing and the conversationId field, on top of the files. */
+export const CHAT_ATTACHMENT_FIELDS_BYTES = 1024 * 1024;
+
+export const chatAttachmentMaxBytes = (mimeType: string): number => {
+  // The internal route forwards the type as sent, so an alias is looked up by its canonical type.
+  const declared = mimeType.trim().toLowerCase();
+  const canonical = Object.prototype.hasOwnProperty.call(
+    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+    declared,
+  )
+    ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[declared]
+    : declared;
+  return (
+    (canonical && CHAT_ATTACHMENT_MAX_BYTES[canonical]) ||
+    CHAT_ATTACHMENT_DEFAULT_MAX_BYTES
+  );
+};
+
+/**
+ * Refuses a file over its type's cap, or an upload over the total, from the bytes multer received (never the size a
+ * client declares). Before base64: that copy is a third larger again.
+ */
+export const assertChatAttachmentSizes = (
+  files: Pick<Express.Multer.File, 'originalname' | 'mimetype' | 'size'>[],
+): void => {
+  let total = 0;
+  for (const file of files) {
+    const max = chatAttachmentMaxBytes(file.mimetype || '');
+    if (file.size > max) {
+      throw new LargePayloadError(
+        `${file.originalname} is larger than the ${Math.floor(max / (1024 * 1024))} MB a file attached to a message can be. Attach a smaller file, or add it to a knowledge base.`,
+      );
+    }
+    total += file.size;
+  }
+  if (total > CHAT_ATTACHMENT_MAX_REQUEST_BYTES) {
+    throw new LargePayloadError(
+      'These attachments are too large to upload together. Attach fewer or smaller files.',
+    );
+  }
+};
 
 const CHAT_ATTACHMENT_MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf',
@@ -1094,6 +1157,7 @@ const CHAT_ATTACHMENT_MIME_BY_EXTENSION: Record<string, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv',
   tsv: 'text/tab-separated-values',
+  ...CHAT_ATTACHMENT_EXTENSION_TO_MIME,
 };
 
 /** Types a client sends when it does not know the real one (curl, SDKs, some browsers). */
@@ -1114,12 +1178,30 @@ export const resolveChatAttachmentMimeType = (
   file: Pick<Express.Multer.File, 'mimetype' | 'originalname'>,
 ): string | null => {
   const declared = (file.mimetype || '').trim().toLowerCase();
-  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
-  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
+  // An alias a browser or Slack sends for a registry type (application/x-mspowerpoint) is stored as its canonical type.
+  const canonical = Object.prototype.hasOwnProperty.call(
+    CHAT_ATTACHMENT_MIME_TO_CANONICAL,
+    declared,
+  )
+    ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[declared]
+    : undefined;
   const name = file.originalname || '';
   const dot = name.lastIndexOf('.');
-  if (dot < 0) return null;
-  const extension = name.slice(dot + 1).toLowerCase();
+  const extension = dot < 0 ? undefined : name.slice(dot + 1).toLowerCase();
+  if (canonical) {
+    // A browser labels a show (.pps) or a template (.pot) application/vnd.ms-powerpoint too: its name must be one the
+    // registry lists, as it must be under a generic type. Which of the registry's types the bytes are is the reader's call.
+    return extension === undefined ||
+      Object.prototype.hasOwnProperty.call(
+        CHAT_ATTACHMENT_EXTENSION_TO_MIME,
+        extension,
+      )
+      ? canonical
+      : null;
+  }
+  if (SUPPORTED_CHAT_ATTACHMENT_MIMETYPES.has(declared)) return declared;
+  if (!GENERIC_UPLOAD_MIMETYPES.has(declared)) return null;
+  if (extension === undefined) return null;
   // Own keys only: a file named "x.constructor" would otherwise resolve to Object.
   return Object.prototype.hasOwnProperty.call(
     CHAT_ATTACHMENT_MIME_BY_EXTENSION,
@@ -1136,6 +1218,7 @@ export const uploadChatAttachments =
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    let clientGone: AbortSignal | undefined;
     try {
       const files = (req.files as Express.Multer.File[]) || [];
       if (!Array.isArray(files) || files.length === 0) {
@@ -1147,11 +1230,12 @@ export const uploadChatAttachments =
         if (!resolved) {
           const received = (file.mimetype || '').trim() || 'none';
           throw new BadRequestError(
-            `Unsupported attachment type: ${file.originalname} (received content type: ${received}). Supported types: PDF, JPEG, PNG, TXT, MD, MDX, DOCX, XLSX, CSV, TSV.`,
+            `Unsupported attachment type: ${file.originalname} (received content type: ${received}). Supported types: PDF, JPEG, PNG, TXT, MD, MDX, DOCX, XLSX, PPTX, PPT, CSV, TSV.`,
           );
         }
         file.mimetype = resolved;
       }
+      assertChatAttachmentSizes(files);
 
       const conversationIdRaw = req.body?.conversationId;
       const conversationId =
@@ -1174,6 +1258,7 @@ export const uploadChatAttachments =
         })),
       };
 
+      clientGone = abortOnClientClose(res);
       const aiCommandOptions: AICommandOptions = {
         uri: `${appConfig.aiBackend}/api/v1/chat/attachments/upload`,
         method: HttpMethod.POST,
@@ -1185,12 +1270,15 @@ export const uploadChatAttachments =
         // Every attempt stores the files as new records, so a retry after a
         // slow first attempt leaves duplicates the user never sees.
         maxAttempts: 1,
+        // The client left (a removed chip, a closed tab): the query service stops reading and storing the file.
+        signal: clientGone,
       };
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiServiceCommand.execute();
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (aiResponse.statusCode >= 400 && aiResponse.data === undefined) {
+      // Every refusal leaves in the error envelope, with Retry-After: the query service answers `{detail}`, and a
+      // 5xx's words reach the reader only when they were written for one.
+      if (aiResponse.statusCode >= 400) {
         throw handleBackendError(aiResponse, 'Upload Chat Attachments');
       }
       const statusCode = aiResponse?.statusCode || 500;
@@ -1198,6 +1286,8 @@ export const uploadChatAttachments =
 
       res.status(statusCode).json(responseData);
     } catch (error: any) {
+      // Nobody is waiting for an answer: an upload the client abandoned is not a server error.
+      if (clientGone?.aborted && !res.writableFinished) return;
       next(handleBackendError(error, 'Upload Chat Attachments'));
     }
   };
@@ -1252,6 +1342,7 @@ export const uploadChatAttachmentsInternal =
     res: Response,
     next: NextFunction,
   ) => {
+    let clientGone: AbortSignal | undefined;
     try {
       await hydrateScopedRequestAsUser(req, appConfig, keyValueStoreService);
 
@@ -1260,6 +1351,7 @@ export const uploadChatAttachmentsInternal =
         throw new BadRequestError('At least one attachment is required');
       }
 
+      assertChatAttachmentSizes(files);
       const normalizedFiles = await Promise.all(
         files.map((file) => validateAttachmentFile(file)),
       );
@@ -1283,6 +1375,7 @@ export const uploadChatAttachmentsInternal =
 
       const aiPayload = { conversationId, attachments, isServiceAgent };
 
+      clientGone = abortOnClientClose(res);
       const aiCommandOptions: AICommandOptions = {
         uri: `${appConfig.aiBackend}/api/v1/chat/attachments/upload`,
         method: HttpMethod.POST,
@@ -1293,12 +1386,14 @@ export const uploadChatAttachmentsInternal =
         body: aiPayload,
         // Not retried, for the same reason as uploadChatAttachments.
         maxAttempts: 1,
+        // The client left (a removed chip, a closed tab): the query service stops reading and storing the file.
+        signal: clientGone,
       };
 
       const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiServiceCommand.execute();
-      // An error answer that was not JSON (a proxy's page) is mapped, so it keeps the envelope and Retry-After.
-      if (aiResponse.statusCode >= 400 && aiResponse.data === undefined) {
+      // In the error envelope, as on the public route.
+      if (aiResponse.statusCode >= 400) {
         throw handleBackendError(
           aiResponse,
           'Upload Chat Attachments (Internal)',
@@ -1309,6 +1404,8 @@ export const uploadChatAttachmentsInternal =
 
       res.status(statusCode).json(responseData);
     } catch (error: any) {
+      // Nobody is waiting for an answer: an upload the client abandoned is not a server error.
+      if (clientGone?.aborted && !res.writableFinished) return;
       next(handleBackendError(error, 'Upload Chat Attachments (Internal)'));
     }
   };
