@@ -15,6 +15,7 @@ it: the access check, search, and the Knowledge Hub listing.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -31,7 +32,7 @@ from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
     SchemeKnowledge,
 )
-from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
+from app.connectors.sources.atlassian.jira_cloud.connector import PEOPLE_REREAD_KEY, JiraConnector
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
@@ -802,6 +803,35 @@ async def _add_dave_twin(world: dict[str, Any]) -> str:
     return twin_key
 
 
+async def test_an_account_already_linked_elsewhere_that_takes_an_address_reads_its_issues_there_once_reread(
+    world: dict[str, Any],
+) -> None:
+    """dave's account is deleted and carol's account, linked at carol's address, now shows dave's address. carol's
+    account is not newly listed, yet an unchanged issue naming it (as assignee) granted carol's address: it is queued
+    for reread before dave's grants go, and once reread the user at dave's address reads it."""
+    await _sync_project(world)
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    connector._issue_security[PROJECT_ID].browse_holders = [{"type": "assignee"}]
+    by_key = await _ticket_ids(world)
+    task = _edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]},
+                   assignee={"accountId": PEOPLE["carol"]})
+    await _write(world, [task])
+
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["carol"], org_id=org_id,
+                    email=_email("dave", run), full_name="carol", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id not in {PEOPLE["dave"], PEOPLE["carol"]}), moved]
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+    assert PEOPLE["carol"] in connector._newly_listed_account_ids
+    saved = await connector.issues_sync_point.read_sync_point(PEOPLE_REREAD_KEY)
+    assert PEOPLE["carol"] in json.loads(saved["accounts"])
+
+    await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming carol's account
+    dave = world["user_ids"]["dave"]
+    assert by_key["PROJ-1"] in await world["graph"].filter_accessible_record_ids([by_key["PROJ-1"]], dave, org_id)
+
+
 @pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
 async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any], cut_short: bool) -> None:
     """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account, and
@@ -813,10 +843,16 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
     connector._issue_security[PROJECT_ID].browse_holders = [{"type": "reporter"}]
     await _add_dave_twin(world)
     by_key = await _ticket_ids(world)
-    readers = {issue["key"]: set(who) for issue, who in ISSUES.values()}
     await _write(world, [_edited("plain task", "2024-06-16T10:00:00.000+0000", reporter={"accountId": PEOPLE["dave"]})])
-    as_main = {**readers, "PROJ-1": PROJECT_READERS | {"dave"}}
-    assert not await _mismatches(world, as_main, by_key)
+    ids = list(by_key.values())
+
+    async def reads() -> dict[str, set[str]]:
+        # The reporter grant goes to whichever of the two users the address resolves to: compare with what was.
+        return {name: set(await world["graph"].filter_accessible_record_ids(ids, uid, org_id))
+                for name, uid in world["user_ids"].items()}
+
+    as_main = await reads()
+    assert any(by_key["PROJ-1"] in as_main[name] for name in ("dave", "dave-twin"))
 
     before = {u.id for u in await processor.get_all_app_users(connector_id)}
     twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin", org_id=org_id,
@@ -834,7 +870,7 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
         assert connector._stored_app_users == stored
         assert before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
     assert removed == []
-    assert not await _mismatches(world, as_main, by_key)
+    assert await reads() == as_main
 
 
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])
