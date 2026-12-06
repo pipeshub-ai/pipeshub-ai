@@ -65,6 +65,16 @@ class TestOneRuleForTheNextSync:
         new = {"filters": {"sync": {"values": {"branch": {"value": ["b"]}}}}}
         assert not code_filters_need_full_sync(old, new)
 
+    def test_a_pin_change_alone_does_not_and_a_first_save_of_only_pins_does_not(self) -> None:
+        pins = lambda *e: {"filters": {"sync": {"values": {"pinned_revisions": {"operator": "in", "value": list(e)}}}}}  # noqa: E731
+        assert not code_filters_need_full_sync(pins("o/r@v1"), pins("o/r@v2"))
+        assert not code_filters_need_full_sync({}, pins("o/r@v1"))
+        assert code_filters_need_full_sync({}, {"filters": {"sync": _values("a/")}})
+
+    def test_an_include_change_does(self) -> None:
+        inc = lambda *e: {"filters": {"sync": {"values": {"include_paths": {"operator": "in", "value": list(e)}}}}}  # noqa: E731
+        assert code_filters_need_full_sync(inc("o/r:src/"), inc("o/r:src/", "o/r:docs/"))
+
     def test_a_code_indexing_switch_does(self) -> None:
         # The payload a save stores: ``filters.indexing.values.<key>`` holds the operator, the type and the value.
         old = {"filters": {"sync": _values("a/"), "indexing": _indexing(test_files=False)}}
@@ -142,7 +152,7 @@ class TestTheOtherWaysToSaveAFilter:
     @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
     @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
     async def test_filters_sync_marks_the_next_sync_full_like_put_config(self, mock_get_inst: AsyncMock, _ts: object) -> None:
-        """QA-GH2D0-6 (M18): both routes decide the same, so each is tested."""
+        """both routes decide the same, so each is tested."""
         mock_get_inst.return_value = _instance(auth_type="NONE")
         config_service, registry, request = _put(_config("a/"), {"filters": {"sync": _values("a/", "web_tests")}})
         with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
@@ -155,7 +165,7 @@ class TestTheOtherWaysToSaveAFilter:
 
     @pytest.mark.asyncio
     async def test_an_unknown_connector_type_is_still_held_to_the_exclude_rules(self) -> None:
-        """QA-GH2D0-7c: no metadata is no reason to store a pattern git reads differently."""
+        """no metadata is no reason to store a pattern git reads differently."""
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value=None)
         bad = {"filters": {"sync": _values("fine/", "a\\b")}}
@@ -165,8 +175,37 @@ class TestTheOtherWaysToSaveAFilter:
         await _validate_sync_filter_selections(registry, "Nothing", {"filters": {"sync": _values("fine/")}}, "saving", new_folder_rules=True)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("declared", [[], ["include_paths"], None], ids=["no-fields", "only-include", "unknown-type"])
+    async def test_pinned_revisions_and_include_paths_are_refused_on_a_connector_that_does_not_declare_them(self, declared: list | None) -> None:
+        """Another connector type has no repository to look up: a 400, not an error from the lookup."""
+        registry = AsyncMock()
+        meta = None if declared is None else {"config": {"filters": {"sync": {"schema": {"fields": [{"name": n} for n in declared]}}}}}
+        registry.get_connector_metadata = AsyncMock(return_value=meta)
+        values = {SyncFilterKey.INCLUDE_PATHS.value: {"operator": "in", "value": ["o/r:src/"]}}
+        with pytest.raises(HTTPException) as refused:
+            await _validate_sync_filter_selections(
+                registry, "Other", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values={}, new_folder_rules=True,
+            )
+        assert refused.value.status_code == 400 and "not available for this connector" in refused.value.detail
+
+    @pytest.mark.asyncio
+    async def test_a_connector_that_declares_both_filters_accepts_them_and_a_saved_entry_never_blocks_a_save(self) -> None:
+        registry = AsyncMock()
+        fields = [{"name": SyncFilterKey.PINNED_REVISIONS.value}, {"name": SyncFilterKey.INCLUDE_PATHS.value}]
+        registry.get_connector_metadata = AsyncMock(return_value={"config": {"filters": {"sync": {"schema": {"fields": fields}}}}})
+        values = {SyncFilterKey.INCLUDE_PATHS.value: {"operator": "in", "value": ["o/r:src/"]}}
+        await _validate_sync_filter_selections(
+            registry, "GitHub Teams", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values={}, new_folder_rules=True,
+        )
+        # an entry that is already stored is not "added": a connector that dropped the filter later still saves its other changes
+        registry.get_connector_metadata = AsyncMock(return_value={"config": {"filters": {"sync": {"schema": {"fields": []}}}}})
+        await _validate_sync_filter_selections(
+            registry, "Old", {"filters": {"sync": {"values": values}}}, "saving", stored_sync_values=values, new_folder_rules=True,
+        )
+
+    @pytest.mark.asyncio
     async def test_creating_a_connector_with_a_bad_exclude_is_refused_before_it_exists(self) -> None:
-        """QA-GH2D0-7b: the create route stores filters too."""
+        """the create route stores filters too."""
         registry = AsyncMock()
         registry.get_connector_metadata = AsyncMock(return_value={
             "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["OAUTH_ADMIN_CONSENT"],
@@ -185,6 +224,31 @@ class TestTheOtherWaysToSaveAFilter:
         with patch(f"{_ROUTER}.check_beta_connector_access", AsyncMock()), pytest.raises(HTTPException) as refused:
             await create_connector_instance(request, graph_provider=AsyncMock())
         assert refused.value.status_code == 400 and "a[[:digit:]]b" in refused.value.detail
+        registry.create_connector_instance_on_configuration.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", [SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value])
+    async def test_creating_a_connector_with_a_typed_pin_or_include_entry_is_refused_because_nothing_can_look_it_up(self, key: str) -> None:
+        """A new connector is not signed in: an entry would be stored as typed, with an id the client wrote, and never checked again."""
+        registry = AsyncMock()
+        registry.get_connector_metadata = AsyncMock(return_value={
+            "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["OAUTH_ADMIN_CONSENT"],
+        })
+        registry._normalize_connector_name = MagicMock(return_value="onedrive")
+        registry._get_beta_connector_names = MagicMock(return_value=set())
+        registry.create_connector_instance_on_configuration = AsyncMock(return_value={"_key": "c1"})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("test"))
+        entry = "other/name#4242@" + "a" * 40 if key == SyncFilterKey.PINNED_REVISIONS.value else "other/name#4242:src/"
+        request, _ = check_request({
+            "connectorType": "OneDrive", "instanceName": "OneDrive", "scope": "team", "authType": "OAUTH_ADMIN_CONSENT",
+            "config": {"filters": {"sync": {"values": {key: {"operator": "in", "value": [entry]}}}}},
+        })
+        request.app.container = container
+        request.app.state.connector_registry = registry
+        with patch(f"{_ROUTER}.check_beta_connector_access", AsyncMock()), pytest.raises(HTTPException) as refused:
+            await create_connector_instance(request, graph_provider=AsyncMock())
+        assert refused.value.status_code == 400 and "sign in" in refused.value.detail.lower()
         registry.create_connector_instance_on_configuration.assert_not_awaited()
 
 
