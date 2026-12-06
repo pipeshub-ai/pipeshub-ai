@@ -493,6 +493,7 @@ INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integ
                      "integration/docker-compose.integration.sharepoint-sim.yml",
                      "integration/docker-compose.integration.vector-db.yml",
                      "integration/docker-compose.integration.zammad-sim.yml",
+                     "integration/docker-compose.integration.gitlab-sim.yml",
                      # Main's cost-class benchmark stack, started only by integration-tests/perf.
                      "integration/docker-compose.bench.yml")
 # Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
