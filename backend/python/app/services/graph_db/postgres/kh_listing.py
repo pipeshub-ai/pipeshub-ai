@@ -57,6 +57,7 @@ WITHIN_MAX = 10_000
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
 NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
+NAME_PILOT = 2_000          # live rows at the front of a first page's order that must hold its rows before a name search walks without the trigram read
 NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) a name search samples first: at least three quarters of them distinct rows, kept by at
                             # least half of those, on a connector large enough that that share of it is twice NAME_HITS_MAX, and the search walks without the
                             # trigram read (``_kh_name_hits``)
@@ -484,7 +485,7 @@ class KhListingMixin(PgBase):
             within = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
             scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
-            scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction)
+            scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction, first=(sort_field, order, limit + 1) if after is None and direction == "next" else None)
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
         base, where = where_of(org, app_sk, app_doc, filters, hidden)
@@ -690,7 +691,8 @@ class KhListingMixin(PgBase):
             return wide(max(0, min(depth, len(levels)) - 1))
         return sorted((seen - {app_sk}) | {r["sk"] for r in unplaced})
 
-    async def _kh_name_hits(self, org: str, app_id: str, app_sk: int, filters: dict[str, Any], transaction: str | None) -> list[int] | None:
+    async def _kh_name_hits(self, org: str, app_id: str, app_sk: int, filters: dict[str, Any], transaction: str | None, *,
+                            first: tuple[str, str, int] | None = None) -> list[int] | None:
         """The rows of the connector a name search can match, found by the trigram index of the graph nodes' names (``kgl.name_pattern``): every row the search keeps
         and some more, which the page's own conditions (the search's among them) drop. None, so that the page walks its sort order as before, when the search has
         nothing the index can look up, matches more than NAME_HITS_MAX nodes, or runs as a job (the vetted read is the services' only). Called for a page that
@@ -700,17 +702,24 @@ class KhListingMixin(PgBase):
         connector's keys in the change log, read in the same snapshot as the rows, since a drain projects and acknowledges in one commit) are candidates too, so
         a row still listed under its old name is found by it, as the walk finds it. More than NAME_HITS_MAX of them, or a key that cannot be read, walks.
         A search that at least half of NAME_SAMPLE rows of the connector (spread over its keys) keep, on a connector of enough rows that it keeps more than twice NAME_HITS_MAX
-        of them at that share, walks before the index is read: the read costs the whole bitmap of the pattern whatever its limit. Either way the page lists the same rows."""
+        of them at that share, walks before the index is read: the read costs the whole bitmap of the pattern whatever its limit. Only a first page does (``first``: its sort
+        field, order and the rows it needs), and only when its first NAME_PILOT live rows in that order hold the rows it needs, so the walk is known to fill it at once.
+        Either way the page lists the same rows."""
         pattern = kgl.name_pattern(filters.get("search_query"))
         if pattern is None or current_or_system().kind == "system" or not 0 < len(app_id) <= 200:      # the function's own argument check
             return None
 
         async def common(tx: Any) -> bool:  # noqa: ANN401
+            if first is None:
+                return False
             p = kgl.Params([org, app_sk, NAME_SAMPLE])
             s = (await indexed_fetch(tx, kgl.name_sample_sql(filters["search_query"], p), *p.values))[0]
             if s["seen"] * 4 < NAME_SAMPLE * 3 or s["hits"] * 2 < s["seen"]:      # a quarter of the probes on rows already seen: keys too gapped to judge by
                 return False
-            return bool((await indexed_fetch(tx, kgl.NAME_REACH, org, app_sk, 2 * NAME_HITS_MAX * s["seen"] // s["hits"]))[0]["beyond"])
+            if not (await indexed_fetch(tx, kgl.NAME_REACH, org, app_sk, 2 * NAME_HITS_MAX * s["seen"] // s["hits"]))[0]["beyond"]:
+                return False
+            q = kgl.Params([org, app_sk, NAME_PILOT])
+            return (await indexed_fetch(tx, kgl.name_pilot_sql(filters["search_query"], first[0], first[1], q), *q.values))[0]["hits"] >= first[2]
 
         async def read(tx: Any) -> list[int] | None:  # noqa: ANN401
             if await common(tx):

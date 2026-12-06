@@ -12,6 +12,7 @@ import pytest
 
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import OrgContext, bind
+from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 if TYPE_CHECKING:
@@ -24,6 +25,13 @@ def _provider_contract_tests_skip_schema_validation(monkeypatch: pytest.MonkeyPa
     nodes and edges, not payloads the application writes, so graph schema validation is off for this folder.
     ``test_schema_enforcement.py`` turns it back on and checks it on a real database."""
     monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "off")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_literal_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The literals kg vouched for are kept per process (``kg.read.LITERALS_KEPT``): each test starts with none, and what it kept (from a patched statement too)
+    goes with it."""
+    monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
 
 
 @pytest.fixture(autouse=True)

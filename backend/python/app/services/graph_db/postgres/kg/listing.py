@@ -140,6 +140,13 @@ def name_sample_sql(query: str, p: Params) -> str:
             "ORDER BY r.sk LIMIT 1) r")
 
 
+# How many of the connector's first ``$3`` live rows in the listing's order (``page_sql`` with no filter, so its LIMIT bounds the rows read, not the matches) the search keeps:
+# the rows a first page's walk reads before any other. Keys spread evenly can still miss a common word's absence from the front of the order.
+def name_pilot_sql(query: str, field_: str, sort_dir: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_pilot */ SELECT count(*) FILTER (WHERE true{filters_sql({'search_query': query}, p)}) AS hits "
+            f"FROM ({page_sql(field_, sort_dir, 'next', '', None).removeprefix('/* pipeshub:kg.listing_page */ ')}) r")
+
+
 # Whether the connector holds more than ``$3`` rows: its ``$3 + 1``-th row by key (an index-only read of records_app, at most $3 entries).
 NAME_REACH = ("/* pipeshub:kg.listing_name_reach */ SELECT EXISTS (SELECT 1 FROM (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 "
               "ORDER BY r.sk OFFSET $3 LIMIT 1) x) AS beyond")
