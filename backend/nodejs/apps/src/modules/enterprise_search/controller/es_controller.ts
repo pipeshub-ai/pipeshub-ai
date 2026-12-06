@@ -1164,7 +1164,7 @@ const canonicalChatMime = (mime: string): string => {
     CHAT_ATTACHMENT_MIME_TO_CANONICAL,
     mime,
   )
-    ? CHAT_ATTACHMENT_MIME_TO_CANONICAL[mime]
+    ? (CHAT_ATTACHMENT_MIME_TO_CANONICAL[mime] ?? mime)
     : mime;
 };
 
