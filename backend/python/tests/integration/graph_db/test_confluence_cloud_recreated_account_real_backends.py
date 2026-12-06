@@ -305,3 +305,109 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
     assert all(as_main[name] <= after[name] for name in as_main), "a user lost a page"
     assert {name: after[name] - as_main[name] for name in after if after[name] != as_main[name]} in (
         {"dave": {"new dave"}}, {"twin": {"new dave"}})
+
+
+async def _add_user(world: dict[str, Any], name: str, email: str, account: str | None = None) -> None:
+    """A PipesHub user at ``email``; with ``account``, linked to it as the connector links one."""
+    graph, org_id, now = world["graph"], world["org_id"], get_epoch_timestamp_in_ms()
+    key = f"{world['run']}-{name}"
+    world["user_keys"].append(key)
+    world["user_ids"][name] = f"user-{key}"
+    assert await graph.batch_upsert_nodes(
+        [{"id": key, "userId": f"user-{key}", "orgId": org_id, "email": email, "fullName": name, "isActive": True,
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.USERS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": org_id,
+          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
+    if account:
+        assert await graph.batch_create_edges(
+            [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": world["connector_id"],
+              "to_collection": CollectionNames.APPS.value, "sourceUserId": account, "syncState": "NOT_STARTED",
+              "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+            collection=CollectionNames.USER_APP_RELATION.value)
+
+
+def _dave_moved(world: dict[str, Any], *, shown_by: str, cut_short: bool = False, twin: bool = False) -> None:
+    """Confluence after dave's account changed its email to dave.new's (the accountId stays). ``shown_by``: the user
+    search shows his new address ("search"), or only the group member list does ("group"). ``twin``: the search also
+    lists the twin's account, its email hidden."""
+    run = world["run"]
+    email = {**{n: _email(n, run) for n in PEOPLE}, "dave": _email("dave.new", run)}
+    listed = [{"user": {"accountId": acc, "displayName": name,
+                        **({"email": email[name]} if name == "dave" and shown_by == "search" else {})}}
+              for name, acc in PEOPLE.items()] + ([{"user": {"accountId": TWIN, "displayName": "twin"}}] if twin else [])
+    members = [{"accountId": acc, "email": email[name], "accountStatus": "active"} for name, acc in PEOPLE.items()]
+    failed = MagicMock(status=500, json=MagicMock(return_value={}))
+    ds = MagicMock()
+    ds.search_users = AsyncMock(side_effect=[_resp({"results": listed}), failed if cut_short else _resp({"results": []})] * 10)
+    ds.get_groups = AsyncMock(return_value=_resp({"results": [{"id": USERS_GROUP, "name": "confluence-users"}]}))
+    ds.get_group_members = AsyncMock(return_value=_resp({"results": members}))
+    world["connector"]._get_fresh_datasource = AsyncMock(return_value=ds)
+
+
+@pytest.mark.parametrize("shown_by", ["search", "group"])
+async def test_an_account_whose_address_changed_leaves_nothing_at_the_old_address(
+    world: dict[str, Any], shown_by: str,
+) -> None:
+    """dave's account changes its email to dave.new's address. Whoever holds dave's old address in PipesHub reads
+    nothing any more and keeps no link; a page restricted to the account reaches the new address once it is read (when
+    the search shows the new address, which links it). A user search cut short changes nothing, and the next complete
+    one does it. Later syncs withdraw nothing more, and alice and bob keep what they read."""
+    processor, connector_id, run = world["processor"], world["connector_id"], world["run"]
+    await _link_everyone(world)
+    _confluence(world, dave=PEOPLE["dave"])
+    await _sync_users_and_groups(world)
+    pages = await _write_space_and_pages(world)
+    # The space also names dave's account directly, so what his restriction gives does not hang on the group alone.
+    space = RecordGroup(
+        org_id=world["org_id"], name="Public", external_group_id=SPACE, connector_name=Connectors.CONFLUENCE,
+        connector_id=connector_id, group_type=RecordGroupType.CONFLUENCE_SPACES, inherit_permissions=True,
+        access_rule=AccessRule.RESTRICTED,
+    )
+    await processor.on_new_record_groups([(space, [
+        Permission(external_id=USERS_GROUP, type=PermissionType.READ, entity_type=EntityType.GROUP),
+        await world["connector"]._create_permission_from_principal("user", PEOPLE["dave"], PermissionType.READ)])])
+    await _add_user(world, "dave.new", _email("dave.new", run))
+    before = await _readers(world, pages)
+    assert before["dave"] == {"open", "old dave"} and before["dave.new"] == set()
+    withdraw = processor.withdraw_user_from_connector = AsyncMock(wraps=processor.withdraw_user_from_connector)
+
+    _dave_moved(world, shown_by=shown_by, cut_short=True)
+    await _sync_users_and_groups(world)
+    withdraw.assert_not_awaited()
+
+    _dave_moved(world, shown_by=shown_by)
+    await _sync_users_and_groups(world)
+    now = await _readers(world, pages)
+    assert now["dave"] == set(), "the old address reads nothing"
+    assert _email("dave", run) not in {u.email for u in await processor.get_all_app_users(connector_id)}
+    assert withdraw.await_count == 1
+    assert {n: now[n] for n in ("alice", "bob")} == {n: before[n] for n in ("alice", "bob")}
+
+    pages["old dave, read again"] = await _restricted_to_old_dave(world, "old dave, read again")
+    want_new = {"open", "old dave, read again"} if shown_by == "search" else set()
+    for _ in range(2):
+        _dave_moved(world, shown_by=shown_by)
+        await _sync_users_and_groups(world)
+        later = await _readers(world, pages)
+        assert later["dave"] == set() and later["dave.new"] == want_new
+        assert {n: later[n] - {"old dave, read again"} for n in ("alice", "bob")} == {
+            n: before[n] for n in ("alice", "bob")}
+    assert withdraw.await_count == 1
+
+
+async def test_an_old_address_two_users_share_keeps_both_links(world: dict[str, Any]) -> None:
+    """dave's old address is also the twin's (in other case), linked to its own account: which user held the moved
+    account's grants is not known, so nothing is withdrawn, as on main."""
+    processor, connector_id, run = world["processor"], world["connector_id"], world["run"]
+    await _link_everyone(world)
+    _confluence(world, dave=PEOPLE["dave"])
+    await _sync_users_and_groups(world)
+    await _add_user(world, "twin", _email("dave", run).upper(), TWIN)
+    linked_before = {u.id for u in await processor.get_all_app_users(connector_id)}
+    processor.withdraw_user_from_connector = AsyncMock(side_effect=AssertionError("nothing is withdrawn"))
+    for _ in range(2):
+        _dave_moved(world, shown_by="search", twin=True)
+        await _sync_users_and_groups(world)
+    assert linked_before <= {u.id for u in await processor.get_all_app_users(connector_id)}
