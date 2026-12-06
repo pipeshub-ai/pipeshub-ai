@@ -46,7 +46,7 @@ const form = (files: FileSpec[], extra: Record<string, string> = {}): FormData =
   const f = new FormData()
   for (const [k, v] of Object.entries(extra)) f.append(k, v)
   for (const file of files) {
-    f.append('files', new Blob([Buffer.alloc(file.bytes ?? 16, 'a')], { type: file.type ?? 'application/pdf' }), file.name)
+    f.append('files', new Blob([Buffer.alloc(file.bytes ?? 16, '%PDF-')], { type: file.type ?? 'application/pdf' }), file.name)
   }
   return f
 }
@@ -422,7 +422,7 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
 
     const replace = (name: string, bytes = 16) => {
       const f = new FormData()
-      f.append('file', new Blob([Buffer.alloc(bytes, 'b')], { type: 'application/pdf' }), name)
+      f.append('file', new Blob([Buffer.alloc(bytes, '%PDF-')], { type: 'application/pdf' }), name)
       return call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
     }
 
@@ -448,6 +448,39 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       expect(update.updates.recordName).to.equal('Quarterly')
       expect(update.fileMetadata).to.include({ originalname: 'Quarterly.pdf', extension: 'pdf' })
       expect(update.fileMetadata.sha256Hash).to.match(/^[0-9a-f]{64}$/)
+    })
+
+    it('refuses a replacement whose bytes do not match the type the record is served as', async () => {
+      h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, {
+        status: 200,
+        body: { record: { externalRecordId: 'doc-9', mimeType: 'image/png' }, knowledgeBase: KB },
+      })
+      const f = new FormData()
+      f.append('file', new Blob(['<?php echo 1; ?>'], { type: 'text/plain' }), 'notes.txt')
+
+      const r = await call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
+
+      expect(r.status).to.equal(400)
+      expect(JSON.stringify(r.body)).to.include("This file's content doesn't match its type")
+      expect(h.backend.callsTo('POST', '/api/v1/document/internal/doc-9/uploadNextVersion')).to.have.length(0)
+    })
+
+    it('stores a checked replacement under the record type, not the type the client sent', async () => {
+      h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, {
+        status: 200,
+        body: { record: { externalRecordId: 'doc-9', mimeType: 'application/pdf' }, knowledgeBase: KB },
+      })
+      h.backend.on('POST', '/api/v1/document/internal/doc-9/uploadNextVersion', { status: 200, body: { _id: 'doc-9' } })
+      h.backend.on('PUT', `/api/v1/kb/record/${RECORD_ID}`, { status: 200, body: { updatedRecord: { id: RECORD_ID } } })
+      const f = new FormData()
+      f.append('file', new Blob([Buffer.alloc(16, '%PDF-')], { type: 'image/png' }), 'replacement.pdf')
+
+      const r = await call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
+
+      expect(r.status).to.equal(200)
+      const stored = String(h.backend.callsTo('POST', '/api/v1/document/internal/doc-9/uploadNextVersion')[0]!.body)
+      expect(stored).to.match(/Content-Type: application\/pdf/i)
+      expect(stored).to.not.match(/Content-Type: image\/png/i)
     })
 
     it('falls back to the configured storage service for a new version too', async () => {
