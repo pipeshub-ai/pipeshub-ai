@@ -27401,7 +27401,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER belongs_edge._from == {node_var}._id
                     LET belongs_app = DOCUMENT(belongs_edge._to)
                     FILTER belongs_app != null AND IS_SAME_COLLECTION("apps", belongs_app) AND belongs_app.type == "KB"
-                        AND {aql_team_of_org("belongs_app", node_var + ".orgId")}
+                    AND {aql_team_of_org("belongs_app", node_var + ".orgId")}
                     RETURN belongs_app._id
             )
             LET parent_rgs_all = APPEND(parent_rgs, belongs_kb_apps, true)
@@ -27441,96 +27441,92 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             // Path 3: User -> Group -> target (MIN of user->group and group->target roles)
             LET path3_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_group_perm IN permission
-                        FILTER user_group_perm._from IN principal_ids
-                        AND user_group_perm.type == "USER"
-                        AND STARTS_WITH(user_group_perm._to, "groups/")
-                        AND DOCUMENT(user_group_perm._to) != null
-                        AND user_group_perm.role != null
-                        AND user_group_perm.role != ""
+                FOR user_group_perm IN permission
+                    FILTER user_group_perm._from IN principal_ids
+                    AND user_group_perm.type == "USER"
+                    AND STARTS_WITH(user_group_perm._to, "groups/")
+                    AND DOCUMENT(user_group_perm._to) != null
+                    AND user_group_perm.role != null
+                    AND user_group_perm.role != ""
+                    FOR group_target_perm IN permission
+                        FILTER group_target_perm._from == user_group_perm._to
+                        AND group_target_perm._to IN permission_targets
+                        AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
+                        AND group_target_perm.role != null
+                        AND group_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_group_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(group_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR group_target_perm IN permission
-                            FILTER group_target_perm._from == user_group_perm._to
-                            AND group_target_perm._to == target_id
-                            AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
-                            AND group_target_perm.role != null
-                            AND group_target_perm.role != ""
-                            // MIN of user->group role and group->target role
-                            RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
-                                ? user_group_perm.role
-                                : group_target_perm.role
+                        // MIN of user->group role and group->target role
+                        RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
+                            ? user_group_perm.role
+                            : group_target_perm.role
             )
 
             // Path 5: User -> Role -> target (MIN of user->role and role->target roles)
             LET path5_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_role_perm IN permission
-                        FILTER user_role_perm._from IN principal_ids
-                        AND user_role_perm.type == "USER"
-                        AND STARTS_WITH(user_role_perm._to, "roles/")
-                        AND DOCUMENT(user_role_perm._to) != null
-                        AND user_role_perm.role != null
-                        AND user_role_perm.role != ""
+                FOR user_role_perm IN permission
+                    FILTER user_role_perm._from IN principal_ids
+                    AND user_role_perm.type == "USER"
+                    AND STARTS_WITH(user_role_perm._to, "roles/")
+                    AND DOCUMENT(user_role_perm._to) != null
+                    AND user_role_perm.role != null
+                    AND user_role_perm.role != ""
+                    FOR role_target_perm IN permission
+                        FILTER role_target_perm._from == user_role_perm._to
+                        AND role_target_perm._to IN permission_targets
+                        AND role_target_perm.type == "ROLE"
+                        AND role_target_perm.role != null
+                        AND role_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_role_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(role_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR role_target_perm IN permission
-                            FILTER role_target_perm._from == user_role_perm._to
-                            AND role_target_perm._to == target_id
-                            AND role_target_perm.type == "ROLE"
-                            AND role_target_perm.role != null
-                            AND role_target_perm.role != ""
-                            // MIN of user->role and role->target roles
-                            RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
-                                ? user_role_perm.role
-                                : role_target_perm.role
+                        // MIN of user->role and role->target roles
+                        RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
+                            ? user_role_perm.role
+                            : role_target_perm.role
             )
 
             // Path 7: User -> Team -> target, the role the team's grant gives
             LET path7_roles = (
-                FOR target_id IN permission_targets
-                    FOR team_member IN permission
-                        FILTER team_member._from IN principal_ids
-                        AND team_member.type == "USER"
-                        AND STARTS_WITH(team_member._to, "teams/")
-                        AND DOCUMENT(team_member._to) != null
+                FOR team_member IN permission
+                    FILTER team_member._from IN principal_ids
+                    AND team_member.type == "USER"
+                    AND STARTS_WITH(team_member._to, "teams/")
+                    AND DOCUMENT(team_member._to) != null
+                    FOR team_grant IN permission
+                        FILTER team_grant._from == team_member._to
+                        AND team_grant._to IN permission_targets
+                        AND team_grant.type == "TEAM"
                         LET org_member_doc = DOCUMENT(team_member._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(team_grant._to)
                         FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
-                        FOR team_grant IN permission
-                            FILTER team_grant._from == team_member._to
-                            AND team_grant._to == target_id
-                            AND team_grant.type == "TEAM"
-                            LET team_role = {_TEAM_GRANT_ROLE_AQL}
-                            FILTER team_role != null
-                            RETURN team_role
+                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                        FILTER team_role != null
+                        RETURN team_role
             )
 
             // Path 9: User -> Org -> target (direct org permission)
             LET path9_roles = (
-                FOR target_id IN permission_targets
-                    FOR belongs_edge IN belongsTo
-                        FILTER belongs_edge._from IN principal_ids
-                        AND belongs_edge.entityType == "ORGANIZATION"
-                        // Only the node's own organisation's grant: a stale membership of another lends no role.
-                        AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
-                        LET org_id = belongs_edge._to
-                        FOR org_target_perm IN permission
-                            FILTER org_target_perm._from == org_id
-                            AND org_target_perm._to == target_id
-                            AND org_target_perm.type == "ORG"
-                            AND org_target_perm.role != null
-                            AND org_target_perm.role != ""
-                            RETURN org_target_perm.role
+                FOR belongs_edge IN belongsTo
+                    FILTER belongs_edge._from IN principal_ids
+                    AND belongs_edge.entityType == "ORGANIZATION"
+                    // Only the node's own organisation's grant: a stale membership of another lends no role.
+                    AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
+                    LET org_id = belongs_edge._to
+                    FOR org_target_perm IN permission
+                        FILTER org_target_perm._from == org_id
+                        AND org_target_perm._to IN permission_targets
+                        AND org_target_perm.type == "ORG"
+                        AND org_target_perm.role != null
+                        AND org_target_perm.role != ""
+                        RETURN org_target_perm.role
             )
 
             // Combine all roles from all paths
@@ -27626,96 +27622,92 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             // Path 2: User -> Group -> target (MIN of user->group and group->target roles)
             LET path2_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_group_perm IN permission
-                        FILTER user_group_perm._from IN principal_ids
-                        AND user_group_perm.type == "USER"
-                        AND STARTS_WITH(user_group_perm._to, "groups/")
-                        AND DOCUMENT(user_group_perm._to) != null
-                        AND user_group_perm.role != null
-                        AND user_group_perm.role != ""
+                FOR user_group_perm IN permission
+                    FILTER user_group_perm._from IN principal_ids
+                    AND user_group_perm.type == "USER"
+                    AND STARTS_WITH(user_group_perm._to, "groups/")
+                    AND DOCUMENT(user_group_perm._to) != null
+                    AND user_group_perm.role != null
+                    AND user_group_perm.role != ""
+                    FOR group_target_perm IN permission
+                        FILTER group_target_perm._from == user_group_perm._to
+                        AND group_target_perm._to IN permission_targets
+                        AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
+                        AND group_target_perm.role != null
+                        AND group_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_group_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(group_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR group_target_perm IN permission
-                            FILTER group_target_perm._from == user_group_perm._to
-                            AND group_target_perm._to == target_id
-                            AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
-                            AND group_target_perm.role != null
-                            AND group_target_perm.role != ""
-                            // MIN of user->group and group->target roles
-                            RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
-                                ? user_group_perm.role
-                                : group_target_perm.role
+                        // MIN of user->group and group->target roles
+                        RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
+                            ? user_group_perm.role
+                            : group_target_perm.role
             )
 
             // Path 3: User -> Role -> target
             LET path3_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_role_perm IN permission
-                        FILTER user_role_perm._from IN principal_ids
-                        AND user_role_perm.type == "USER"
-                        AND STARTS_WITH(user_role_perm._to, "roles/")
-                        AND DOCUMENT(user_role_perm._to) != null
-                        AND user_role_perm.role != null
-                        AND user_role_perm.role != ""
+                FOR user_role_perm IN permission
+                    FILTER user_role_perm._from IN principal_ids
+                    AND user_role_perm.type == "USER"
+                    AND STARTS_WITH(user_role_perm._to, "roles/")
+                    AND DOCUMENT(user_role_perm._to) != null
+                    AND user_role_perm.role != null
+                    AND user_role_perm.role != ""
+                    FOR role_target_perm IN permission
+                        FILTER role_target_perm._from == user_role_perm._to
+                        AND role_target_perm._to IN permission_targets
+                        AND role_target_perm.type == "ROLE"
+                        AND role_target_perm.role != null
+                        AND role_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_role_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(role_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR role_target_perm IN permission
-                            FILTER role_target_perm._from == user_role_perm._to
-                            AND role_target_perm._to == target_id
-                            AND role_target_perm.type == "ROLE"
-                            AND role_target_perm.role != null
-                            AND role_target_perm.role != ""
-                            // MIN of user->role and role->target roles
-                            RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
-                                ? user_role_perm.role
-                                : role_target_perm.role
+                        // MIN of user->role and role->target roles
+                        RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
+                            ? user_role_perm.role
+                            : role_target_perm.role
             )
 
             // Path 4: User -> Team -> target, the role the team's grant gives
             LET path4_roles = (
-                FOR target_id IN permission_targets
-                    FOR team_member IN permission
-                        FILTER team_member._from IN principal_ids
-                        AND team_member.type == "USER"
-                        AND STARTS_WITH(team_member._to, "teams/")
-                        AND DOCUMENT(team_member._to) != null
+                FOR team_member IN permission
+                    FILTER team_member._from IN principal_ids
+                    AND team_member.type == "USER"
+                    AND STARTS_WITH(team_member._to, "teams/")
+                    AND DOCUMENT(team_member._to) != null
+                    FOR team_grant IN permission
+                        FILTER team_grant._from == team_member._to
+                        AND team_grant._to IN permission_targets
+                        AND team_grant.type == "TEAM"
                         LET org_member_doc = DOCUMENT(team_member._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(team_grant._to)
                         FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
-                        FOR team_grant IN permission
-                            FILTER team_grant._from == team_member._to
-                            AND team_grant._to == target_id
-                            AND team_grant.type == "TEAM"
-                            LET team_role = {_TEAM_GRANT_ROLE_AQL}
-                            FILTER team_role != null
-                            RETURN team_role
+                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                        FILTER team_role != null
+                        RETURN team_role
             )
 
             // Path 5: User -> Org -> target
             LET path5_roles = (
-                FOR target_id IN permission_targets
-                    FOR belongs_edge IN belongsTo
-                        FILTER belongs_edge._from IN principal_ids
-                        AND belongs_edge.entityType == "ORGANIZATION"
-                        // Only the node's own organisation's grant: a stale membership of another lends no role.
-                        AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
-                        LET org_id = belongs_edge._to
-                        FOR org_target_perm IN permission
-                            FILTER org_target_perm._from == org_id
-                            AND org_target_perm._to == target_id
-                            AND org_target_perm.type == "ORG"
-                            AND org_target_perm.role != null
-                            AND org_target_perm.role != ""
-                            RETURN org_target_perm.role
+                FOR belongs_edge IN belongsTo
+                    FILTER belongs_edge._from IN principal_ids
+                    AND belongs_edge.entityType == "ORGANIZATION"
+                    // Only the node's own organisation's grant: a stale membership of another lends no role.
+                    AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
+                    LET org_id = belongs_edge._to
+                    FOR org_target_perm IN permission
+                        FILTER org_target_perm._from == org_id
+                        AND org_target_perm._to IN permission_targets
+                        AND org_target_perm.type == "ORG"
+                        AND org_target_perm.role != null
+                        AND org_target_perm.role != ""
+                        RETURN org_target_perm.role
             )
 
             // Combine all roles from all paths
