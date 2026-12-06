@@ -59,6 +59,7 @@ on:
             - gcs
             - azure_blob
             - smb
+            - smb_sim
             - azure_files
             - outlook
             - messaging
@@ -632,6 +633,15 @@ jobs:
       WEB_SIM_IMAGE: pipeshub/connectors-simulator:web-it
       NEEDS_WEB_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'web_sim' || github.event.inputs.connectors == 'rss_sim'))) && 'true' || 'false' }}
       NEEDS_GOOGLE_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'google_drive_workspace_sim' || github.event.inputs.connectors == 'google_drive_individual_sim'))) && 'true' || 'false' }}
+      # The smb_sim suite runs against the SMB simulator and its Samba server on shard 1 (shard 2, beside
+      # the live smb suite, would pass the job's 300 min with it):
+      # no secret and no dataset (the simulator generates its file server), and the connector reaches Samba by
+      # service name. CONNSIM_SMB_REF is a connectors-simulator commit with connsim/sources/smb and its Samba image
+      # (pipeshub-ai/connectors-simulator#122).
+      CONNSIM_SMB_REF: f1f6049c0245a946bc3fec9b654d4afd759e3036
+      SMB_SIM_IMAGE: pipeshub/connectors-simulator:smb-it
+      SMB_SAMBA_IMAGE: pipeshub/connectors-simulator:smb-samba-it
+      NEEDS_SMB_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb_sim')) && 'true' || 'false' }}
       SHAREPOINT_TEST_SITE_NAMES: ${{ secrets.SHAREPOINT_TEST_SITE_NAMES }}
       SHAREPOINT_TEST_EXPECTED_USER_EMAILS: ${{ secrets.SHAREPOINT_TEST_EXPECTED_USER_EMAILS }}
       SHAREPOINT_TEST_TENANT_ID: ${{ secrets.SHAREPOINT_TEST_TENANT_ID }}
@@ -737,9 +747,11 @@ jobs:
       # servicenow_sim's 25 min (shard 4, ~261 min with it) and zammad_sim's
       # 30 min (shard 2, ~262 min with it) are still estimates; nextcloud_sim's
       # 31 min (shard 5, ~269 min with it) was measured off CI.
+      # 30 min (shard 2, ~262 min with it) are still estimates. smb_sim's 23 min (shard 1,
+      # ~261 min with it) was measured on one leg only.
       # Shard 1 keeps nextcloud and bookstack, the only suites needing
       # selfhosted-sources, and the bookstack_sim and local_fs_sim suites,
-      # whose simulator steps run only there. Shard 2 keeps smb (smb-source),
+      # whose simulator steps run only there, as does smb_sim's. Shard 2 keeps smb (smb-source),
       # zendesk (its token is minted only there), the Gmail suites (the
       # Gmail simulator starts only there) and zammad_sim (the Zammad
       # simulator starts only there; shard 3, beside the live zammad suite,
@@ -764,6 +776,7 @@ jobs:
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
       CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or dropbox_sim"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or smb_sim"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
       CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or google_drive_workspace_sim or google_drive_individual_sim"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim or gmail_sim"
@@ -1389,6 +1402,25 @@ jobs:
           echo "DB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.${SUITE%_sim}-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' "integration-tests/connectors/$SUITE.env" >> "$GITHUB_ENV"
 
+      - name: Check out the SMB simulator
+        if: env.NEEDS_SMB_SIM == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_SMB_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-smb
+          persist-credentials: false
+
+      # No dataset: the simulator generates its file server, and Samba serves it.
+      - name: Use the SMB simulator
+        if: env.NEEDS_SMB_SIM == 'true'
+        run: |
+          docker build -q -t "$SMB_SIM_IMAGE" connectors-simulator-smb
+          docker build -q -t "$SMB_SAMBA_IMAGE" connectors-simulator-smb/src/connsim/sources/smb/samba
+          echo "SMB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.smb-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/smb_sim.env >> "$GITHUB_ENV"
+
       - name: Pull pre-built base images
         run: |
           for pair in PYTHON_DEPS_IMAGE=python-deps RUNTIME_BASE_IMAGE=runtime; do
@@ -1476,6 +1508,7 @@ jobs:
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE up -d
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE up -d
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
@@ -1659,6 +1692,7 @@ jobs:
           docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE ps -a \
           docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE ps -a \
           docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/neo4j/_containers.txt 2>&1 || true
           for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE config --services); do
             docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE logs --no-color --timestamps "$svc" \
@@ -1678,6 +1712,8 @@ jobs:
             docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
           for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE config --services); do
             docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/neo4j/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1706,6 +1742,7 @@ jobs:
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE down -v
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE down -v
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE down -v
 
       - name: 'ArangoDB: Start services'
         id: arango-start
@@ -1720,6 +1757,7 @@ jobs:
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE up -d
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE up -d
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'
         id: arango-core
@@ -1878,6 +1916,7 @@ jobs:
           docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE ps -a \
           docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE ps -a \
           docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/arango/_containers.txt 2>&1 || true
           for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE config --services); do
             docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE logs --no-color --timestamps "$svc" \
@@ -1897,6 +1936,8 @@ jobs:
             docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
           for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE config --services); do
             docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/arango/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1925,6 +1966,7 @@ jobs:
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE down -v
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE down -v
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE down -v
 
       - name: Collect Playwright artifacts into reports
         if: always() && env.RUN_PLAYWRIGHT == 'true'

@@ -26,6 +26,8 @@
     "nextcloud_sim": "Measured on a private OSS stack on the shared test VM (Neo4j leg only, 2026-12-05), not in CI: the default cases (14 of 19, no NEXTCLOUD_SIM_ALL) took 15.4 min of pytest time, including the probed people's accounts; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
     "zammad_sim": "Estimated, not measured: the suite is new (24 tests against the Zammad simulator, two or three syncs of a small installation each, one permission query per probed person after each). Sized from bookstack_sim (27 tests, 18.5 min across both legs) plus about 2 min per leg to make the 14 probed people's accounts; on a local stack one Neo4j leg took 3.7 min of pytest time. Replace with the minutes from the first nightly that runs it.",
     "rss_sim": "Measured on a shared dev stack (Neo4j, 2026-12-05), not in CI: about 12 min of pytest time for the 12 tests, half of it one outage test waiting on the connector's retries; assumed the same on ArangoDB. Replace with the minutes from the first nightly that runs it."
+    "zammad_sim": "Estimated, not measured: the suite is new (24 tests against the Zammad simulator, two or three syncs of a small installation each, one permission query per probed person after each). Sized from bookstack_sim (27 tests, 18.5 min across both legs) plus about 2 min per leg to make the 14 probed people's accounts; on a local stack one Neo4j leg took 3.7 min of pytest time. Replace with the minutes from the first nightly that runs it.",
+    "smb_sim": "Measured on a dev stack, not in CI: 28 tests, 11.5 min of pytest time on one Neo4j leg (1 worker), 2026-12-05; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
   },
   "minutes": {
     "notion": 71.0,
@@ -73,5 +75,7 @@
     "nextcloud_sim": 31.0
     "zammad_sim": 30.0,
     "rss_sim": 24.0
+    "zammad_sim": 30.0,
+    "smb_sim": 23.0
   }
 }
