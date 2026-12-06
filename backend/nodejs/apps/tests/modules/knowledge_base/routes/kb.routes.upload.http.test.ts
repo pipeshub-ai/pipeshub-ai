@@ -465,6 +465,24 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       expect(h.backend.callsTo('POST', '/api/v1/document/internal/doc-9/uploadNextVersion')).to.have.length(0)
     })
 
+    it('stores a checked replacement under the record type, not the type the client sent', async () => {
+      h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, {
+        status: 200,
+        body: { record: { externalRecordId: 'doc-9', mimeType: 'application/pdf' }, knowledgeBase: KB },
+      })
+      h.backend.on('POST', '/api/v1/document/internal/doc-9/uploadNextVersion', { status: 200, body: { _id: 'doc-9' } })
+      h.backend.on('PUT', `/api/v1/kb/record/${RECORD_ID}`, { status: 200, body: { updatedRecord: { id: RECORD_ID } } })
+      const f = new FormData()
+      f.append('file', new Blob([Buffer.alloc(16, '%PDF-')], { type: 'image/png' }), 'replacement.txt')
+
+      const r = await call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
+
+      expect(r.status).to.equal(200)
+      const stored = String(h.backend.callsTo('POST', '/api/v1/document/internal/doc-9/uploadNextVersion')[0]!.body)
+      expect(stored).to.match(/Content-Type: application\/pdf/i)
+      expect(stored).to.not.match(/Content-Type: image\/png/i)
+    })
+
     it('falls back to the configured storage service for a new version too', async () => {
       h.kv.values.delete(ENDPOINTS_KEY)
       h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, { status: 200, body: { record: { externalRecordId: 'doc-9' }, knowledgeBase: KB } })

@@ -48922,8 +48922,9 @@ paths:
         answered `413` by storage after the handler runs, with storage's sentence.
 
         A file whose leading bytes do not match its own type, or the type the record is
-        served as (PNG, JPEG, GIF, WebP, PDF and Office files are checked), is answered `400`
-        before anything is stored.
+        served as, is answered `400` before anything is stored. Only PNG, JPEG, GIF, WebP, PDF,
+        DOC, XLS, PPT, DOCX, XLSX and PPTX are checked; other types, including macro-enabled
+        and template Office files, are not. A checked file is stored under the record's type.
 
         **Side effects:**
 

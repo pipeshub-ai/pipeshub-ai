@@ -56,6 +56,12 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   'application/vnd.ms-powerpoint': OLE,
 };
 
+/** Whether `mimeType` has a known signature, so `contentMatchesType` really checks it. */
+export const hasContentSignature = (
+  mimeType: string | null | undefined,
+): mimeType is string =>
+  typeof mimeType === 'string' && mimeType in CONTENT_SIGNATURES;
+
 /** Whether `buffer` starts like `mimeType`; true for a type with no known signature. */
 export const contentMatchesType = (
   buffer: Buffer,

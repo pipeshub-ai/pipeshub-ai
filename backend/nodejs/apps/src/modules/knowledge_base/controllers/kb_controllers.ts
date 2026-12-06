@@ -86,6 +86,7 @@ import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file
 import {
   CONTENT_MISMATCH_MESSAGE,
   contentMatchesType,
+  hasContentSignature,
 } from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
@@ -1390,10 +1391,11 @@ export const updateRecord =
         }
 
         // The record keeps its type, and the stream serves the new bytes under it.
+        const recordMimeType = recordDetail.record?.mimeType;
         if (
           !contentMatchesType(
             hasFileBuffer as Buffer, // the uploaded bytes (see hasFileBuffer above)
-            recordDetail.record?.mimeType,
+            recordMimeType,
           )
         ) {
           throw new BadRequestError(CONTENT_MISMATCH_MESSAGE);
@@ -1416,7 +1418,11 @@ export const updateRecord =
         });
 
         try {
-          const fileBuffer = req.body.fileBuffer;
+          const fileBuffer = req.body.fileBuffer as FileBufferInfo;
+          // Store the checked bytes under the type they were checked against, not the client's.
+          if (hasContentSignature(recordMimeType)) {
+            fileBuffer.mimetype = recordMimeType;
+          }
           const storageToken = scopedStorageServiceJwtGenerator(
             orgId,
             appConfig.scopedJwtSecret,
