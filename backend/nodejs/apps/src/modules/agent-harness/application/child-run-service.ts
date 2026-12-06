@@ -475,6 +475,13 @@ export class ChildRunService {
         );
       }
       const parentSpec = readPinnedSpec(subject.pinned.spec);
+      // A re-answer from a pick of answer choices may only read; a child would not carry that restriction.
+      if (parent.input?.answerChoice !== undefined) {
+        throw childRefused(
+          'CHILDREN_NOT_GRANTED',
+          'A re-answer from a pick may only read',
+        );
+      }
       if (parentSpec.budgets.maxChildren <= 0) {
         throw childRefused(
           'CHILDREN_NOT_GRANTED',

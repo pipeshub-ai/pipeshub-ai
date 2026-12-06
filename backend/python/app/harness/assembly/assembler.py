@@ -33,7 +33,7 @@ from app.harness.approvals import flow_guarded, layer_ask_answers
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
-from app.harness.assembly.code_task import offers_code_task, with_code_task
+from app.harness.assembly.code_task import offers_code_task, read_only_for_a_pick, with_code_task
 from app.harness.assembly.context import RunContext
 from app.harness.assembly.context_compiler import (
     auto_compact_enabled,
@@ -859,7 +859,7 @@ class PipesHubRuntimeAssembler:
             answers_only_history=run.history_answers_only,
             delegation=None
             if command
-            else with_code_task(
+            else read_only_for_a_pick(run, with_code_task(
                 built.deep_mode.delegation,
                 offered=offers_code_task(run),
                 remember=RememberTool(memory.source, memory.write_scopes)
@@ -876,7 +876,7 @@ class PipesHubRuntimeAssembler:
                 ),
                 log=log,
                 preloaded_skills=built.shaper.preloaded_skills,
-            ),
+            )),
             director=command or built.deep_mode.director,
             child_result=built.deep_mode.child_result,
             context=build_context_compiler(
