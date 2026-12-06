@@ -43,8 +43,8 @@ from app.models.blocks import (
 class InlineImageUnavailable(Exception):
     """A page image that must be inlined could not be downloaded for a temporary reason.
 
-    Raised instead of leaving a text reference, so the page fails to stream with a 503 and its
-    indexing is retried. The parser lets it through.
+    Raised instead of leaving a text reference, so the page stream fails with a retryable 5xx
+    and its indexing is retried within its attempt limit. The parser lets it through.
     """
 
     status_code = 503
