@@ -790,6 +790,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       blob = await svgToPngBlob(svgContent);
     } catch {
       flash(false);
+      // eslint-disable-next-line api-errors/no-toast-without-error -- rendering the diagram to PNG failed in the browser, not an API call
       toast.error(t('chat.diagramCopyFailed', "Couldn't copy the diagram"));
       return;
     }
@@ -843,6 +844,7 @@ export function MermaidDiagram({ chart }: MermaidDiagramProps) {
       toast.success(t('chat.diagramSourceCopied', 'Diagram source copied'));
     } catch {
       setErrorCopyFeedback(false);
+      // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
       toast.error(t('chat.diagramCopyFailed', "Couldn't copy the diagram"));
     }
     setTimeout(() => setErrorCopyFeedback(null), COPY_FEEDBACK_MS);

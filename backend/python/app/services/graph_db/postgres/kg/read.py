@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import drainer, flush, net
+from app.services.graph_db.postgres.kg.listing import held_elsewhere
 from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
@@ -34,7 +35,14 @@ logger = logging.getLogger(__name__)
 ENV = "PG_KG_READ"
 SELF = "@self"
 CHUNK = 10_000
+# What LITERALS answers for a literal (its id and whether it is deleted, or None when kg cannot vouch for it) depends on the org's kg rows only, not on the viewer: it is kept per org
+# for the epoch it was read at (:class:`_Literals`), up to this many literals in all: about 200 bytes each, so at most about 65 MB a process (a 10M org's connectors name
+# about 210,000). An answer past the cap is read, not kept.
+LITERAL_CACHE_MAX = 300_000
 
+LITERAL_CACHE = METRICS_BACKEND.counter("pipeshub_kg_literal_cache_total", "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; miss: read), "
+                                         "and answers read but not kept because the cache is full (full)", ["result"])
+LITERAL_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_literal_cache_entries", "Literals this process keeps, every org", [])
 ANSWERS = METRICS_BACKEND.counter("pipeshub_kg_read_nodes_total", "Nodes an access check decided, by who answered", ["answer"])
 FALLBACKS = METRICS_BACKEND.counter("pipeshub_kg_read_fallback_total", "Nodes (or whole calls) that kg handed to the walk, by reason", ["reason"])
 
@@ -64,8 +72,12 @@ LITERALS = """/* pipeshub:kg.read_literals */ SELECT coalesce(array_agg(r.sk), '
     WHERE r.leaf IS FALSE AND (r.kind <> 3 OR coalesce((SELECT true FROM (SELECT c.parent_sk FROM kg.records c WHERE c.org_id = r.org_id AND c.parent_sk >= r.sk ORDER BY c.parent_sk LIMIT 1) x WHERE x.parent_sk = r.sk),
         (SELECT true FROM (SELECT l.parent_sk, l.kind FROM kg.links l WHERE l.org_id = r.org_id AND (l.parent_sk, l.kind) >= (r.sk, 1) ORDER BY l.parent_sk, l.kind LIMIT 1) x
             WHERE x.parent_sk = r.sk AND x.kind = 1), false))
-      AND NOT EXISTS (SELECT 1 FROM unnest('{1,2,3}'::smallint[]) AS o(coll) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = r.org_id AND k.coll = o.coll
-        AND k.id >= r.id ORDER BY k.id LIMIT 1) t WHERE o.coll <> r.coll AND t.id = r.id)"""
+      AND NOT """ + held_elsewhere("r")
+# The org's kg write epoch (kg_0034): the sum of its write marks, the kg.counts rows under app_sk 0 and facet 0 (marks, not counts: no connector has key 0). Two snapshots that
+# read the same sum saw the same committed writes to kg.records and kg.links, which is all :data:`LITERALS` reads. Each chunk of the literals carries the epoch of its own snapshot.
+EPOCH_SQL = "(SELECT coalesce(sum(m.n), 0)::bigint FROM kg.counts m WHERE m.org_id = $1 AND m.app_sk = 0 AND m.facet = 0)"
+EPOCH = f"/* pipeshub:kg.read_epoch */ SELECT {EPOCH_SQL}"
+LITERALS = LITERALS.replace(" FROM unnest($2::bigint[]) AS q(sk)", f", {EPOCH_SQL} AS epoch FROM unnest($2::bigint[]) AS q(sk)", 1)
 # With no statistics a bitmap scan of the whole org can look cheaper than the index searches an array of ids needs (custom plans, plan_cache_mode, are the other half of the
 # profile: set here, as the walk that shares the check's snapshot plans better without them).
 # With sorts off nothing but the key's index can answer a seek above; the read's other statements ask for no order (a join, GROUP BY or DISTINCT is hashed instead).
@@ -85,6 +97,59 @@ def enabled() -> bool:
     return os.environ.get(ENV) != "0"
 
 
+class _Literals:
+    """What :data:`LITERALS` answered per literal (sk -> (id, deleted), or None: not vouched for), per org, for one epoch of the org's kg writes. Answers are kept only when the
+    statement that read them saw the epoch they are kept under (one snapshot); answers read at a newer epoch replace the org's. Bounded by LITERAL_CACHE_MAX literals in all."""
+
+    def __init__(self) -> None:
+        self.by_org: dict[str, tuple[int, dict[int, tuple[str, bool] | None]]] = {}
+
+    def size(self) -> int:
+        return sum(len(m) for _, m in self.by_org.values())
+
+    def at(self, org: str, epoch: int) -> dict[int, tuple[str, bool] | None]:
+        """The answers kept for the org at ``epoch`` (empty when none, or kept at another epoch, which go)."""
+        got = self.by_org.get(org)
+        return got[1] if got is not None and got[0] == epoch else {}
+
+    def keep(self, org: str, epoch: int, answers: dict[int, tuple[str, bool] | None]) -> bool:
+        """Keep ``answers`` (read at ``epoch``). Epochs only grow: answers of an older one than the org's kept answers (a unit begun before a write) are not kept.
+        False only when the cap left no room for them."""
+        got = self.by_org.get(org)
+        if got is not None and got[0] > epoch:
+            return True
+        kept = got[1] if got is not None and got[0] == epoch else {}
+        if self.size() - (len(got[1]) if got is not None else 0) + len(kept) + len(answers) > LITERAL_CACHE_MAX:
+            return False
+        kept.update(answers)
+        self.by_org[org] = (epoch, kept)
+        LITERAL_CACHE_SIZE.set(value=self.size())
+        return True
+
+
+LITERALS_KEPT = _Literals()
+
+
+async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bool] | None]:
+    """:data:`LITERALS`' answer for each of ``lits`` (sks): the kept ones for the epoch this unit reads, the rest read (and kept when their read saw that epoch)."""
+    epoch = await tx.fetchval(EPOCH, org)
+    kept = LITERALS_KEPT.at(org, epoch)
+    out = {sk: kept[sk] for sk in lits if sk in kept}
+    need = [sk for sk in lits if sk not in kept]
+    LITERAL_CACHE.inc("hit", value=len(out))
+    LITERAL_CACHE.inc("miss", value=len(need))
+    for k in range(0, len(need), CHUNK):
+        part = need[k:k + CHUNK]
+        r = await tx.fetchrow(LITERALS, org, part)
+        got: dict[int, tuple[str, bool] | None] = dict.fromkeys(part)
+        got.update({sk: (i, gone) for sk, i, gone in zip(r["sks"], r["ids"], r["deleted"], strict=True)})
+        out.update(got)
+        # read at the epoch it is kept under: a unit that reads each statement at a new commit may have seen a later one
+        if r["epoch"] == epoch and not LITERALS_KEPT.keep(org, epoch, got):
+            LITERAL_CACHE.inc("full", value=len(got))
+    return out
+
+
 @dataclass
 class Decision:
     admit: set[str] = field(default_factory=set)               # answered from kg: admitted (still to be shaped from the documents)
@@ -94,7 +159,8 @@ class Decision:
     apps: dict[str, str] = field(default_factory=dict)         # connector of each node kg decided
 
 
-async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], granted: set[Any], *, by_sk: bool = False) -> dict[int, tuple[bool, bool] | None]:
+async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], granted: set[Any], *, by_sk: bool = False,
+                         sorts_off_held: bool = False) -> dict[int, tuple[bool, bool] | None]:
     """Per class, ``(plain, own)`` for a viewer whose grants are ``granted`` (node ids): ``plain`` when some clause with no ``@self`` has every literal granted, ``own`` when a clause with
     ``@self`` has every other literal granted (the row is then readable if its own id is granted too). ``None`` when a literal of the class is a node kg cannot vouch for: not held, not
     stamped (``leaf`` NULL), flagged a leaf, a record without a child, or one whose id another collection holds too (:data:`LITERALS`). A consistent projection has no such literal, so it is a stale or half-written one: the walk decides.
@@ -104,16 +170,17 @@ async def class_verdicts(tx: Tx, org: str, classes: dict[int, list[list[Any]]], 
     # @self counts as seen and met, so a clause is one set test: a connector has tens of thousands of clauses, and this runs on the event loop.
     live: set[Any] = {SELF}
     seen: set[Any] = {SELF}
-    was = await tx.fetchval(SORTS_OFF) if lits else None
-    for k in range(0, len(lits), CHUNK):
-        r = await tx.fetchrow(LITERALS, org, lits[k:k + CHUNK])
-        if isinstance(granted, access_sql.Grants):
-            await granted.see(tx, org, r["ids"])
-        seen.update(r["sks"])
-        if by_sk:
-            live.update(sk for sk, gone in zip(r["sks"], r["deleted"], strict=True) if sk in granted and not gone)
-        else:
-            live.update(sk for sk, i in zip(r["sks"], r["ids"], strict=True) if i in granted)
+    was = await tx.fetchval(SORTS_OFF) if lits and not sorts_off_held else None      # ``sorts_off_held``: the caller's unit already reads with sorts off
+    answers = {sk: a for sk, a in (await literals(tx, org, lits)).items() if a is not None} if lits else {}
+    if isinstance(granted, access_sql.Grants):
+        ids = [a[0] for a in answers.values()]
+        for k in range(0, len(ids), CHUNK):
+            await granted.see(tx, org, ids[k:k + CHUNK])
+    seen.update(answers)
+    if by_sk:
+        live.update(sk for sk, (_, gone) in answers.items() if sk in granted and not gone)
+    else:
+        live.update(sk for sk, (i, _) in answers.items() if i in granted)
     if was is not None:
         await tx.fetchval(SORTS_BACK, was)
     out: dict[int, tuple[bool, bool] | None] = {}

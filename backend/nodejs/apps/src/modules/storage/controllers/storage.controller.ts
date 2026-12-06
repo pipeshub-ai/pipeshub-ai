@@ -14,6 +14,7 @@ import {
   STORAGE_WRITE_FAILED_MESSAGE,
   MAX_SIGNED_URL_TTL_SECONDS,
   CONNECTOR_VRID_PAGE_DEFAULT,
+  CONNECTOR_DOCUMENT_PAGE_DEFAULT,
   ARTIFACT_URL_TTL_SECONDS,
   ARTIFACT_RETIRING_STALE_MS,
   ARTIFACT_RETIRING_HEARTBEAT_MS,
@@ -68,7 +69,6 @@ import {
   getBaseUrl,
   getDocumentInfo,
   getFullDocumentPath,
-  storedCopies,
   getStorageVendor,
   getVersionFilePath,
   hasExtension,
@@ -90,10 +90,20 @@ import {
   paidResultsRecordRoot,
 } from '../utils/paid-results';
 import { purgePaidResultsOlderThan } from '../utils/paid-results-purge';
+import { UPLOADS_PAGE_SCAN_MAX } from '../validators/validators';
+import {
+  assertVersionStored,
+  pruneAfterNewVersion,
+} from '../utils/file-versions';
 import { localEtagOf } from '../utils/storage-fingerprint';
 import { UploadDocumentService } from './storage.upload.service';
 import { withWriteWindow } from './storage.write-window';
 import { readDocumentWithFingerprint } from './storage.fingerprint';
+import {
+  artifactSetRootOf,
+  deleteConnectorDocuments,
+  purgeStoredDocuments,
+} from './storage.removal';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
 import { storedServiceEndpoint } from '../utils/service-endpoint';
 import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
@@ -195,20 +205,6 @@ function tagOf(doc: ScopedDocument, key: string): unknown {
 // Older records filed their documents at the flat `records/{id}` path.
 const flatRecordPath = (orgId: string, virtualRecordId: string): string =>
   getFullDocumentPath(orgId, `records/${virtualRecordId}`);
-
-// Rebuilt from the set's ids rather than read from the stored root, so a
-// damaged row can never point a tree delete anywhere else. `rev` is the set's
-// key, so a stored write's own set rebuilds to its own root here and in code
-// built before writes had their own sets.
-function artifactSetRootOf(document: {
-  orgId: unknown;
-  artifactSet?: { virtualRecordId: string; rev: string };
-}): string | null {
-  const set = document.artifactSet;
-  return set
-    ? getArtifactSetRoot(String(document.orgId), set.virtualRecordId, set.rev)
-    : null;
-}
 
 /** A set's key (`artifactSet.rev`): the revision, or `{rev}-{writeId}` for a stored write's own set. */
 const artifactSetKey = (rev: string, writeId: string | undefined): string =>
@@ -445,10 +441,11 @@ export class StorageController {
     return storageType ?? undefined;
   }
 
+  /** A missing or empty saved type is local, as in StorageService.initialize. */
   protected async getConfiguredStorageType(
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string> {
-    return (await this.readConfiguredStorageType(req)) ?? 'local';
+    return (await this.readConfiguredStorageType(req)) || 'local';
   }
 
   /** The per-file cap the internal upload route enforces, before its own ceiling. */
@@ -843,38 +840,7 @@ export class StorageController {
       return;
     }
     const adapter = await this.initializeStorageAdapter(req);
-    for (const document of documents) {
-      const artifactRoot = artifactSetRootOf(document);
-      if (artifactRoot !== null) {
-        try {
-          await adapter.deleteTree(artifactRoot);
-        } catch (error) {
-          throw storageUnavailable(
-            'Could not remove the stored files; the document was kept so the removal can be retried',
-            error,
-          );
-        }
-      }
-      for (const copy of storedCopies(document)) {
-        try {
-          await adapter.deleteObject(copy);
-        } catch (error) {
-          throw storageUnavailable(
-            'Could not remove the stored file; the document was kept so the removal can be retried',
-            error,
-          );
-        }
-      }
-      if (claims === undefined) {
-        await getDocumentRepository().remove(document._id, orgId);
-      } else {
-        await getDocumentRepository().removeClaimedArtifactSet(
-          document._id,
-          orgId,
-          claims,
-        );
-      }
-    }
+    await purgeStoredDocuments(adapter, documents, orgId, claims);
   }
 
   /**
@@ -2030,6 +1996,118 @@ export class StorageController {
     }
   }
 
+  /**
+   * Removes a placeholder whose file never reached storage, for a writer whose upload failed before or during its
+   * PUT. Refused (and kept) for anything that holds content: versions, a retirement, an artifact set, a live writer,
+   * an object at its path, or a write after the state was read.
+   */
+  async abandonUnstored(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = requireId(extractOrgId(req), 'organization');
+      const repo = getDocumentRepository();
+      const document = await repo.get(orgId, String(req.params.documentId));
+      if (!document) {
+        res.status(HTTP_STATUS.OK).json({ deleted: false });
+        return;
+      }
+      if (
+        document.versionHistory?.length ||
+        document.retiredAt ||
+        document.artifactSet
+      ) {
+        throw new ConflictError('This document holds content; it was kept');
+      }
+      const state = await repo.peekWriteState(orgId, document._id);
+      if (!state) {
+        res.status(HTTP_STATUS.OK).json({ deleted: false });
+        return;
+      }
+      if (state.writers.length > 0) {
+        throw new ConflictError('This document is being written; it was kept');
+      }
+      const adapter = await this.initializeStorageAdapter(req);
+      let exists: boolean;
+      try {
+        exists = await adapter.objectExists(document);
+      } catch (error) {
+        throw storageUnavailable(
+          'Could not confirm the file is absent from storage; the document was kept',
+          error,
+        );
+      }
+      if (exists) {
+        throw new ConflictError(
+          'The file is in storage; the document was kept',
+        );
+      }
+      if (!(await repo.removeIfWriteSeq(orgId, document._id, state.writeSeq))) {
+        throw new ConflictError(
+          'The document changed while it was being removed; it was kept',
+        );
+      }
+      try {
+        await adapter.deleteObject(document);
+      } catch (error) {
+        this.logger.warn(
+          'Could not clear the path of an abandoned placeholder',
+          {
+            documentId: document._id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
+      res.status(HTTP_STATUS.OK).json({ deleted: true });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** One page of the rows filed under a knowledge-base folder, for the abandoned-upload sweep. */
+  async pageUploads(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = requireId(extractOrgId(req), 'organization');
+      const q = req.query as Record<string, string | undefined>;
+      const after =
+        q.afterPath !== undefined && q.afterId !== undefined
+          ? { documentPath: q.afterPath, _id: q.afterId }
+          : undefined;
+      const page = await getDocumentRepository().pageUnderPrefix(
+        orgId,
+        getFullDocumentPath(orgId, String(q.prefix)),
+        after,
+        Number(q.scan ?? UPLOADS_PAGE_SCAN_MAX),
+        Number(q.createdAfter),
+        Number(q.createdBefore),
+      );
+      res.status(HTTP_STATUS.OK).json({
+        items: page.items.map((i) => {
+          const connectorId = i.customMetadata?.find(
+            (m) => m.key === 'connectorId' && typeof m.value === 'string',
+          )?.value as string | undefined;
+          return {
+            _id: i._id,
+            createdAt: i.createdAt,
+            awaitingDirectUpload: i.awaitingDirectUpload === true,
+            tags: connectorId ? { connectorId } : {},
+          };
+        }),
+        next: page.next
+          ? { afterPath: page.next.documentPath, afterId: page.next._id }
+          : null,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   // Same condition as download (getDocumentInfoFromDb): absent, another org's, or deleted.
   async findMissingDocuments(
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
@@ -2066,38 +2144,14 @@ export class StorageController {
     try {
       const orgId = String(extractOrgId(req));
       const connectorId = String(req.params.connectorId);
-      const { prefixes, scope } = connectorStorageScope(orgId, connectorId);
-      const repo = getDocumentRepository();
-
+      const { scope } = connectorStorageScope(orgId, connectorId);
       const adapter = await this.initializeStorageAdapter(req);
-
-      for (const prefix of prefixes) {
-        await adapter.deleteTree(prefix);
-      }
-
-      // A tagged document can live outside those prefixes (e.g. the flat
-      // records/<vrid> path); its files go with its row.
-      for await (const doc of repo.streamTaggedOutsidePrefixes(orgId, scope)) {
-        const root = getDocumentRootPath(
-          orgId,
-          doc._id,
-          undefined,
-          doc.documentPath,
-        );
-        try {
-          await adapter.deleteTree(root);
-        } catch (error) {
-          this.logger.warn(
-            'deleteByConnector: could not delete a tagged document outside the connector prefixes',
-            {
-              documentId: doc._id,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          );
-        }
-      }
-
-      const deleted = await repo.deleteByConnector(orgId, scope);
+      const deleted = await deleteConnectorDocuments(
+        adapter,
+        orgId,
+        scope,
+        this.logger,
+      );
 
       this.logger.info('Deleted storage documents for a connector', {
         connector_id: connectorId,
@@ -2142,6 +2196,54 @@ export class StorageController {
       const last = docs[docs.length - 1];
       res.status(HTTP_STATUS.OK).json({
         virtualRecordIds: [...ids],
+        next: docs.length === limit && last !== undefined ? last._id : null,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Pages a connector's live documents with their string tags and creation
+   * time, optionally only those uploaded to one folder, so a caller can find
+   * the ones no record refers to any more.
+   */
+  async listConnectorDocuments(
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const orgId = extractOrgId(req);
+      const connectorId = String(req.params.connectorId);
+      const after =
+        typeof req.query.after === 'string' ? req.query.after : undefined;
+      const limit = Number(req.query.limit ?? CONNECTOR_DOCUMENT_PAGE_DEFAULT);
+      const folder =
+        typeof req.query.path === 'string'
+          ? getFullDocumentPath(orgId, req.query.path)
+          : undefined;
+      const { scope } = connectorStorageScope(orgId, connectorId);
+      const docs = await getDocumentRepository().pageConnectorDocuments(
+        orgId,
+        scope,
+        after,
+        limit,
+        folder,
+      );
+      const last = docs[docs.length - 1];
+      res.status(HTTP_STATUS.OK).json({
+        documents: docs.map((doc) => ({
+          documentId: doc._id,
+          documentName: doc.documentName ?? null,
+          documentPath: doc.documentPath ?? null,
+          createdAt: typeof doc.createdAt === 'number' ? doc.createdAt : null,
+          tags: Object.fromEntries(
+            (doc.customMetadata ?? [])
+              .filter((m) => typeof m.value === 'string')
+              .map((m) => [m.key, m.value]),
+          ),
+        })),
         next: docs.length === limit && last !== undefined ? last._id : null,
       });
     } catch (error) {
@@ -2686,6 +2788,7 @@ export class StorageController {
 
     if (doc.isVersionedFile && doc.versionHistory?.length) {
       set.versionHistory = doc.versionHistory.map((v) => {
+        if (v.prunedAt !== undefined) return v;
         const vExt = normalizeExtension(v.extension ?? doc.extension ?? '');
         const versionUrl = adapter.getObjectUrl(
           getVersionFilePath(newRoot, v.version ?? 0, vExt),
@@ -2744,13 +2847,14 @@ export class StorageController {
       if (!document.isVersionedFile && resolvedVersion !== undefined) {
         throw new BadRequestError('This is a non-versioned document');
       }
+      assertVersionStored(document, resolvedVersion);
 
       const storageType = await this.readConfiguredStorageType(req);
       const storageVendorInETCD = storageType;
 
       // TODO: fix this usage
       if (document.storageVendor !== storageVendorInETCD) {
-        throw new BadRequestError(
+        throw new ConflictError(
           'Storage vendor mismatch, provided storage vendor is not the same as the one used to create the document',
         );
       }
@@ -2819,6 +2923,7 @@ export class StorageController {
       ) {
         throw new BadRequestError("This version doesn't exist");
       }
+      assertVersionStored(document, resolvedVersion);
 
       const adapter = await this.initializeStorageAdapter(req);
       const bufferResult = await adapter.getBufferFromStorageService(
@@ -3184,9 +3289,21 @@ export class StorageController {
       });
 
       res.status(HTTP_STATUS.OK).json(saved);
+      void this.pruneAfterNewVersion(req, saved);
     } catch (error) {
       next(error);
     }
+  }
+
+  private pruneAfterNewVersion(
+    req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
+    document: Document,
+  ): Promise<void> {
+    return pruneAfterNewVersion(
+      () => this.initializeStorageAdapter(req),
+      document,
+      this.logger,
+    );
   }
 
   async rollBackToPreviousVersion(
@@ -3234,6 +3351,7 @@ export class StorageController {
           `Cannot rollback to version ${versionNum}: current latest is version ${currentVersion - 1}`,
         );
       }
+      assertVersionStored(document, versionNum);
       const adapter = await this.initializeStorageAdapter(req);
       const basePath = getDocumentRootPath(
         orgId,

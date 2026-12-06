@@ -13,6 +13,9 @@ from fastapi import HTTPException
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     GraphDataStore,
     ensure_written,
@@ -22,6 +25,7 @@ from app.modules.agents.knowledge_scope import source_reach
 from app.modules.agents.service.access_validator import AccessValidator
 from app.modules.agents.service.builders import (
     SPLIT_PATH_EXPECTED_PARTS,
+    _assert_knowledge_sources_exist,
     _assert_mcp_servers_exist,
     _assert_no_personal_mcp_servers,
     _assert_no_personal_toolsets,
@@ -40,6 +44,7 @@ from app.modules.agents.service.builders import (
     _finish_removing_old_knowledge,
     _finish_unlinking_old,
     _format_web_search_for_response,
+    _in_org,
     _mcp_attachments_unreadable,
     _names_an_instance,
     _parse_default_reasoning_effort,
@@ -76,6 +81,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils import error_class
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import check_agent_permission_or_503, get_agent_or_503
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
@@ -93,6 +99,9 @@ class AgentWriteHooks:
 
     check_mcp_tools: Callable[[dict[str, dict[str, Any]]], Awaitable[None]] | None = None
     document_fields: Callable[[str, str, dict[str, Any] | None], Awaitable[dict[str, Any]]] | None = None
+    # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
+    # editor was shown without them (a connector whose access limit does not admit them).
+    keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
 
 
 class AgentService:
@@ -241,7 +250,11 @@ class AgentService:
             await _assert_service_account_knowledge(
                 knowledge_sources, graph_provider, org_key, user_context["userId"],
                 bound=bool(service_account_binding),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
+        else:
+            # A service agent's sources are checked above; every other agent's are checked here.
+            await _assert_knowledge_sources_exist(knowledge_sources, graph_provider, org_key)
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
             service_account=is_service_account and get_agent_caller_policy().service_agents_keep_their_own_access(),
@@ -295,7 +308,7 @@ class AgentService:
             transaction_id = tx_store.txn
 
             # Step 1: Create agent node
-            ensure_written(await graph_provider.batch_upsert_nodes([agent], CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
+            ensure_written(await graph_provider.batch_upsert_nodes(_in_org([agent]), CollectionNames.AGENT_INSTANCES.value, transaction=transaction_id), "the agent")
 
             # Step 2: Create permission edge(s)
             # share_with_org already validated above before starting transaction
@@ -369,7 +382,7 @@ class AgentService:
 
                 # Batch create toolset nodes
                 if toolset_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(toolset_nodes, CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(toolset_nodes), CollectionNames.AGENT_TOOLSETS.value, transaction=transaction_id), "the agent's toolsets")
 
                 # Create agent -> toolset edges
                 agent_toolset_edges = [
@@ -425,7 +438,7 @@ class AgentService:
 
                 # Batch create tool nodes
                 if tool_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(tool_nodes, CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(tool_nodes), CollectionNames.AGENT_TOOLS.value, transaction=transaction_id), "the agent's tools")
 
                 # Batch create toolset -> tool edges
                 if toolset_tool_edges:
@@ -482,7 +495,7 @@ class AgentService:
 
                 # Batch create knowledge nodes
                 if knowledge_nodes:
-                    ensure_written(await graph_provider.batch_upsert_nodes(knowledge_nodes, CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
+                    ensure_written(await graph_provider.batch_upsert_nodes(_in_org(knowledge_nodes), CollectionNames.AGENT_KNOWLEDGE.value, transaction=transaction_id), "the agent's knowledge sources")
 
                 # Create agent -> knowledge edges
                 agent_knowledge_edges = [
@@ -594,14 +607,14 @@ class AgentService:
         )
 
         # Check permissions first, then fetch full agent data
-        perm = await graph_provider.check_agent_permission(agent_id, user_key, org_key)
+        perm = await check_agent_permission_or_503(graph_provider, agent_id, user_key, org_key)
         if not perm:
             raise AgentNotFoundError(agent_id)
 
         if not perm.get("can_edit", False):
             raise PermissionDeniedError("edit this agent (only owner can edit)")
 
-        agent = await graph_provider.get_agent(agent_id, org_key)
+        agent = await get_agent_or_503(graph_provider, agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
 
@@ -709,6 +722,18 @@ class AgentService:
                 error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
                 raise _toolset_attachments_unreadable() from e
         _assert_no_personal_toolsets(attached_toolsets, shared_with_org=final_shared, service_account=final_service_account)
+        if "knowledge" in body and not final_service_account:
+            # A service agent's sources are checked below; every other agent's are checked here. Only the
+            # sources this save adds: one already on the agent was accepted when it was added, so an agent
+            # whose source has since gone can still be saved, and the source removed, as before.
+            stored_knowledge: list[dict[str, Any]] = [
+                k for k in agent.get("knowledge") or [] if isinstance(k, dict)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+            ]
+            on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge}
+            await _assert_knowledge_sources_exist(
+                [cid for cid in _parse_knowledge_sources(body.get("knowledge", [])) if cid not in on_agent],
+                graph_provider, org_key,
+            )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
             await _assert_service_account_knowledge(
                 _parse_knowledge_sources(body.get("knowledge")) if "knowledge" in body
@@ -717,6 +742,7 @@ class AgentService:
                 org_key,
                 user_context["userId"],
                 bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
+                licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
         api_actions_as_agent = (
@@ -728,6 +754,14 @@ class AgentService:
                 body.get("apiToolsetTools", agent.get("apiToolsetTools") or []), self._config,
                 org_key, service_account=api_actions_as_agent,
             )
+
+        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
+        # save that has already written the rest.
+        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
+        if "knowledge" in body:
+            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
+            if self._hooks.keep_hidden_titles is not None:
+                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
 
         # After every validation, before the first other write.
         await self._before_update_write(agent, agent_id, actor, body)
@@ -995,10 +1029,6 @@ class AgentService:
 
         # Update knowledge if provided in request (even if empty array - means delete all)
         if "knowledge" in body:
-            # Parse knowledge sources first to validate before deletion
-            knowledge_sources = _parse_knowledge_sources(body.get("knowledge", []))
-            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
-
             transaction_id = None
             new_knowledge_keys: list[str] = []
             deleted_old_ids: list[str] = []

@@ -378,6 +378,17 @@ export function withoutLabelFields<T>(row: T): T {
   return out as T;
 }
 
+/**
+ * A row as it leaves the server, without the records its run read (`sourcesRead`): they stay here, as its label does,
+ * since they name what a reader may not open. The reader check reads them; a frame or a response never carries them.
+ */
+export function withoutSourcesRead<T>(row: T): T {
+  if (row === null || typeof row !== 'object' || !('sourcesRead' in row))
+    return row;
+  const { sourcesRead: _read, ...rest } = row as Plain;
+  return rest as T;
+}
+
 /** How far a reader may rely on a row's own label. Anything but `ok` means only the asker may read the answer. */
 export type LabelState =
   'ok' | 'legacy' | 'missing' | 'unknown_version' | 'stale' | 'incomplete';

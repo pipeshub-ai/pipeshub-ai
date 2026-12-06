@@ -195,6 +195,9 @@ fields:
   purge_last_error:
     required: false
     type: string
+  purge_last_failed_at:
+    required: false
+    type: integer
   md5_hash:
     required: false
     type: string
@@ -264,6 +267,9 @@ fields:
   size_in_bytes:
     required: false
     type: integer
+  source_attributes:
+    required: false
+    type: object
   source_created_at:
     required: false
     type: integer

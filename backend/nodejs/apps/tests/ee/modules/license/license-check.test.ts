@@ -226,6 +226,63 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
+    it('denies sync once the license in force stops verifying, though a renewal dated ahead still does', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(store.answer()).to.deep.include({ allowed: true });
+      const otherAddress = 'https://other.license.test';
+      process.env[PUBLIC_URL_ENV] = otherAddress;
+      try {
+        // The renewal names the new address, so the license in force no longer verifies here.
+        await installLicense(
+          store,
+          signed(
+            payload({
+              licenseId: 'lic_renewal',
+              url: otherAddress,
+              startDate: at(NOW, DAY_MS).toISOString(),
+              endDate: at(NOW, 40 * DAY_MS).toISOString(),
+            }),
+          ),
+          NOW,
+        );
+        expect((await licenseStatus(store, NOW)).status).to.equal('pending');
+        expect(await publishAt(NOW)).to.deep.equal({
+          allowed: false,
+          until: null,
+          status: 'pending',
+        });
+      } finally {
+        process.env[PUBLIC_URL_ENV] = ADDRESS;
+      }
+    });
+
+    it('denies sync when the license that stopped verifying is replaced, under its id, by one dated ahead', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(store.answer()).to.deep.include({ allowed: true });
+      const otherAddress = 'https://other.license.test';
+      process.env[PUBLIC_URL_ENV] = otherAddress;
+      try {
+        await installLicense(
+          store,
+          signed(
+            payload({
+              url: otherAddress,
+              startDate: at(NOW, DAY_MS).toISOString(),
+              endDate: at(NOW, 40 * DAY_MS).toISOString(),
+            }),
+          ),
+          NOW,
+        );
+        const denied = { allowed: false, until: null, status: 'pending' };
+        expect(store.answer()).to.deep.equal(denied);
+        expect((await licenseStatus(store, NOW)).permissionSync).to.deep.equal(
+          denied,
+        );
+      } finally {
+        process.env[PUBLIC_URL_ENV] = ADDRESS;
+      }
+    });
+
     it('allows sync with a valid key, through grace, and stops at the end of grace', async () => {
       const result = await installLicense(store, signed(payload()), NOW);
       expect(result).to.deep.include({
@@ -315,6 +372,35 @@ describe('license check: features, install and the permission sync answer', () =
   });
 
   describe('installing a key', () => {
+    it('keeps both of two installs started at the same moment', async () => {
+      // A store that yields between each read and write, so the two installs interleave.
+      const slow = new MemoryStore();
+      const read = slow.read.bind(slow);
+      slow.read = async (key: string) => {
+        const value = await read(key);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return value;
+      };
+      const renewal = signed(
+        payload({
+          licenseId: 'lic_check_renewal',
+          issuedAt: NOW.toISOString(),
+          startDate: END.toISOString(),
+          endDate: at(END, 30 * DAY_MS).toISOString(),
+        }),
+      );
+      await Promise.all([
+        installLicense(slow, signed(payload()), NOW),
+        installLicense(slow, renewal, NOW),
+      ]);
+      const stored = (await slow.read(LICENSE_FILES_KEY)) as {
+        licenses: SignedLicense[];
+      };
+      expect(
+        stored.licenses.map((file) => file.license.licenseId),
+      ).to.have.members([payload().licenseId, 'lic_check_renewal']);
+    });
+
     it('reports a file installed twice as already installed', async () => {
       const file = signed(payload());
       await installLicense(store, file, NOW);
@@ -726,6 +812,20 @@ describe('license check: features, install and the permission sync answer', () =
           ].sort(),
         );
       });
+    });
+
+    it('refuses a body without a license file before reading the store', async () => {
+      await serve(async (url) => {
+        for (const body of [{}, { license: 'text' }, { license: [] }]) {
+          const refused = await post(url, body);
+          expect(refused.status).to.equal(400);
+          // The request validator's answer, not the license check's (HTTP_LICENSE_MALFORMED).
+          expect(await refused.json()).to.deep.include({
+            code: 'VALIDATION_ERROR',
+          });
+        }
+      });
+      expect(store.writes).to.deep.equal([]);
     });
 
     it('answers a refused file with its reason', async () => {
