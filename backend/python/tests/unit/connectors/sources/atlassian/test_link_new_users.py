@@ -177,6 +177,42 @@ async def test_jira_cloud_pass_takes_the_old_accounts_grants_before_linking_a_ne
 
 
 @pytest.mark.asyncio
+async def test_jira_cloud_pass_queues_a_new_holder_already_linked_elsewhere_for_the_next_syncs_reread() -> None:
+    """The link pass between syncs moves an address to an account linked at another address: that account is saved
+    for the next sync's reread before the old holder's grants go."""
+    import json
+    from functools import partial
+
+    from app.config.constants.arangodb import Connectors
+    from app.models.entities import AppUser
+
+    a = AppUser(id="nx", app_name=Connectors.JIRA, connector_id="c", source_user_id="A", email="x@x.com", full_name="a")
+    b_before = AppUser(id="ny", app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="y@x.com", full_name="b")
+    b_now = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="x@x.com", full_name="b")
+    c = _jira(JiraConnector)
+    c.connector_id = "c"
+    c._stored_app_users = [a, b_before]
+    c._fetch_users = AsyncMock(return_value=[b_now])
+    c._keep_licensed_users = AsyncMock(side_effect=lambda users, _mapping: users)
+    order = MagicMock()
+    order.attach_mock(AsyncMock(return_value={}), "read")
+    order.attach_mock(AsyncMock(), "save")
+    order.attach_mock(AsyncMock(), "remove")
+    order.attach_mock(AsyncMock(), "link")
+    c.issues_sync_point.read_sync_point = order.read
+    c.issues_sync_point.update_sync_point = order.save
+    c.data_entities_processor.remove_user_node_access_to_connector = order.remove
+    c.data_entities_processor.on_new_app_users = order.link
+    c._note_people_to_reread = partial(JiraConnector._note_people_to_reread, c)
+    c._link_app_users = partial(JiraConnector._link_app_users, c)
+
+    await JiraConnector._link_users_groups_and_roles(c)
+
+    assert [m[0] for m in order.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
+    order.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+
+
+@pytest.mark.asyncio
 async def test_jira_cloud_pass_links_only_users_with_product_access() -> None:
     c = _jira(JiraConnector)
     c._fetch_users = AsyncMock(return_value=["u", "unlicensed"])
