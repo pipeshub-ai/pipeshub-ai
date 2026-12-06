@@ -9068,6 +9068,15 @@ class DataSourceEntitiesProcessor:
             await self._access_changed([connector_id])
         return removed
 
+    @retry_on_deadlock()
+    async def remove_user_node_access_to_connector(self, connector_id: str, user_node_id: str) -> int:
+        """``remove_user_access_to_connector`` for one user's node (``get_all_app_users`` ids): the grants go, the
+        link stays. For an address two users share, where the email does not tell them apart."""
+        if await self.skips_permission_writes(connector_id):
+            return 0
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            return await tx_store.remove_user_access_to_connector(connector_id, user_node_id)
+
     async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict[str, Any]]:
         """The connector's records the user (graph node id) holds a direct USER grant on. A failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
