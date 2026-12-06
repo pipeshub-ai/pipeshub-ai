@@ -29,6 +29,7 @@ from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kh_listing import (
     UNDECIDED_MAX,
+    VIEWER_GRANTS,
     KhGrants,
     class_sets,
 )
@@ -102,6 +103,12 @@ UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM
 ORDER BY kind, n""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
     "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
     "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)", "$2"))
+# A fingerprint of what :data:`_GATE_SQL` and ``kh_listing.VIEWER_GRANTS`` return for the user ($5: the gated connectors' kg keys, $6: the organisation's share types), computed
+# where the rows are: equal fingerprints in two snapshots are equal rows, so a page of a listing can take its probe's read of them without decoding them again.
+_VIEWER_PRINT = ("/* pipeshub:kg.viewer_print */ SELECT (SELECT md5(coalesce(string_agg(format('%L,%L,%L,%L,%L,%s', g.kind, g.coll, g.id, g.cid, g.via, g.n), ';' "
+                 "ORDER BY g.kind, g.n, g.coll, g.id, g.cid, g.via), '')) FROM (" + _GATE_SQL.split("*/", 1)[1] + ") g) AS gate, "
+                 "(SELECT md5(coalesce(string_agg(v.app_sk::text || ':' || v.sks::text, ';' ORDER BY v.app_sk), '')) FROM ("
+                 + VIEWER_GRANTS.split("*/", 1)[1].replace("$3::bigint[]", "$5::bigint[]").replace("$4::text[]", "$6::text[]") + ") v) AS grants")
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``
 # on Neo4j: without it the user is no grantee, holds no link and gates nothing, so ``_gate_rows`` answers None. A limited app (accessLimit set)
 # ignores the edges and links above and is gated for whom the limit admits, when it is this org's (access_sql.app_of_org: its orgId, or none
@@ -252,6 +259,11 @@ class PermissionsMixin(PgBase):
             return {"grantee_ids": grantees, "gated_app_ids": gated, "by_connector": {k: list(dict.fromkeys(v)) for k, v in by_conn.items()}}
         # one snapshot outside a transaction: the gate and the grants are one state of the graph
         return await self._q(go, transaction, isolation="repeatable_read", timeout_ms=_timeout_ms(timeout))
+
+    async def _kh_viewer_print(self, tx: Tx, org: str, user_key: str, app_sks: tuple[int, ...]) -> str:
+        """:data:`_VIEWER_PRINT` in ``tx``'s snapshot."""
+        r = await tx.fetchrow(_VIEWER_PRINT, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(app_sks), list(ORG_SHARE_PERMISSION_TYPES))
+        return f"{r['gate']}:{r['grants']}"
 
     async def _check_gate(self, tx: Tx, org: str, user_key: str) -> dict[str, Any]:
         """The access a check reads when the caller holds none: the gate of ``get_knowledge_hub_access_v3`` without its grants (``linked`` instead), so the check reads the grants

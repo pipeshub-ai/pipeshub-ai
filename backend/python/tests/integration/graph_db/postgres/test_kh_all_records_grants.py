@@ -205,6 +205,30 @@ async def test_a_page_given_a_listings_grants_reads_by_node_id_when_kg_fell_behi
     assert {"A1", "L3"} <= got and reads and not any(reads), (got, reads)
 
 
+async def test_a_grant_revoked_and_drained_after_the_probe_opens_nothing_attached_below_it(pg_db, monkeypatch, reads) -> None:
+    """u1's grant on folder F is revoked, a record k9 is attached below F (it inherits from F), and kg drains it all, between the listing's probe and its first page: kg serves
+    every connector again, and F keeps u2's grant (so its class still opens it to F's holders), so only u1's grant rows tell the probe's read from the page's. Neither F, its
+    children nor k9 are listed; A1 still is."""
+    p, org = prov(pg_db), new_org()
+    await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "F"), kgg._perm("u2", "users", "F"), kgg._perm("u1", "users", "A1")])
+    assert {"F", "k0", "A1"} <= seen(await all_records(p, org, "u1", limit=50))
+    real = p.kh_pages_read_grants
+
+    async def then_revoke_attach_drain(*a: Any) -> bool:  # noqa: ANN401
+        ok = await real(*a)
+        with ctx(org):
+            await p.batch_delete_edges([{"from_id": "u1", "from_collection": "users", "to_id": "F", "to_collection": "records"}], "permission")
+            await p.batch_upsert_nodes([{**kgg._rec("k9", "app1"), "orgId": org}], "records")
+            await p.batch_create_edges([kgg.edge("F", "records", "k9", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+            await p.batch_create_edges([kgg.edge("k9", "records", "F", "records")], "inheritPermissions")
+        await drain_org(pg_db, org)
+        return ok
+    monkeypatch.setattr(p, "kh_pages_read_grants", then_revoke_attach_drain)
+    reads.clear()
+    got = seen(await all_records(p, org, "u1", limit=50))
+    assert "A1" in got and not ({"F", "k0", "k1", "k9"} & got) and reads and all(reads), (got, reads)
+
+
 # a connector kg holds current but does not serve (``kg.read.serves``): its keys are not vouched for, so every page reads the grants by node id
 NOT_SERVED = {
     "shadow": "UPDATE kg.projection_state s SET mode = 'shadow' FROM kg.node_keys k WHERE k.org_id = s.org_id AND k.sk = s.app_sk AND s.org_id = $1 AND k.coll = 1 AND k.id = 'app2'",
