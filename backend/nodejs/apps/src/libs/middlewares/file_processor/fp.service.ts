@@ -332,7 +332,7 @@ export class FileProcessorService implements IFileUploadService {
   private contentMatchesClaim(file: Express.Multer.File): boolean {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a batch can hold holes, as processBufferFiles allows
     if (!file?.buffer) return true;
-    const resolve = (name: string) => {
+    const resolve = (name: string): string | null | undefined => {
       const ext = getFileExtension(name);
       return ext ? this.configuration.resolveMimeType?.(ext) : null;
     };

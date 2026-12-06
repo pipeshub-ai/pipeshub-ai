@@ -1392,7 +1392,7 @@ export const updateRecord =
         // The record keeps its type, and the stream serves the new bytes under it.
         if (
           !contentMatchesType(
-            req.body.fileBuffer.buffer as Buffer,
+            hasFileBuffer as Buffer, // the uploaded bytes (see hasFileBuffer above)
             recordDetail.record?.mimeType,
           )
         ) {
