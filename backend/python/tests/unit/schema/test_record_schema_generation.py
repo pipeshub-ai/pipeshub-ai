@@ -39,8 +39,9 @@ PINNED = {
     # A record-index build before main took 10 stamped 10 for its own rule (+ sourceAttributes); 11 is above it.
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
     12: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
-    # Builds of this change made before it moved above main's generation stamped 13 with this rule (the one of its first pin). It is pinned as
-    # history only: the current generation is above it, so a database stamped 13 is widened to the current rule (RecordSchemaGuard.ensure_wide).
+    # Builds of this change made before it moved above main's generation stamped 13, with one of two rules: most of those commits wrote
+    # `375180d3...` (the owed fields without `owedSince`), and a few wrote this one (with it). Neither is pinned as a current rule: the current
+    # generation is above both, so a database stamped 13 is widened to the current rule (RecordSchemaGuard.ensure_wide) whichever it carries.
     13: "07726cf93e12dd46373b06e8c5c7285393248f88abb7d6817c400cd659471fce",  # an earlier build of the owed-enrichment change (+ classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince)
     14: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince (12's rule again, above the 13 an earlier build stamped)
 }
