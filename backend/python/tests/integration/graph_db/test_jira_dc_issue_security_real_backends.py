@@ -251,12 +251,13 @@ async def _sync_project(world: dict[str, Any]) -> None:
         await _write(world, [issue])
 
 
-async def _write(world: dict[str, Any], issues: list[dict], *, again: bool = False) -> None:
+async def _write(world: dict[str, Any], issues: list[dict], *, again: bool = False,
+                 users: list[AppUser] | None = None) -> None:
     """Build and write issues as a sync does; ``again`` rebuilds unchanged ones, as a re-read does."""
     for issue in issues:
         SOURCE[issue["id"]] = issue
     connector = world["connector"]
-    built = await connector._build_issue_records(issues, PROJECT_ID, _users(world), is_new_project=again)
+    built = await connector._build_issue_records(issues, PROJECT_ID, users or _users(world), is_new_project=again)
     await connector._process_new_records(built, PROJECT_KEY, {"new_count": 0, "updated_count": 0})
 
 
@@ -717,3 +718,48 @@ async def test_while_the_holders_are_unread_a_changed_issue_drops_its_reporter_a
         issue = BROWSE_ISSUES[label][0] if label == "PROJ-21" else leveled
         await _write(world, [{**issue, "fields": {**issue["fields"], "updated": later, "security": None}}])
     assert not await _mismatches(world, {**_browse_readers(), "PROJ-21": PROJECT_READERS, "PROJ-25": PROJECT_READERS}, by_key)
+
+
+async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(world: dict[str, Any]) -> None:
+    """dave reads PROJ-21, PROJ-23 and PROJ-24 only as their reporter. His Jira user is deactivated and a new user,
+    named on no issue, gets his address: the same PipesHub user stays linked through it, but those issues (not read
+    again, nothing on them changed) are no longer his. An issue that names the new account, when read, is his again.
+    Everyone else keeps what they read."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    assert not await _mismatches(world, _browse_readers(), by_key)
+    connector, processor, connector_id = world["connector"], world["processor"], world["connector_id"]
+    points: dict[str, dict] = {}
+    connector.issues_sync_point = MagicMock(
+        read_sync_point=AsyncMock(side_effect=points.get),
+        update_sync_point=AsyncMock(side_effect=points.__setitem__))
+    new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER10900",
+                       org_id=world["org_id"], email=_email("dave", world["run"]), full_name="dave", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave]
+
+    async def sync_users() -> None:
+        """The user steps of run_sync, in its order: the active list shows the old user deactivated."""
+        connector._stored_app_users = await processor.get_all_app_users(connector_id)
+        connector._listed_user_keys = {u.source_user_id for u in listed}
+        connector._seen_user_keys = connector._listed_user_keys | {PEOPLE["dave"]}
+        connector._licensed_keys = set(connector._listed_user_keys)
+        await connector._withdraw_ineligible_app_users(listed)
+        await processor.on_new_app_users(listed)
+        await connector._withdraw_unlisted_app_users(listed)
+
+    await sync_users()
+    readers = {key: who - {"dave"} for key, who in _browse_readers().items()}
+    assert not await _mismatches(world, readers, by_key)
+    linked = {u.source_user_id for u in await processor.get_all_app_users(connector_id) if u.email == new_dave.email}
+    assert linked == {"JIRAUSER10900"}, "the user stays linked through the new account"
+
+    issue = BROWSE_ISSUES["PROJ-21"][0]
+    await _write(world, [{**issue, "fields": {**issue["fields"], "updated": "2024-06-17T10:00:00.000+0000",
+                                              "reporter": {"key": "JIRAUSER10900", "name": "dave2"}}}], users=listed)
+    readers["PROJ-21"] = readers["PROJ-21"] | {"dave"}
+    assert not await _mismatches(world, readers, by_key)
+
+    # Later syncs: Jira still shows the old user deactivated, but the stored link names the new one now, so nothing
+    # is taken from the new account's own grants.
+    for _ in range(2):
+        await sync_users()
+        assert not await _mismatches(world, readers, by_key)
