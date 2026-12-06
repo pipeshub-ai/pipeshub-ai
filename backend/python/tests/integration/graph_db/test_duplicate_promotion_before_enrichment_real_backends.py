@@ -40,7 +40,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.resource_governor.models import ParseTier
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -1289,7 +1289,8 @@ async def test_a_siblings_final_outcome_without_enrichment_is_the_copys_outcome(
     await _LegacyRig(provider, org).sweep_pass()
 
     copy = await _get(provider, f"copy-{run}")
-    assert (copy["extractionStatus"], copy.get("reason")) == (status, reason)
+    # a FAILED outcome shows the user-facing sentence, not the sibling's internal reason, as the twin's own record does
+    assert (copy["extractionStatus"], copy.get("reason")) == (status, ENRICHMENT_FAILED if status == "FAILED" else reason)
     assert _present(copy, ENTITIES_OWED, ENTITIES_DUE) == []
     if status == "FAILED":
         assert copy[CLASSIFY_OWED] is True and _present(copy, CLASSIFY_DUE) == []
@@ -1621,7 +1622,7 @@ async def test_a_sibling_finalised_for_want_of_a_source_does_not_hide_a_failed_o
     await _owed_copy(provider, f"copy-{run}", org)
     await _LegacyRig(provider, org).sweep_pass()
     copy = await _get(provider, f"copy-{run}")
-    assert (copy["extractionStatus"], copy.get("reason")) == ("FAILED", "parse_error")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("FAILED", ENRICHMENT_FAILED)
 
 
 async def test_the_entities_legacy_settle_is_fenced_too(world, monkeypatch: pytest.MonkeyPatch) -> None:

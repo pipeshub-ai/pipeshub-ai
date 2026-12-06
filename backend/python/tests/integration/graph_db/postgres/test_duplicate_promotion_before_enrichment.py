@@ -35,7 +35,7 @@ from app.modules.pipeline.followers import (
 from app.modules.pipeline.models import stage_state_key
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
-from app.utils.user_errors import CONNECTOR_OFF
+from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
 from tests.support import plan_gate
 
 if TYPE_CHECKING:
@@ -899,7 +899,8 @@ async def test_a_siblings_final_outcome_without_enrichment_is_the_copys_outcome(
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     await _Rig(w).sweep_pass()
     copy = await w.get("copy")
-    assert (copy["extractionStatus"], copy.get("reason")) == (status, reason)
+    # a FAILED outcome shows the user-facing sentence, not the sibling's internal reason, as the twin's own record does
+    assert (copy["extractionStatus"], copy.get("reason")) == (status, ENRICHMENT_FAILED if status == "FAILED" else reason)
     assert copy.get(MARKER["entities"]) is None and copy.get(DUE["entities"]) is None
     if status == "FAILED":
         assert copy[MARKER["classify"]] is True and copy.get(DUE["classify"]) is None
@@ -1075,7 +1076,7 @@ async def test_a_sibling_finalised_for_want_of_a_source_does_not_hide_a_failed_o
     await w.owed("copy", due=int(time.time() * 1000) - 10)
     await _Rig(w).sweep_pass()
     copy = await w.get("copy")
-    assert (copy["extractionStatus"], copy.get("reason")) == ("FAILED", "parse_error")
+    assert (copy["extractionStatus"], copy.get("reason")) == ("FAILED", ENRICHMENT_FAILED)
 
 
 async def test_the_entities_legacy_settle_is_fenced_too(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
