@@ -92,7 +92,7 @@ function answerQuestion(
           optionIds: [SOMETHING_ELSE_OPTION_ID],
           text: reply,
         }
-      : { shown: reply, optionIds: [] };
+      : { shown: reply, optionIds: [], text: reply };
   };
   const chosen = (ids: string[]): QuestionAnswer => {
     const unique = [...new Set(ids)];
@@ -187,7 +187,6 @@ export function resolveCardReply(
       ? RECORD_CHOICE_QUESTION
       : question.question;
     shownLines.push(`${index + 1}. "${asked}" → ${oneLine(answer.shown)}`);
-    if (answer.optionIds.length === 0) continue;
     if (
       question.uuid.length > QUESTION_UUID_MAX ||
       answer.optionIds.length > ANSWER_OPTIONS_MAX ||
@@ -201,7 +200,8 @@ export function resolveCardReply(
       ...(answer.text !== undefined ? { text: answer.text } : {}),
     });
   }
-  if (answers.length === 0) return null;
+  // Words alone pick nothing by id: such a reply is sent as it came. Beside a pick they go with it, so none is lost.
+  if (!answers.some((a) => a.optionIds.length > 0)) return null;
   return { text: `User selections:\n${shownLines.join('\n')}`, answers };
 }
 

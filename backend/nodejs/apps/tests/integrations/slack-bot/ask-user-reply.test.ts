@@ -234,6 +234,21 @@ describe('Slack question cards: a reply is read against the saved card', () => {
     ]);
   });
 
+  it('a typed answer beside a picked one goes with the ids, so the run reads both', () => {
+    const card: AskUserQuestionPayload = {
+      questions: [
+        { uuid: 'q1', question: 'Which region?', options: REGIONS },
+        { uuid: 'q2', question: 'Which ticket?', options: [] },
+      ],
+    };
+    const reply = resolveCardReply(card, '1\nABC-123');
+    expect(reply?.answers).to.deep.equal([
+      { questionUuid: 'q1', optionIds: ['opt-eu'] },
+      { questionUuid: 'q2', optionIds: [], text: 'ABC-123' },
+    ]);
+    expect(reply?.text).to.equal('User selections:\n1. "Which region?" → Europe\n2. "Which ticket?" → ABC-123');
+  });
+
   it('a reply with another number of lines than questions fits no question, so it is sent as it came', () => {
     const card: AskUserQuestionPayload = {
       questions: [
