@@ -29,6 +29,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import permissions as pg_permissions
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.utils.chat_helpers import accessible_node_names
+from tests.support.settle import settle
 
 ORG = "org-1"
 
@@ -57,6 +58,16 @@ class TestCheckAccess:
 
         provider._kh_v3_accessible_rows = rows
         assert (await provider.check_access("user-key", ORG, node_ids=["n1"])).node_ids == frozenset({"n1"})
+
+    async def test_with_limit_a_backend_without_the_keyword_still_answers(self) -> None:
+        provider = Neo4jProvider.__new__(Neo4jProvider)
+        provider.logger = MagicMock()
+
+        async def rows(user_key: str, org_id: str, node_ids: list, vrids: list, *, access: Any, transaction: Any) -> list:  # noqa: ANN401
+            return [{"id": "n1"}]
+
+        provider._kh_v3_accessible_rows = rows
+        assert (await provider.check_access("user-key", ORG, node_ids=["n1"], timeout=2.0)).node_ids == frozenset({"n1"})
 
     def test_a_read_waits_two_seconds_a_statement(self) -> None:
         assert ACCESS_CHECK_READ_TIMEOUT_SECONDS == 2.0
@@ -294,23 +305,23 @@ class TestAccessibleNodeNames:
 
 
 class _FakeAccessTimeoutTx:
-    def __init__(self, *, delay: float = 0.0, user_row: dict[str, object] | None = None) -> None:
-        self._delay = delay
+    def __init__(self, *, blocked: asyncio.Event | None = None, user_row: dict[str, object] | None = None) -> None:
+        self._blocked = blocked
         self._user_row = user_row
 
     async def fetch(self, _sql: str, *_args: object) -> list[dict[str, object]]:
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._blocked is not None:
+            await self._blocked.wait()
         return []
 
     async def fetchrow(self, _sql: str, *_args: object) -> dict[str, object] | None:
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._blocked is not None:
+            await self._blocked.wait()
         return self._user_row
 
     async def fetchval(self, _sql: str, *_args: object) -> object:
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._blocked is not None:
+            await self._blocked.wait()
         return None
 
 
@@ -324,17 +335,17 @@ class _FakeAccessTimeoutDb:
         return await fn(self._tx)  # type: ignore[operator]
 
 
-def _make_neo4j_access_provider(*, return_value: object = None, delay: float = 0.0) -> object:
+def _make_neo4j_access_provider(*, return_value: object = None, blocked: asyncio.Event | None = None) -> object:
     from unittest.mock import AsyncMock, MagicMock
 
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
     provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
     provider.client = AsyncMock()
-    if delay:
+    if blocked is not None:
 
         async def _slow(*_args: object, **_kwargs: object) -> object:
-            await asyncio.sleep(delay)
+            await blocked.wait()
             return return_value or []
 
         provider.client.execute_query = AsyncMock(side_effect=_slow)
@@ -343,17 +354,17 @@ def _make_neo4j_access_provider(*, return_value: object = None, delay: float = 0
     return provider
 
 
-def _make_arango_access_provider(*, return_value: object = None, delay: float = 0.0) -> object:
+def _make_arango_access_provider(*, return_value: object = None, blocked: asyncio.Event | None = None) -> object:
     from unittest.mock import AsyncMock, MagicMock
 
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 
     provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
     provider.http_client = AsyncMock()
-    if delay:
+    if blocked is not None:
 
         async def _slow(*_args: object, **_kwargs: object) -> object:
-            await asyncio.sleep(delay)
+            await blocked.wait()
             return return_value or []
 
         provider.http_client.execute_aql = AsyncMock(side_effect=_slow)
@@ -417,10 +428,14 @@ async def test_neo4j_hung_access_reads_fail_within_timeout() -> None:
 
     from app.core.org_context import for_org
 
-    hung = _make_neo4j_access_provider(delay=5.0)
+    hung = _make_neo4j_access_provider(blocked=asyncio.Event())
     with for_org("org1", job="t"):
         with pytest.raises(TimeoutError):
             await hung.get_entity_access_context("u1", "org1", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await hung.get_knowledge_hub_access_context_v2("uk1", "org1", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await hung.get_gated_apps("uk1", "org1", timeout=0.05)
         with pytest.raises(TimeoutError):
             await hung.get_accessible_virtual_record_ids(
                 "u1", "org1", filters={"apps": ["c1"]}, raise_on_error=True, timeout=0.05,
@@ -487,10 +502,14 @@ async def test_arango_hung_access_reads_fail_within_timeout() -> None:
 
     from app.core.org_context import for_org
 
-    hung = _make_arango_access_provider(delay=5.0)
+    hung = _make_arango_access_provider(blocked=asyncio.Event())
     with for_org("org1", job="t"):
         with pytest.raises(TimeoutError):
             await hung.get_entity_access_context("u1", "org1", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await hung.get_knowledge_hub_access_context_v2("uk1", "org1", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await hung.get_gated_apps("uk1", "org1", timeout=0.05)
         with pytest.raises(TimeoutError):
             await hung.get_accessible_virtual_record_ids(
                 "u1", "org1", filters={"apps": ["c1"]}, raise_on_error=True, timeout=0.05,
@@ -547,14 +566,62 @@ async def test_postgres_access_reads_propagate_and_omit_timeout() -> None:
         await provider.get_gated_apps("u1", "org1", timeout=2.5)
         assert db.units and all(0 < int(u["timeout_ms"]) <= 2500 for u in db.units)  # type: ignore[arg-type]
 
-    hung_db = _FakeAccessTimeoutDb(_FakeAccessTimeoutTx(delay=5.0))
+    hung_db = _FakeAccessTimeoutDb(_FakeAccessTimeoutTx(blocked=asyncio.Event()))
     hung_provider = PostgresGraphProvider(logging.getLogger("t"), hung_db)
     with for_org("org1", job="t"):
         with pytest.raises(TimeoutError):
             await hung_provider.get_entity_access_context("u1", "org1", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await hung_provider.get_knowledge_hub_access_context_v2("uk1", "org1", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await hung_provider.get_gated_apps("uk1", "org1", timeout=0.05)
         with pytest.raises(TimeoutError):
             await hung_provider.get_accessible_virtual_record_ids(
                 "u1", "org1", filters={"apps": ["c1"]}, raise_on_error=True, timeout=0.05,
             )
         containers = await hung_provider.get_accessible_containers("u1", "org1", timeout=0.05)
         assert containers.fallback_reason == "query_failed"
+
+
+@pytest.mark.asyncio
+async def test_neo4j_memoized_accessible_containers_honors_shorter_caller_timeout() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import for_org
+    from app.utils.turn_memo import begin_turn, end_turn
+
+    provider = _make_neo4j_access_provider()
+    provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "id": "uk1"})  # type: ignore[method-assign]
+    provider.get_knowledge_hub_access_context_v2 = AsyncMock(  # type: ignore[method-assign]
+        return_value={"gated_app_ids": ["a"], "grantee_ids": []},
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_once(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        started.set()
+        await release.wait()
+        return [{"id": "a", "ready": True}]
+
+    provider.client.execute_query = AsyncMock(side_effect=slow_once)
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            first_task = asyncio.create_task(
+                provider.get_accessible_containers("u1", "org1", timeout=5.0),
+            )
+            await settle(started.wait())
+
+            short = await settle(provider.get_accessible_containers("u1", "org1", timeout=0.05))
+
+            assert not release.is_set()
+            assert not first_task.done()
+            assert short.fallback_reason == "query_failed"
+
+            release.set()
+            first = await settle(first_task)
+            assert first.app_ids == frozenset({"a"})
+            assert provider.client.execute_query.await_count == 1
+        finally:
+            await end_turn(turn_tasks)

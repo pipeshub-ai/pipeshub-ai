@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,6 +25,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.vector_db.models import VectorDBCapabilities
 from app.utils.stage_timer import collect_spans
+from tests.support.settle import settle
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,12 +134,9 @@ async def test_hung_container_access_read_fails_fast_with_503_and_records_access
     service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_containers)
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
 
-    t0 = time.monotonic()
     with collect_spans() as spans:
-        result = await _search(service)
-    elapsed = time.monotonic() - t0
+        result = await settle(_search(service))
 
-    assert elapsed < 0.5
     assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
     assert result["status_code"] == 503
     assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
@@ -201,11 +198,8 @@ async def test_container_backfill_gap_passes_timeout_to_vrid_and_fails_fast_on_t
     service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(side_effect=hung_vrid)
     mock_vector_db_service.query_nearest_points.reset_mock()
 
-    t0 = time.monotonic()
-    timed_out = await _search(service)
-    elapsed = time.monotonic() - t0
+    timed_out = await settle(_search(service))
 
-    assert elapsed < 0.5
     assert timed_out["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
     assert timed_out["status_code"] == 503
     assert mock_vector_db_service.query_nearest_points.await_count == 0
@@ -227,12 +221,9 @@ async def test_hung_post_vector_check_access_returns_503_with_access_span(
 
     service.graph_provider.check_access = AsyncMock(side_effect=hung_check)
 
-    t0 = time.monotonic()
     with collect_spans() as spans:
-        result = await _search(service)
-    elapsed = time.monotonic() - t0
+        result = await settle(_search(service))
 
-    assert elapsed < 0.5
     assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
     assert result["status_code"] == 503
     assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
@@ -253,7 +244,62 @@ async def test_hung_search_lexical_access_budget_raises_permission_unavailable(
 
     service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_containers)
 
-    t0 = time.monotonic()
     with pytest.raises(PermissionVerificationUnavailableError):
-        await service.search_lexical(["rollback"], user_id="u1", org_id="o1")
-    assert time.monotonic() - t0 < 0.5
+        await settle(service.search_lexical(["rollback"], user_id="u1", org_id="o1"))
+
+
+async def test_search_lexical_does_not_charge_sparse_embedding_to_access_budget(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
+    now = [100.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+
+    async def slow_legs(_queries: list[str]) -> list[tuple[object, str]]:
+        now[0] += 10.0
+        return [(None, "rollback")]
+
+    seen_timeouts: list[float | None] = []
+
+    async def containers_with_timeout(
+        *_args: object, timeout: float | None = None, **_kwargs: object,
+    ) -> AccessibleContainers:
+        seen_timeouts.append(timeout)
+        return AccessibleContainers(app_ids=frozenset({"app1"}))
+
+    service._lexical_legs = AsyncMock(side_effect=slow_legs)  # type: ignore[method-assign]
+    service._lexical_fan_out = AsyncMock(return_value=([("records", [[_point()]])], 0))  # type: ignore[method-assign]
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=containers_with_timeout)
+    service.graph_provider.filter_accessible_virtual_record_ids = AsyncMock(return_value={"vr1": "rec1"})
+
+    result = await service.search_lexical(["rollback"], user_id="u1", org_id="o1")
+
+    assert len(result.hits) == 1 and [h.virtual_record_id for h in result.hits[0]] == ["vr1"]
+    assert seen_timeouts == [pytest.approx(0.05)]
+
+
+async def test_resolve_selection_cold_caller_timeout_returns_503_permission_unavailable(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    never = asyncio.Event()
+
+    async def hung_user(*_args: object, **_kwargs: object) -> object:
+        await never.wait()
+        return None
+
+    service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=hung_user)
+
+    with collect_spans() as spans:
+        result = await settle(service.search_with_filters(
+            queries=["how do I roll back"],
+            user_id="u1",
+            org_id="o1",
+            filter_groups={"recordGroups": ["rg1"]},
+        ))
+
+    assert result["status_code"] == 503
+    assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+    assert "access" in spans

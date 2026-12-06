@@ -28,6 +28,7 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.title_hits import UnindexedMatch
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import MARK, SENTINELS, openai_error
+from tests.support.settle import settle
 
 CONTENT_TEXT = "Enterprise pricing strategy 2026"
 STORE = object()
@@ -324,32 +325,29 @@ async def test_hung_access_context_inside_unindexed_title_matches_times_out_clea
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     import asyncio
-    import time
 
     log = logging.getLogger("test.title_hits.timeout")
     state = _state(AsyncMock(), logger=log)
     state["filters"] = {"apps": ["wiki"], "kb": []}
+    blocked = asyncio.Event()
     started_cancel = asyncio.Event()
 
     async def hung_context(*_args: object, **_kwargs: object) -> object:
         try:
-            await asyncio.sleep(5.0)
+            await blocked.wait()
         except asyncio.CancelledError:
             started_cancel.set()
             raise
-        return None
+        raise AssertionError("hung_context should not complete without cancellation")
 
     with (
         caplog.at_level(logging.WARNING, logger=log.name),
         patch.object(search_mod, "_TITLE_LOOKUP_TIMEOUT_SECONDS", 0.05),
         patch.object(search_mod, "load_entity_access_context", side_effect=hung_context),
     ):
-        t0 = time.monotonic()
-        result = await search_mod._unindexed_title_matches(state, "Enterprise pricing", ["wiki"], log)
-        elapsed = time.monotonic() - t0
+        result = await settle(search_mod._unindexed_title_matches(state, "Enterprise pricing", ["wiki"], log))
 
     assert result is None
-    assert elapsed < 0.5
     assert started_cancel.is_set()
     failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING, *SENTINELS)
     assert_text_free(caplog.records)

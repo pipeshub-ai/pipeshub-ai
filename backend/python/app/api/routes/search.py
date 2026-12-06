@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import json
 import re
 import time
@@ -758,8 +757,7 @@ async def search(
                 if by_name_task is not None:
                     if results.get("status_code") not in (200, 404):
                         by_name_task.cancel()
-                        with contextlib.suppress(BaseException):
-                            await by_name_task
+                        await asyncio.wait({by_name_task})
                     else:
                         try:
                             matches = await asyncio.wait_for(
@@ -767,8 +765,7 @@ async def search(
                             )
                         except TimeoutError as exc:
                             by_name_task.cancel()
-                            with contextlib.suppress(BaseException):
-                                await by_name_task
+                            await asyncio.wait({by_name_task})
                             log_failure(logger, "title_lookup.failed", exc, include_error_text=False)
                             matches = None
                         if matches:

@@ -195,7 +195,7 @@ class _AccessBudget:
     deadline: float | None
 
     @classmethod
-    def for_request(cls) -> "_AccessBudget":
+    def from_request(cls) -> "_AccessBudget":
         configured = search_access_deadline_seconds()
         if configured is None:
             return cls(total=None, deadline=None)
@@ -233,7 +233,7 @@ def _access_budget_scope() -> Iterator[None]:
     if _ACCESS_BUDGET.get() is not None:
         yield
         return
-    token = _ACCESS_BUDGET.set(_AccessBudget.for_request())
+    token = _ACCESS_BUDGET.set(_AccessBudget.from_request())
     try:
         yield
     finally:
@@ -2239,16 +2239,16 @@ class RetrievalService:
         record must lie in (the selection, and an agent's or project's
         allow-list), or the response to return when there is nothing to search.
         """
-        user = await self._get_user_cached(user_id, org_id)
-        user_key = (user.get("_key") or user.get("id")) if user else None
-        if not user_key:
-            return self._create_empty_response(
-                PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
-            )
         requested = {key: filters.get(key) for key in CONTAINER_SCOPE_FILTER_KEYS}
         requested.update(scope_request)
         try:
             with span("access"):
+                user = await self._get_user_cached(user_id, org_id)
+                user_key = (user.get("_key") or user.get("id")) if user else None
+                if not user_key:
+                    return self._create_empty_response(
+                        PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
+                    )
                 selection, scopes = await _run_access_call(
                     lambda _: resolve_request_scopes(self.graph_provider, user_key, org_id, requested),
                     target=resolve_request_scopes,
@@ -2882,7 +2882,6 @@ class RetrievalService:
         return sum(counts)
 
     @search_trace.traced_call
-    @_with_access_budget
     async def search_lexical(
         self,
         queries: list[str],
@@ -2907,146 +2906,147 @@ class RetrievalService:
         if not queries:
             return LexicalSearchResult.nothing(0)
         requests_legs = await self._lexical_legs(queries)
-        filters = _graph_filters(filter_groups)
-        # A selection below app level and an allow-list hold this search as
-        # they hold search_with_filters.
-        scope_request = {
-            key: values for key, values in (filter_groups or {}).items() if key in _SELECTION_REQUEST_KEYS
-        }
-        selection: SelectionScope | None = None
-        scopes: list[SelectionScope] = []
-        if scope_request:
-            resolved = await self._resolve_selection(user_id, org_id, filters, scope_request)
-            if isinstance(resolved, dict):
-                if resolved.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
-                    raise PermissionVerificationUnavailableError(resolved.get("message") or "")
+        with _access_budget_scope():
+            filters = _graph_filters(filter_groups)
+            # A selection below app level and an allow-list hold this search as
+            # they hold search_with_filters.
+            scope_request = {
+                key: values for key, values in (filter_groups or {}).items() if key in _SELECTION_REQUEST_KEYS
+            }
+            selection: SelectionScope | None = None
+            scopes: list[SelectionScope] = []
+            if scope_request:
+                resolved = await self._resolve_selection(user_id, org_id, filters, scope_request)
+                if isinstance(resolved, dict):
+                    if resolved.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
+                        raise PermissionVerificationUnavailableError(resolved.get("message") or "")
+                    return LexicalSearchResult.nothing(len(queries))
+                selection, scopes = resolved
+                if selection is not None:
+                    filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
+                    filters["apps"] = sorted(selection.connector_ids)
+            containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
+            search_trace.note_path("container" if containers is not None else "record_id")
+            if (containers is not None and containers.is_empty) or (containers is None and not accessible):
                 return LexicalSearchResult.nothing(len(queries))
-            selection, scopes = resolved
-            if selection is not None:
-                filters = {k: v for k, v in filters.items() if k not in CONTAINER_SCOPE_FILTER_KEYS}
-                filters["apps"] = sorted(selection.connector_ids)
-        containers, accessible, user = await self._resolve_search_scope(user_id, org_id, filters, None)
-        search_trace.note_path("container" if containers is not None else "record_id")
-        if (containers is not None and containers.is_empty) or (containers is None and not accessible):
-            return LexicalSearchResult.nothing(len(queries))
-        permission_filter = await self._permission_filter(
-            org_id, containers, accessible, virtual_record_ids, selection,
-        )
-        if permission_filter is None:
-            return LexicalSearchResult.nothing(len(queries))
-        vector_filter, _scope = permission_filter
-
-        # A request with neither leg would be a filter-only query: arbitrary chunks.
-        sent = [i for i, (sparse, text) in enumerate(requests_legs) if sparse is not None or text is not None]
-        requests = [
-            HybridSearchRequest(
-                dense_query=None,
-                sparse_query=requests_legs[i][0],
-                text_query=requests_legs[i][1],
-                filter=vector_filter,
-                limit=limit,
-                fusion_method=FusionMethod.RRF,
+            permission_filter = await self._permission_filter(
+                org_id, containers, accessible, virtual_record_ids, selection,
             )
-            for i in sent
-        ]
-        batches: list[list] = [[] for _ in queries]
-        capped = [False] * len(queries)
-        failed_collections = searched_collections = 0
-        degraded: list[str] = []
-        if requests:
-            collections = await self._resolve_search_collections(org_id, user_id)
-            search_trace.note_path(collections=collections)
-            per_collection, failed_collections = await self._lexical_fan_out(
-                collections, requests, limit, degraded=degraded,
-            )
-            searched_collections = len(per_collection) + failed_collections
-            for j, i in enumerate(sent):
-                # Judged per collection: merging dedupes chunks across them, and
-                # a merged list shorter than the limit can hide one that was full.
-                capped[i] = any(len(results[j]) >= limit for _name, results in per_collection)
-                batches[i] = merge_collection_results(
-                    [CollectionResults(collection_name=name, results=results[j]) for name, results in per_collection],
-                    limit,
-                    self._result_merger,
-                )
+            if permission_filter is None:
+                return LexicalSearchResult.nothing(len(queries))
+            vector_filter, _scope = permission_filter
 
-        returned = {
-            vid
-            for batch in batches
-            for point in batch
-            if (vid := (point.payload.get("metadata") or {}).get("virtualRecordId"))
-        }
-        user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
-        if containers is not None and returned and scopes:
-            with span("access"), _access_timeout_as_unavailable():
-                provider_kw, watch_kw = _require_post_vector_access(
-                    returned, self.graph_provider.check_access,
+            # A request with neither leg would be a filter-only query: arbitrary chunks.
+            sent = [i for i, (sparse, text) in enumerate(requests_legs) if sparse is not None or text is not None]
+            requests = [
+                HybridSearchRequest(
+                    dense_query=None,
+                    sparse_query=requests_legs[i][0],
+                    text_query=requests_legs[i][1],
+                    filter=vector_filter,
+                    limit=limit,
+                    fusion_method=FusionMethod.RRF,
                 )
-                check = await search_trace.watch_check(
-                    self.graph_provider.check_access(
-                        user_key, org_id, virtual_record_ids=returned, indexed_only=True,
-                        connector_ids=(
-                            frozenset(containers.scope_connector_ids)
-                            if containers.scope_connector_ids is not None else None
-                        ),
-                        scopes=scopes,
-                        **provider_kw,
-                    ),
-                    returned,
-                    **watch_kw,
+                for i in sent
+            ]
+            batches: list[list] = [[] for _ in queries]
+            capped = [False] * len(queries)
+            failed_collections = searched_collections = 0
+            degraded: list[str] = []
+            if requests:
+                collections = await self._resolve_search_collections(org_id, user_id)
+                search_trace.note_path(collections=collections)
+                per_collection, failed_collections = await self._lexical_fan_out(
+                    collections, requests, limit, degraded=degraded,
                 )
-            accessible = dict(check.records_by_vrid)
-            search_trace.note_access_check(returned, accessible)
-        elif containers is not None:
-            accessible = {}
-            if returned:
-                with span("access"), _access_timeout_as_unavailable():
-                    _, watch_kw = _require_post_vector_access(
-                        returned, self.graph_provider.filter_accessible_virtual_record_ids,
+                searched_collections = len(per_collection) + failed_collections
+                for j, i in enumerate(sent):
+                    # Judged per collection: merging dedupes chunks across them, and
+                    # a merged list shorter than the limit can hide one that was full.
+                    capped[i] = any(len(results[j]) >= limit for _name, results in per_collection)
+                    batches[i] = merge_collection_results(
+                        [CollectionResults(collection_name=name, results=results[j]) for name, results in per_collection],
+                        limit,
+                        self._result_merger,
                     )
-                    accessible = (
-                        await search_trace.watch_check(
-                            self.graph_provider.filter_accessible_virtual_record_ids(
-                                list(returned),
-                                user_id,
-                                org_id,
-                                trusted_app_ids=containers.app_ids_trusted,
-                                trusted_group_ids=containers.record_group_ids_trusted,
-                                scope_connector_ids=containers.scope_connector_ids,
-                            ),
-                            returned,
-                            **watch_kw,
-                        )
-                    ) or {}
-                search_trace.note_access_check(returned, accessible)
-        else:
-            # The enumerated map does not apply the access rules: every hit is
-            # checked, as search_with_filters checks its hits.
-            accessible = await self._keep_permitted_hits(
-                [{"metadata": {"virtualRecordId": vid}} for vid in returned], accessible, user_key, org_id,
-                scope_connector_ids=requested_scope_ids(filters), scopes=scopes,
-            )
 
-        hits: list[list[LexicalHit]] = []
-        for batch in batches:
-            admitted: list[LexicalHit] = []
-            for point in batch:
-                vid = (point.payload.get("metadata") or {}).get("virtualRecordId")
-                if vid in accessible:
-                    admitted.append(LexicalHit(
-                        virtual_record_id=vid,
-                        text=point.payload.get("page_content") or "",
-                        score=float(point.score or 0.0),
-                    ))
-            hits.append(admitted)
-        return LexicalSearchResult(
-            hits=hits,
-            capped=capped,
-            empty_query=[sparse is None and text is None for sparse, text in requests_legs],
-            failed_collections=failed_collections,
-            searched_collections=searched_collections,
-            degraded=bool(degraded),
-        )
+            returned = {
+                vid
+                for batch in batches
+                for point in batch
+                if (vid := (point.payload.get("metadata") or {}).get("virtualRecordId"))
+            }
+            user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
+            if containers is not None and returned and scopes:
+                with span("access"), _access_timeout_as_unavailable():
+                    provider_kw, watch_kw = _require_post_vector_access(
+                        returned, self.graph_provider.check_access,
+                    )
+                    check = await search_trace.watch_check(
+                        self.graph_provider.check_access(
+                            user_key, org_id, virtual_record_ids=returned, indexed_only=True,
+                            connector_ids=(
+                                frozenset(containers.scope_connector_ids)
+                                if containers.scope_connector_ids is not None else None
+                            ),
+                            scopes=scopes,
+                            **provider_kw,
+                        ),
+                        returned,
+                        **watch_kw,
+                    )
+                accessible = dict(check.records_by_vrid)
+                search_trace.note_access_check(returned, accessible)
+            elif containers is not None:
+                accessible = {}
+                if returned:
+                    with span("access"), _access_timeout_as_unavailable():
+                        _, watch_kw = _require_post_vector_access(
+                            returned, self.graph_provider.filter_accessible_virtual_record_ids,
+                        )
+                        accessible = (
+                            await search_trace.watch_check(
+                                self.graph_provider.filter_accessible_virtual_record_ids(
+                                    list(returned),
+                                    user_id,
+                                    org_id,
+                                    trusted_app_ids=containers.app_ids_trusted,
+                                    trusted_group_ids=containers.record_group_ids_trusted,
+                                    scope_connector_ids=containers.scope_connector_ids,
+                                ),
+                                returned,
+                                **watch_kw,
+                            )
+                        ) or {}
+                    search_trace.note_access_check(returned, accessible)
+            else:
+                # The enumerated map does not apply the access rules: every hit is
+                # checked, as search_with_filters checks its hits.
+                accessible = await self._keep_permitted_hits(
+                    [{"metadata": {"virtualRecordId": vid}} for vid in returned], accessible, user_key, org_id,
+                    scope_connector_ids=requested_scope_ids(filters), scopes=scopes,
+                )
+
+            hits: list[list[LexicalHit]] = []
+            for batch in batches:
+                admitted: list[LexicalHit] = []
+                for point in batch:
+                    vid = (point.payload.get("metadata") or {}).get("virtualRecordId")
+                    if vid in accessible:
+                        admitted.append(LexicalHit(
+                            virtual_record_id=vid,
+                            text=point.payload.get("page_content") or "",
+                            score=float(point.score or 0.0),
+                        ))
+                hits.append(admitted)
+            return LexicalSearchResult(
+                hits=hits,
+                capped=capped,
+                empty_query=[sparse is None and text is None for sparse, text in requests_legs],
+                failed_collections=failed_collections,
+                searched_collections=searched_collections,
+                degraded=bool(degraded),
+            )
 
     async def _lexical_fan_out(
         self, collections: list[str], requests: list[HybridSearchRequest], limit: int,

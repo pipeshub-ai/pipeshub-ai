@@ -2125,6 +2125,9 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
     assert len(seen) == 1 and seen[0] is not None and 0 < seen[0] <= 4.5
     assert seen[0] == pytest.approx(4.5, abs=0.2)
 
+    blocked = asyncio.Event()
+    cancelled = asyncio.Event()
+
     async def slow_context(
         user_id: str,
         org_id: str,
@@ -2133,9 +2136,15 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
         exclude_app_ids: list[str] | None = None,
         timeout: float | None = None,
     ) -> dict[str, object]:
-        await asyncio.sleep(5)
-        return {}
+        try:
+            await blocked.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        raise AssertionError("slow_context should not complete without cancellation")
 
     graph.get_entity_access_context = AsyncMock(side_effect=slow_context)
-    with pytest.raises(EntityAccessError):
+    with pytest.raises(EntityAccessError) as exc_info:
         await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=0.05)
+    assert cancelled.is_set()
+    assert isinstance(exc_info.value.__cause__, TimeoutError)

@@ -10539,18 +10539,27 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             json.dumps(filters, sort_keys=True, default=str),
             json.dumps(time_range, sort_keys=True, default=str),
         )
-        timeout_kw = {"timeout": timeout} if timeout is not None else {}
-
-        async def compute() -> AccessibleContainers:
-            found = await self._get_accessible_containers(user_id, org_id, filters, time_range, **timeout_kw)
-            if found.fallback_reason == "query_failed":
-                raise _TransientContainers(found)  # memo keeps no failure: retried next ask
-            return found
-
         try:
-            return await memo(key, compute)
+            deadline = deadline_after_timeout(timeout)
+
+            async def compute() -> AccessibleContainers:
+                timeout_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
+                found = await self._get_accessible_containers(user_id, org_id, filters, time_range, **timeout_kw)
+                if found.fallback_reason == "query_failed":
+                    raise _TransientContainers(found)  # memo keeps no failure: retried next ask
+                return found
+
+            if deadline is None:
+                return await memo(key, compute)
+            return await asyncio.wait_for(memo(key, compute), timeout=remaining_timeout(deadline))
         except _TransientContainers as e:
             return e.result
+        except TimeoutError as exc:
+            error_class.log_failure(
+                self.logger, "graph.provider.failed", exc, include_error_text=False,
+                op="get_accessible_containers",
+            )
+            return AccessibleContainers(fallback_reason="query_failed")
 
     async def _get_accessible_containers(
         self,

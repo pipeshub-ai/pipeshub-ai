@@ -21821,11 +21821,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         RETURN {{grantees: kh_grantees[* RETURN PARSE_IDENTIFIER(CURRENT).key], gatedApps: kh_gated_apps}}
         """
         deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
         try:
-            result = await self.http_client.execute_aql(
-                query, bind_vars={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction,
-                **_kh_check_limits(remaining_timeout(deadline)),
+            result = await run_with_read_timeout(
+                self.http_client.execute_aql(
+                    query, bind_vars={"user_key": user_key, "org_id": org_id},
+                    txn_id=transaction,
+                    **_kh_check_limits(rem),
+                ),
+                rem,
             )
         except Exception:
             raise
@@ -21931,9 +21935,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             RETURN DOCUMENT("{CollectionNames.APPS.value}", k)
         """
         deadline = deadline_after_timeout(timeout)
-        results = await self.http_client.execute_aql(
-            query, bind_vars={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
-            **_kh_check_limits(remaining_timeout(deadline)),
+        rem = remaining_timeout(deadline)
+        results = await run_with_read_timeout(
+            self.http_client.execute_aql(
+                query, bind_vars={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+                **_kh_check_limits(rem),
+            ),
+            rem,
         )
         return [a for a in results or [] if a]
 
@@ -29096,14 +29104,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN app._key
                 """
                 try:
-                    kb_app_keys = await self.http_client.execute_aql(
-                        type_query,
-                        bind_vars={
-                            "app_ids": list(user_apps_ids),
-                            "kb_type": Connectors.KNOWLEDGE_BASE.value,
-                            "@apps": CollectionNames.APPS.value,
-                        },
-                        **_kh_check_limits(remaining_timeout(deadline)),
+                    rem = remaining_timeout(deadline)
+                    kb_app_keys = await run_with_read_timeout(
+                        self.http_client.execute_aql(
+                            type_query,
+                            bind_vars={
+                                "app_ids": list(user_apps_ids),
+                                "kb_type": Connectors.KNOWLEDGE_BASE.value,
+                                "@apps": CollectionNames.APPS.value,
+                            },
+                            **_kh_check_limits(rem),
+                        ),
+                        rem,
                     )
                     kb_app_ids = set(kb_app_keys or [])
                 except TimeoutError:
