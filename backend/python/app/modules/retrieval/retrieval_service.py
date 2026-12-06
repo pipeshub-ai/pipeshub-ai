@@ -977,9 +977,9 @@ class RetrievalService:
                 break
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
-        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. The records alternatives
-        # found each met their own condition, so they are fused the same way.
-        if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
+        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition (a record found under it can
+        # have a same-content copy outside it). Alternatives are fused only when every one of them is record-level, for the same reason.
+        if candidates is None or any(n.key != "virtualRecordId" for n in (plan.alternatives or [plan])) or merged.get("status") != Status.SUCCESS.value:
             return merged
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).
@@ -1207,7 +1207,11 @@ class RetrievalService:
                     if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
                         if _chunk_sink is not None:
                             _chunk_sink["narrowing"] = narrowing
-                        narrowing = narrowing.alternatives[0] if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                        narrowing = (
+                            # the first alternative carries the whole narrowing's flag: every answer's flag reaches the merged one
+                            dataclasses.replace(narrowing.alternatives[0], incomplete=narrowing.alternatives[0].incomplete or narrowing.incomplete)
+                            if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                        )
                 plan.narrowing_incomplete = bool(narrowing is not None and narrowing.incomplete)
                 if narrowing is not None and not narrowing.incomplete and not narrowing.values:
                     # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.

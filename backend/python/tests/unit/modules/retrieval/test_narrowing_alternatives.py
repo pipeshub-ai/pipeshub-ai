@@ -5,6 +5,8 @@ Without alternatives nothing changes: one search (or one per chunk), as before.
 
 from __future__ import annotations
 
+import dataclasses
+
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -88,15 +90,8 @@ async def test_each_alternative_is_one_search_under_the_same_filter_with_its_own
     assert calls[0].kwargs.get("should") == calls[1].kwargs.get("should")
 
 
-@pytest.mark.asyncio
-async def test_the_records_the_alternatives_found_are_ranked_together_by_one_final_search(service) -> None:
-    plan = _either(APPS, RECORDS)
-    by_key = {
-        ("connectorIds", ("c1",)): _answer([_hit("p1", 0.9, "r1"), _hit("p2", 0.8, "r2")]),
-        ("virtualRecordId", ("v1", "v2")): _answer([_hit("p3", 0.7, "r3")]),
-        ("virtualRecordId", ("v-r1", "v-r2", "v-r3")): _answer([_hit("pf3", 0.03, "r3"), _hit("pf1", 0.02, "r1")], marker="final"),
-    }
-    runs = []
+def _run_by_key(service: mod.RetrievalService, plan: VectorNarrowing, by_key: dict) -> list[VectorNarrowing]:
+    runs: list[VectorNarrowing] = []
 
     async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
         if _chunk_sink is not None:
@@ -106,11 +101,44 @@ async def test_the_records_the_alternatives_found_are_ranked_together_by_one_fin
         return by_key[(n.key, tuple(n.values))]
 
     service._search_with_filters_once = once
+    return runs
+
+
+@pytest.mark.asyncio
+async def test_alternatives_on_different_keys_are_merged_without_a_search_that_would_drop_their_conditions(service) -> None:
+    # A record found under connector c1 can have a same-content copy elsewhere: one search over the records found would bring that copy back.
+    by_key = {
+        ("connectorIds", ("c1",)): _answer([_hit("p1", 0.9, "r1"), _hit("p2", 0.5, "r2")]),
+        ("virtualRecordId", ("v1", "v2")): _answer([_hit("p3", 0.7, "r3")]),
+    }
+    runs = _run_by_key(service, _either(APPS, RECORDS), by_key)
     out = await _search(service)
-    assert [(r.key, r.values) for r in runs] == [("connectorIds", ["c1"]), ("virtualRecordId", ["v1", "v2"]), ("virtualRecordId", ["v-r1", "v-r2", "v-r3"])]
+    assert [(r.key, r.values) for r in runs] == [("connectorIds", ["c1"]), ("virtualRecordId", ["v1", "v2"])], "no third, record-level search"
+    assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["p1", "p3", "p2"]
+
+
+@pytest.mark.asyncio
+async def test_record_level_alternatives_are_ranked_together_by_one_final_search(service) -> None:
+    other = VectorNarrowing(key="virtualRecordId", values=["v9"])
+    by_key = {
+        ("virtualRecordId", ("v1", "v2")): _answer([_hit("p1", 0.9, "r1"), _hit("p2", 0.8, "r2")]),
+        ("virtualRecordId", ("v9",)): _answer([_hit("p3", 0.7, "r3")]),
+        ("virtualRecordId", ("v-r1", "v-r2", "v-r3")): _answer([_hit("pf3", 0.03, "r3"), _hit("pf1", 0.02, "r1")], marker="final"),
+    }
+    runs = _run_by_key(service, _either(RECORDS, other), by_key)
+    out = await _search(service)
+    assert [(r.key, r.values) for r in runs][-1] == ("virtualRecordId", ["v-r1", "v-r2", "v-r3"])
     assert runs[-1].alternatives == [] and runs[-1].chunks == []
     assert out["marker"] == "final"
     assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["pf3", "pf1"], "the final search's own order"
+
+
+@pytest.mark.asyncio
+async def test_a_narrowing_flagged_as_a_whole_flags_the_answer_even_when_its_alternatives_are_not(service) -> None:
+    plan = dataclasses.replace(_either(APPS, RECORDS), incomplete=True)
+    with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)):
+        out = await _search(service)
+    assert out.get("narrowingIncomplete") is True
 
 
 @pytest.mark.asyncio
