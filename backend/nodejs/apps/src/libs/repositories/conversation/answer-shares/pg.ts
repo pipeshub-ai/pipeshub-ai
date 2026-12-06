@@ -99,7 +99,8 @@ async function writeAnswer(
         '/* pipeshub:conversation.answer_share_stamp */ UPDATE conversation.chat_sessions SET rev = rev + 1 WHERE org_id = $1 AND id = $2::text RETURNING rev',
         [k.orgId, row.sessionId],
       );
-  if (stamp && !stamp.rows[0]) return false;
+  const rev = stamp ? stamp.rows[0]?.rev : null;
+  if (rev === undefined) return false;
   const json = (v: unknown): string | null =>
     v === undefined ? null : JSON.stringify(v);
   const { rowCount } = await k.query(
@@ -120,7 +121,7 @@ async function writeAnswer(
       json(set.consentTo),
       json(set.shareRequests),
       json(set.labelHistory),
-      stamp ? stamp.rows[0]!.rev : null,
+      rev,
       new Date(),
     ],
   );
@@ -218,7 +219,13 @@ export async function closeShareRequests(
   const { requests, askers } = closing(locked.share_requests, asks, asks.state);
   if (askers.length === 0) return [];
   // A quiet close takes no change stamp, as on the document store: nobody's feed or socket hears of it.
-  return (await writeAnswer(k, row, locked.label_ver, { shareRequests: requests }, asks.quiet === true))
+  return (await writeAnswer(
+    k,
+    row,
+    locked.label_ver,
+    { shareRequests: requests },
+    asks.quiet === true,
+  ))
     ? askers
     : [];
 }
