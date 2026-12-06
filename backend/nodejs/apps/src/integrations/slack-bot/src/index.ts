@@ -617,7 +617,7 @@ async function processSlackMessage(
     }
 
     const url = buildChatStreamUrl(conversation, currentAgentId);
-    const response = await axios.post(
+    const request = axios.post(
       url,
       {
         ...cardFields,
@@ -645,10 +645,12 @@ async function processSlackMessage(
         responseType: "stream",
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },
-    ).catch((error: unknown) => {
+    );
+    // A reply that did not reach the backend leaves its card open for the next message.
+    request.catch((error: unknown) => {
       if (openCard) reopenCardAfterFailedReply(cardKey, openCard, error);
-      throw error;
     });
+    const response = await request;
 
     const responseStream = response.data as NodeJS.ReadableStream;
     let sseBuffer = "";
@@ -917,20 +919,20 @@ async function processSlackMessage(
     // Keep tools/thinking timeline above the answer; remove a bare Thinking placeholder.
     const settleActivityMessage = async (): Promise<void> => {
       if (activityBuilder.hasTimeline()) {
-        activityBuilder.setStatus("");
+        activityBuilder.setStatus('');
         await updateActivityMessage(activityBuilder.format(), {
           allowAfterAskUser: true,
         });
       } else if (waitingMessageTs) {
         try {
-          await typedClient.apiCall("chat.delete", {
+          await typedClient.apiCall('chat.delete', {
             channel: typedMessage.channel!,
             ts: waitingMessageTs,
           });
         } catch (error) {
           const code = (error as { data?: { error?: string } }).data?.error;
-          if (code !== "message_not_found") {
-            console.error("Error deleting Slack activity placeholder:", error);
+          if (code !== 'message_not_found') {
+            console.error('Error deleting Slack activity placeholder:', error);
           }
         } finally {
           waitingMessageTs = null;
@@ -950,7 +952,7 @@ async function processSlackMessage(
       const questionText = askUserText(payload);
       if (!questionText) {
         console.error(
-          "Slack ask-user payload had no questions:",
+          'Slack ask-user payload had no questions:',
           JSON.stringify(payload).slice(0, 500),
         );
         return;
@@ -964,7 +966,7 @@ async function processSlackMessage(
       ignoreAnswerChunks = true;
       askUserShown = true;
       clearAnswerFlushTimer();
-      pendingAppendText = "";
+      pendingAppendText = '';
       streamedAnswerLength = 0;
       pendingActivityUpdate = false;
       if (activityFlushTimer) {

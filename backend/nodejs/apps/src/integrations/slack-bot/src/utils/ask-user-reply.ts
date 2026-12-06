@@ -305,7 +305,10 @@ export function reopenCardAfterFailedReply(
   card: AskUserQuestionPayload,
   error: unknown,
 ): void {
-  const failure = error as { code?: unknown; response?: { status?: unknown } } | null;
+  const failure = error as {
+    code?: unknown;
+    response?: { status?: unknown };
+  } | null;
   const status = failure?.response?.status;
   const notTaken =
     typeof status === 'number'

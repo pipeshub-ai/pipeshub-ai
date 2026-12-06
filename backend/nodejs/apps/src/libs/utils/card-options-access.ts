@@ -641,7 +641,7 @@ export const checkedCardAnswers = <
       return undefined;
   }
   return answers.map((answer) => {
-    if (!questions.get(answer.questionUuid)!.ofRecords) return answer;
+    if (questions.get(answer.questionUuid)?.ofRecords !== true) return answer;
     const { text: _typed, ...rest } = answer as A & { text?: unknown };
     return rest as A;
   });

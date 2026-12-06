@@ -196,15 +196,19 @@ describe(`card options, two readers, generated chats (FUZZ_SEED=${SEED}, FUZZ_N=
       // Alice's next message in her own chat: her model is told an option only of a record her check found readable.
       // In her own chat her rows are the owner's, which carry no sender.
       const mine: any = { _id: 'conv2', orgId: ORG, userId: ALICE };
-      const ownRows = rows.map(({ senderId: _sender, ...m }) => m);
+      const ownRows = rows.map((row) => {
+        const own = { ...row };
+        delete own.senderId;
+        return own;
+      });
       const format = sinon.spy(searchUtils, 'formatPreviousConversations');
       const aliceTurns = (await followUpContext(ownRows, ALICE, mine)).previousConversations as any[];
       // The history formatter is told what her own check found readable, nothing more.
       const access = format.lastCall?.args[1];
       format.restore();
       for (const rec of RECS) {
-        if (access?.readable(rec) === true && !readableFor(ALICE, rec)) failures.push(`${tag} Alice's history formatter may read ${rec}`);
-        if (access?.readable(rec) === true) aliceReadableToHistory += 1;
+        if (access?.readable(rec) && !readableFor(ALICE, rec)) failures.push(`${tag} Alice's history formatter may read ${rec}`);
+        if (access?.readable(rec)) aliceReadableToHistory += 1;
       }
       const aliceText = JSON.stringify(aliceTurns);
       // Her reply reaches her model naming the option she picked only while she can read its record.

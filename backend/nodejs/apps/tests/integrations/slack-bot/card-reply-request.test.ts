@@ -58,7 +58,7 @@ describe('Slack bot: the chat request for a reply to a question card', () => {
 
   it('opens the card again when the request fails, as far as the failure says the server did not take it', () => {
     expect(request()).to.match(
-      /^ {4}\)\.catch\(\(error: unknown\) => \{\s*if \(openCard\) reopenCardAfterFailedReply\(cardKey, openCard, error\);\s*throw error;\s*\}\);$/m,
+      /^ {4}request\.catch\(\(error: unknown\) => \{\s*if \(openCard\) reopenCardAfterFailedReply\(cardKey, openCard, error\);\s*\}\);\s*const response = await request;$/m,
     );
   });
 

@@ -257,7 +257,7 @@ describe('Slack shows a card of records from the conversation the turn ends with
     ).to.equal(1);
     // A withheld card is settled after the card was asked, so the timeline update must be let through then.
     expect(source, 'the timeline is settled after a card too').to.match(
-      /const settleActivityMessage = async \(\): Promise<void> => \{\s*if \(activityBuilder\.hasTimeline\(\)\) \{\s*activityBuilder\.setStatus\(""\);\s*await updateActivityMessage\(activityBuilder\.format\(\), \{\s*allowAfterAskUser: true,?\s*\}\);\s*\} else if \(waitingMessageTs\) \{/,
+      /const settleActivityMessage = async \(\): Promise<void> => \{\s*if \(activityBuilder\.hasTimeline\(\)\) \{\s*activityBuilder\.setStatus\(''\);\s*await updateActivityMessage\(activityBuilder\.format\(\), \{\s*allowAfterAskUser: true,?\s*\}\);\s*\} else if \(waitingMessageTs\) \{/,
     );
   });
 });
