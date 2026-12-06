@@ -233,11 +233,13 @@ async def _decide(db, org: str, ids: list[str], access: dict) -> kg_read.Decisio
 
 
 async def _case(layer: KgLayer, prov, db, *, literal_kind: int | None = None) -> Case:
-    """The first (viewer, node) of the generated worlds that kg admits; with ``literal_kind``, one whose class names a literal of that kind."""
+    """The first (viewer, node) of the generated worlds that kg admits; with ``literal_kind``, one whose class names a literal of that kind.
+    The worlds are stored and promoted one at a time, in order, until one holds such a case: the case found is the one a store of every world finds
+    first, and the test pays for the worlds up to it, not for all of them (storing and promoting 30 worlds cost each test about 16 s)."""
     for seed in (20261030, 7, 11):
         worlds = gen.generate("proptest", seed, 30)
-        await layer.preload(worlds)
         for w in worlds:
+            await layer.preload([w])
             ns = await layer._ns(w)
             org = _hex(ns.org)
             ids = [ns.id(n) for n in targets(w)]

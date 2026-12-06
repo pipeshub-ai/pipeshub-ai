@@ -35,3 +35,11 @@ def test_each_line_ending_the_parser_knows_is_a_break(newline: str) -> None:
 def test_the_lines_keep_their_endings_and_a_last_line_without_one() -> None:
     assert split_lines("a\f\nb\r\nc\rd") == [b"a\f\n", b"b\r\n", b"c\r", b"d"]
     assert split_lines("") == []
+
+
+def test_the_memoised_table_is_read_only() -> None:
+    """Shared by every test of a process, so none may change what a later one is handed."""
+    table = functions_of_source("def a():\n    return 1\n")
+    with pytest.raises(TypeError):
+        table["a"] = "def a(): return 2"  # type: ignore[index]
+    assert functions_of_source("def a():\n    return 1\n")["a"] == "def a():\n    return 1"
