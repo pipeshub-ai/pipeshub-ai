@@ -474,3 +474,34 @@ async def test_count_where_counts_the_matched_records_it_names_and_hands_the_cou
 
 def test_without_count_where_nothing_is_counted() -> None:
     assert Resolution().count_where is None and Resolution().counted is None
+
+
+class _WideningDrive(Drive):
+    """Two scans of one query: the first, capped, reaches the NDA only through a folder the viewer cannot open; the
+    wider second also reaches it through one they can."""
+
+    NDA, HIDDEN, OPEN = "Legal/2026/NDA Acme.pdf", "Legal/2026", "Legal/Handbook"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.scans = 0
+
+    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
+        self.scans += 1
+        edges = [WalkEdge(self.HIDDEN, "Legal", "drive"), WalkEdge(self.NDA, self.HIDDEN, "drive")]
+        keys = [self.NDA, self.HIDDEN]
+        if self.scans > 1:
+            edges += [WalkEdge(self.OPEN, "Legal", "drive"), WalkEdge(self.NDA, self.OPEN, "drive")]
+            keys.append(self.OPEN)
+        return RecordCandidates([CandidateKey(k, self.rows[k]["updatedAt"]) for k in keys],
+                                capped=self.scans == 1, walk=tuple(edges), walk_capped=self.scans == 1)
+
+
+async def test_a_record_a_narrower_walk_did_not_reach_is_admitted_when_a_wider_one_does(may_open: set[str]) -> None:
+    may_open.discard(_WideningDrive.HIDDEN)
+    drive = _WideningDrive()
+
+    result = await run_record_query(drive, VIEWER, inside("Legal"), scan_cap=2)
+
+    assert drive.scans == 2
+    assert {r["record_id"] for r in result.rows} == {_WideningDrive.NDA, _WideningDrive.OPEN}

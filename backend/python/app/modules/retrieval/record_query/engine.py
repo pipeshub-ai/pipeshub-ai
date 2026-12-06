@@ -188,7 +188,11 @@ async def run_record_query(
                      (time.monotonic() - started) * 1000)
         walk = await _walk(graph_provider, context, query, found, connector_ids, window=window, deadline=deadline,
                            query_id=qid)
-        todo = [k for k in found.keys if k.id not in decided]
+        # A candidate an earlier, narrower walk did not reach may be reached by this one through a readable path.
+        todo = [
+            k for k in found.keys
+            if k.id not in decided or (decided[k.id] is None and walk is not None and k.id in walk.members)
+        ]
         for start in range(0, len(todo), window):
             if start and time.monotonic() >= deadline:
                 stopped_early = True
