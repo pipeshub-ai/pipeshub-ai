@@ -4328,12 +4328,14 @@ def _mock_ds_for_embedded_images(
     footer_comments=None,
     inline_comments=None,
     adf_status=200,
+    adf_version=1,
 ):
     """Build datasource mock for _sync_content embedded-image detection paths."""
     ds = MagicMock()
     base_links = {"base": "https://wiki.example.com/wiki"}
     adf_resp = _mk_resp(adf_status, {
         "body": {"atlas_doc_format": {"value": json.dumps(adf_body)}},
+        "version": {"number": adf_version},
     })
     footer_resp = _mk_resp(200, {"results": footer_comments or []})
     inline_resp = _mk_resp(200, {"results": inline_comments or []})
@@ -6903,7 +6905,7 @@ class TestStreamRecord:
 
     @staticmethod
     def _page_stream_with_unlisted_attachments(
-        stored_children: list[Any], shown: str | None = "logo.png", list_status: int = 429,
+        note: dict[str, Any] | None, shown: str | None = "logo.png", list_status: int = 429,
     ) -> tuple[ConfluenceConnector, Any]:
         """A page stream whose attachment list answers ``list_status``; the body shows ``shown``, if any."""
         c = _mk_connector()
@@ -6922,31 +6924,29 @@ class TestStreamRecord:
             return_value={"id": "100", "body": {"atlas_doc_format": {"value": json.dumps(body)}}})
         c._fetch_page_comments_recursive = AsyncMock(return_value=[])
         c._batch_fetch_user_display_names = AsyncMock(return_value={})
-        c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=stored_children)
+        c.pages_sync_point = MagicMock(read_sync_point=AsyncMock(return_value=note))
         return c, record
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("list_status", [429, 403])
-    async def test_stream_page_fails_when_its_list_fails_and_the_body_shows_a_recorded_image(self, list_status) -> None:
-        """The body shows an image that has a file record; the page is retried rather than indexed without it."""
-        image = MagicMock(record_type=RecordType.FILE, mime_type="image/png", record_name="logo.png")
-        c, record = self._page_stream_with_unlisted_attachments([image], list_status=list_status)
+    async def test_stream_page_fails_when_its_list_fails_and_the_body_shows_a_noted_image(self, list_status) -> None:
+        """The page is retried rather than indexed without an image whose record a sync would remove."""
+        note = {"revision": "1", "ids": ["att-1"], "names": ["logo.png"]}
+        c, record = self._page_stream_with_unlisted_attachments(note, list_status=list_status)
         with pytest.raises(HTTPException) as caught:
             await c.stream_record(record)
         assert caught.value.status_code in (502, 503, 504)
 
     @pytest.mark.asyncio
-    async def test_stream_page_without_attachment_records_streams_when_the_list_fails(self) -> None:
-        c, record = self._page_stream_with_unlisted_attachments([])
+    async def test_stream_page_without_a_note_streams_when_the_list_fails(self) -> None:
+        c, record = self._page_stream_with_unlisted_attachments(None)
         assert await c.stream_record(record) is not None
 
     @pytest.mark.asyncio
-    async def test_stream_page_with_records_none_shown_streams_when_the_list_fails(self) -> None:
-        """A rate-limited list does not fail a page whose body shows none of its attachment records."""
-        other = MagicMock(record_type=RecordType.FILE, mime_type="application/pdf", record_name="doc.pdf")
-        c, record = self._page_stream_with_unlisted_attachments([other])
-        assert await c.stream_record(record) is not None
-        c, record = self._page_stream_with_unlisted_attachments([other], shown=None)
+    async def test_stream_page_showing_no_noted_image_streams_when_the_list_fails(self) -> None:
+        """A rate-limited list does not fail a page whose body shows none of its noted images."""
+        note = {"revision": "1", "ids": ["att-9"], "names": ["other.png"]}
+        c, record = self._page_stream_with_unlisted_attachments(note, shown="doc.pdf")
         assert await c.stream_record(record) is not None
 
     @pytest.mark.asyncio
@@ -7899,7 +7899,7 @@ class TestFetchConfluenceMediaAsBase64:
     @staticmethod
     def _body_fetcher(
         download: Callable[..., AsyncIterator[bytes]], *, listed: list[dict[str, Any]] | None = None,
-        recorded: frozenset[str] = frozenset({"logo.png"}), recorded_ids: frozenset[str] = frozenset({"att-1"}),
+        noted: frozenset[str] = frozenset({"att-1"}), noted_names: frozenset[str] = frozenset({"logo.png"}),
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """The page body's media fetcher, for a page with an image attachment logo.png listed at 10 bytes."""
         c = _mk_connector()
@@ -7908,8 +7908,9 @@ class TestFetchConfluenceMediaAsBase64:
         c._get_fresh_datasource = AsyncMock(return_value=ds)
         if listed is None:
             listed = [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": 10, "fileId": "file-id"}]
+        note = {"revision": "1", "ids": noted, "names": noted_names}
         return c._create_confluence_media_fetcher(
-            "100", "page", attachments_data=listed, recorded_names=recorded, recorded_ids=recorded_ids,
+            "100", "page", attachments_data=listed, noted_images=AsyncMock(return_value=note),
         )
 
     @staticmethod
@@ -7931,49 +7932,65 @@ class TestFetchConfluenceMediaAsBase64:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [None, 429, 503, 403, 404])
-    async def test_any_failure_of_an_image_with_a_record_fails_the_page(self, status: int | None) -> None:
-        """A sync may remove its file record once the page is indexed, so the page must not be indexed without it."""
+    async def test_any_failure_of_a_noted_image_fails_the_page(self, status: int | None) -> None:
+        """A sync removes its file record once the page is indexed, so the page must not be indexed without it."""
         with pytest.raises(InlineImageUnavailable):
             await self._body_fetcher(self._failing(status))("file-id", "logo.png")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("data", [b"", b"x" * (MAX_INLINE_IMAGE_BYTES + 1)])
-    async def test_empty_or_over_limit_download_of_an_image_with_a_record_fails_the_page(self, data: bytes) -> None:
+    async def test_empty_or_over_limit_download_of_a_noted_image_fails_the_page(self, data: bytes) -> None:
         with pytest.raises(InlineImageUnavailable):
             await self._body_fetcher(self._yielding(data))("file-id", "logo.png")
 
     @pytest.mark.asyncio
-    async def test_unlisted_image_with_a_record_fails_the_page(self) -> None:
-        """The list could not say what the image is (failed, 403, empty), so it may be one a sync removes."""
+    async def test_noted_image_the_list_cannot_resolve_fails_the_page(self) -> None:
+        """The list failed, was refused or is empty: the image is told by the noted name."""
         with pytest.raises(InlineImageUnavailable):
-            await self._body_fetcher(self._yielding(b"img"), listed=[])("file-id", "logo.png")
+            await self._body_fetcher(self._yielding(b"img"), listed=[])("file-id", "Logo.png")
 
     @pytest.mark.asyncio
-    async def test_failure_without_a_record_leaves_the_image_out(self) -> None:
-        """No record depends on it: the page is indexed with a text reference, as before."""
-        fetch = self._body_fetcher(self._failing(503), recorded=frozenset(), recorded_ids=frozenset())
+    async def test_other_file_the_list_cannot_resolve_is_left_out(self) -> None:
+        """A file the note does not name (a PDF in the body) keeps its text reference when the list fails."""
+        assert await self._body_fetcher(self._failing(403), listed=[])("pdf-id", "doc.pdf") is None
+
+    @pytest.mark.asyncio
+    async def test_renamed_noted_image_fails_the_page(self) -> None:
+        """The list resolves the image by its file id, whatever its title is now."""
+        listed = [{"id": "att-1", "title": "new.png", "mediaType": "image/png", "fileSize": 10, "fileId": "file-id"}]
+        with pytest.raises(InlineImageUnavailable):
+            await self._body_fetcher(self._failing(404), listed=listed)("file-id", "new.png")
+
+    @pytest.mark.asyncio
+    async def test_titles_differing_by_case_resolve_to_the_shown_one(self) -> None:
+        listed = [
+            {"id": "att-2", "title": "logo.png", "mediaType": "image/png", "fileSize": 10},
+            {"id": "att-1", "title": "Logo.png", "mediaType": "image/png", "fileSize": 10},
+        ]
+        with pytest.raises(InlineImageUnavailable):
+            await self._body_fetcher(self._failing(503), listed=listed)("", "Logo.png")
+
+    @pytest.mark.asyncio
+    async def test_image_that_is_not_noted_is_left_out_as_before(self) -> None:
+        """No record depends on it: the page is indexed with a text reference."""
+        fetch = self._body_fetcher(self._failing(503), noted=frozenset(), noted_names=frozenset())
         assert await fetch("file-id", "logo.png") is None
 
     @pytest.mark.asyncio
-    async def test_renamed_image_with_a_record_fails_the_page(self) -> None:
-        """The record keeps the old name; the list resolves the image to the recorded attachment by its file id."""
-        listed = [{"id": "att-1", "title": "new.png", "mediaType": "image/png", "fileSize": 10, "fileId": "file-id"}]
-        fetch = self._body_fetcher(self._failing(404), listed=listed, recorded=frozenset({"old.png"}))
+    async def test_unreadable_note_fails_the_page(self) -> None:
+        c = _mk_connector()
+        ds = MagicMock()
+        ds.download_attachment = self._failing(503)
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        listed = [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": 10, "fileId": "file-id"}]
+        fetch = c._create_confluence_media_fetcher(
+            "100", "page", attachments_data=listed, noted_images=AsyncMock(side_effect=RuntimeError("store down")),
+        )
         with pytest.raises(InlineImageUnavailable):
-            await fetch("file-id", "new.png")
+            await fetch("file-id", "logo.png")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("listed", [
-        [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileSize": MAX_INLINE_IMAGE_BYTES + 1, "fileId": "file-id"}],
-        [{"id": "att-1", "title": "logo.png", "mediaType": "image/png", "fileId": "file-id"}],
-        [{"id": "att-1", "title": "logo.png", "mediaType": "application/pdf", "fileSize": 10, "fileId": "file-id"}],
-    ], ids=["over-the-limit", "size-unknown", "not-an-image"])
-    async def test_image_a_sync_keeps_is_left_out_as_before(self, listed: list[dict[str, Any]]) -> None:
-        """A sync never removes these records, so leaving the image out loses nothing."""
-        assert await self._body_fetcher(self._failing(503), listed=listed)("file-id", "logo.png") is None
-
-    @pytest.mark.asyncio
-    async def test_image_with_a_record_is_inlined(self) -> None:
+    async def test_noted_image_is_inlined(self) -> None:
         assert (await self._body_fetcher(self._yielding(b"img"))("file-id", "logo.png")).startswith("data:image/png")
 
     @pytest.mark.asyncio
@@ -8001,6 +8018,7 @@ class TestFetchConfluenceMediaAsBase64:
             "id": "file-id", "alt": "logo.png", "type": "file", "collection": "contentId-100"}}]}
         blocks, _ = await parser.parse_adf(adf_content=adf, media_fetcher=fetcher, parent_page_url="https://x/wiki/p")
         assert all(b.type != BlockType.IMAGE for b in blocks)
+        assert any(b.type == BlockType.TEXT and "logo.png" in str(b.data) for b in blocks)
 
     @pytest.mark.asyncio
     async def test_page_image_success(self):
@@ -9123,30 +9141,29 @@ class TestSyncContentEmbeddedImages:
     @staticmethod
     async def _sync_with_stored_image(
         *, image_size: object = 1024, in_body: bool = True, in_comment: bool = False,
-        stored_revision: str = "1", listed_revision: str = "1", adf_status: int = 200,
-        stored_status: str = "COMPLETED", stored_mime: str = MimeTypes.BLOCKS.value, alt: str = "photo.png",
-        noted_revision: str | None = "1", notes_dropped: list[str] | None = None,
-    ) -> list[str]:
+        stored_revision: str = "1", listed_revision: str = "1", adf_status: int = 200, body_version: int = 1,
+        stored_status: str = "COMPLETED", stored_mime: str = MimeTypes.BLOCKS.value,
+        note: dict[str, Any] | None = None, fail_delete: bool = False,
+    ) -> tuple[ConfluenceConnector, list[str]]:
         """Sync a page whose image attachment was stored as a file record before; return the deleted record ids.
 
-        ``noted_revision`` is the page revision this code noted as republished with its shown images.
+        ``note`` is what this code noted when it republished the page (default: revision 1 with the image).
         """
+        if note is None:
+            note = {"revision": "1", "ids": ["img-1"], "names": ["photo.png"]}
         c = _mk_connector()
         _setup_sync_content(c)
         c.pages_sync_point.read_sync_point = AsyncMock(
-            side_effect=lambda key: {"revision": noted_revision}
-            if noted_revision and key.endswith("/confluence_inline_images/100001") else None
+            side_effect=lambda key: note if note and key.endswith("/confluence_inline_images/100001") else None
         )
-        c.pages_sync_point.delete_sync_point = AsyncMock(
-            side_effect=lambda key: notes_dropped.append(key) if notes_dropped is not None else None
-        )
+        c.pages_sync_point.delete_sync_point = AsyncMock()
         image = {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1"}
         if image_size is not None:
             image["fileSize"] = image_size
         attachments = [image, {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 10}]
-        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": alt}}
+        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}
         ds = _mock_ds_for_embedded_images(
-            content_type="page", attachments_v2=attachments, adf_status=adf_status,
+            content_type="page", attachments_v2=attachments, adf_status=adf_status, adf_version=body_version,
             adf_body={"type": "doc", "content": [media] if in_body else []},
             footer_comments=[{"body": {"atlas_doc_format": {"value": json.dumps(
                 {"type": "doc", "content": [media]})}}}] if in_comment else None,
@@ -9164,6 +9181,8 @@ class TestSyncContentEmbeddedImages:
         c.data_entities_processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda connector_id, external_record_id: stored_page if external_record_id == "100001" else None
         )
+        if fail_delete:
+            c.data_entities_processor.on_record_deleted = AsyncMock(side_effect=RuntimeError("store down"))
         old_image = MagicMock(id="rec-img-1", external_record_id="img-1", record_type=RecordType.FILE, mime_type="image/png")
         pdf = MagicMock(id="rec-pdf-1", external_record_id="pdf-1", record_type=RecordType.FILE, mime_type="application/pdf")
         c.data_entities_processor.get_records_by_parent = AsyncMock(
@@ -9172,21 +9191,72 @@ class TestSyncContentEmbeddedImages:
             )
         )
         await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
-        return [call.args[0] for call in c.data_entities_processor.on_record_deleted.await_args_list]
+        deleted = [] if fail_delete else [call.args[0] for call in c.data_entities_processor.on_record_deleted.await_args_list]
+        return c, deleted
 
     @pytest.mark.asyncio
     async def test_image_shown_in_an_indexed_page_drops_its_old_file_record(self) -> None:
-        """This code republished the page's current revision and indexing completed it: the file record goes."""
-        dropped: list[str] = []
-        assert await self._sync_with_stored_image(notes_dropped=dropped) == ["rec-img-1"]
-        assert dropped == ["WEBPAGE/confluence_inline_images/100001"]  # the note goes with the records
+        """This code noted and republished the page's current revision, and indexing completed it: the record goes."""
+        c, deleted = await self._sync_with_stored_image()
+        assert deleted == ["rec-img-1"]
+        c.pages_sync_point.delete_sync_point.assert_awaited_once_with(c._inline_images_key("100001"))
 
     @pytest.mark.asyncio
-    async def test_page_indexed_before_this_code_keeps_the_file_record(self) -> None:
-        """No note: the page may have been indexed with only a text reference, so the record stays until it changes."""
-        dropped: list[str] = []
-        assert await self._sync_with_stored_image(noted_revision=None, notes_dropped=dropped) == []
-        assert dropped == []
+    @pytest.mark.parametrize("note", [
+        {},  # indexed before this code: no note
+        {"revision": "0", "ids": ["img-1"], "names": ["photo.png"]},  # noted for an older revision
+        {"revision": "1", "ids": [], "names": []},  # the image was not one the index had to hold
+    ], ids=["no-note", "older-revision", "not-noted"])
+    async def test_page_without_a_note_for_the_image_keeps_the_file_record(self, note: dict[str, Any]) -> None:
+        c, deleted = await self._sync_with_stored_image(note=note)
+        assert deleted == []
+        c.pages_sync_point.delete_sync_point.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["QUEUED", "IN_PROGRESS", "FAILED", "AUTO_INDEX_OFF"])
+    async def test_page_not_indexed_keeps_the_file_record(self, status: str) -> None:
+        """A page whose noted image could not be inlined fails its indexing, so it ends here as FAILED."""
+        assert (await self._sync_with_stored_image(stored_status=status))[1] == []
+
+    @pytest.mark.asyncio
+    async def test_body_newer_than_the_listed_revision_keeps_the_file_record(self) -> None:
+        """The body read may already be a later revision that shows images the indexed one did not."""
+        assert (await self._sync_with_stored_image(body_version=2))[1] == []
+
+    @pytest.mark.asyncio
+    async def test_html_page_keeps_the_file_record(self) -> None:
+        assert (await self._sync_with_stored_image(stored_mime=MimeTypes.HTML.value))[1] == []
+
+    @pytest.mark.asyncio
+    async def test_changed_page_is_noted_before_it_is_saved(self) -> None:
+        """The note goes in before the save publishes the page, so its stream must inline the image."""
+        c, deleted = await self._sync_with_stored_image(listed_revision="2", body_version=2, note={})
+        assert deleted == []
+        note_writes = [
+            call.args for call in c.pages_sync_point.update_sync_point.await_args_list
+            if call.args[0] == c._inline_images_key("100001")
+        ]
+        assert note_writes == [(c._inline_images_key("100001"), {"revision": "2", "ids": ["img-1"], "names": ["photo.png"]})]
+
+    @pytest.mark.asyncio
+    async def test_failed_removal_holds_the_checkpoint(self) -> None:
+        """The page is listed again until its duplicate record is gone; the note stays for that."""
+        c, _ = await self._sync_with_stored_image(fail_delete=True)
+        assert not any("last_sync_time" in (call.args[1] or {}) and call.args[1]["last_sync_time"]
+                       for call in c.pages_sync_point.update_sync_point.await_args_list)
+        c.pages_sync_point.delete_sync_point.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_image_only_in_a_comment_keeps_the_file_record(self) -> None:
+        assert (await self._sync_with_stored_image(in_body=False, in_comment=True))[1] == []
+
+    @pytest.mark.asyncio
+    async def test_image_of_unknown_size_keeps_the_file_record(self) -> None:
+        assert (await self._sync_with_stored_image(image_size=None))[1] == []
+
+    @pytest.mark.asyncio
+    async def test_failed_image_detection_keeps_old_file_records(self) -> None:
+        assert (await self._sync_with_stored_image(adf_status=500))[1] == []
 
     @pytest.mark.asyncio
     async def test_deleted_page_drops_its_note(self) -> None:
@@ -9196,97 +9266,6 @@ class TestSyncContentEmbeddedImages:
         page = MagicMock(id="rec-p1", external_record_id="100001", record_type=RecordType.CONFLUENCE_PAGE)
         assert await c._delete_content_records([page]) is True
         c.pages_sync_point.delete_sync_point.assert_awaited_once_with("WEBPAGE/confluence_inline_images/100001")
-
-    @pytest.mark.asyncio
-    async def test_note_for_an_older_revision_keeps_the_file_record(self) -> None:
-        assert await self._sync_with_stored_image(stored_revision="2", listed_revision="2", noted_revision="1") == []
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("status", "stored_revision", "noted"), [
-        ("QUEUED", "2", True),
-        ("IN_PROGRESS", "2", True),
-        ("COMPLETED", "2", False),  # the update event did not go out, so the page was not queued
-        ("AUTO_INDEX_OFF", "2", False),
-        ("QUEUED", "1", False),  # the save did not store the new revision
-    ])
-    async def test_republished_page_is_noted_only_when_queued(self, status: str, stored_revision: str, noted: bool) -> None:
-        """Written after the batch save, only when the page reads as queued at the new revision."""
-        c = _mk_connector()
-        _setup_sync_content(c)
-        stored = MagicMock(external_revision_id=stored_revision, indexing_status=status)
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
-        await c._mark_republished_with_shown_images([("100001", "2")])
-        written = [call.args for call in c.pages_sync_point.update_sync_point.await_args_list]
-        assert written == ([(c._inline_images_key("100001"), {"revision": "2"})] if noted else [])
-
-    @pytest.mark.asyncio
-    async def test_changed_page_is_noted_after_the_save(self) -> None:
-        """A page republished with shown images gets its note once the save left it queued."""
-        c = _mk_connector()
-        _setup_sync_content(c)
-        image = {"id": "img-1", "title": "photo.png", "mediaType": "image/png", "fileId": "fid-1", "fileSize": 10}
-        ds = _mock_ds_for_embedded_images(
-            content_type="page", attachments_v2=[image],
-            adf_body={"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": "photo.png"}}]},
-        )
-        ds.get_pages_v1 = AsyncMock(return_value=_mk_resp(
-            200, {"results": [_sync_page_data_with_attachments([image])], "_links": {}}))
-        c._get_fresh_datasource = AsyncMock(return_value=ds)
-        c._fetch_page_permissions = AsyncMock(return_value=[])
-        page_record = MagicMock(id="rec-p1", inherit_permissions=True, external_revision_id="2", version=1)
-        c._process_webpage_with_update = AsyncMock(return_value=MagicMock(record=page_record))
-        before = MagicMock(id="rec-p1", external_revision_id="1", is_placeholder=False, indexing_status="COMPLETED")
-        after = MagicMock(external_revision_id="2", indexing_status="QUEUED")  # what the save left
-        c.data_entities_processor.get_record_by_external_id = AsyncMock(
-            side_effect=lambda connector_id, external_record_id: (
-                (after if c.data_entities_processor.on_record_content_update.await_count else before)
-                if external_record_id == "100001" else None
-            )
-        )
-        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
-        assert (c._inline_images_key("100001"), {"revision": "2"}) in [
-            call.args for call in c.pages_sync_point.update_sync_point.await_args_list
-        ]
-        c.data_entities_processor.on_record_deleted.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", ["QUEUED", "IN_PROGRESS", "FAILED", "AUTO_INDEX_OFF"])
-    async def test_page_not_indexed_keeps_the_file_record(self, status: str) -> None:
-        """Without a completed index of the current revision nothing shows the image is in the page's blocks.
-
-        A page whose image could not be downloaded fails its indexing, so it ends here as FAILED.
-        """
-        assert await self._sync_with_stored_image(stored_status=status) == []
-
-    @pytest.mark.asyncio
-    async def test_image_shown_under_another_name_keeps_the_file_record(self) -> None:
-        """A page stream without the attachment list matches records by name, so only those may go."""
-        assert await self._sync_with_stored_image(alt="A diagram of the flow") == []
-
-    @pytest.mark.asyncio
-    async def test_html_page_keeps_the_file_record(self) -> None:
-        """A page still stored as HTML inlines its images another way, which does not fail on a missed image."""
-        assert await self._sync_with_stored_image(stored_mime=MimeTypes.HTML.value) == []
-
-    @pytest.mark.asyncio
-    async def test_changed_page_keeps_the_file_record_until_indexed(self) -> None:
-        """A page this sync republishes is indexed later; its record goes on the sync after that."""
-        assert await self._sync_with_stored_image(listed_revision="2") == []
-
-    @pytest.mark.asyncio
-    async def test_image_only_in_a_comment_keeps_the_file_record(self) -> None:
-        """Comment images are read from one page of comments; only page-body images count."""
-        assert await self._sync_with_stored_image(in_body=False, in_comment=True) == []
-
-    @pytest.mark.asyncio
-    async def test_image_of_unknown_size_keeps_the_file_record(self) -> None:
-        """Without a size the inline limit was not checked, and the page may leave the image out."""
-        assert await self._sync_with_stored_image(image_size=None) == []
-
-    @pytest.mark.asyncio
-    async def test_failed_image_detection_keeps_old_file_records(self) -> None:
-        """Without the page body the shown images are unknown, so every listed attachment stays a record."""
-        assert await self._sync_with_stored_image(adf_status=500) == []
 
     @pytest.mark.asyncio
     async def test_page_skips_embedded_image_saves_pdf(self):
