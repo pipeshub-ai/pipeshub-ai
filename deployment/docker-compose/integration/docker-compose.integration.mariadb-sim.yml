@@ -9,7 +9,7 @@
 # (integration-tests/connectors/mariadb_sim.env).
 services:
   mariadb-sim-db:
-    image: mariadb:11.4
+    image: mariadb:11.4@sha256:d1891ede5a559f1086f55053bb8cc1569b0298338c4d72d71725a7f74f6ba620
     restart: always
     command: ["--max-allowed-packet=64M"]
     environment:

@@ -78,6 +78,15 @@
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
     },
     {
+      "ref": "pipeshub/connectors-simulator:graph-it",
+      "category": "first-party",
+      "files": [
+        "deployment/docker-compose/integration/docker-compose.integration.graph-sim.yml"
+      ],
+      "localDigest": null,
+      "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
+    },
+    {
       "ref": "pipeshub/connectors-simulator:it",
       "category": "first-party",
       "files": [
@@ -85,18 +94,48 @@
         "deployment/docker-compose/integration/docker-compose.integration.azure-blob-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.azure-files-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.bookstack-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.linear-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.box-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.github-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.google-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.confluence-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.confluencedc-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.dropbox-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.drupalwiki-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.gcs-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.github-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.google-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.jiradc-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.linear-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.mariadb-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.nextcloud-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.postgres-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.s3-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.servicenow-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.slack-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml"
+        "deployment/docker-compose/integration/docker-compose.integration.snowflake-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.web-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zendesk-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zoom-sim.yml"
+      ],
+      "localDigest": null,
+      "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
+    },
+    {
+      "ref": "pipeshub/connectors-simulator:smb-it",
+      "category": "first-party",
+      "files": [
+        "deployment/docker-compose/integration/docker-compose.integration.smb-sim.yml"
+      ],
+      "localDigest": null,
+      "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
+    },
+    {
+      "ref": "pipeshub/connectors-simulator:smb-samba-it",
+      "category": "first-party",
+      "files": [
+        "deployment/docker-compose/integration/docker-compose.integration.smb-sim.yml"
       ],
       "localDigest": null,
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."

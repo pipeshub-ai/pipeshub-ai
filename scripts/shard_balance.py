@@ -32,32 +32,11 @@ DURATIONS = REPO / "scripts/shard_durations.json"
 # nightly ends when the slowest shard ends, so drift here is wasted wall clock.
 MAX_OVER_MEAN = 1.35
 
-# CIFS is not registered yet, and Snowflake needs a live account the repository
-# does not hold, so both stay out of nightly shards and core. slack_sim takes about
-# two hours and runs on dispatch only; box_sim, jira_sim and
-# google_drive_workspace_sim fit no shard either and are dispatch-only too.
-# linear_sim, zendesk_sim, onedrive_sim, outlook_sim, confluence_dc_sim and
-# notion_sim run on dispatch only: they fit no shard, and the first four answer
-# their vendor's host names for the whole stack.
-HELD_OUT_CONNECTORS = frozenset({
-    "cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim",
-    "linear_sim", "zendesk_sim", "onedrive_sim", "outlook_sim", "confluence_dc_sim", "notion_sim",
-})
-# does not hold, so both stay out of nightly shards and core. drupal_wiki_sim
-# runs on dispatch only: it takes about 40 min a leg, more than a shard has left.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "drupal_wiki_sim"})
-# does not hold, so both stay out of nightly shards and core. zoom_sim's TLS front
-# takes the same trust setting as sharepoint_sim's, so it runs on dispatch only.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "zoom_sim"})
-# does not hold, so both stay out of nightly shards and core. s3_sim fits no
-# shard and runs on dispatch only.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "s3_sim"})
-# does not hold, so both stay out of nightly shards and core. The object storage
-# simulator suites fit no shard and run on dispatch only.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "gcs_sim", "azure_blob_sim", "azure_files_sim"})
-# does not hold, so both stay out of nightly shards and core.
-# The database simulator suites (marker database_sim) fit no shard and run on dispatch only.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "database_sim"})
+# Live-account suites the repository holds no credentials for: CIFS needs an SMB1 server and Snowflake a
+# trial account, and a nightly run turns a missing secret into a failure (helper/source_credentials.py), so
+# neither is in a shard or in core; they run when someone dispatches them with the secrets set. Every
+# simulator suite is on a shard.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job

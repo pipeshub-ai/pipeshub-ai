@@ -14,7 +14,7 @@ set -a; . connectors/rss_sim.env; set +a
 pytest -m rss_sim -v
 ```
 
-Every test resets the simulator before and after. About 12 min a graph database; CI runs it on connector shard 4.
+Every test resets the simulator before and after. About 12 min a graph database; CI runs it on connector shard 3.
 
 ## How a test decides
 

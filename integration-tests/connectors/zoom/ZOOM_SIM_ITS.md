@@ -22,8 +22,8 @@ pytest -m zoom_sim -v
 The `zoom-sim` image is the connectors-simulator's (`docker build -t pipeshub/connectors-simulator:it .` in that
 repository, at the commit `CONNSIM_ZOOM_REF` names in `.github/workflows/integration-tests.yml`). The connector calls
 Zoom's fixed hosts (`api.zoom.us`, `zoom.us`) over HTTPS, so the override puts a TLS front under those names and
-the PipesHub container trusts the run's CA through `SSL_CERT_FILE`, as the SharePoint override does: the two cannot
-share a stack, and in CI the suite runs on dispatch only. The tests drive the simulator's control API and its OAuth
+the PipesHub container trusts the run's CA through `SSL_CERT_FILE`, as the SharePoint override does: the CAs are merged
+when several fronts share a stack, and in CI the suite runs on shard `connectors-1`. The tests drive the simulator's control API and its OAuth
 consent page on `127.0.0.1:8132`, and sign each connector in through PipesHub's own authorize URL and callback.
 
 ## How a test decides

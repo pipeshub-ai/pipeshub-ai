@@ -385,10 +385,10 @@ class GraphWorld:
         else:
             auth["clientSecret"] = secret
         config = {"auth": auth, "filters": {"indexing": {"values": values}, **({"sync": {"values": filters}} if filters else {})}}
-        connector_type = CONNECTOR_TYPES[self.kind]
-        instance = self.client.create_connector(
-            connector_type=connector_type, instance_name=f"{connector_type} (it-{self.kind}) {uuid.uuid4().hex[:6]}",
-            scope="team", config=config, auth_type="OAUTH_ADMIN_CONSENT")
+        settings = dict(instance_name=f"{CONNECTOR_TYPES[self.kind]} (it-{self.kind}) {uuid.uuid4().hex[:6]}",
+                        scope="team", config=config, auth_type="OAUTH_ADMIN_CONSENT")
+        instance = (self.client.create_connector(connector_type="OneDrive", **settings) if self.kind == "onedrive"
+                    else self.client.create_connector(connector_type="Outlook", **settings))
         assert instance.connector_id, "the connector has an id"
         self.connector_id = instance.connector_id
         return await self.enable() if enable else None

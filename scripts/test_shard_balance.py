@@ -231,13 +231,13 @@ class TestThisRepo(unittest.TestCase):
         shards = balance.shard_markers(workflow)
         owners = {shard for shard, names in shards.items()
                   if "nextcloud" in names or "bookstack" in names}
-        self.assertEqual(len(owners), 1, f"split across shards: {owners}")
-        owner = owners.pop()
-        self.assertIn(
-            f"matrix.shard == '{owner}'",
-            workflow,
-            f"{owner} runs nextcloud/bookstack but does not start selfhosted-sources",
-        )
+        profiles = next(line for line in workflow.splitlines() if line.lstrip().startswith("COMPOSE_PROFILES:"))
+        for owner in sorted(owners):
+            self.assertIn(
+                f"matrix.shard == '{owner}'",
+                profiles,
+                f"{owner} runs nextcloud/bookstack but does not start selfhosted-sources",
+            )
 
     def test_the_ai_agents_shard_never_runs_on_a_pull_request(self) -> None:
         """Every ai_agents test costs model calls; the nightly runs them, a PR must not."""

@@ -17,7 +17,7 @@ cd deployment/docker-compose
 docker compose -f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.dropbox-sim.yml up -d
 cd ../../integration-tests
 set -a; . connectors/dropbox_sim.env; set +a
-pytest -m dropbox_sim -v                      # the default cases, as CI's shard 1 runs them
+pytest -m dropbox_sim -v                      # the default cases, as CI's shard 4 runs them
 DROPBOX_SIM_ALL=1 pytest -m dropbox_sim -v    # every case (a dispatch of dropbox_sim sets it)
 ```
 

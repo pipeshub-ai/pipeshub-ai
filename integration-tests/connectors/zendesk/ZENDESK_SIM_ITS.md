@@ -32,9 +32,9 @@ repository, at a commit with `connsim/sources/zendesk`; CI pins `CONNSIM_ZENDESK
 URL from the subdomain (`https://acme.zendesk.com`) and follows attachment links to Zendesk's CDN host, so the
 override puts a TLS front (`zendesk-tls`) under those two names with a CA made for the run, and the PipesHub container
 trusts it through `SSL_CERT_FILE`. That is the trust setting the SharePoint, Google, GitHub and Box overrides set
-with CAs of their own, so this override never shares a stack with them. Only `acme.zendesk.com` goes to the
-simulator. The tests drive the simulator's control API on `127.0.0.1:8115`. CI runs the suite on dispatch only
-(`connectors: zendesk_sim`): see "Cost" below.
+with CAs of their own; the "Trust every simulator front" step merges them, so a stack may hold several fronts, but never the live `zendesk` suite. Only `acme.zendesk.com` goes to the
+simulator. The tests drive the simulator's control API on `127.0.0.1:8115`. CI runs the suite on shard `connectors-1`
+and alone through a dispatch (`connectors: zendesk_sim`): see "Cost" below.
 
 ## How a test decides
 
@@ -95,5 +95,5 @@ refresh and rotation (the injected credentials carry no refresh token), and the 
 ## Cost
 
 About 40 minutes per graph database for the 28 cases on a busy shared stack (each test syncs a fresh connector and
-has 21 people open every record; most take one to four minutes), more than any nightly shard has left, so CI runs it
-on dispatch only.
+has 21 people open every record; most take one to four minutes), which with its shard's other suites fits one nightly shard
+(`connectors-1`).

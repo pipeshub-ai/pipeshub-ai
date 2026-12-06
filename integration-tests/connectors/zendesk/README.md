@@ -82,6 +82,6 @@ client's unique identifier, not its numeric ID), and
 `ZENDESK_TEST_CLIENT_SECRET` in the protected `integration-test-dev`
 environment. Each run mints its own token. If Zendesk refuses it, the rest of
 the shard still runs and the Zendesk tests find no token: they fail on the
-nightly and on a run dispatched with `zendesk`, and skip on pull requests. Zendesk runs in the `connectors-2` shard on the nightly and on pull
+nightly and on a run dispatched with `zendesk`, and skip on pull requests. Zendesk runs in the `connectors-11` shard on the nightly and on pull
 requests from this repository, and alone when dispatched with `zendesk`. Ordinary
 local runs skip when credentials are absent.

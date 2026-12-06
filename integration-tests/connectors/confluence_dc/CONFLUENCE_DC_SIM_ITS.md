@@ -37,7 +37,7 @@ login (never created, never given a password), for a simulator that holds pinned
 
 The suite (22 tests: two first syncs of the whole site, about 1,100 records each, and about thirty incremental, full
 and filtered syncs) took 21 min of pytest time on Neo4j on a quiet shared dev stack and 67 min on a busy one
-(2026-12-05), so CI runs it on dispatch only (`connectors: confluence_dc_sim`).
+(2026-12-05), so CI runs it on shard `connectors-1` with little else, and alone through a dispatch (`connectors: confluence_dc_sim`).
 
 ## How a test decides
 

@@ -31,8 +31,8 @@ override, keeping its `sharepoint-tls` front, certificates and the app's trust i
 source in `sharepoint-sim` instead. So a stack runs either `sharepoint_sim` or these two suites, and no suite that
 needs the real Microsoft 365 (`sharepoint`, `outlook`). The image is the connectors-simulator's
 (`docker build -t pipeshub/connectors-simulator:graph-it .` in that repository). The tests drive the simulator's
-control API on `127.0.0.1:8107`. In CI both suites are dispatch-only (`NEEDS_GRAPH_SIM`): on a shared dev stack
-the Outlook suite took about 45 minutes and the OneDrive suite about 85, more than any shard has left.
+control API on `127.0.0.1:8107`. In CI both suites run on shards `connectors-3` (OneDrive) and `connectors-10` (Outlook), each with
+`NEEDS_GRAPH_SIM`: on a shared dev stack the Outlook suite took about 45 minutes and the OneDrive suite about 85 a leg.
 
 On a stack that already has accounts (a shared dev stack), the suite never gives an existing account a new password:
 it logs in with `GRAPH_SIM_EXISTING_PASSWORD` / `GRAPH_SIM_EXISTING_PASSWORD_2` and skips anyone it cannot log in

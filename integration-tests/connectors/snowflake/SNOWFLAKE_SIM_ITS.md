@@ -20,7 +20,7 @@ set -a; . connectors/snowflake_sim.env; set +a
 pytest -m snowflake_sim -v
 ```
 
-The tests reset the simulator's account before each case. In CI it is a dispatch-only choice of the integration
+The tests reset the simulator's account before each case. In CI it runs on shard `connectors-5` and alone through a dispatch of the integration
 workflow (`connectors: snowflake_sim`). How a test decides: `connectors/sql_sim_world.py` (see
 [POSTGRES_SIM_ITS.md](../postgres/POSTGRES_SIM_ITS.md#how-a-test-decides)).
 

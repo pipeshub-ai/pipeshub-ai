@@ -17,7 +17,7 @@ set -a; . connectors/mariadb_sim.env; set +a
 pytest -m mariadb_sim -v
 ```
 
-In CI it is a dispatch-only choice of the integration workflow (`connectors: mariadb_sim`). How a test decides:
+In CI it runs on shard `connectors-12` and alone through a dispatch (`connectors: mariadb_sim`). How a test decides:
 `connectors/sql_sim_world.py` (see [POSTGRES_SIM_ITS.md](../postgres/POSTGRES_SIM_ITS.md#how-a-test-decides)).
 
 ## Cases

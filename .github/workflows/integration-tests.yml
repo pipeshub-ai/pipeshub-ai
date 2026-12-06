@@ -259,7 +259,7 @@ jobs:
         # A workflow_dispatch of one marker (a single connector or suite rather
         # than the whole of `integration`) runs as a single "dispatch" job that
         # selects exactly that marker, so it runs once rather than on every shard.
-        shard: ${{ fromJSON((github.event_name == 'workflow_dispatch' && github.event.inputs.connectors != '' && github.event.inputs.connectors != 'integration') && '["dispatch"]' || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'it-all') && '["connectors-1","connectors-2","connectors-3","connectors-4","connectors-5","core","demo"]' || needs.changes.outputs.integration_shards)) || '["connectors-1","connectors-2","connectors-3","connectors-4","connectors-5","core","demo","ai_agents"]') }}
+        shard: ${{ fromJSON((github.event_name == 'workflow_dispatch' && github.event.inputs.connectors != '' && github.event.inputs.connectors != 'integration') && '["dispatch"]' || (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'it-all') && '["connectors-1","connectors-2","connectors-3","connectors-4","connectors-5","connectors-6","connectors-7","connectors-8","connectors-9","connectors-10","connectors-11","connectors-12","core","demo"]' || needs.changes.outputs.integration_shards)) || '["connectors-1","connectors-2","connectors-3","connectors-4","connectors-5","connectors-6","connectors-7","connectors-8","connectors-9","connectors-10","connectors-11","connectors-12","core","demo","ai_agents"]') }}
 
     # One shared env; its required reviewers are the approval gate. Per-backend
     # approval = run only that backend (it-arango/it-neo4j), not a per-backend env.
@@ -359,8 +359,7 @@ jobs:
       BOOKSTACK_DB_PORT: '3308'
       ZAMMAD_TEST_URL: http://localhost:8096
       ZAMMAD_CONNECTOR_URL: http://zammad-railsserver:3000
-      COMPOSE_PROFILES: ${{ format('{0},{1},{2},{3},{4},{5},{6}', (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'nextcloud' || github.event.inputs.connectors == 'bookstack'))) && 'selfhosted-sources' || '', (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad')) && 'zammad-source' || '', (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb')) && 'smb-source' || '', needs.setup.outputs.message_broker == 'kafka' && 'kafka' || '', (matrix.shard == 'connectors-2' || matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira' || github.event.inputs.connectors == 'jira_sim'))) && 'atlassian-sim' || '', (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual'))) && 'gmail-sim' || '', (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'notion' || github.event.inputs.connectors == 'notion_sim'))) && 'notion-sim' || '') }}
-      COMPOSE_PROFILES: ${{ format('{0},{1},{2},{3},{4},{5},{6}', (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'nextcloud' || github.event.inputs.connectors == 'bookstack'))) && 'selfhosted-sources' || '', (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad')) && 'zammad-source' || '', (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb')) && 'smb-source' || '', needs.setup.outputs.message_broker == 'kafka' && 'kafka' || '', (matrix.shard == 'connectors-2' || matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira'))) && 'atlassian-sim' || '', (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual' || github.event.inputs.connectors == 'gmail_sim'))) && 'gmail-sim' || '', (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'notion')) && 'notion-sim' || '') }}
+      COMPOSE_PROFILES: ${{ format('{0},{1},{2},{3},{4},{5},{6}', (matrix.shard == 'connectors-6' || matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'nextcloud' || github.event.inputs.connectors == 'bookstack'))) && 'selfhosted-sources' || '', (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad')) && 'zammad-source' || '', (matrix.shard == 'connectors-10' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb')) && 'smb-source' || '', needs.setup.outputs.message_broker == 'kafka' && 'kafka' || '', (matrix.shard == 'connectors-1' || matrix.shard == 'connectors-5' || matrix.shard == 'connectors-7' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira' || github.event.inputs.connectors == 'jira_sim'))) && 'atlassian-sim' || '', (matrix.shard == 'connectors-9' || matrix.shard == 'connectors-10' || matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual' || github.event.inputs.connectors == 'gmail_sim'))) && 'gmail-sim' || '', (matrix.shard == 'connectors-3' || matrix.shard == 'connectors-7' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'notion' || github.event.inputs.connectors == 'notion_sim'))) && 'notion-sim' || '') }}
       S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
       S3_REGION: ${{ secrets.S3_REGION }}
       # Optional: the S3 IAM role and second-bucket tests skip while these are unset.
@@ -401,257 +400,154 @@ jobs:
       # The demo test's answer judge follows TEST_AI_MODEL_PROVIDER too. Required:
       # without it, facts a question lists for the judge would go unchecked yet pass.
       PIPESHUB_REQUIRE_JUDGE: '1'
-      # Confluence and Jira sync from the confluence-sim and jira-sim services
-      # (atlassian-sim profile), Notion from notion-sim (notion-sim profile); their
-      # settings come from integration-tests/connectors/atlassian_sim.env and
-      # notion_sim.env, loaded by the "Use the connector simulators" step.
-      # CONNSIM_REF pins the simulator commit the image is built from and
-      # CONNSIM_PACK_* the content pack it serves; together they fix every fixture
-      # value in those env files. The same image serves the Gmail simulator. The
-      # pinned commit is connectors-simulator's sim/it-batch2: main with the
-      # simulator changes the *_sim suites below need (pinned people, access
-      # routes, scenario operations); every simulator suite pins this commit.
-      CONNSIM_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      # Every simulator suite builds the simulator from one connectors-simulator commit (sim/it-all: main with the
+      # changes the *_sim suites need), so each CONNSIM_*_REF below holds the same SHA; move them together.
+      # The suites' settings come from integration-tests/connectors/<suite>_sim.env, loaded by their "Use the ... simulator" step.
+      # A suite needs no secret and no dataset unless it says so. The run lists its shard in docs and
+      # scripts/shard_durations.json; scripts/shard_balance.py checks that every suite is on exactly one shard.
+      # Suites that put a TLS front under a vendor's host names (sharepoint, google, github, box, slack, linear, zendesk,
+      # salesforce, zoom, azure files, snowflake) share a stack: each front has its own CA, and the "Trust every simulator
+      # front" step merges them into one bundle. A shard never holds a front and the live suite of that vendor.
+      CONNSIM_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       CONNSIM_IMAGE: pipeshub/connectors-simulator:it
       CONNSIM_PACK_URI: s3://pipeshub-simulator-dataset/packs/lumenfold-2.tar.gz
       CONNSIM_PACK_SHA256: 54c042080de46e9fbdda84f6c954cceeb9a4d1d3fc78075e29fc418a43096354
-      # The Gmail suites run against the Gmail simulator (gmail-sim profile) on shard 2, next to Jira's.
-      # connectors/gmail_sim.env points the Gmail connectors at it and holds every value they need: no secrets.
-      NEEDS_GMAIL_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual'))) && 'true' || 'false' }}
-      NEEDS_ATLASSIAN_SIM: ${{ (matrix.shard == 'connectors-2' || matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira' || github.event.inputs.connectors == 'jira_sim'))) && 'true' || 'false' }}
-      NEEDS_NOTION_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'notion' || github.event.inputs.connectors == 'notion_sim'))) && 'true' || 'false' }}
+      # Confluence and Jira sync from the confluence-sim and jira-sim services (atlassian-sim profile), Notion from notion-sim (notion-sim profile).
+      # The Gmail suites run against the Gmail simulator (gmail-sim profile); connectors/gmail_sim.env holds every value they need.
+      NEEDS_GMAIL_SIM: ${{ (matrix.shard == 'connectors-9' || matrix.shard == 'connectors-10' || matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual' || github.event.inputs.connectors == 'gmail_sim'))) && 'true' || 'false' }}
+      NEEDS_ATLASSIAN_SIM: ${{ (matrix.shard == 'connectors-1' || matrix.shard == 'connectors-5' || matrix.shard == 'connectors-7' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira' || github.event.inputs.connectors == 'jira_sim'))) && 'true' || 'false' }}
+      NEEDS_NOTION_SIM: ${{ (matrix.shard == 'connectors-3' || matrix.shard == 'connectors-7' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'notion' || github.event.inputs.connectors == 'notion_sim'))) && 'true' || 'false' }}
       # The notion_sim suite's slow cases (ACC-004, ACC-005, EDGE-002) run only when it is dispatched on its own.
       NOTION_SIM_LONG: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'notion_sim') && '1' || '' }}
-      NEEDS_GMAIL_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gmail_workspace' || github.event.inputs.connectors == 'gmail_individual' || github.event.inputs.connectors == 'gmail_sim'))) && 'true' || 'false' }}
-      NEEDS_ATLASSIAN_SIM: ${{ (matrix.shard == 'connectors-2' || matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'confluence' || github.event.inputs.connectors == 'jira'))) && 'true' || 'false' }}
-      NEEDS_NOTION_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'notion')) && 'true' || 'false' }}
-      # The sharepoint_sim suite runs against the SharePoint simulator on shard 3. It is not a profile: the
-      # connector calls Microsoft's fixed host names over HTTPS, so integration/docker-compose.integration.sharepoint-sim.yml
-      # answers them through a TLS front under those names and has the app trust its CA. The "Use the SharePoint
-      # simulator" step adds that file to every compose call through SHAREPOINT_SIM_COMPOSE, so no suite on that
-      # shard may reach the real Microsoft 365: the live sharepoint suite (shard 1) and outlook (shard 2) stay off it.
-      # Its own pin and image: CONNSIM_SHAREPOINT_REF is connectors-simulator's main with the SharePoint
-      # simulator (#7) plus $count on GET /users (#116), which the connector's user listing sends. It keeps
-      # its own pin: moving it to CONNSIM_REF has not been tried.
-      CONNSIM_SHAREPOINT_REF: 895a5db91181fed9f02b040e85e664ddf6f953c0
+      # The sharepoint_sim suites run against the SharePoint simulator.
+      # Not a profile: the connector calls Microsoft's fixed host names over HTTPS, so docker-compose.integration.sharepoint-sim.yml
+      # answers them through a TLS front and has the app trust its CA. The live sharepoint and outlook suites and the Graph suites
+      # (onedrive_sim, outlook_sim, which reuse this front) stay off its shard.
+      CONNSIM_SHAREPOINT_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       SHAREPOINT_SIM_IMAGE: pipeshub/connectors-simulator:sharepoint-it
-      NEEDS_SHAREPOINT_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'sharepoint_sim' || github.event.inputs.connectors == 'sharepoint_sim_extended'))) && 'true' || 'false' }}
-      # The local_fs_sim suite runs the desktop app's real Local FS code headless, on shard 1 next to local_fs:
-      # connectors-simulator's desktop_agent.ts loads this checkout's frontend/electron/local-sync under Node,
-      # so it needs no image or dataset, only this checkout's Node dependencies. CONNSIM_LOCALFS_REF is
-      # connectors-simulator's main with the Local FS harness (#9).
-      CONNSIM_LOCALFS_REF: c36cf2a33d1f0db73211ab529781ad03a42bbfa6
-      NEEDS_LOCAL_FS_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'local_fs_sim')) && 'true' || 'false' }}
-      # The bookstack_sim suite runs against the BookStack simulator on shard 1, beside the live bookstack suite
-      # (the connector reaches it by service name; nothing else changes). CONNSIM_BOOKSTACK_REF is a
-      # connectors-simulator commit with connsim/sources/bookstack (sim/bookstack, pipeshub-ai/connectors-simulator#10,
-      # until it merges).
-      CONNSIM_BOOKSTACK_REF: d7369757c0272ca4bfc706ecfe039c404b5584f8
-      BOOKSTACK_SIM_IMAGE: pipeshub/connectors-simulator:bookstack-it
-      NEEDS_BOOKSTACK_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'bookstack_sim')) && 'true' || 'false' }}
-      # The salesforce suites run against the Salesforce simulator on shard 4: no secret, no dataset (each suite
-      # loads its own org). The connector calls only an https Salesforce host, so a TLS front answers
-      # pipeshub-it.my.salesforce.com, the instance URL the simulator hands out, and pipeshub-ai trusts the run's CA
-      # through SSL_CERT_FILE (integration/docker-compose.integration.salesforce-sim.yml). That replaces the
-      # container's trust store, so the suite stays off shard 3, where sharepoint_sim sets its own. CONNSIM_SALESFORCE_REF
-      # is a connectors-simulator commit with connsim/sources/salesforce, the behaviours a live org showed, generated
-      # orgs (the access suite's `perm` org) and SOQL faults on composite subrequests (sim/it-salesforce, until it
-      # merges).
-      CONNSIM_SALESFORCE_REF: 25e89946002665b71a1513208cd3b3c3b35b20ed
-      SALESFORCE_SIM_IMAGE: pipeshub/connectors-simulator:salesforce-it
-      NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
-      # The servicenow_sim suite runs against the ServiceNow simulator on shard 4. It needs no secrets: the
-      # simulator generates its instance, and the connector reaches it by service name over http, which the
-      # override allows. So it never shares the live servicenow suite's shard 2, whose TC-SEC-01 must see an
-      # http instance URL refused. CONNSIM_SERVICENOW_REF is connectors-simulator's main with the ServiceNow simulator
-      # (pipeshub-ai/connectors-simulator#12) off Dropbox's default port (#21): before that, the simulator refused
-      # to start because two simulators claimed 8109.
-      CONNSIM_SERVICENOW_REF: 72f5b98a07c958604c64b86ead785a2236a7516b
-      SERVICENOW_SIM_IMAGE: pipeshub/connectors-simulator:servicenow-it
-      NEEDS_SERVICENOW_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'servicenow_sim')) && 'true' || 'false' }}
-      # The zammad_sim suite runs against the Zammad simulator on shard 2. It needs no secret and no dataset: each test
-      # loads its own installation, and the connector reaches the simulator by service name (zammad-sim). It does not
-      # need the zammad-source profile (the live zammad suite's real Zammad on shard 3); shard 3 has no room for it
-      # (scripts/shard_durations.json). CONNSIM_ZAMMAD_REF is a connectors-simulator commit with connsim/sources/zammad
-      # as checked against real Zammad 6.4.1 and 7.2.2 (roles with expand, the access rules the suite compares with).
-      CONNSIM_ZAMMAD_REF: 8dac96d3a89c5fe85f56224e93151fb357dc4378
-      ZAMMAD_SIM_IMAGE: pipeshub/connectors-simulator:zammad-it
-      NEEDS_ZAMMAD_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad_sim')) && 'true' || 'false' }}
-      # The onedrive_sim and outlook_sim suites run against the connectors-simulator's Microsoft Graph source on dispatch
-      # only (their measured time fits no shard). They reuse the SharePoint simulator's TLS front and certificates:
-      # integration/docker-compose.integration.graph-sim.yml is an override of the SharePoint override that runs the
-      # `graph` source behind the same front, so a run has one or the other, never both, and no suite that needs the
-      # real Microsoft 365. CONNSIM_GRAPH_REF is a connectors-simulator commit with the Graph source
-      # (sim/it-onedrive-outlook: sim/pinned-people plus a fix to OneDrive moves).
-      CONNSIM_GRAPH_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_SHAREPOINT_SIM: ${{ (matrix.shard == 'connectors-9' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'sharepoint_sim' || github.event.inputs.connectors == 'sharepoint_sim_extended'))) && 'true' || 'false' }}
+      # The onedrive_sim and outlook_sim suites run against the Microsoft Graph simulator.
+      # docker-compose.integration.graph-sim.yml runs the `graph` source behind the SharePoint override's TLS front, so a stack has this or
+      # sharepoint_sim, never both, and no suite that needs the real Microsoft 365.
+      CONNSIM_GRAPH_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       GRAPH_SIM_IMAGE: pipeshub/connectors-simulator:graph-it
-      NEEDS_GRAPH_SIM: ${{ (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'onedrive_sim' || github.event.inputs.connectors == 'outlook_sim')) && 'true' || 'false' }}
-      # The confluence_dc_sim suite runs against the Confluence Data Center simulator, on dispatch only: 22 to 67 min
-      # a graph leg on a shared dev stack (integration-tests/connectors/confluence_dc/CONFLUENCE_DC_SIM_ITS.md), which
-      # no shard has room for. It needs no secret and no dataset (the simulator generates its site), and the connector reaches it by
-      # service name (confluencedc-sim).
-      # CONNSIM_CONFLUENCEDC_REF is connectors-simulator's main with connsim/sources/confluencedc and its oracle
-      # (/_sim/confluencedc/expected, explain, change).
-      CONNSIM_CONFLUENCEDC_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_GRAPH_SIM: ${{ (matrix.shard == 'connectors-3' || matrix.shard == 'connectors-10' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'onedrive_sim' || github.event.inputs.connectors == 'outlook_sim'))) && 'true' || 'false' }}
+      # The local_fs_sim suite runs the desktop app's real Local FS code headless.
+      # connectors-simulator's desktop_agent.ts loads this checkout's frontend/electron/local-sync under Node: no image or dataset.
+      CONNSIM_LOCALFS_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
+      NEEDS_LOCAL_FS_SIM: ${{ (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'local_fs_sim')) && 'true' || 'false' }}
+      # The bookstack_sim suite runs against the BookStack simulator, beside the live bookstack suite.
+      CONNSIM_BOOKSTACK_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
+      BOOKSTACK_SIM_IMAGE: pipeshub/connectors-simulator:bookstack-it
+      NEEDS_BOOKSTACK_SIM: ${{ (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'bookstack_sim')) && 'true' || 'false' }}
+      # The salesforce suites run against the Salesforce simulator.
+      # The connector calls only an https Salesforce host, so a TLS front answers pipeshub-it.my.salesforce.com (the instance URL the simulator
+      # hands out) and the app trusts the run's CA; a plain http instance URL is refused (HTTP 400).
+      CONNSIM_SALESFORCE_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
+      SALESFORCE_SIM_IMAGE: pipeshub/connectors-simulator:salesforce-it
+      NEEDS_SALESFORCE_SIM: ${{ (matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'salesforce')) && 'true' || 'false' }}
+      # The servicenow_sim suite runs against the ServiceNow simulator.
+      # The connector reaches it by service name over http, which the override allows: it never shares a shard with the live servicenow
+      # suite, whose TC-SEC-01 must see an http instance URL refused.
+      CONNSIM_SERVICENOW_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
+      SERVICENOW_SIM_IMAGE: pipeshub/connectors-simulator:servicenow-it
+      NEEDS_SERVICENOW_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'servicenow_sim')) && 'true' || 'false' }}
+      # The zammad_sim suite runs against the Zammad simulator, beside nothing that needs the live Zammad.
+      CONNSIM_ZAMMAD_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
+      ZAMMAD_SIM_IMAGE: pipeshub/connectors-simulator:zammad-it
+      NEEDS_ZAMMAD_SIM: ${{ (matrix.shard == 'connectors-8' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad_sim')) && 'true' || 'false' }}
+      # The confluence_dc_sim suite runs against the Confluence Data Center simulator (service name confluencedc-sim).
+      CONNSIM_CONFLUENCEDC_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       CONFLUENCEDC_SIM_IMAGE: pipeshub/connectors-simulator:confluencedc-it
-      NEEDS_CONFLUENCEDC_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'confluence_dc_sim') && 'true' || 'false' }}
-      # The dropbox_sim suite runs against the Dropbox simulator on shard 1. It needs no secret and no dataset: each test
-      # loads its own team, and the connectors reach the simulator through DROPBOX_API_BASE_URL (no TLS front, so it
-      # can share a shard with any suite). CONNSIM_DROPBOX_REF is a connectors-simulator commit with
-      # connsim/sources/dropbox (branch sim/it-dropbox: a member's file share logged with that member as the actor).
-      CONNSIM_DROPBOX_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_CONFLUENCEDC_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'confluence_dc_sim')) && 'true' || 'false' }}
+      # The dropbox_sim suite runs against the Dropbox simulator (no TLS front; DROPBOX_API_BASE_URL).
+      # It sets WEB_CONNECTOR_ALLOWED_HOSTS, as web-sim does, so the two stay on different shards. A nightly runs the default cases; a dispatch runs them all.
+      CONNSIM_DROPBOX_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       DROPBOX_SIM_IMAGE: pipeshub/connectors-simulator:dropbox-it
-      NEEDS_DROPBOX_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'dropbox_sim')) && 'true' || 'false' }}
-      # Shard 1 runs the suite's default cases (~1/3); a dispatch of dropbox_sim runs its long cases too.
+      NEEDS_DROPBOX_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'dropbox_sim')) && 'true' || 'false' }}
       DROPBOX_SIM_ALL: ${{ github.event.inputs.connectors == 'dropbox_sim' && '1' || '' }}
-      # The zendesk_sim suite runs against the Zendesk simulator on dispatch only: it takes longer than any nightly
-      # shard has left (every test syncs a fresh connector and has 21 people open every record). The connector builds
-      # its URLs from the subdomain (https://acme.zendesk.com), so integration/docker-compose.integration.zendesk-sim.yml
-      # answers that name through a TLS front made for the run and has the app trust its CA (SSL_CERT_FILE, as the
-      # SharePoint override does, so the two never share a stack). CONNSIM_ZENDESK_REF is a connectors-simulator commit
-      # with connsim/sources/zendesk (sim/it-zendesk: sim/pinned-people, pipeshub-ai/connectors-simulator#122, plus a
-      # fix to the ticket op's organization key).
-      CONNSIM_ZENDESK_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      # The zendesk_sim suite runs against the Zendesk simulator.
+      # The connector builds its URLs from the subdomain, so a TLS front answers acme.zendesk.com and the app trusts its CA: the live zendesk suite stays off this shard.
+      CONNSIM_ZENDESK_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       ZENDESK_SIM_IMAGE: pipeshub/connectors-simulator:zendesk-it
-      NEEDS_ZENDESK_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zendesk_sim') && 'true' || 'false' }}
-      # The linear_sim suite runs against the Linear simulator on dispatch only: about 35 min a graph database leg
-      # (every test syncs a fresh connector and has 18 people open every record), more than any nightly shard has
-      # left. The connector calls api.linear.app and uploads.linear.app over HTTPS, so
-      # integration/docker-compose.integration.linear-sim.yml answers those names through a TLS front and has the app
-      # trust its CA; on a nightly shard it would also capture the live linear suite's calls. CONNSIM_LINEAR_REF is a
-      # connectors-simulator commit with connsim/sources/linear (sim/pinned-people, pipeshub-ai/connectors-simulator#122).
-      CONNSIM_LINEAR_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_ZENDESK_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zendesk_sim')) && 'true' || 'false' }}
+      # The linear_sim suite runs against the Linear simulator.
+      # A TLS front answers api.linear.app and uploads.linear.app: the live linear suite stays off this shard.
+      CONNSIM_LINEAR_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       LINEAR_SIM_IMAGE: pipeshub/connectors-simulator:linear-it
-      NEEDS_LINEAR_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'linear_sim') && 'true' || 'false' }}
-      # The github_teams_sim suite runs against the GitHub simulator on shard 5. It needs no secret and no dataset: each
-      # test loads its own organisation. Like sharepoint_sim it is not a profile: the connector calls GitHub's fixed
-      # host names over HTTPS, so integration/docker-compose.integration.github-sim.yml puts a TLS front under those
-      # names for the whole stack, and the live github and github_teams suites (shards 1 and 4) must stay off shard 5.
-      # CONNSIM_GITHUB_REF is a connectors-simulator commit with the scenario operations the suite uses (id_base,
-      # set_user, set_org_role, invite_member).
-      CONNSIM_GITHUB_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_LINEAR_SIM: ${{ (matrix.shard == 'connectors-8' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'linear_sim')) && 'true' || 'false' }}
+      # The github_teams_sim suite (and the GitHub personal suite) run against the GitHub simulator.
+      # A TLS front answers GitHub's host names for the whole stack: the live github and github_teams suites stay off this shard.
+      CONNSIM_GITHUB_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       GITHUB_SIM_IMAGE: pipeshub/connectors-simulator:github-it
-      NEEDS_GITHUB_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'github_teams_sim')) && 'true' || 'false' }}
-      # The box_sim suite runs against the Box simulator on dispatch only: about 60 min across both legs, more than any
-      # nightly shard has left (scripts/shard_durations.json). It needs no secret and no dataset: each test loads
-      # its own enterprise. The connector calls Box's fixed host names over HTTPS, so
-      # integration/docker-compose.integration.box-sim.yml puts a TLS front under them, made for the run, and the
-      # pipeshub-ai container trusts its CA; it sets the same trust settings as the SharePoint override, so it must never
-      # share a shard with sharepoint_sim or the other TLS-fronted simulator suites. CONNSIM_BOX_REF, like the GitHub, Slack
-      # and Google refs, is CONNSIM_REF (connectors-simulator's sim/it-batch2).
-      CONNSIM_BOX_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_GITHUB_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'github_teams_sim')) && 'true' || 'false' }}
+      # The box_sim suite runs against the Box simulator.
+      # A TLS front answers Box's host names; the app trusts its CA.
+      CONNSIM_BOX_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       BOX_SIM_IMAGE: pipeshub/connectors-simulator:box-it
-      NEEDS_BOX_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'box_sim') && 'true' || 'false' }}
-      # The slack_sim suite runs against the Slack simulator on dispatch only: it takes about two hours (every test
-      # syncs a fresh connector and has 20 people open every record), more than any nightly shard has left. The
-      # connector calls slack.com over HTTPS, so integration/docker-compose.integration.slack-sim.yml answers that name
-      # through a TLS front and has the app trust its CA. CONNSIM_SLACK_REF is a connectors-simulator
-      # commit with the Slack simulator's share op (sim/it-slack, until it merges).
-      CONNSIM_SLACK_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_BOX_SIM: ${{ (matrix.shard == 'connectors-9' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'box_sim')) && 'true' || 'false' }}
+      # The slack_sim suite runs against the Slack simulator.
+      # A TLS front answers slack.com; the app trusts its CA. The longest simulator suite (about two hours a leg on a shared stack).
+      CONNSIM_SLACK_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       SLACK_SIM_IMAGE: pipeshub/connectors-simulator:slack-it
-      NEEDS_SLACK_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'slack_sim') && 'true' || 'false' }}
-      # The google_drive_workspace_sim suite runs against the Google Workspace simulator on dispatch only: about 13 min a
-      # test, more than any nightly shard has left (scripts/shard_durations.json). Like SharePoint's,
-      # it is not a profile: the Drive connector calls Google's fixed host names over HTTPS, so
-      # integration/docker-compose.integration.google-sim.yml answers them through a TLS front and has the app trust its
-      # CA, so no suite that needs the real Google may run beside it. CONNSIM_GOOGLE_REF is connectors-simulator's
-      # sim/it-batch2, the same commit as CONNSIM_REF.
-      CONNSIM_GOOGLE_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
-      # CA. No suite on that shard may need the real Google (google_drive_individual is on shard 4, gcs on shard 3), and
-      # the shard has no sharepoint_sim, whose override sets the app's CA bundle too. CONNSIM_GOOGLE_REF is a
-      # connectors-simulator commit with the Google Workspace simulator, pinned people's own domains and writes to
-      # trashed files (google_drive_individual_sim, on the same shard and stack, restores one).
-      CONNSIM_GOOGLE_REF: fa430dbfa7c75a77c1f664e02023302f8713cad0
+      NEEDS_SLACK_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'slack_sim')) && 'true' || 'false' }}
+      # The google_drive_workspace_sim and google_drive_individual_sim suites run against the Google Workspace simulator.
+      # A TLS front answers Google's host names: the live Drive and Gmail suites stay off this shard.
+      CONNSIM_GOOGLE_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       GOOGLE_SIM_IMAGE: pipeshub/connectors-simulator:google-it
-      NEEDS_GOOGLE_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'google_drive_workspace_sim') && 'true' || 'false' }}
-      # The jira_dc_sim suite runs against the Jira Data Center simulator, on dispatch only (its runtime,
-      # integration-tests/connectors/jira_dc/JIRA_DC_SIM_ITS.md, fits no shard). It needs no secret and no dataset (the
-      # simulator generates its site), and the connector reaches it by service name (jiradc-sim).
-      # CONNSIM_JIRADC_REF is a connectors-simulator commit with connsim/sources/jiradc, its oracle
-      # (/_sim/jiradc/expected, access, mutate) and the context_path and search_max_results switches.
-      CONNSIM_JIRADC_REF: 94da7dbb87fc304203e7817aeaaf3b0042a1b890
+      NEEDS_GOOGLE_SIM: ${{ (matrix.shard == 'connectors-4' || matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'google_drive_workspace_sim' || github.event.inputs.connectors == 'google_drive_individual_sim'))) && 'true' || 'false' }}
+      # The jira_dc_sim suite runs against the Jira Data Center simulator (service name jiradc-sim).
+      CONNSIM_JIRADC_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       JIRADC_SIM_IMAGE: pipeshub/connectors-simulator:jiradc-it
-      NEEDS_JIRADC_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'jira_dc_sim') && 'true' || 'false' }}
-      # The drupal_wiki_sim suite runs against the Drupal Wiki simulator on dispatch only: about 40 min a graph
-      # database leg (most tests sync a fresh connector and have 18 people open every record), more than any
-      # nightly shard has left. It needs no secret and no dataset (the simulator generates a small wiki from a fixed
-      # seed), and the connector reaches it by service name (drupalwiki-sim), with no TLS front. CONNSIM_DRUPALWIKI_REF
-      # is a connectors-simulator commit with connsim/sources/drupalwiki (sim/pinned-people,
-      # pipeshub-ai/connectors-simulator#122).
-      CONNSIM_DRUPALWIKI_REF: f1f6049c0245a946bc3fec9b654d4afd759e3036
+      NEEDS_JIRADC_SIM: ${{ (matrix.shard == 'connectors-9' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'jira_dc_sim')) && 'true' || 'false' }}
+      # The drupal_wiki_sim suite runs against the Drupal Wiki simulator (service name drupalwiki-sim).
+      # It publishes port 8108, as the confluence_sim simulator does: the two stay on different shards.
+      CONNSIM_DRUPALWIKI_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       DRUPAL_WIKI_SIM_IMAGE: pipeshub/connectors-simulator:drupalwiki-it
-      NEEDS_DRUPAL_WIKI_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'drupal_wiki_sim') && 'true' || 'false' }}
-      # The nextcloud_sim suite runs against the Nextcloud simulator on shard 5. It needs no secret and no dataset: the
-      # simulator generates its server from a seed and each test resets it, and the connector reaches it by service
-      # name over http (no TLS front, so it can share a shard with any suite). CONNSIM_NEXTCLOUD_REF is a
-      # connectors-simulator commit with connsim/sources/nextcloud (branch sim/it-nextcloud: deleting a share logs
-      # an unshare for the recipients of every reshare made from it, as Nextcloud does, and a reset drops the views
-      # cached before it).
-      CONNSIM_NEXTCLOUD_REF: 64659396e139b7af9f176651fe37f7435f2fe116
+      NEEDS_DRUPAL_WIKI_SIM: ${{ (matrix.shard == 'connectors-3' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'drupal_wiki_sim')) && 'true' || 'false' }}
+      # The nextcloud_sim suite runs against the Nextcloud simulator (service name over http).
+      # A nightly runs the default cases; a dispatch runs them all.
+      CONNSIM_NEXTCLOUD_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       NEXTCLOUD_SIM_IMAGE: pipeshub/connectors-simulator:nextcloud-it
-      NEEDS_NEXTCLOUD_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'nextcloud_sim')) && 'true' || 'false' }}
-      # Shard 5 runs the suite's default cases; a dispatch of nextcloud_sim runs its long cases too.
+      NEEDS_NEXTCLOUD_SIM: ${{ (matrix.shard == 'connectors-8' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'nextcloud_sim')) && 'true' || 'false' }}
       NEXTCLOUD_SIM_ALL: ${{ github.event.inputs.connectors == 'nextcloud_sim' && '1' || '' }}
-      # The zoom_sim suite runs against the Zoom simulator on dispatch only. It needs no secret and no dataset: each test
-      # loads its own account. The connector calls Zoom's fixed host names over HTTPS, so
-      # integration/docker-compose.integration.zoom-sim.yml puts a TLS front under them, made for the run, and the
-      # pipeshub-ai container trusts its CA through SSL_CERT_FILE, the setting the SharePoint override (shard 3) also
-      # sets: it must never share a stack with it. CONNSIM_ZOOM_REF is a connectors-simulator commit with
-      # connsim/sources/zoom (sim/it-zoom: sim/pinned-people, pipeshub-ai/connectors-simulator#122, plus the set_role op).
-      CONNSIM_ZOOM_REF: 1bf977abe6e13f00a2aec4d199935817b18e713d
+      # The zoom_sim suite runs against the Zoom simulator.
+      # A TLS front answers Zoom's host names; the app trusts its CA.
+      CONNSIM_ZOOM_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       ZOOM_SIM_IMAGE: pipeshub/connectors-simulator:zoom-it
-      NEEDS_ZOOM_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zoom_sim') && 'true' || 'false' }}
-      # The s3_sim suite runs against the S3 simulator on dispatch only: about 23 min of pytest time a leg on a shared dev
-      # stack, plus about 9 min a leg to make its 14 people's accounts on a fresh one, which no shard has room for. It
-      # needs no secret and no dataset: each test makes its own buckets and access key in the simulator. The connector
-      # has no endpoint setting, so integration/docker-compose.integration.s3-sim.yml sets AWS_ENDPOINT_URL_S3 /
-      # AWS_ENDPOINT_URL_STS on pipeshub-ai, which sends every S3 and STS call of the stack to the simulator: no suite
-      # needing the real AWS (the live s3 suite) can share its stack; the minio suite gives its connector an endpoint
-      # and is not affected. CONNSIM_S3_REF is a connectors-simulator commit with connsim/sources/s3 (sim/pinned-people,
-      # pipeshub-ai/connectors-simulator#122).
-      CONNSIM_S3_REF: f1f6049c0245a946bc3fec9b654d4afd759e3036
+      NEEDS_ZOOM_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zoom_sim')) && 'true' || 'false' }}
+      # The s3_sim suite runs against the S3 simulator.
+      # The override sets AWS_ENDPOINT_URL_S3 and AWS_ENDPOINT_URL_STS for the app: the live s3 and minio suites stay off this shard.
+      CONNSIM_S3_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       S3_SIM_IMAGE: pipeshub/connectors-simulator:s3-it
-      NEEDS_S3_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 's3_sim') && 'true' || 'false' }}
-      # The gcs_sim, azure_blob_sim and azure_files_sim suites run on dispatch only, no shard has room for them. They
-      # need no secret and no dataset. Each has its own override: gcs-sim points the whole stack's Cloud Storage calls
-      # at the simulator (so the live gcs suite cannot share it); azure-files-sim needs a TLS front and sets
-      # SSL_CERT_FILE (so no other suite that sets it can share the stack). CONNSIM_OBJECT_STORAGE_REF is a
-      # connectors-simulator commit with put_bucket/delete_bucket on the gcs simulator (branch sim/it-object-storage).
-      CONNSIM_OBJECT_STORAGE_REF: 7ec6a3a4d337e83b8644d66685fb0a753bfb7e17
-      OBJECT_STORAGE_SIM: ${{ matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gcs_sim' && 'gcs-sim' || github.event.inputs.connectors == 'azure_blob_sim' && 'azure-blob-sim' || github.event.inputs.connectors == 'azure_files_sim' && 'azure-files-sim') || '' }}
-      # The postgres_sim, mariadb_sim and snowflake_sim suites run against the database simulators on dispatch only:
-      # no shard has room for them. They need no secret and no dataset. snowflake_sim also gives pipeshub-ai a CA
-      # through SSL_CERT_FILE, so its stack cannot run another suite that does. CONNSIM_DB_REF is a
-      # connectors-simulator commit with the three simulators (sim/pinned-people, pipeshub-ai/connectors-simulator#122).
-      CONNSIM_DB_REF: f1f6049c0245a946bc3fec9b654d4afd759e3036
+      NEEDS_S3_SIM: ${{ (matrix.shard == 'connectors-8' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 's3_sim')) && 'true' || 'false' }}
+      # The gcs_sim, azure_blob_sim and azure_files_sim suites run against one object storage simulator image; each shard starts
+      # the overrides of the suites it holds (OBJECT_STORAGE_SIM lists them). gcs_sim sets STORAGE_EMULATOR_HOST for the app (the live
+      # gcs suite stays off its shard); azure_files_sim adds a TLS front (the live azure_files suite stays off its shard).
+      CONNSIM_OBJECT_STORAGE_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
+      OBJECT_STORAGE_SIM: ${{ format('{0} {1} {2}', (matrix.shard == 'connectors-10' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gcs_sim')) && 'gcs-sim' || '', (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'azure_blob_sim')) && 'azure-blob-sim' || '', (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'azure_files_sim')) && 'azure-files-sim' || '') }}
+      NEEDS_OBJECT_STORAGE_SIM: ${{ (matrix.shard == 'connectors-1' || matrix.shard == 'connectors-6' || matrix.shard == 'connectors-10' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'gcs_sim' || github.event.inputs.connectors == 'azure_blob_sim' || github.event.inputs.connectors == 'azure_files_sim'))) && 'true' || 'false' }}
+      # The postgres_sim, mariadb_sim and snowflake_sim suites run against the database simulators (one image); each shard starts the
+      # overrides of the suites it holds (DB_SIM_SUITES lists them). snowflake_sim adds a TLS front under the account's host name.
+      CONNSIM_DB_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       DB_SIM_IMAGE: pipeshub/connectors-simulator:db-it
-      NEEDS_DB_SIM: ${{ (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'postgres_sim' || github.event.inputs.connectors == 'mariadb_sim' || github.event.inputs.connectors == 'snowflake_sim')) && 'true' || 'false' }}
-      # The web_sim and rss_sim suites run against the connectors-simulator's web and RSS sources, which need no secret
-      # and no dataset (integration/docker-compose.integration.web-sim.yml: private host names listed in
-      # WEB_CONNECTOR_ALLOWED_HOSTS, no TLS front, so they can share a shard with any suite). rss_sim runs on shard 4
-      # beside the rss suite; web_sim takes about 35 min a graph leg, more than a shard has left, so it runs on
-      # dispatch only. CONNSIM_WEB_REF is connectors-simulator's sim/it-batch2.
-      CONNSIM_WEB_REF: d89812cb92f7aca1971ec0201bb4a75fb6a96319
+      NEEDS_DB_SIM: ${{ (matrix.shard == 'connectors-5' || matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'postgres_sim' || github.event.inputs.connectors == 'mariadb_sim' || github.event.inputs.connectors == 'snowflake_sim'))) && 'true' || 'false' }}
+      DB_SIM_SUITES: ${{ format('{0} {1} {2}', (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'postgres_sim')) && 'postgres_sim' || '', (matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'mariadb_sim')) && 'mariadb_sim' || '', (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'snowflake_sim')) && 'snowflake_sim' || '') }}
+      # The web_sim and rss_sim suites run against the web and RSS simulators (one override). WEB_CONNECTOR_ALLOWED_HOSTS lists their
+      # names, so they stay off the Dropbox simulator's shard, which sets it too.
+      CONNSIM_WEB_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       WEB_SIM_IMAGE: pipeshub/connectors-simulator:web-it
-      NEEDS_WEB_SIM: ${{ (matrix.shard == 'connectors-4' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'web_sim' || github.event.inputs.connectors == 'rss_sim'))) && 'true' || 'false' }}
-      NEEDS_GOOGLE_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'google_drive_workspace_sim' || github.event.inputs.connectors == 'google_drive_individual_sim'))) && 'true' || 'false' }}
-      # The smb_sim suite runs against the SMB simulator and its Samba server on shard 1 (shard 2, beside
-      # the live smb suite, would pass the job's 300 min with it):
-      # no secret and no dataset (the simulator generates its file server), and the connector reaches Samba by
-      # service name. CONNSIM_SMB_REF is a connectors-simulator commit with connsim/sources/smb and its Samba image
-      # (pipeshub-ai/connectors-simulator#122).
-      CONNSIM_SMB_REF: f1f6049c0245a946bc3fec9b654d4afd759e3036
+      NEEDS_WEB_SIM: ${{ (matrix.shard == 'connectors-3' || matrix.shard == 'connectors-10' || (matrix.shard == 'dispatch' && (github.event.inputs.connectors == 'web_sim' || github.event.inputs.connectors == 'rss_sim'))) && 'true' || 'false' }}
+      # The smb_sim suite runs against the SMB simulator and its Samba server (service name; no TLS front).
+      CONNSIM_SMB_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       SMB_SIM_IMAGE: pipeshub/connectors-simulator:smb-it
       SMB_SAMBA_IMAGE: pipeshub/connectors-simulator:smb-samba-it
-      NEEDS_SMB_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb_sim')) && 'true' || 'false' }}
-      # The confluence_sim suite runs against a Confluence simulator of its own, on dispatch only: about
-      # half an hour a graph leg, which no shard has room for. No secret and no dataset
-      # (integration/docker-compose.integration.confluence-sim.yml). CONNSIM_CONFLUENCE_REF is a connectors-simulator
-      # commit with the per-person access answer and pinned people (pipeshub-ai/connectors-simulator#122, until it
-      # merges).
-      CONNSIM_CONFLUENCE_REF: f1f6049c0245a946bc3fec9b654d4afd759e3036
+      NEEDS_SMB_SIM: ${{ (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'smb_sim')) && 'true' || 'false' }}
+      # The confluence_sim suite runs against a Confluence simulator of its own (docker-compose.integration.confluence-sim.yml);
+      # it publishes port 8108, as the Drupal Wiki simulator does, so the two stay on different shards.
+      CONNSIM_CONFLUENCE_REF: 137d3fd239def98721714fcb5eeaa7f466323bad
       CONFLUENCE_SIM_IMAGE: pipeshub/connectors-simulator:confluence-it
-      NEEDS_CONFLUENCE_SIM: ${{ matrix.shard == 'dispatch' && github.event.inputs.connectors == 'confluence_sim' && 'true' || 'false' }}
+      NEEDS_CONFLUENCE_SIM: ${{ (matrix.shard == 'connectors-12' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'confluence_sim')) && 'true' || 'false' }}
       SHAREPOINT_TEST_SITE_NAMES: ${{ secrets.SHAREPOINT_TEST_SITE_NAMES }}
       SHAREPOINT_TEST_EXPECTED_USER_EMAILS: ${{ secrets.SHAREPOINT_TEST_EXPECTED_USER_EMAILS }}
       SHAREPOINT_TEST_TENANT_ID: ${{ secrets.SHAREPOINT_TEST_TENANT_ID }}
@@ -743,61 +639,28 @@ jobs:
       SMB_SHARE: ${{ secrets.SMB_SHARE || 'pipeshubtest' }}
       SMB_USERNAME: ${{ secrets.SMB_USERNAME || 'pipeshubtest' }}
       SMB_PASSWORD: ${{ secrets.SMB_PASSWORD || 'pipeshubtest123' }}
-      # Connector shards, one source of truth. The `core` shard is everything
-      # these five and the `demo` shard do not own, built in the test step
-      # from the same values.
-      # Balanced on measured minutes across both graph legs (both legs run in
-      # one job, so a shard's wall clock is the sum of the two plus ~15 min of
-      # stack build and start-up, and the job times out at 300 min): shard 1
-      # ~238 min, shard 2 ~232 min, shard 3 ~230 min, shard 4 ~236 min,
-      # shard 5 ~238 min. Those totals count GitLab (shard 4) at ~33 min and
-      # Zendesk (shard 2) at ~15 min, what they take when they work; today
-      # their tests fail at setup and cost about a minute, so shards 2 and 4
-      # finish earlier until they are fixed. servicenow's 60 min (shard 2),
-      # servicenow_sim's 25 min (shard 4, ~261 min with it) and zammad_sim's
-      # 30 min (shard 2, ~262 min with it) are still estimates; nextcloud_sim's
-      # 31 min (shard 5, ~269 min with it) was measured off CI.
-      # 30 min (shard 2, ~262 min with it) are still estimates. smb_sim's 23 min (shard 1,
-      # ~261 min with it) was measured on one leg only.
-      # Shard 1 keeps nextcloud and bookstack, the only suites needing
-      # selfhosted-sources, and the bookstack_sim and local_fs_sim suites,
-      # whose simulator steps run only there, as does smb_sim's. Shard 2 keeps smb (smb-source),
-      # zendesk (its token is minted only there), the Gmail suites (the
-      # Gmail simulator starts only there) and zammad_sim (the Zammad
-      # simulator starts only there; shard 3, beside the live zammad suite,
-      # would pass the job's 300 min with it). Shard 3 keeps zammad
-      # (zammad-source), notion (notion-sim) and sharepoint_sim, whose
-      # simulator answers Microsoft's host names for the whole stack, so the
-      # live sharepoint and outlook suites must stay off shard 3. Jira and
-      # Confluence need the Atlassian simulators, which start on shards 2
-      # and 3 only. Shard 4 starts the ServiceNow simulator, which must stay
-      # off shard 2 (see NEEDS_SERVICENOW_SIM). Shard 5 starts the GitHub
-      # simulator, whose TLS front answers GitHub's host names for the whole
-      # stack, so the live github and github_teams suites stay off it:
-      # off shard 2 (see NEEDS_SERVICENOW_SIM), and the Salesforce simulator,
-      # whose TLS front must stay off shard 3 (see NEEDS_SALESFORCE_SIM). Shard 5 starts nothing extra:
-      # google_drive_workspace alone is ~184 min, so it shares shard 5 with s3
-      # and github_teams_sim (an estimated 30 min) only. box_sim, jira_sim,
-      # google_drive_workspace_sim and slack_sim do not fit any shard and run
-      # on dispatch only.
-      # off shard 2 (see NEEDS_SERVICENOW_SIM). Shard 5 starts only the Nextcloud
-      # simulator: google_drive_workspace alone is ~184 min, so it shares
-      # shard 5 with s3 and nextcloud_sim's default cases only.
-      # Rebalance with scripts/shard_balance.py when a suite grows, and keep
-      # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or dropbox_sim"
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or smb_sim"
-      CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or google_drive_workspace_sim or google_drive_individual_sim"
-      CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim or gmail_sim"
-      CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
-      CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
-      CONN_SHARD_5: "google_drive_workspace or s3 or github_teams_sim"
-      CONN_SHARD_5: "google_drive_workspace or s3 or nextcloud_sim"
-      CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres"
-      CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim or salesforce"
-      CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim or rss_sim"
-      CONN_SHARD_5: "google_drive_workspace or s3"
+      # Connector shards, one source of truth. The `core` shard is everything these and the `demo` and `ai_agents`
+      # shards do not own, built in the test step from the same values. Every connector suite is on exactly one shard, except
+      # those that need a vendor secret this repository does not hold (cifs, snowflake): scripts/shard_balance.py checks it.
+      # Balanced on the minutes in scripts/shard_durations.json (both graph legs run in one job, so a shard's wall clock is that
+      # total plus ~15 min of stack build, and the job times out at 300 min); most of the newer simulator suites' minutes are
+      # estimates there. Constraints the layout keeps: a shard holds no live suite of a vendor whose host names one of its TLS
+      # fronts answers (github, google, linear, zendesk, azure files, sharepoint/outlook); the sharepoint and Graph simulators
+      # never share a stack; s3_sim and gcs_sim stay off the live s3, minio and gcs suites; servicenow_sim off servicenow;
+      # dropbox_sim off web_sim and rss_sim; confluence_sim off drupal_wiki_sim; each gmail suite stays off the Google front.
+      # Rebalance with scripts/shard_balance.py when a suite grows, and keep CONNECTOR_SHARDS in scripts/pr_changes.py the same.
+      CONN_SHARD_1: "jira or zendesk_sim or confluence_dc_sim or azure_blob_sim or zoom_sim or zammad"
+      CONN_SHARD_2: "slack_sim or gitlab or linear or servicenow_sim"
+      CONN_SHARD_3: "onedrive_sim or notion_sim or drupal_wiki_sim or github_teams_sim or rss_sim"
+      CONN_SHARD_4: "google_drive_workspace_sim or dropbox_sim"
+      CONN_SHARD_5: "confluence or google_drive_individual_sim or azure_blob or postgres_sim or snowflake_sim or postgres or gcs or sharepoint"
+      CONN_SHARD_6: "servicenow or github_teams or azure_files_sim or local_fs_sim or smb_sim or minio or bookstack_sim or bookstack"
+      CONN_SHARD_7: "jira_sim or notion or rss"
+      CONN_SHARD_8: "linear_sim or azure_files or nextcloud_sim or zammad_sim or s3_sim or web or outlook"
+      CONN_SHARD_9: "google_drive_individual or box_sim or jira_dc_sim or gmail_workspace or sharepoint_sim or sharepoint_sim_extended or github or local_fs"
+      CONN_SHARD_10: "outlook_sim or s3 or web_sim or gcs_sim or gmail_sim or smb"
+      CONN_SHARD_11: "google_drive_workspace or mariadb or zendesk"
+      CONN_SHARD_12: "nextcloud or salesforce or confluence_sim or mariadb_sim or gmail_individual"
       # Routed through env (never interpolated into the shell) so untrusted
       # dispatch input cannot inject; the test steps pick markers from these.
       CONNECTORS_INPUT: ${{ github.event.inputs.connectors }}
@@ -1379,7 +1242,7 @@ jobs:
           grep -Ev '^\s*(#|$)' integration-tests/connectors/s3_sim.env >> "$GITHUB_ENV"
 
       - name: Check out the object storage simulators
-        if: env.OBJECT_STORAGE_SIM != ''
+        if: env.NEEDS_OBJECT_STORAGE_SIM == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: pipeshub-ai/connectors-simulator
@@ -1390,20 +1253,22 @@ jobs:
 
       # No dataset: each test makes its own containers. One image serves all three; only the chosen override starts.
       - name: Use the object storage simulator
-        if: env.OBJECT_STORAGE_SIM != ''
+        if: env.NEEDS_OBJECT_STORAGE_SIM == 'true'
         run: |
           docker build -q -t pipeshub/connectors-simulator:object-storage-it connectors-simulator-object-storage
           for v in GCS_SIM_IMAGE AZURE_BLOB_SIM_IMAGE AZURE_FILES_SIM_IMAGE; do
             echo "$v=pipeshub/connectors-simulator:object-storage-it" >> "$GITHUB_ENV"
           done
-          if [ "$OBJECT_STORAGE_SIM" = azure-files-sim ]; then
-            deployment/docker-compose/"$IT_COMPOSE"/azure-files-sim/make-certs.sh "$RUNNER_TEMP/azure-files-sim-tls"
-            echo "AZURE_FILES_SIM_TLS_DIR=$RUNNER_TEMP/azure-files-sim-tls" >> "$GITHUB_ENV"
-          fi
-          echo "OBJECT_STORAGE_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.$OBJECT_STORAGE_SIM.yml" >> "$GITHUB_ENV"
-          env_file=$(echo "$OBJECT_STORAGE_SIM" | tr - _).env
-          grep -Ev '^\s*(#|$)' "integration-tests/connectors/$env_file" >> "$GITHUB_ENV"
-
+          compose=""
+          for sim in $OBJECT_STORAGE_SIM; do
+            if [ "$sim" = azure-files-sim ]; then
+              deployment/docker-compose/"$IT_COMPOSE"/azure-files-sim/make-certs.sh "$RUNNER_TEMP/azure-files-sim-tls"
+              echo "AZURE_FILES_SIM_TLS_DIR=$RUNNER_TEMP/azure-files-sim-tls" >> "$GITHUB_ENV"
+            fi
+            compose="$compose -f $IT_COMPOSE/docker-compose.integration.$sim.yml"
+            grep -Ev '^\s*(#|$)' "integration-tests/connectors/$(echo "$sim" | tr - _).env" >> "$GITHUB_ENV"
+          done
+          echo "OBJECT_STORAGE_SIM_COMPOSE=$compose" >> "$GITHUB_ENV"
       - name: Check out the database simulators
         if: env.NEEDS_DB_SIM == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1417,18 +1282,19 @@ jobs:
       # No dataset: the simulator generates its server. The chosen suite's marker names its compose file.
       - name: Use the database simulator
         if: env.NEEDS_DB_SIM == 'true'
-        env:
-          SUITE: ${{ github.event.inputs.connectors }}
         run: |
           docker build -q -t "$DB_SIM_IMAGE" connectors-simulator-db
           for name in POSTGRES MARIADB SNOWFLAKE; do echo "${name}_SIM_IMAGE=$DB_SIM_IMAGE" >> "$GITHUB_ENV"; done
-          if [ "$SUITE" = snowflake_sim ]; then
-            SIM_TLS_HOSTS=simorg-simacct.snowflakecomputing.com deployment/docker-compose/"$IT_COMPOSE"/sharepoint-sim/make-certs.sh "$RUNNER_TEMP/snowflake-sim-tls"
-            echo "SNOWFLAKE_SIM_TLS_DIR=$RUNNER_TEMP/snowflake-sim-tls" >> "$GITHUB_ENV"
-          fi
-          echo "DB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.${SUITE%_sim}-sim.yml" >> "$GITHUB_ENV"
-          grep -Ev '^\s*(#|$)' "integration-tests/connectors/$SUITE.env" >> "$GITHUB_ENV"
-
+          compose=""
+          for suite in $DB_SIM_SUITES; do
+            if [ "$suite" = snowflake_sim ]; then
+              SIM_TLS_HOSTS=simorg-simacct.snowflakecomputing.com deployment/docker-compose/"$IT_COMPOSE"/sharepoint-sim/make-certs.sh "$RUNNER_TEMP/snowflake-sim-tls"
+              echo "SNOWFLAKE_SIM_TLS_DIR=$RUNNER_TEMP/snowflake-sim-tls" >> "$GITHUB_ENV"
+            fi
+            compose="$compose -f $IT_COMPOSE/docker-compose.integration.${suite%_sim}-sim.yml"
+            grep -Ev '^\s*(#|$)' "integration-tests/connectors/$suite.env" >> "$GITHUB_ENV"
+          done
+          echo "DB_SIM_COMPOSE=$compose" >> "$GITHUB_ENV"
       - name: Check out the SMB simulator
         if: env.NEEDS_SMB_SIM == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1447,6 +1313,19 @@ jobs:
           docker build -q -t "$SMB_SAMBA_IMAGE" connectors-simulator-smb/src/connsim/sources/smb/samba
           echo "SMB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.smb-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/smb_sim.env >> "$GITHUB_ENV"
+
+      # Each TLS-fronted simulator's make-certs.sh made its own CA, and each override points the app's SSL_CERT_FILE at its own
+      # bundle, so with two fronts on one stack only the last would be trusted. This makes every bundle trust every front.
+      - name: Trust every simulator front
+        run: |
+          dirs=()
+          for name in SHAREPOINT GOOGLE ZENDESK LINEAR GITHUB BOX SLACK SALESFORCE ZOOM AZURE_FILES SNOWFLAKE; do
+            var="${name}_SIM_TLS_DIR"
+            if [ -n "${!var:-}" ]; then dirs+=("${!var}"); fi
+          done
+          if [ "${#dirs[@]}" -gt 1 ]; then
+            deployment/docker-compose/"$IT_COMPOSE"/merge-sim-ca-bundles.sh "${dirs[@]}"
+          fi
 
       - name: Pull pre-built base images
         run: |
@@ -1503,7 +1382,7 @@ jobs:
       # A failed mint fails the Zendesk tests (they find no token), not the shard's other
       # connectors, which would otherwise stop here before their services start.
       - name: Mint Zendesk test token
-        if: ${{ matrix.shard == 'connectors-2' || (github.event_name == 'workflow_dispatch' && github.event.inputs.connectors == 'zendesk') }}
+        if: ${{ matrix.shard == 'connectors-11' || (github.event_name == 'workflow_dispatch' && github.event.inputs.connectors == 'zendesk') }}
         continue-on-error: true
         working-directory: integration-tests
         env:
@@ -1526,17 +1405,7 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
@@ -1631,17 +1500,19 @@ jobs:
           # runs exactly the selected marker.
           case "$SHARD" in
             dispatch)     MARKERS="$CONNECTORS_INPUT" ;;
-            connectors-1) MARKERS="$CONN_SHARD_1" ;;
-            connectors-2) MARKERS="$CONN_SHARD_2" ;;
-            connectors-3) MARKERS="$CONN_SHARD_3" ;;
-            connectors-4) MARKERS="$CONN_SHARD_4" ;;
-            connectors-5) MARKERS="$CONN_SHARD_5" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not zendesk_sim and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not linear_sim and not slack_sim and not box_sim and not jira_sim and not google_drive_workspace_sim and not confluence_dc_sim and not notion_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not drupal_wiki_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not zoom_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not s3_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not gcs_sim and not azure_blob_sim and not azure_files_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not database_sim and not demo and not ai_agents" ;;
+            connectors-1)MARKERS="$CONN_SHARD_1" ;;
+            connectors-2)MARKERS="$CONN_SHARD_2" ;;
+            connectors-3)MARKERS="$CONN_SHARD_3" ;;
+            connectors-4)MARKERS="$CONN_SHARD_4" ;;
+            connectors-5)MARKERS="$CONN_SHARD_5" ;;
+            connectors-6)MARKERS="$CONN_SHARD_6" ;;
+            connectors-7)MARKERS="$CONN_SHARD_7" ;;
+            connectors-8)MARKERS="$CONN_SHARD_8" ;;
+            connectors-9)MARKERS="$CONN_SHARD_9" ;;
+            connectors-10)MARKERS="$CONN_SHARD_10" ;;
+            connectors-11)MARKERS="$CONN_SHARD_11" ;;
+            connectors-12)MARKERS="$CONN_SHARD_12" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not ($CONN_SHARD_7) and not ($CONN_SHARD_8) and not ($CONN_SHARD_9) and not ($CONN_SHARD_10) and not ($CONN_SHARD_11) and not ($CONN_SHARD_12) and not storage and not cifs and not snowflake and not demo and not ai_agents" ;;
             demo)         MARKERS="demo" ;;
             ai_agents)    MARKERS="ai_agents" ;;
             *)            echo "Unknown shard '$SHARD'"; exit 1 ;;
@@ -1711,40 +1582,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/neo4j
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/neo4j/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/neo4j/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1764,33 +1605,13 @@ jobs:
       - name: 'Neo4j: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'neo4j' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE down -v
 
       - name: 'ArangoDB: Start services'
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE up -d
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'
         id: arango-core
@@ -1892,17 +1713,19 @@ jobs:
           # runs exactly the selected marker.
           case "$SHARD" in
             dispatch)     MARKERS="$CONNECTORS_INPUT" ;;
-            connectors-1) MARKERS="$CONN_SHARD_1" ;;
-            connectors-2) MARKERS="$CONN_SHARD_2" ;;
-            connectors-3) MARKERS="$CONN_SHARD_3" ;;
-            connectors-4) MARKERS="$CONN_SHARD_4" ;;
-            connectors-5) MARKERS="$CONN_SHARD_5" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not zendesk_sim and not storage and not cifs and not snowflake and not onedrive_sim and not outlook_sim and not linear_sim and not slack_sim and not box_sim and not jira_sim and not google_drive_workspace_sim and not confluence_dc_sim and not notion_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not drupal_wiki_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not zoom_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not s3_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not gcs_sim and not azure_blob_sim and not azure_files_sim and not demo and not ai_agents" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not zendesk and not storage and not cifs and not snowflake and not database_sim and not demo and not ai_agents" ;;
+            connectors-1)MARKERS="$CONN_SHARD_1" ;;
+            connectors-2)MARKERS="$CONN_SHARD_2" ;;
+            connectors-3)MARKERS="$CONN_SHARD_3" ;;
+            connectors-4)MARKERS="$CONN_SHARD_4" ;;
+            connectors-5)MARKERS="$CONN_SHARD_5" ;;
+            connectors-6)MARKERS="$CONN_SHARD_6" ;;
+            connectors-7)MARKERS="$CONN_SHARD_7" ;;
+            connectors-8)MARKERS="$CONN_SHARD_8" ;;
+            connectors-9)MARKERS="$CONN_SHARD_9" ;;
+            connectors-10)MARKERS="$CONN_SHARD_10" ;;
+            connectors-11)MARKERS="$CONN_SHARD_11" ;;
+            connectors-12)MARKERS="$CONN_SHARD_12" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not ($CONN_SHARD_7) and not ($CONN_SHARD_8) and not ($CONN_SHARD_9) and not ($CONN_SHARD_10) and not ($CONN_SHARD_11) and not ($CONN_SHARD_12) and not storage and not cifs and not snowflake and not demo and not ai_agents" ;;
             demo)         MARKERS="demo" ;;
             ai_agents)    MARKERS="ai_agents" ;;
             *)            echo "Unknown shard '$SHARD'"; exit 1 ;;
@@ -1940,40 +1763,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/arango
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE ps -a \
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/arango/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE logs --no-color --timestamps "$svc" \
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/arango/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1993,17 +1786,7 @@ jobs:
       - name: 'ArangoDB: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'arango' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $JIRADC_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $ZOOM_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $S3_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DB_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $WEB_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $SMB_SIM_COMPOSE down -v
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $BOX_SIM_COMPOSE $GITHUB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $DROPBOX_SIM_COMPOSE $CONFLUENCEDC_SIM_COMPOSE $JIRADC_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $NEXTCLOUD_SIM_COMPOSE $ZOOM_SIM_COMPOSE $S3_SIM_COMPOSE $OBJECT_STORAGE_SIM_COMPOSE $DB_SIM_COMPOSE $WEB_SIM_COMPOSE $SMB_SIM_COMPOSE $CONFLUENCE_SIM_COMPOSE down -v
 
       - name: Collect Playwright artifacts into reports
         if: always() && env.RUN_PLAYWRIGHT == 'true'

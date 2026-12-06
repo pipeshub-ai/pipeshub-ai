@@ -26,7 +26,7 @@ repository, at a commit with `connsim/sources/box`). The Box SDK calls Box's fix
 no setting to move them, so `box-tls` answers under Box's names (`api.box.com`, `account.box.com`, `upload.box.com`,
 `dl.boxcloud.com`, `public.boxcloud.com`) with a certificate from a CA made for the run, and `pipeshub-ai` trusts it
 (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`). The tests drive the simulator's control API on `127.0.0.1:8121`. The override
-sets the same trust settings as the SharePoint one, so the two cannot share a stack.
+sets the same trust settings as the SharePoint one; the "Trust every simulator front" step merges their CAs. In CI it runs on shard `connectors-9`.
 
 ## How a test decides
 

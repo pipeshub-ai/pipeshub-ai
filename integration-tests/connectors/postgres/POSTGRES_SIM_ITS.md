@@ -17,7 +17,7 @@ set -a; . connectors/postgres_sim.env; set +a
 pytest -m postgres_sim -v
 ```
 
-In CI it is a dispatch-only choice of the integration workflow (`connectors: postgres_sim`).
+In CI it runs on shard `connectors-5` and alone through a dispatch (`connectors: postgres_sim`).
 
 ## How a test decides
 

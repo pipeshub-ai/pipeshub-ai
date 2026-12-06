@@ -22,7 +22,7 @@ The `drupalwiki-sim` image is the connectors-simulator's (`docker build -t pipes
 repository, at a commit with `connsim/sources/drupalwiki`). It generates a small wiki from a fixed seed at start; each
 test resets it (`POST /_sim/reset`) and changes it with `POST /_sim/drupalwiki/mutate`. The connector reaches it as
 `http://drupalwiki-sim` (a private address, allowed for a self-hosted source unless PIPESHUB_BLOCK_PRIVATE_ADDRESSES is
-on); the tests drive its control API on `127.0.0.1:8108`. In CI it runs on dispatch only (`connectors: drupal_wiki_sim`).
+on); the tests drive its control API on `127.0.0.1:8108`. In CI it runs on shard `connectors-3` and alone through a dispatch (`connectors: drupal_wiki_sim`).
 
 ## How a test decides
 

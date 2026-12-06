@@ -10,7 +10,7 @@
 # databases and roles it made before: use this server for nothing else.
 services:
   postgres-sim-db:
-    image: postgres:17
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     restart: always
     command: ["postgres", "-c", "max_locks_per_transaction=256", "-c", "autovacuum=off"]
     environment:

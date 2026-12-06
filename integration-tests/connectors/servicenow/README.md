@@ -176,14 +176,14 @@ Manual or unit-only, and why:
 
 ## CI
 
-The suite runs on the `connectors-2` shard (nightly and pull requests from this repository) and
+The suite runs on the `connectors-6` shard (nightly and pull requests from this repository) and
 alone when the **Integration Tests** workflow is dispatched with `servicenow`. Its settings come
 from the secrets named in `.github/workflows/integration-tests.yml` (the `SERVICENOW_TEST_*` lines
 above); until they exist in the protected environments the suite skips, and on the nightly it fails
 instead (`PIPESHUB_REQUIRE_CONNECTOR_SECRETS`). A developer instance hibernates after a few days
 without use: the suite then fails at setup with "did not answer as admin".
 
-The `servicenow_sim` suite runs on the `connectors-4` shard, and alone when the workflow is
+The `servicenow_sim` suite runs on the `connectors-2` shard, and alone when the workflow is
 dispatched with `servicenow_sim`. It needs no secrets: the job builds the simulator image at
 `CONNSIM_SERVICENOW_REF` and starts it with the `docker-compose.integration.servicenow-sim.yml`
 override.

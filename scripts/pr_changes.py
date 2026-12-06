@@ -305,34 +305,48 @@ CODEQL_LANGUAGES = {
 
 IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 
-# The connector shards' markers, as CONN_SHARD_1 .. CONN_SHARD_5 in
+# The connector shards' markers, as CONN_SHARD_1 .. CONN_SHARD_12 in
 # integration-tests.yml list them (test_pr_changes.py checks the two agree).
 CONNECTOR_SHARDS = {
     "connectors-1": (
-        "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint", "dropbox_sim",
-        "sharepoint", "google_drive_workspace_sim", "google_drive_individual_sim",
-        "sharepoint", "smb_sim",
+        "jira", "zendesk_sim", "confluence_dc_sim", "azure_blob_sim", "zoom_sim", "zammad",
     ),
     "connectors-2": (
-        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual",
-        "servicenow", "zammad_sim",
-        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
-        "zammad_sim", "gmail_sim",
+        "slack_sim", "gitlab", "linear", "servicenow_sim",
     ),
-    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
-    "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
-    "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
-    "connectors-5": ("google_drive_workspace", "s3", "nextcloud_sim"),
-    "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
-    "connectors-4": (
-        "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "salesforce",
+    "connectors-3": (
+        "onedrive_sim", "notion_sim", "drupal_wiki_sim", "github_teams_sim", "rss_sim",
     ),
     "connectors-4": (
-        "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim",
-        "rss_sim",
+        "google_drive_workspace_sim", "dropbox_sim",
     ),
-    "connectors-5": ("google_drive_workspace", "s3"),
+    "connectors-5": (
+        "confluence", "google_drive_individual_sim", "azure_blob", "postgres_sim", "snowflake_sim", "postgres", "gcs",
+        "sharepoint",
+    ),
+    "connectors-6": (
+        "servicenow", "github_teams", "azure_files_sim", "local_fs_sim", "smb_sim", "minio", "bookstack_sim",
+        "bookstack",
+    ),
+    "connectors-7": (
+        "jira_sim", "notion", "rss",
+    ),
+    "connectors-8": (
+        "linear_sim", "azure_files", "nextcloud_sim", "zammad_sim", "s3_sim", "web", "outlook",
+    ),
+    "connectors-9": (
+        "google_drive_individual", "box_sim", "jira_dc_sim", "gmail_workspace", "sharepoint_sim",
+        "sharepoint_sim_extended", "github", "local_fs",
+    ),
+    "connectors-10": (
+        "outlook_sim", "s3", "web_sim", "gcs_sim", "gmail_sim", "smb",
+    ),
+    "connectors-11": (
+        "google_drive_workspace", "mariadb", "zendesk",
+    ),
+    "connectors-12": (
+        "nextcloud", "salesforce", "confluence_sim", "mariadb_sim", "gmail_individual",
+    ),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -441,24 +455,24 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         name: ()
         for name in (
             "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
-            "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
+            "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
-            "zoom",
         )
     },
-    "azure": ("azure_blob", "azure_files"),
-    "azure_blob": ("azure_blob",),
-    "azure_files": ("azure_files",),
+    "azure": ("azure_blob", "azure_files", "azure_blob_sim", "azure_files_sim"),
+    "azure_blob": ("azure_blob", "azure_blob_sim"),
+    "azure_files": ("azure_files", "azure_files_sim"),
     "bookstack": ("bookstack", "bookstack_sim"),
-    # box_sim runs on dispatch only, so a Box code change runs core alone.
-    "box": (),
-    "cifs": ("smb",),
+    "box": ("box_sim",),
+    "cifs": ("smb", "smb_sim"),
+    "confluence_dc": ("confluence_dc_sim",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
     "dropbox": ("bookstack", "bookstack_sim", "dropbox_sim"),
     "dropbox_individual": ("dropbox_sim",),
-    "gcs": ("gcs",),
-    "google_cloud_storage": ("gcs",),
+    "drupal_wiki": ("drupal_wiki_sim",),
+    "gcs": ("gcs", "gcs_sim"),
+    "google_cloud_storage": ("gcs", "gcs_sim"),
     "github": ("github", "github_teams", "github_teams_sim"),
     "github_teams": ("github", "github_teams", "github_teams_sim"),
     "gitlab": ("gitlab",),
@@ -467,104 +481,95 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         "google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual",
         "google_drive_workspace_sim", "google_drive_individual_sim", "gmail_sim",
     ),
-    "linear": ("linear",),
+    "jira_dc": ("jira_dc_sim",),
+    "linear": ("linear", "linear_sim"),
     "minio": ("minio",),
-    "s3": ("s3", "minio"),
-    "network_share": ("smb",),
-    "nextcloud": ("nextcloud", "nextcloud_sim"),
     "network_share": ("smb", "smb_sim"),
-    "nextcloud": ("nextcloud",),
-    "rss": ("rss",),
-    "nextcloud": ("nextcloud",),
+    "nextcloud": ("nextcloud", "nextcloud_sim"),
     "rss": ("rss", "rss_sim"),
+    "s3": ("s3", "minio", "s3_sim"),
     "salesforce": ("salesforce",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "smb": ("smb", "smb_sim"),
     "zammad": ("zammad", "zammad_sim"),
-    "zendesk": ("zendesk",),
+    "zendesk": ("zendesk", "zendesk_sim"),
+    "zoom": ("zoom_sim",),
 }
 CONNECTOR_TESTS = "integration-tests/connectors"
 # A connector test folder's markers, where they differ from its name.
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
+    "azure_blob": ("azure_blob", "azure_blob_sim"),
+    "azure_files": ("azure_files", "azure_files_sim"),
     "bookstack": ("bookstack", "bookstack_sim"),
-    # notion_sim runs on dispatch only (no shard has its hour): CONNECTOR_TESTS_ALSO_RUN adds core.
-    "notion": ("notion",),
-    # Marked box_sim, which no shard selects: it runs on dispatch only.
-    "box": (),
-    "jira": ("jira",),
+    "box": ("box_sim",),
+    "cifs": (),  # marked cifs, which no shard selects: it needs a live SMB1 server
     "confluence": ("confluence", "confluence_sim"),
-    "servicenow": ("servicenow", "servicenow_sim"),
-    "zammad": ("zammad", "zammad_sim"),
+    "confluence_dc": ("confluence_dc_sim",),
     "dropbox": ("dropbox_sim",),
-    "github_teams": ("github_teams", "github_teams_sim"),
-    # Marked drupal_wiki_sim, which no shard selects (it runs on dispatch); core still collects the files.
-    "drupal_wiki": (),
-    "nextcloud": ("nextcloud", "nextcloud_sim"),
-    "rss": ("rss", "rss_sim"),
-    "smb": ("smb", "smb_sim"),
+    "drupal_wiki": ("drupal_wiki_sim",),
+    "gcs": ("gcs", "gcs_sim"),
     "github_personal": ("github",),
+    "github_teams": ("github_teams", "github_teams_sim"),
     "gmail": ("gmail_workspace", "gmail_individual", "gmail_sim"),
     "gmail_individual": ("gmail_individual", "gmail_sim"),
     "gmail_workspace": ("gmail_workspace", "gmail_sim"),
     "google_drive_individual": ("google_drive_individual", "google_drive_individual_sim"),
     "google_drive_workspace": ("google_drive_workspace", "google_drive_workspace_sim"),
+    "jira": ("jira", "jira_sim"),
+    "jira_dc": ("jira_dc_sim",),
+    "linear": ("linear", "linear_sim"),
     "local_fs": ("local_fs", "local_fs_sim"),
+    "mariadb": ("mariadb", "mariadb_sim"),
+    "nextcloud": ("nextcloud", "nextcloud_sim"),
+    "notion": ("notion", "notion_sim"),
+    "object_storage_sim": ("gcs_sim", "azure_blob_sim", "azure_files_sim"),
+    "onedrive": ("onedrive_sim",),
+    "outlook": ("outlook", "outlook_sim"),
+    "postgres": ("postgres", "postgres_sim"),
+    "rss": ("rss", "rss_sim"),
+    "s3": ("s3", "s3_sim"),
+    "servicenow": ("servicenow", "servicenow_sim"),
     "sharepoint": ("sharepoint", "sharepoint_sim", "sharepoint_sim_extended"),
-    # Marked cifs, which no shard selects; core still collects the files.
-    "cifs": (),
-    # Marked snowflake, which no shard selects: it needs a live account.
-    "snowflake": (),
-    # Marked confluence_dc_sim, which no shard selects: it runs on dispatch only (about 60 min a graph leg).
-    "confluence_dc": (),
-    # Marked slack_sim, which no shard selects: it runs on dispatch only.
-    "slack": (),
-    # Marked jira_dc_sim, which no shard selects: it runs on dispatch only.
-    "jira_dc": (),
-    # Marked zoom_sim, which no shard selects: it runs on dispatch only.
-    "zoom": (),
+    "slack": ("slack_sim",),
+    "smb": ("smb", "smb_sim"),
+    "snowflake": ("snowflake_sim",),  # the live suite, marked snowflake, needs a trial account and is in no shard
+    "web": ("web", "web_sim"),
+    "zammad": ("zammad", "zammad_sim"),
+    "zendesk": ("zendesk", "zendesk_sim"),
+    "zoom": ("zoom_sim",),
 }
 # Shards whose suites import a connector test folder's helpers, beyond the
 # folder's own: MinIO's tests build on S3's, the personal GitHub suite on GitHub
 # Teams' (which, like GitLab's, uses Jira's block parser), Gmail and the individual
 # Google Drive suite on the workspace Drive suite's helpers, Salesforce on Gmail's
 # user helper, and the cleanup tests on core create MinIO, Postgres and S3 connectors.
-# jira_sim and google_drive_workspace_sim run on dispatch only, which the rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
-    # The linear_sim files carry only a marker no shard selects (it runs on dispatch), which these rules count as core.
-    "linear": ("core",),
-    # zendesk_sim, outlook_sim and notion_sim run on dispatch only, which these rules count as core.
-    "zendesk": ("core",),
-    "outlook": ("core",),
-    "notion": ("core",),
-    "github_teams": ("connectors-1",),
-    # The RSS simulator suite uses the web folder's simulator helpers; web_sim runs on dispatch, which counts as core.
-    "web": ("connectors-4", "core"),
-    "gmail": ("connectors-3",),
-    "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
-    "jira": ("connectors-1", "connectors-4", "core"),
-    "gmail": ("connectors-4",),
-    "gmail": ("connectors-1", "connectors-3"),
-    "google_drive_workspace": ("connectors-2", "connectors-4"),
-    "jira": ("connectors-1", "connectors-4"),
+    "cifs": ("core",),
+    "github_teams": ("connectors-9",),
+    "gmail": ("connectors-5",),
+    "google_drive_workspace": ("connectors-5", "connectors-9", "connectors-10", "connectors-12",),
+    "jira": ("connectors-2", "connectors-6", "connectors-9",),
+    "localrepository": ("core",),
     "minio": ("core",),
+    "object_storage_sim": ("connectors-5", "connectors-8",),
+    "onedrive": ("connectors-8", "connectors-10",),
+    "outlook": ("connectors-9",),
     "postgres": ("core",),
-    "s3": ("connectors-1", "core"),
+    "s3": ("connectors-6", "core",),
+    "sharepoint": ("connectors-12",),
+    "snowflake": ("core",),
+    "web": ("connectors-3", "connectors-7",),
 }
 
-# Markdown under these follows its folder's rule, as it does in the runtime trees.
 _CONNECTOR_TREES = tuple(f"{tree}/" for tree in (*CONNECTOR_ROOTS, *CONNECTOR_CORE))
 _CONNECTOR_CODE = re.compile("(?:" + "|".join(map(re.escape, CONNECTOR_ROOTS)) + r")/([^/]+)/")
 _CONNECTOR_TEST = re.compile(re.escape(CONNECTOR_TESTS) + r"/([^/]+)/")
 
 
-# Markers no shard selects: their suites run on dispatch only, being too long for any shard.
-DISPATCH_ONLY = frozenset({"confluence_sim", "sharepoint_sim_extended"})
-
-
 def _shards_of(markers: Iterable[str]) -> set[str]:
-    return {_SHARD_OF[marker] for marker in markers if marker not in DISPATCH_ONLY}
+    return {_SHARD_OF[marker] for marker in markers}
 
 
 def _integration_shards_for(path: str) -> set[str]:

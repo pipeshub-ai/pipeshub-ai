@@ -37,7 +37,7 @@ for a simulator that holds pinned people.
 The suite (23 tests: about ten first syncs of the 300-issue site or of a few projects, and about thirty incremental,
 full and filtered syncs) took 33 min of pytest time on Neo4j on a shared dev stack (2026-12-05: the access file
 16 min, the other three 16 min) and 58 min while that stack was saturated (its syncs queued at the concurrency limit,
-its API timing out), so CI runs it on dispatch only (`connectors: jira_dc_sim`).
+its API timing out), so CI runs it on shard `connectors-9` and alone through a dispatch (`connectors: jira_dc_sim`).
 
 ## How a test decides
 

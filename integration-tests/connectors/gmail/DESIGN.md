@@ -124,8 +124,7 @@ cd integration-tests && set -a && . connectors/gmail_sim.env && set +a && \
   GMAIL_SIM_URL=http://localhost:8106 pytest -m "gmail_workspace or gmail_individual" -v
 ```
 
-CI: the suites carry the `gmail_workspace` and `gmail_individual` markers and run on connector shard 2, next to
-Jira, which already builds the simulator image. The shard starts the `gmail-sim` compose profile and loads
+CI: the suites carry the `gmail_workspace` and `gmail_individual` markers and run on connector shards 9, 12 and 10 (the `gmail_sim` suite is on 10). The shard starts the `gmail-sim` compose profile and loads
 `connectors/gmail_sim.env`. The workflow's `CONNSIM_REF` must point at a connectors-simulator commit that contains
 the `gmail` simulator.
 

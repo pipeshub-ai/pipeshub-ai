@@ -18,10 +18,13 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 _INTEGRATION = _ROOT / "deployment/docker-compose/integration"
 _TEMPLATE = _INTEGRATION / "env.template"
-# Set per run by the workflow or script that layers the file, not by a developer's env file.
-_PER_RUN = {"BOX_SIM_TLS_DIR", "GITHUB_SIM_TLS_DIR", "GOOGLE_SIM_TLS_DIR", "SHAREPOINT_SIM_TLS_DIR",
-            "SLACK_SIM_TLS_DIR"}
-_PER_RUN = {"AZURE_FILES_SIM_TLS_DIR", "SHAREPOINT_SIM_TLS_DIR"}
+# Set per run by the workflow or script that layers the file, not by a developer's env file: every
+# simulator TLS front's certificate directory (made by its make-certs.sh).
+_PER_RUN = {
+    name
+    for stack in _INTEGRATION.glob("docker-compose.integration.*-sim.yml")
+    for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*_SIM_TLS_DIR):\?", stack.read_text(encoding="utf-8"))
+}
 _STACKS = sorted(p for p in _INTEGRATION.glob("docker-compose.integration.*.yml"))
 
 

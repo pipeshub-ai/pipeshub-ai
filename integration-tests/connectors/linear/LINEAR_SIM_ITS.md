@@ -27,8 +27,8 @@ The `linear-sim` image is the connectors-simulator's (`docker build -t pipeshub/
 repository, at a commit with `connsim/sources/linear`). The connector calls Linear's fixed hosts
 (`api.linear.app`, `uploads.linear.app`, `linear.app`) over HTTPS, so the override puts a TLS front under those names
 and has the app trust a CA made for the run. Every Linear call of that stack then goes to the simulator: the live
-`linear` suite cannot share it, and neither can another override that sets `SSL_CERT_FILE` (SharePoint's). In CI the
-suite runs on dispatch only (`connectors: linear_sim`). The tests drive the simulator's control API on
+`linear` suite cannot share it; other overrides that set `SSL_CERT_FILE` can, as the "Trust every simulator front" step merges the CAs. In CI the
+suite runs on shard `connectors-8` (no live `linear` suite there) and alone through a dispatch (`connectors: linear_sim`). The tests drive the simulator's control API on
 `127.0.0.1:8114`.
 
 The suite never uses the simulator core's fault file (`/_sim/faults`), which simulators sharing one data directory

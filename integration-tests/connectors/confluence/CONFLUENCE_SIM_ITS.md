@@ -4,7 +4,7 @@ Who can open what in PipesHub, compared with Confluence Cloud as the connectors-
 twenty people at once, through first sync, incremental syncs, filters, indexing settings and faults. They add to
 `confluence_sim_changes_test.py`, `confluence_sim_faults_test.py` (restrictions, attachments, moves,
 comments, trash, cut listings, quota; marker `confluence`) and `confluence_scenario_matrix_test.py`; those cases
-are not repeated here. In CI they run on dispatch only (`connectors: confluence_sim`). The 24 tests took 32 min of pytest time on Neo4j on a busy
+are not repeated here. In CI they run on shard `connectors-12` and alone through a dispatch (`connectors: confluence_sim`). The 24 tests took 32 min of pytest time on Neo4j on a busy
 shared dev machine.
 
 ## How a test decides

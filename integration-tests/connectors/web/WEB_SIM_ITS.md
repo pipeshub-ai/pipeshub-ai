@@ -15,7 +15,7 @@ pytest -m web_sim -v
 ```
 
 The image is the connectors-simulator's (`docker build -t pipeshub/connectors-simulator:it .` there). In CI it runs
-on dispatch only (about 35 min a graph database). Every test resets the simulator before and after.
+on shard `connectors-10` (about 35 min a graph database). Every test resets the simulator before and after.
 
 ## How a test decides
 

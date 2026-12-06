@@ -96,10 +96,9 @@ cd ../../integration-tests && set -a && . connectors/salesforce_sim.env && set +
 connsim serve salesforce --host 127.0.0.1 --port 8118 --public-url https://pipeshub-it.my.salesforce.com
 ```
 
-CI: shard `connectors-4` (and a manual run with `connectors: salesforce`). The workflow checks
+CI: shard `connectors-12` (and a manual run with `connectors: salesforce`). The workflow checks
 out connectors-simulator at `CONNSIM_SALESFORCE_REF`, builds `SALESFORCE_SIM_IMAGE`, makes the
 run's CA (`salesforce-sim/make-certs.sh`), adds `docker-compose.integration.salesforce-sim.yml` to
 every compose call and loads `connectors/salesforce_sim.env`. No secret: the simulator issues the
 OAuth app and refresh token the suite uses. Its `SSL_CERT_FILE` replaces PipesHub's trust store,
-so the suite stays off a shard where another simulator's TLS front sets its own (sharepoint_sim on
-shard 3). `SALESFORCE_SIM_ITS.md` lists the simulator cases.
+and the "Trust every simulator front" step merges the CAs of all the fronts on a shard into one bundle, so it may share a stack with other TLS-fronted simulators. `SALESFORCE_SIM_ITS.md` lists the simulator cases.

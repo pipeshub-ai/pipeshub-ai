@@ -217,11 +217,11 @@ class DropboxWorld:
         self.admin_reads_as = member["email"] if self.personal else ""
         emails = {m["email"] for m in expected["members"]} | {e["email"] for e in expected["externals"]}
         self.probed = {email: user for email, user in self.people.items() if email in emails or email == ADMIN}
-        connector_type, scope = ("Dropbox Personal", "personal") if self.personal else ("Dropbox", "team")
-        instance = patiently(lambda: self.client.create_connector(
-            connector_type=connector_type, instance_name=f"Dropbox (it-dropbox) {uuid.uuid4().hex[:8]}",
-            scope=scope, config={"auth": {"clientId": APP_KEY, "clientSecret": APP_SECRET}}, auth_type="OAUTH",
-        ))
+        scope = "personal" if self.personal else "team"
+        settings = dict(instance_name=f"Dropbox (it-dropbox) {uuid.uuid4().hex[:8]}", scope=scope,
+                        config={"auth": {"clientId": APP_KEY, "clientSecret": APP_SECRET}}, auth_type="OAUTH")
+        instance = patiently(lambda: self.client.create_connector(connector_type="Dropbox Personal", **settings)
+                             if self.personal else self.client.create_connector(connector_type="Dropbox", **settings))
         assert instance.connector_id, "Connector must have a valid ID"
         self.connector_id = instance.connector_id
         # Filters first: saving them rewrites the connector's stored config.

@@ -41,7 +41,7 @@ since graph writes land a little after the run's end is recorded.
 
 ## In CI
 
-The suite runs on the `connectors-1` shard next to `local_fs`, and alone through a manual dispatch with
+The suite runs on the `connectors-6` shard (the live `local_fs` suite is on 9; it skips every test: the connector now pulls events from the desktop client), and alone through a manual dispatch with
 `connectors: local_fs_sim`. The job checks out connectors-simulator at `CONNSIM_LOCALFS_REF`, sets up Node 22,
 runs `npm ci` in `backend/nodejs/apps` (and in `frontend` unless the Playwright step already did) and sets
 `LOCAL_FS_DESKTOP_AGENT`. In CI a missing agent fails the suite instead of skipping it.

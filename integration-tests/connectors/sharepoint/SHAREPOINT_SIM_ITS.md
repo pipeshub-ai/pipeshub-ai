@@ -66,14 +66,12 @@ catches a stack where Microsoft's names do not lead to the simulator.
 
 ## In CI
 
-`.github/workflows/integration-tests.yml` runs the suite on shard `connectors-3` (and on a dispatch of
-`sharepoint_sim`). The SharePoint simulator has its own pin, `CONNSIM_SHAREPOINT_REF` (connectors-simulator's
-main), and image, `SHAREPOINT_SIM_IMAGE`: the other simulators' `CONNSIM_REF` is still a branch that is not on
-that main. The "Use the SharePoint
+`.github/workflows/integration-tests.yml` runs the suite on shard `connectors-9` (and on a dispatch of
+`sharepoint_sim`). Like every simulator suite it pins one connectors-simulator commit (`CONNSIM_SHAREPOINT_REF`, the same SHA as the others) and has its own image, `SHAREPOINT_SIM_IMAGE`. The "Use the SharePoint
 simulator" step builds that image, makes the TLS material, loads `sharepoint_sim.env`, and sets
 `SHAREPOINT_SIM_COMPOSE`, which adds the override to every compose call of that job. The override sends all of
-that stack's Microsoft traffic to the simulator, so the live `sharepoint` (shard 1) and `outlook` (shard 2)
-suites must never share its shard.
+that stack's Microsoft traffic to the simulator, so the live `sharepoint` (shard 5) and `outlook` (shard 8)
+suites and the Graph suites (`onedrive_sim`, `outlook_sim`) never share its shard.
 
 ## Running it locally
 
@@ -182,9 +180,8 @@ Every test here ends with the check (LEAK, DENIED and the rest) after each sync.
 ### Many people, remaining filters, indexing and edges
 
 Files `sharepoint_sim_crowd_test.py`, `sharepoint_sim_filter_test.py`, `sharepoint_sim_edges_test.py`.
-Marker `sharepoint_sim_extended`, run by dispatch only (`connectors: sharepoint_sim_extended`): the whole
-SharePoint simulator set (57 tests, 27 min of pytest time on Neo4j on a shared dev machine) is more than shard 3
-has room for. Locally, `pytest -m "sharepoint_sim or sharepoint_sim_extended" connectors/sharepoint`.
+Marker `sharepoint_sim_extended`, run on shard `connectors-9` (and alone through a dispatch of `sharepoint_sim_extended`): the whole
+SharePoint simulator set is 57 tests, 27 min of pytest time on Neo4j on a shared dev machine. Locally, `pytest -m "sharepoint_sim or sharepoint_sim_extended" connectors/sharepoint`.
 
 | Test | Guards | Known bug (strict xfail) |
 |---|---|---|
