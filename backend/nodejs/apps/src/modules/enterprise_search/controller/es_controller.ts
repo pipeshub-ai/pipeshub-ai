@@ -3042,6 +3042,8 @@ async function regenerateAnswersInternal(
         {
           appConfig,
           known: accessMemo,
+          // A service agent's answer the filter emptied for the agent's own sources goes by its label.
+          unfiltered: regenHistory,
           ownerId: String(existingConversation.userId),
           ...(typeof existingConversation.agentKey === 'string' &&
             existingConversation.agentKey !== '' && {
