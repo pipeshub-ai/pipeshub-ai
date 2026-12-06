@@ -476,3 +476,22 @@ class TestTheChosenCopyAndTheSecondSearch:
         assert json.loads(text)["message"] == DEFAULT_REVIEW_NOTICE
         assert not state.get("tool_records") and not state.get("final_results")
         assert rr.review_notice_due(state), "the answer carries the notice whatever the model writes"
+
+
+class TestTheSearchCallKeepsEveryOption:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope", ["summary", None])
+    @pytest.mark.parametrize("reviewing", [True, False])
+    async def test_the_code_scope_and_the_review_sink_reach_the_retrieval_call(
+        self, monkeypatch: pytest.MonkeyPatch, scope: str | None, reviewing: bool,
+    ) -> None:
+        if reviewing:
+            install(monkeypatch, None)
+        w = World({"v0": Rec("v0", ("r-v0",), score=0.9), "v1": Rec("v1", ("r-v1",), score=0.8)})
+        state = search_state(w, **({"code_vector_scope": scope} if scope else {}))
+        with Rendering():
+            await execute_search(state, "q")
+        assert w.calls
+        for call in w.calls:
+            assert call.get("code_vector_scope") == scope
+            assert ("admission_sink" in call) is reviewing

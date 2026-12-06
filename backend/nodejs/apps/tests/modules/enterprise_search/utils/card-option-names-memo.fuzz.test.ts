@@ -13,7 +13,7 @@ import { AuthTokenService } from '../../../../src/libs/services/authtoken.servic
 /**
  * Model history fills the memo, access changes, then the end-of-turn conversation renders
  * with that memo, as the live routes do. Seeded (FUZZ_SEED, FUZZ_N). A card option is shown, and named, only as this render's own call
- * answered; a failed call shows none of them; the memo and model history never hold a name; one call per render.
+ * answered; a failed call shows none of them; model history never holds a name, the memo only those of readable records; one call per render.
  */
 const appConfig: any = {
   aiBackend: 'http://ai.invalid',

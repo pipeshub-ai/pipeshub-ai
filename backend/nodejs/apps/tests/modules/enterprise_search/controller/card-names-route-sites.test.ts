@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller';
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { storedCardForm } from '../../../../src/libs/utils/card-options-access';
+import * as searchUtils from '../../../../src/modules/enterprise_search/utils/utils';
 import {
   FakeAIBackend,
   FakeSSEResponse,
@@ -260,5 +261,75 @@ describe('each live chat route names an earlier card only from its end-of-turn c
         ).to.deep.equal([['rec-a', 'rec-b']]);
       });
     }
+  }
+});
+
+describe('each live chat route formats model history with the sender\'s own check of the card records', () => {
+  beforeEach(() => {
+    registerAppUpstreams(appConfig);
+    sinon
+      .stub(MongoConversationRepository.prototype, 'isConnected')
+      .returns(true);
+  });
+  afterEach(() => {
+    registerUpstreams({});
+    sinon.restore();
+  });
+
+  // The turn before the one sent or answered again, whose answer carries the card.
+  const withCardTurnBefore = (store: InMemoryChatStore, session: any, regenerate: boolean): void => {
+    const rows = [
+      { messageType: 'user_query', content: 'Which plan?' },
+      { messageType: 'bot_response', content: 'Which one?', tools: CARD_ROW.tools },
+    ].map((row) => store.addMessage(session, row));
+    // A regenerate answers the seeded question again, so the card turn goes before it.
+    if (regenerate) rows.forEach((row, i) => row.set('seq', i - rows.length));
+  };
+
+  // As the app binds them: the turn dependencies carry `appConfig`, so the follow-up's own history check runs.
+  const followUpHandlers: Record<string, Flow['handler']> = {
+    addMessageStream: (c) =>
+      behindGuard(realGuards(), 'send', c.addMessageStream(appConfig, turnDeps({ appConfig })) as any) as any,
+    addMessageStreamToAgentConversation: (c) =>
+      c.addMessageStreamToAgentConversation(appConfig, turnDeps({ appConfig })) as any,
+  };
+
+  for (const name of [
+    'addMessageStream',
+    'regenerateAnswers',
+    'addMessageStreamToAgentConversation',
+    'regenerateAgentAnswers',
+  ]) {
+    const base = flows.find((f) => f.name === name) as Flow;
+    const flow: Flow = { ...base, handler: followUpHandlers[name] ?? base.handler };
+    it(`${name}: rec-a, which the sender can read, is readable to the history and rec-b is not`, async () => {
+      const format = sinon.spy(searchUtils, 'formatPreviousConversations');
+      const wrapped: Flow = {
+        ...flow,
+        prepare: (store) => {
+          const prepared = flow.prepare(store);
+          withCardTurnBefore(store, prepared.existing!, flow.regenerate);
+          return prepared;
+        },
+      };
+      const run = await startStream(wrapped, undefined, (ai) => {
+        ai.replyWith(/\/chat\/records\/access$/, (call) => {
+          const ids = (call.body as { recordIds: string[] }).recordIds;
+          return {
+            status: 200,
+            body: { accessible: ids.filter((r) => r === 'rec-a'), accessibleUrls: [], unmatchedUrls: [], names: {} },
+          };
+        });
+      });
+      run.ai.send('RUN_FINISHED', finalAnswer('A fresh answer.'));
+      run.ai.finish();
+      await Promise.race([run.res.ended, settle(60)]);
+      await settle(10);
+      const access = format.getCalls().map((c) => c.args[1]);
+      expect(access, 'model history was formatted').to.not.have.length(0);
+      expect(access.some((a) => a.readable('rec-a')), 'rec-a is readable to it').to.equal(true);
+      expect(access.some((a) => a.readable('rec-b')), 'rec-b is not').to.equal(false);
+      expect(JSON.stringify(run.ai.streamCalls[0]?.body?.previousConversations)).to.not.include('rec-b');
+    });
   }
 });

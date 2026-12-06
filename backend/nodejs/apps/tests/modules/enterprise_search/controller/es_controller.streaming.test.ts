@@ -582,6 +582,41 @@ describe('es_controller streaming answers', () => {
           const tools = (answers[answers.length - 1]?.tools ?? []) as Array<{ toolName: string }>
           expect(tools.some((t) => t.toolName.includes('ask_user_question'))).to.equal(false)
         })
+
+        it('saves a card of records with no record title, in its tool_call row and on the answer', async () => {
+          const run = await startStream(flow)
+          const card = {
+            name: 'ask_user_question',
+            questions: [
+              {
+                uuid: 'q-records',
+                question: 'Which of Plan North or Plan South?',
+                options: [
+                  { id: 'o1', label: 'Plan North', recordId: 'rec-north' },
+                  { id: 'o2', label: 'Plan South', recordId: 'rec-south' },
+                ],
+              },
+            ],
+          }
+
+          run.ai.send('CUSTOM', { name: 'ask_user_question', value: { toolData: card } })
+          run.ai.send('RUN_FINISHED', finalAnswer('Waiting for your answer.'))
+          run.ai.finish()
+          await run.res.ended
+          await settle()
+
+          const rows = run.messages()
+          const toolCall = rows.find((m) => m.messageType === 'tool_call')
+          const answer = rows.filter((m) => m.messageType === 'bot_response').at(-1)
+          const stamped = ((answer?.tools ?? []) as Array<{ toolName: string }>).filter((t) => t.toolName === 'ask_user_question')
+          expect(toolCall, 'the card row is saved').to.not.equal(undefined)
+          expect(stamped, 'the card is stamped on the answer').to.have.length(1)
+          for (const [where, value] of [['tool_call row', toolCall?.tools], ['answer', stamped]] as const) {
+            const text = JSON.stringify(value)
+            expect(text, `${where}: record ids kept`).to.include('rec-north')
+            expect(text, `${where}: no record title`).to.not.match(/Plan North|Plan South/)
+          }
+        })
       }
 
       it('tells the user the answer could not be saved when the database write fails, and still closes the stream', async () => {

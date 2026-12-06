@@ -23,7 +23,8 @@ import { AuthTokenService } from '../../../../src/libs/services/authtoken.servic
  * Read-time names of card options, against a per-reader access service.
  * A stateful access service answers per viewer (read from the signed token), so two real readers and a revoke between
  * renders run through the real `readableRecordIds` and `redactMessagesFor`. Every name must come only from the check of
- * this render, for this reader, and never land in what is stored, in model history or in the check memo.
+ * this render, for this reader, and never land in what is stored or in model history; the check memo holds only
+ * names of records that reader's check found readable.
  */
 const appConfig: any = {
   aiBackend: 'http://ai.invalid',
@@ -218,7 +219,7 @@ describe('card option names: each reader, each render', () => {
     });
   }
 
-  it('the access call per render is one, and model history asks no names and shows none', async () => {
+  it('the access call per render is one, and model history shows no names', async () => {
     acl[ALICE] = new Set(['rec-a', 'rec-b', 'rec-c']);
     const conv = [
       ...convo(),
@@ -255,7 +256,7 @@ describe('card option names: each reader, each render', () => {
       { initiator: ALICE, messages: convo() },
       { known },
     );
-    // History asked without names; the named render asks again, in its one call.
+    // History shows no names; the named render asks the card's records again, in its one call.
     expect(labelsOf((end as any).messages)).to.deep.equal([
       NAMES['rec-a'],
       NAMES['rec-b'],
@@ -263,7 +264,7 @@ describe('card option names: each reader, each render', () => {
     ]);
   });
 
-  it('names are kept out of the memo and the stored rows; a second render with the memo names only from its own call', async () => {
+  it('names are kept out of the stored rows, the memo holds only readable ones; a second render with the memo names only from its own call', async () => {
     acl[ALICE] = new Set(['rec-a', 'rec-b', 'rec-c']);
     const stored = convo();
     const before = JSON.stringify(stored);
@@ -272,7 +273,7 @@ describe('card option names: each reader, each render', () => {
     expect(JSON.stringify(stored)).to.equal(before);
     // The memo is this reader's own: it holds a name only for a record this reader's check found readable.
     expect([...known.names.keys()].every((id) => known.ids.has(id))).to.equal(true);
-    // Same memo again: the memo holds no name, so the named render asks its card's records again (only those),
+    // Same memo again: the named render asks its card's records again (only those),
     // and a name comes only from that call: a record revoked in between is not named.
     calls = [];
     acl[ALICE] = new Set(['rec-b']);

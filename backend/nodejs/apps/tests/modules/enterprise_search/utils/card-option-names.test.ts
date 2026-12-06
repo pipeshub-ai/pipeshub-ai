@@ -112,7 +112,7 @@ describe('names of the records a card offers, rendered per reader', () => {
     expect(JSON.stringify(stored)).to.equal(before)
   })
 
-  it('model history is never given names: it asks for none and shows none', async () => {
+  it('model history is never given names: one access call, and it shows none', async () => {
     const check = stubCheck({ accessible: ['rec-a', 'rec-b'], names: { 'rec-a': NAME_A, 'rec-b': NAME_B } })
     const kept = await historyForModel(appConfig, { userId: OWNER, orgId: ORG }, conversation(), newReadable())
     expect(JSON.stringify(kept)).to.not.match(/Plan for the/)

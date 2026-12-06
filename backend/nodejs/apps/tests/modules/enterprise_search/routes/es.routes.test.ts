@@ -890,6 +890,34 @@ describe('Enterprise Search Routes', () => {
       expect(clearRoute).to.exist
     })
   })
+
+  describe('the answer-choice pick step on the add-message routes', () => {
+    const stackOf = (router: any, path: string): any[] =>
+      router.stack.find((l: any) => l.route?.path === path && l.route.methods.post)?.route.stack
+    const isPick = (l: any) => String(l.handle).includes('ANSWER_CHOICE_FIELD')
+    const isValidate = (l: any) => String(l.handle).includes('findArrayLengthViolation')
+
+    for (const [kind, path] of [
+      ['chat', '/:conversationId/messages'],
+      ['chat', '/:conversationId/messages/stream'],
+      ['agent', '/:agentKey/conversations/:conversationId/messages'],
+      ['agent', '/:agentKey/conversations/:conversationId/messages/stream'],
+    ] as const) {
+      it(`${kind} ${path}: runs right after validation, before the role guard and the turn handlers`, () => {
+        const router = kind === 'chat' ? createConversationalRouter(container) : createAgentConversationalRouter(container)
+        const stack = stackOf(router, path)
+        expect(stack, path).to.be.an('array')
+        const picks = stack.flatMap((l, i) => (isPick(l) ? [i] : []))
+        const validates = stack.flatMap((l, i) => (isValidate(l) ? [i] : []))
+        const roleGuard = stack.findIndex((l) => l.name === 'refuseNonOwnerTurn')
+        expect(picks, 'one pick step').to.have.length(1)
+        expect(validates, 'one validation step').to.have.length(1)
+        expect(roleGuard, 'a role guard').to.be.greaterThan(-1)
+        expect(picks[0], 'right after validation').to.equal(validates[0]! + 1)
+        expect(picks[0], 'before the role guard').to.be.lessThan(roleGuard)
+      })
+    }
+  })
 })
 
 describe('Enterprise Search Routes - handler coverage', () => {

@@ -27,6 +27,7 @@ from app.agents.agent_loop.factory import (
     last_real_user_query,
     request_card_answers,
 )
+from app.modules.agents.chat_extension import ChatExtension
 
 QUESTION = "Which report?"
 REPLY = f'User selections:\n1. "{QUESTION}" → Q3 report'
@@ -175,6 +176,26 @@ class TestMatchedByQuestionId:
 
     def test_an_answer_to_the_open_card_by_id_runs(self) -> None:
         assert card_already_answered(_history(), REPLY, question_uuids={"q-new"}) is False
+
+    def test_a_reply_to_an_earlier_card_with_the_same_words_does_not_answer_a_later_one(self) -> None:
+        # Card q-a is answered; card q-b asks the same words; a second tab then answers q-a again by id.
+        history = [
+            {"role": "user_query", "content": "file a bug"},
+            {"role": "bot_response", "content": "", "tool_results": [_card("ask_a", "q-a", SAME_LABELS)]},
+            {"role": "user_query", "content": REPLY, "answers": [{"questionUuid": "q-a", "optionIds": ["rec-a"]}]},
+            {"role": "bot_response", "content": "", "tool_results": [_card("ask_b", "q-b", SAME_LABELS)]},
+            {"role": "user_query", "content": REPLY, "answers": [{"questionUuid": "q-a", "optionIds": ["rec-b"]}]},
+            {"role": "bot_response", "content": "Already answered."},
+        ]
+        assert card_already_answered(history, REPLY, question_uuids={"q-b"}) is False
+
+    def test_the_chat_extension_finds_the_card_by_the_checked_ids(self) -> None:
+        def context(answers: tuple) -> SimpleNamespace:
+            return SimpleNamespace(previous_conversations=_history(), card_answers=answers, conversation_id="c-1", run_id="r-1")
+
+        assert ChatExtension().resolve_resume(REPLY, context((CardAnswer("q-old", ("rec-a",)),))) == (REPLY, "Find last year's report")
+        # Without ids the wording finds the newer card.
+        assert ChatExtension().resolve_resume(REPLY, context(()))[1] == "Find this year's report"
 
     def test_the_goal_is_the_request_that_asked_the_card_named_by_id(self) -> None:
         assert last_real_user_query(_history(), "x", answers=REPLY, question_uuids={"q-old"}) == "Find last year's report"
