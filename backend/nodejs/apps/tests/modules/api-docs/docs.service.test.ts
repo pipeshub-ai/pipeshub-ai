@@ -123,7 +123,7 @@ describe('api-docs/docs.service', () => {
       const spec = yaml.load(text!) as any
       expect(spec).to.have.property('openapi', '3.0.0')
       expect(Object.keys(spec.paths)).to.not.be.empty
-      expect(spec.servers[0].url).to.equal('{instance_url}/api/v1')
+      expect(spec.servers[0].url).to.equal('https://{instance_url}/api/v1')
     })
   })
 
