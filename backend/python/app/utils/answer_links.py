@@ -48,10 +48,23 @@ _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
 _URL_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 _ALLOWED_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
 _CITATION_REF = re.compile(r"ref\d+\b")
+# Code is not markdown: `handlers[name](event)` or a regex `\[(.+)\](?::\d+)` only looks like a link, and a reader
+# renders no link there. A fence runs to its closing fence, or to the end while the answer is still streaming.
+_CODE_RE = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1[^\n]*$|\Z)|`[^`\n]+`", re.S | re.M)
 
 
 def _flatten_unusable_markdown_links(answer: str) -> str:
     if not answer or "](" not in answer:
+        return answer
+    out, pos = [], 0
+    for code in _CODE_RE.finditer(answer):
+        out += [_flatten_links_in_prose(answer[pos : code.start()]), code.group(0)]
+        pos = code.end()
+    return "".join(out) + _flatten_links_in_prose(answer[pos:])
+
+
+def _flatten_links_in_prose(answer: str) -> str:
+    if "](" not in answer:
         return answer
 
     def _flatten_if_unusable(match: "re.Match[str]") -> str:
