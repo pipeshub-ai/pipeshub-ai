@@ -15,6 +15,7 @@ a node is decided: the walk follows the hierarchy of each node, kg evaluates the
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -40,8 +41,8 @@ CHUNK = 10_000
 # about 210,000). An answer past the cap is read, not kept.
 LITERAL_CACHE_MAX = 300_000
 
-LITERAL_CACHE = METRICS_BACKEND.counter("pipeshub_kg_literal_cache_total", "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; miss: read), "
-                                         "and answers read but not kept because the cache is full (full)", ["result"])
+LITERAL_CACHE = METRICS_BACKEND.counter("pipeshub_kg_literal_cache_total", "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; shared: kept by "
+                                         "a read of the same epoch this one waited for; miss: read), and answers read but not kept because the cache is full (full)", ["result"])
 LITERAL_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_literal_cache_entries", "Literals this process keeps, every org", [])
 ANSWERS = METRICS_BACKEND.counter("pipeshub_kg_read_nodes_total", "Nodes an access check decided, by who answered", ["answer"])
 FALLBACKS = METRICS_BACKEND.counter("pipeshub_kg_read_fallback_total", "Nodes (or whole calls) that kg handed to the walk, by reason", ["reason"])
@@ -128,25 +129,50 @@ class _Literals:
 
 
 LITERALS_KEPT = _Literals()
+# The literals this process is reading now, per event loop, org and epoch: (their sks, set once the read has kept them or failed). Every listing of a connector asks for all of its
+# literals (tens of thousands at 10M records), so after a start or a write to the org's kg, concurrent listings each read the same set: 16 at once read it 16 times, and each
+# read took seconds. A unit of the same epoch that needs some of them waits for that read and takes what it kept: the answers of one epoch are the same in every snapshot.
+_READING: dict[tuple[int, str, int], list[tuple[frozenset[int], asyncio.Event]]] = {}
 
 
 async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bool] | None]:
-    """:data:`LITERALS`' answer for each of ``lits`` (sks): the kept ones for the epoch this unit reads, the rest read (and kept when their read saw that epoch)."""
+    """:data:`LITERALS`' answer for each of ``lits`` (sks): the kept ones for the epoch this unit reads (after waiting for a read of them at that epoch in progress), the rest read
+    (and kept when their read saw that epoch)."""
     epoch = await tx.fetchval(EPOCH, org)
+    key = (id(asyncio.get_running_loop()), org, epoch)
     kept = LITERALS_KEPT.at(org, epoch)
     out = {sk: kept[sk] for sk in lits if sk in kept}
     need = [sk for sk in lits if sk not in kept]
-    LITERAL_CACHE.inc("hit", value=len(out))
+    hit = len(out)
+    for sks, done in list(_READING.get(key, ())):
+        if need and not sks.isdisjoint(need):
+            await done.wait()
+            kept = LITERALS_KEPT.at(org, epoch)
+            out.update({sk: kept[sk] for sk in need if sk in kept})
+            need = [sk for sk in need if sk not in kept]
+    LITERAL_CACHE.inc("hit", value=hit)
+    LITERAL_CACHE.inc("shared", value=len(out) - hit)
     LITERAL_CACHE.inc("miss", value=len(need))
-    for k in range(0, len(need), CHUNK):
-        part = need[k:k + CHUNK]
-        r = await tx.fetchrow(LITERALS, org, part)
-        got: dict[int, tuple[str, bool] | None] = dict.fromkeys(part)
-        got.update({sk: (i, gone) for sk, i, gone in zip(r["sks"], r["ids"], r["deleted"], strict=True)})
-        out.update(got)
-        # read at the epoch it is kept under: a unit that reads each statement at a new commit may have seen a later one
-        if r["epoch"] == epoch and not LITERALS_KEPT.keep(org, epoch, got):
-            LITERAL_CACHE.inc("full", value=len(got))
+    if not need:
+        return out
+    mine = (frozenset(need), asyncio.Event())
+    _READING.setdefault(key, []).append(mine)
+    try:
+        for k in range(0, len(need), CHUNK):
+            part = need[k:k + CHUNK]
+            r = await tx.fetchrow(LITERALS, org, part)
+            got: dict[int, tuple[str, bool] | None] = dict.fromkeys(part)
+            got.update({sk: (i, gone) for sk, i, gone in zip(r["sks"], r["ids"], r["deleted"], strict=True)})
+            out.update(got)
+            # read at the epoch it is kept under: a unit that reads each statement at a new commit may have seen a later one
+            if r["epoch"] == epoch and not LITERALS_KEPT.keep(org, epoch, got):
+                LITERAL_CACHE.inc("full", value=len(got))
+    finally:
+        mine[1].set()                                   # kept, or not (a failed read, another epoch, the cap): a waiter reads what it still needs itself
+        reading = _READING[key]
+        reading.remove(mine)
+        if not reading:
+            del _READING[key]
     return out
 
 
