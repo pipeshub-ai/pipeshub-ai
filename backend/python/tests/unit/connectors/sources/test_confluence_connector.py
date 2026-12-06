@@ -8841,14 +8841,14 @@ class TestParseConfluencePageToBlocks:
     LINKED_STATUSES = {"COMPLETED", "NOT_STARTED", "QUEUED", "IN_PROGRESS", "ENABLE_MULTIMODAL_MODELS"}
 
     def test_every_indexing_status_has_a_link_decision(self) -> None:
-        """A new status must be decided explicitly: linked only when the record's content is indexed or on its way."""
+        """A new status must be decided explicitly; only the statuses in LINKED_STATUSES link the record."""
         assert set(LINKS_RECORD_BY_STATUS) == {s.value for s in ProgressStatus}
         assert {s for s, linked in LINKS_RECORD_BY_STATUS.items() if linked} == self.LINKED_STATUSES
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [s.value for s in ProgressStatus])
     async def test_shown_image_is_linked_only_while_its_record_is_indexed(self, status: str) -> None:
-        """Linked when its record is indexed or on its way; inlined for any other status, or it would be in neither."""
+        """Linked for the statuses in LINKED_STATUSES; inlined for any other, or its content would be in neither."""
         c = _mk_connector()
         records = {"img-1": MagicMock(id="rec-img", record_name="photo.png", indexing_status=status)}
         c.data_entities_processor.get_record_by_external_id = AsyncMock(
