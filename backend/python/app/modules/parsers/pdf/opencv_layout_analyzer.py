@@ -33,6 +33,7 @@ import numpy as np
 from pdfminer.pdfdevice import PDFDevice
 from pdfminer.pdfinterp import PDFPageInterpreter
 from pdfplumber import utils as pdfplumber_utils
+from pdfplumber.page import CroppedPage
 from PIL import Image
 
 if TYPE_CHECKING:
@@ -1527,6 +1528,19 @@ def extract_layout_regions(
     raster_cache: Optional[DocumentRasterCache] = None,
     model_raster_cache: Optional[DocumentRasterCache] = None,
 ) -> List[LayoutRegion]:
+    try:
+        return _extract_layout_regions(page, pdf_path, raster_cache, model_raster_cache)
+    finally:
+        # The entry holds the page's object lists, which the caller frees with page.close().
+        _OBJECT_BOXES.pop(page, None)
+
+
+def _extract_layout_regions(
+    page: "Page",
+    pdf_path: Optional[str],
+    raster_cache: Optional[DocumentRasterCache],
+    model_raster_cache: Optional[DocumentRasterCache],
+) -> list[LayoutRegion]:
     page_w = float(page.width)
     page_h = float(page.height)
 
@@ -2606,7 +2620,7 @@ def _split_stacked_table(
 
     def _is_prose_row(row: "Row") -> bool:
         try:
-            words = table.page.crop(row.bbox, strict=False).extract_words()
+            words = _crop(table.page, row.bbox).extract_words()
         except Exception:
             return False
         lines, _ = _group_words_into_lines(words)
@@ -2992,6 +3006,50 @@ def _prefer_model_pictures(
 _CELL_WORD_X_TOLERANCE = 1.0
 
 
+# Each page's object boxes as arrays: a page's tables crop it once per row, and
+# pdfplumber clips every object on the page for each crop.
+_OBJECT_BOXES: "weakref.WeakKeyDictionary[Page, dict[str, tuple[list[dict[str, Any]], np.ndarray]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _objects_near(
+    page: "Page", kind: str, objs: list[dict[str, Any]], bbox: tuple[float, float, float, float],
+) -> list[dict[str, Any]]:
+    """The objects of ``page``'s ``kind`` list ``objs`` whose box meets ``bbox``, in their order.
+
+    A superset of what pdfplumber's crop_to_bbox and within_bbox keep: both keep an
+    object only when get_bbox_overlap finds an overlap, which needs these four
+    inequalities to hold.
+    """
+    boxes = _OBJECT_BOXES.setdefault(page, {})
+    cached = boxes.get(kind)
+    if cached is None or cached[0] is not objs:
+        arr = np.array([(o["x0"], o["top"], o["x1"], o["bottom"]) for o in objs], dtype=np.float64)
+        cached = boxes[kind] = (objs, arr.reshape(-1, 4))
+    b = cached[1]
+    x0, top, x1, bottom = bbox
+    near = (b[:, 0] <= x1) & (b[:, 2] >= x0) & (b[:, 1] <= bottom) & (b[:, 3] >= top)
+    return [objs[i] for i in np.flatnonzero(near)]
+
+
+class _NearCroppedPage(CroppedPage):
+    """``page.crop(bbox, strict=False)`` with the same objects, found without clipping every object on the page."""
+
+    @property
+    def objects(self) -> dict[str, list[dict[str, Any]]]:
+        if not hasattr(self, "_objects"):
+            parent = self.parent_page
+            self._objects = {
+                k: self._crop_fn(_objects_near(parent, k, v, self.bbox)) for k, v in parent.objects.items()
+            }
+        return self._objects
+
+
+def _crop(page: "Page", bbox: tuple[float, float, float, float]) -> "Page":
+    return _NearCroppedPage(page, bbox, strict=False)
+
+
 def _table_grid_by_words(
     table: "Table", region: Optional["Page"] = None,
 ) -> list[list[Optional[str]]]:
@@ -3028,7 +3086,7 @@ def _table_grid_and_band(
     """
     try:
         if region is None:
-            region = table.page.crop(table.bbox, strict=False)
+            region = _crop(table.page, table.bbox)
         words = region.extract_words(
             x_tolerance=_CELL_WORD_X_TOLERANCE, return_chars=True,
         )
