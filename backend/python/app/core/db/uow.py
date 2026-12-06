@@ -184,6 +184,7 @@ class Tx:
         self.snapshot = False  # a read-only unit whose statements all read one snapshot (repeatable read or serializable)
         self.kg_served: dict[str, bool] = {}  # kg.drainer.serving_apps' answer per connector, kept for a snapshot unit only (its answer cannot change inside it)
         self.access_prefetch: Any = None  # access.Prefetch of the check running in this unit, while it runs
+        self.access_known: Any = None  # the node info the check running in this unit has read (access._known), while it runs
         self._open = True
 
     @staticmethod
