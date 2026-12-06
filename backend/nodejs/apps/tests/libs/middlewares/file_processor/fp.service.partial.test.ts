@@ -626,6 +626,7 @@ describe('FileProcessorService - partial upload content signature check', () => 
   })
 
   const MIMES: Record<string, string> = {
+    xls: 'application/vnd.ms-excel',
     png: 'image/png',
     jpg: 'image/jpeg',
     gif: 'image/gif',
@@ -643,11 +644,12 @@ describe('FileProcessorService - partial upload content signature check', () => 
     size: buffer.length,
     filePath: `KB/${name}`,
   })
-  const run = (files: any[]): any => {
+  const run = (files: any[], checkContent = true): any => {
     const service = new FileProcessorService(createPartialConfig({
       allowedExtensions: Object.keys(MIMES),
       allowedMimeTypes: Object.values(MIMES),
       resolveMimeType: (ext: string) => MIMES[ext],
+      checkContent,
     }))
     const req = createMockRequest({ files })
     const next = createMockNext()
@@ -666,16 +668,25 @@ describe('FileProcessorService - partial upload content signature check', () => 
       file('a.docx', Buffer.from('504b030414000600', 'hex'), MIMES.docx!),
       file('a.txt', PHP, 'text/plain'),
       file('a.csv', PHP, 'application/octet-stream'),
+      // browsers on Windows send CSV files as application/vnd.ms-excel
+      file('b.csv', Buffer.from('email,a@b.test'), 'application/vnd.ms-excel'),
+      // stored and served as text, so the sent MIME alone does not matter
+      file('shell.txt', PHP, 'image/png'),
     ])
     expect(req.body.rejectedFiles).to.deep.equal([])
-    expect(req.body.fileBuffers).to.have.length(8)
+    expect(req.body.fileBuffers).to.have.length(10)
   })
 
-  it('rejects a script named .png, or sent as image/png under a text name', () => {
+  it('checks nothing on a route that does not ask for it', () => {
+    const req = run([file('shell.png', PHP, 'image/png')], false)
+    expect(req.body.rejectedFiles).to.deep.equal([])
+    expect(req.body.fileBuffers).to.have.length(1)
+  })
+
+  it('rejects a script stored or named as a type it is not', () => {
     const req = run([
       file('shell.png', PHP, 'image/png'),
       file('shell.png', PHP, 'application/octet-stream'),
-      file('shell.txt', PHP, 'image/png'),
       file('fake.pdf', PHP, 'application/pdf'),
       file('fake.docx', PHP, MIMES.docx!),
       // a matching MIME does not excuse the extension it is stored and served as
@@ -683,9 +694,13 @@ describe('FileProcessorService - partial upload content signature check', () => 
       file('shell.png', Buffer.concat([Buffer.from('ffd8ff', 'hex'), PHP]), 'image/jpeg'),
       // the stored path, not the sent name, sets the type it is served as
       { ...file('notes.txt', PHP, 'text/plain'), filePath: 'KB/shell.png' },
+      // storage reads the file name too
+      { ...file('shell.png', PHP, 'application/octet-stream'), filePath: 'KB/shell.txt' },
+      // a stored path with no known extension falls back to the name's type
+      { ...file('shell.png', PHP, 'application/octet-stream'), filePath: 'KB/shell' },
     ])
     expect(req.body.fileBuffers).to.deep.equal([])
-    expect(req.body.rejectedFiles).to.have.length(8)
+    expect(req.body.rejectedFiles).to.have.length(9)
     for (const r of req.body.rejectedFiles) {
       expect(r.reason).to.equal(FileRejectionReason.UNSUPPORTED_TYPE)
       expect(r.error).to.equal("This file's content doesn't match its type. Upload the original file.")

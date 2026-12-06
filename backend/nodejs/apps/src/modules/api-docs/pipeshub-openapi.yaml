@@ -11848,9 +11848,13 @@ components:
         - `EXCEEDS_SIZE_LIMIT` / `UNSUPPORTED_TYPE` / `EMPTY_FILE` — rejected up
           front by the file processor. Programs and libraries (`.exe`, `.dll`,
           `.so`, `.dylib`) are `UNSUPPORTED_TYPE`, as is a file whose leading
-          bytes do not match the type of its extension or of its declared MIME
-          type, when that type is PNG, JPEG, GIF, WebP, PDF, DOC, XLS, PPT,
-          DOCX, XLSX or PPTX; a file with no bytes is `EMPTY_FILE`.
+          bytes do not match the type it is stored as or the type of its file
+          name. The stored type comes from the extension of its
+          `files_metadata` `file_path` (else the file name), or from its MIME
+          type when that path has no known extension. Only PNG, JPEG, GIF,
+          WebP, PDF, DOC, XLS, PPT, DOCX, XLSX and PPTX are checked, by their
+          leading bytes (a ZIP or OLE header for Office files); a file with no
+          bytes is `EMPTY_FILE`.
         - `DUPLICATE_NAME` — skipped because a record with the same name already
           exists in the target KB/folder (or collided with another file in the
           same upload). The file was not added.
@@ -48912,7 +48916,9 @@ paths:
 
         Include a new file in a multipart request to replace the existing content. The file
         extension must match the original: a file with another extension is answered `400`
-        with storage's sentence. When a file is sent, `recordName` is ignored and the record
+        with storage's sentence. A file whose leading bytes do not match its own type, or the
+        type the record is served as (PNG, JPEG, GIF, WebP, PDF and Office files are checked), is
+        answered `400` before anything is stored. When a file is sent, `recordName` is ignored and the record
         is named after the file (without its extension). When storage refuses the new file,
         the record is left as it was. A file within this route's limit but over storage's own is
         answered `413` by storage after the handler runs, with storage's sentence.

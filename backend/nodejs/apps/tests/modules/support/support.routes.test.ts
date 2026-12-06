@@ -214,16 +214,11 @@ describe('Contact support and Send feedback routes', () => {
   });
 
   describe('POST /support', () => {
-    const SHOT = Buffer.concat([
-      Buffer.from('89504e470d0a1a0a', 'hex'),
-      Buffer.from('png-bytes'),
-    ]);
-
     it('emails support with the files and a Reply-To of the person, then sends them a copy built from what they saw', async () => {
       const { status, body } = await request(
         'POST',
         '/support',
-        supportForm({}, [['shot.png', SHOT]]),
+        supportForm({}, [['shot.png', Buffer.from('png-bytes')]]),
       );
       expect(status).to.equal(201);
       expect(body.outcome).to.equal('sent');
@@ -249,7 +244,7 @@ describe('Contact support and Send feedback routes', () => {
         String(
           readZip(toSupport.attachments?.[0].content as Buffer)['shot.png'],
         ),
-      ).to.equal(String(SHOT));
+      ).to.equal('png-bytes');
       const supportHtml = getEmailContent(
         toSupport.emailTemplateType,
         toSupport.templateData ?? {},
@@ -264,7 +259,7 @@ describe('Contact support and Send feedback routes', () => {
       expect(copy.attachments?.[0].filename).to.equal(zipName);
       expect(
         String(readZip(copy.attachments?.[0].content as Buffer)['shot.png']),
-      ).to.equal(String(SHOT));
+      ).to.equal('png-bytes');
       const copyHtml = getEmailContent(
         copy.emailTemplateType,
         copy.templateData ?? {},
@@ -353,7 +348,6 @@ describe('Contact support and Send feedback routes', () => {
             },
           ]),
         }),
-        supportForm({}, [['shot.png', Buffer.from('png-bytes')]]),
         supportForm({}, [
           ['a.pdf', Buffer.alloc(4.5 * 1024 * 1024)],
           ['b.pdf', Buffer.alloc(4.5 * 1024 * 1024)],

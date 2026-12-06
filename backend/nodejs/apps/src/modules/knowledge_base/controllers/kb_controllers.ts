@@ -71,7 +71,11 @@ const kbBeingDeleted = (): HttpError =>
 
 /** Fields of the record detail response read before a file replace. */
 interface RecordDetailData {
-  record?: { externalRecordId?: string; externalRevisionId?: string };
+  record?: {
+    externalRecordId?: string;
+    externalRevisionId?: string;
+    mimeType?: string;
+  };
   knowledgeBase?: { id?: string };
 }
 import {
@@ -79,6 +83,10 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import {
+  CONTENT_MISMATCH_MESSAGE,
+  contentMatchesType,
+} from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
 import { createUploadCleanup } from '../utils/upload-cleanup';
@@ -1379,6 +1387,16 @@ export const updateRecord =
             'This record was pushed through the API, so its file cannot be replaced here. Push a new version instead.',
             409,
           );
+        }
+
+        // The record keeps its type, and the stream serves the new bytes under it.
+        if (
+          !contentMatchesType(
+            req.body.fileBuffer.buffer as Buffer,
+            recordDetail.record?.mimeType,
+          )
+        ) {
+          throw new BadRequestError(CONTENT_MISMATCH_MESSAGE);
         }
 
         storageDocumentId = recordDetail?.record?.externalRecordId;

@@ -35,7 +35,7 @@ const startsWith =
     sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
 const ZIP = startsWith('504b0304');
 const OLE = startsWith('d0cf11e0a1b11ae1');
-const CONTENT_MISMATCH_MESSAGE =
+export const CONTENT_MISMATCH_MESSAGE =
   "This file's content doesn't match its type. Upload the original file.";
 const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   'image/png': startsWith('89504e470d0a1a0a'),
@@ -54,6 +54,15 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   'application/msword': OLE,
   'application/vnd.ms-excel': OLE,
   'application/vnd.ms-powerpoint': OLE,
+};
+
+/** Whether `buffer` starts like `mimeType`; true for a type with no known signature. */
+export const contentMatchesType = (
+  buffer: Buffer,
+  mimeType: string | null | undefined,
+): boolean => {
+  const check = mimeType ? CONTENT_SIGNATURES[mimeType] : undefined;
+  return check === undefined || check(buffer);
 };
 
 /**
@@ -314,23 +323,26 @@ export class FileProcessorService implements IFileUploadService {
   }
 
   /**
-   * Whether the leading bytes match every type the file claims that has a known
-   * signature: the type of its stored path's extension (what it is later
-   * served as) and the MIME type the client sent. A file that claims no such
-   * type passes.
+   * Whether the leading bytes match the type the file is stored and served as
+   * (its stored path's extension, else the MIME this service hands on), and
+   * the type of its own file name, which storage also reads. The client's
+   * MIME alone is not checked: browsers send `application/vnd.ms-excel` for
+   * CSV files, for one.
    */
   private contentMatchesClaim(file: Express.Multer.File): boolean {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a batch can hold holes, as processBufferFiles allows
     if (!file?.buffer) return true;
-    const ext = getFileExtension(
-      (file as CustomMulterFile).filePath ?? file.originalname,
+    const resolve = (name: string) => {
+      const ext = getFileExtension(name);
+      return ext ? this.configuration.resolveMimeType?.(ext) : null;
+    };
+    const filePath = (file as CustomMulterFile).filePath ?? file.originalname;
+    return (
+      contentMatchesType(
+        file.buffer,
+        resolve(filePath) || this.effectiveMimeType(file),
+      ) && contentMatchesType(file.buffer, resolve(file.originalname))
     );
-    return [
-      ext ? this.configuration.resolveMimeType?.(ext) : null,
-      file.mimetype,
-    ]
-      .map((mime) => (mime ? CONTENT_SIGNATURES[mime] : undefined))
-      .every((check) => check === undefined || check(file.buffer));
   }
 
   private recordRejection(
@@ -547,6 +559,7 @@ export class FileProcessorService implements IFileUploadService {
       // Partial uploads report this per file in processBufferFiles.
       if (
         this.configuration.processingType === FileProcessingType.BUFFER &&
+        this.configuration.checkContent &&
         !this.configuration.partialUpload &&
         files.some((file) => !this.contentMatchesClaim(file))
       ) {
@@ -642,7 +655,10 @@ export class FileProcessorService implements IFileUploadService {
             );
             return false;
           }
-          if (!this.contentMatchesClaim(file)) {
+          if (
+            this.configuration.checkContent &&
+            !this.contentMatchesClaim(file)
+          ) {
             this.recordRejection(
               req,
               file,

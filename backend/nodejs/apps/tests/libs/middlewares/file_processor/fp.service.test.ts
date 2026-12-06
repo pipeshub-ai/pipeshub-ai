@@ -301,7 +301,7 @@ describe('FileProcessorService', () => {
       }))
       const handler = service.processFiles()
 
-      const fileBuffer = Buffer.from('%PDF-content')
+      const fileBuffer = Buffer.from('content')
       const req = createMockRequest({
         file: {
           buffer: fileBuffer,
@@ -328,7 +328,7 @@ describe('FileProcessorService', () => {
       }))
       const handler = service.processFiles()
 
-      const fileBuffer = Buffer.from('%PDF-content')
+      const fileBuffer = Buffer.from('content')
       const req = createMockRequest({
         file: {
           buffer: fileBuffer,
@@ -693,7 +693,7 @@ describe('FileProcessorService - branch coverage', () => {
       const handler = service.processFiles()
       const file = {
         originalname: 'test.pdf',
-        buffer: Buffer.from('%PDF-pdf content'),
+        buffer: Buffer.from('pdf content'),
         mimetype: 'application/pdf',
         size: 11,
       }
@@ -715,8 +715,8 @@ describe('FileProcessorService - branch coverage', () => {
       })
       const handler = service.processFiles()
       const files = [
-        { originalname: 'f1.pdf', buffer: Buffer.from('%PDF-1'), mimetype: 'application/pdf', size: 1 },
-        { originalname: 'f2.pdf', buffer: Buffer.from('%PDF-2'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'f1.pdf', buffer: Buffer.from('1'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'f2.pdf', buffer: Buffer.from('2'), mimetype: 'application/pdf', size: 1 },
       ]
       const req = { file: null, files, body: {} } as any
       const res = {} as any
@@ -735,7 +735,7 @@ describe('FileProcessorService - branch coverage', () => {
       })
       const handler = service.processFiles()
       const files = [
-        { originalname: 'f1.pdf', buffer: Buffer.from('%PDF-1'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'f1.pdf', buffer: Buffer.from('1'), mimetype: 'application/pdf', size: 1 },
         null,
       ]
       const req = { file: null, files, body: {} } as any
@@ -844,7 +844,7 @@ describe('FileProcessorService - branch coverage', () => {
     it('should parse files_metadata and attach to files', () => {
       const service = createService()
       const files = [
-        { originalname: 'f1.pdf', buffer: Buffer.from('%PDF-1'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'f1.pdf', buffer: Buffer.from('1'), mimetype: 'application/pdf', size: 1 },
       ] as any[]
       const req = {
         body: {
@@ -1040,8 +1040,8 @@ describe('FileProcessorService - branch coverage', () => {
       // Give it multiple files but isMultipleFilesAllowed is false, and empty array
       // Actually let's test the else branch (files.length > 1 but !isMultipleFilesAllowed and files.length !== 1)
       const files = [
-        { originalname: 'f1.pdf', buffer: Buffer.from('%PDF-1'), mimetype: 'application/pdf', size: 1 },
-        { originalname: 'f2.pdf', buffer: Buffer.from('%PDF-2'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'f1.pdf', buffer: Buffer.from('1'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'f2.pdf', buffer: Buffer.from('2'), mimetype: 'application/pdf', size: 1 },
       ]
       const req = { file: null, files, body: {} } as any
       const res = {} as any
@@ -1061,7 +1061,7 @@ describe('FileProcessorService - branch coverage', () => {
     it('should throw NotImplementedError for unknown processing type', () => {
       const service = createService({ processingType: 'UNKNOWN' as any })
       const handler = service.processFiles()
-      const file = { originalname: 'test.pdf', buffer: Buffer.from('%PDF-x'), mimetype: 'application/pdf', size: 1 }
+      const file = { originalname: 'test.pdf', buffer: Buffer.from('x'), mimetype: 'application/pdf', size: 1 }
       const req = { file, files: null, body: {} } as any
       const res = {} as any
       const next = sinon.stub()
@@ -1137,7 +1137,7 @@ describe('FileProcessorService - additional coverage', () => {
       const req = createMockRequest({
         file: {
           originalname: 'test.pdf',
-          buffer: Buffer.from('%PDF-content'),
+          buffer: Buffer.from('content'),
           mimetype: 'application/pdf',
           size: 7,
         },
@@ -1166,8 +1166,8 @@ describe('FileProcessorService - additional coverage', () => {
 
       const req = createMockRequest({
         files: [
-          { originalname: 'a.pdf', buffer: Buffer.from('%PDF-a'), mimetype: 'application/pdf', size: 1 },
-          { originalname: 'b.pdf', buffer: Buffer.from('%PDF-b'), mimetype: 'application/pdf', size: 1 },
+          { originalname: 'a.pdf', buffer: Buffer.from('a'), mimetype: 'application/pdf', size: 1 },
+          { originalname: 'b.pdf', buffer: Buffer.from('b'), mimetype: 'application/pdf', size: 1 },
         ],
       })
       const res = createMockResponse()
@@ -1279,7 +1279,7 @@ describe('FileProcessorService - additional coverage', () => {
       const req = createMockRequest({
         file: {
           originalname: 'test.pdf',
-          buffer: Buffer.from('%PDF-x'),
+          buffer: Buffer.from('x'),
           mimetype: 'application/pdf',
           size: 1,
         },
@@ -1334,7 +1334,7 @@ describe('FileProcessorService - additional coverage', () => {
       const service = new FileProcessorService(config)
 
       const files = [
-        { originalname: 'test.pdf', buffer: Buffer.from('%PDF-x'), mimetype: 'application/pdf', size: 1 },
+        { originalname: 'test.pdf', buffer: Buffer.from('x'), mimetype: 'application/pdf', size: 1 },
       ] as Express.Multer.File[]
 
       const req = createMockRequest({
@@ -1361,7 +1361,7 @@ describe('FileProcessorService - additional coverage', () => {
 
       const mockFile = {
         originalname: 'test.pdf',
-        buffer: Buffer.from('%PDF-test'),
+        buffer: Buffer.from('test'),
         mimetype: 'application/pdf',
         size: 4,
       }

@@ -450,6 +450,21 @@ describe('Knowledge base routes over HTTP: uploading files', () => {
       expect(update.fileMetadata.sha256Hash).to.match(/^[0-9a-f]{64}$/)
     })
 
+    it('refuses a replacement whose bytes do not match the type the record is served as', async () => {
+      h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, {
+        status: 200,
+        body: { record: { externalRecordId: 'doc-9', mimeType: 'image/png' }, knowledgeBase: KB },
+      })
+      const f = new FormData()
+      f.append('file', new Blob(['<?php echo 1; ?>'], { type: 'text/plain' }), 'notes.txt')
+
+      const r = await call(h, 'PUT', `/record/${RECORD_ID}`, { token, form: f })
+
+      expect(r.status).to.equal(400)
+      expect(JSON.stringify(r.body)).to.include("This file's content doesn't match its type")
+      expect(h.backend.callsTo('POST', '/api/v1/document/internal/doc-9/uploadNextVersion')).to.have.length(0)
+    })
+
     it('falls back to the configured storage service for a new version too', async () => {
       h.kv.values.delete(ENDPOINTS_KEY)
       h.backend.on('GET', `/api/v1/records/${RECORD_ID}`, { status: 200, body: { record: { externalRecordId: 'doc-9' }, knowledgeBase: KB } })
