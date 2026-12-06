@@ -280,12 +280,14 @@ tags:
     description: An org admin's read-only, time-boxed view of the org's raw stored data (only when the server turns it on)
   - name: Local Repositories
     description: |
-      Push a repository from a developer's machine (`pipeshub index`) so its code is indexed into the code
+      Push a repository from a developer's machine so its code is indexed into the code
       graph. The caller sends a manifest (path and sha256 of each file), uploads only the files the server
       lacks, then commits to start indexing. The repository is identified by a key the client chooses; the
       organization and user come from the token, and the repository is visible only to the user who pushed it.
       Files are UTF-8 text; binaries, files over the size limit and the server's default ignore list
-      (`node_modules/`, `dist/`, lockfiles, images, archives) are rejected per file. The limits are returned
+      (`node_modules/`, lockfiles, minified files, raster images such as PNG and JPEG, archives) are rejected per file.
+      An SVG file is accepted and kept as an image record that is not indexed automatically.
+      Clients should send the files git tracks; the API does not check git tracking. It does not apply a pushed `.gitignore` or reject a folder by its name (`build/`, `out/`, `target/`), so build output that a client sends from a working tree is indexed. The rejections above still apply. The limits are returned
       when the repository is registered.
   - name: Semantic Search
     description: Enterprise semantic search across all indexed knowledge with relevance scoring
@@ -31055,7 +31057,95 @@ components:
             type: string
           reason:
             type: string
-            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota]
+            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota, insufficient_space]
+    LocalRepoRefusal:
+      type: object
+      description: |
+        A refusal of the Local Repository API. `detail.reasonCode` names the limit or condition and `error.reasonCode` repeats it in the
+        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state is damaged is refused with `409` and
+        `state_unreadable` on every route; one written by a newer release of the server (a rolling upgrade) is refused with `503`, `Retry-After` and
+        `state_newer_release`, and nothing is changed. `GET /local-repos` lists either with `state: unreadable` and the same `error` and `reasonCode`, and
+        `DELETE` removes a damaged one.
+      properties:
+        detail:
+          type: object
+          properties:
+            reasonCode:
+              type: string
+              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, disk_full, state_unreadable, state_newer_release, repository_deleting, repository_limit]
+            message:
+              type: string
+            limit:
+              type: integer
+              description: With `too_many_entries`, the most entries one call may hold.
+            maxBodyBytes:
+              type: integer
+              description: With `body_too_large`, the request body limit.
+            maxBatchFiles:
+              type: integer
+              description: With `batch_too_large`.
+            maxBatchBytes:
+              type: integer
+              description: With `batch_too_large`.
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            reasonCode:
+              type: string
+    LocalRepoCommit:
+      type: object
+      description: |
+        The state of the build that publishes the pushed files. A commit returns at once with an `epoch`; the files are published when
+        `committedEpoch` reaches it. While `epoch` is above `committedEpoch`, the status `state` is `syncing` (or `failed`), never `ready`.
+      properties:
+        state:
+          type: string
+          enum: [idle, queued, building, failed]
+        epoch:
+          type: integer
+          description: The newest commit asked for.
+        committedEpoch:
+          type: integer
+          description: The newest commit published.
+        reason:
+          type: string
+          nullable: true
+          description: Why the build failed (`staged_bytes_missing`, `insufficient_space`, an error class).
+        heartbeatAt:
+          type: integer
+          nullable: true
+          description: Milliseconds since the epoch of the build's last sign of life.
+        progress:
+          type: object
+          properties:
+            done:
+              type: integer
+            total:
+              type: integer
+    LocalRepoBudget:
+      type: object
+      description: What a push may still take from the volume, and the terms it is made of.
+      properties:
+        available:
+          type: integer
+          description: Bytes the volume has free for this service.
+        held:
+          type: integer
+          description: Bytes every repository of the server holds on disk.
+        reserve:
+          type: integer
+          description: What is kept for the other writers of the volume and for the largest step that must not fail.
+        budget:
+          type: integer
+          description: '`available` plus what this repository already holds, less `reserve`.'
+        terms:
+          type: object
+          additionalProperties: true
+          description: How the reserve was derived (`others`, `swing`, `growthBytesPerSecond`, `remainingSeconds`, `largestStep`, `source`, `ownHeld`).
     LocalRepoStatus:
       type: object
       properties:
@@ -31067,13 +31157,19 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, partial, failed, stuck]
+          enum: [empty, syncing, indexing, ready, partial, failed, stuck, unreadable, unavailable]
+        commit:
+          $ref: '#/components/schemas/LocalRepoCommit'
         note:
           type: string
           description: Present when the state is `partial`; says how many files failed to index.
         error:
           type: string
-          description: Why the state is `failed` or `stuck`.
+          description: Why the state is `failed`, `stuck`, `unreadable` or `unavailable`.
+        reasonCode:
+          type: string
+          enum: [state_unreadable, state_newer_release, repository_busy]
+          description: Present when the state is `unreadable` (`state_unreadable` when the stored state is damaged, `state_newer_release` when a newer release of the server wrote it) or `unavailable` (`repository_busy` when another request is changing it). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes a damaged one.
         generation:
           type: integer
         syncedGeneration:
@@ -31134,6 +31230,23 @@ components:
                   type: integer
                 maxUserBytes:
                   type: integer
+                maxBodyBytes:
+                  type: integer
+                  description: The most one request body may hold. A client sizes its calls to it.
+                maxPathBytes:
+                  type: integer
+                manifestPageSize:
+                  type: integer
+                  description: |
+                    The number of manifest entries certain to fit in both the body (worst-case encoding) and the time a call may take, from this
+                    repository's measured cost. A client may send more when its own encoded body fits `maxBodyBytes`.
+                manifestPageSource:
+                  type: string
+                  enum: [body, time]
+                diffSecondsPerEntry:
+                  type: number
+            budget:
+              $ref: '#/components/schemas/LocalRepoBudget'
   responses:
     DataExplorerForbidden:
       description: The caller is not an org admin, is a service, its token lacks `data_explorer:read`, or the token is limited to some connections.
@@ -76572,11 +76685,29 @@ paths:
         '403':
           description: The token lacks the required scope
         '409':
-          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`)
+          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '411':
           description: The request has no Content-Length (a chunked body)
         '413':
-          description: The request body is over the size limit
+          description: The request body is over the size limit (`detail.reasonCode` is `body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '422':
           description: The body names a field this API does not accept, or the name has markup, control or format characters
     get:
@@ -76586,7 +76717,7 @@ paths:
       description: |
         `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed`), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
-        coalesced with a newer commit.
+        coalesced with a newer commit. `commit` is the state of the build that publishes the pushed files; while it is pending `state` is `syncing`.
       operationId: getLocalRepo
       security:
         - bearerAuth: []
@@ -76604,6 +76735,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
     delete:
       tags:
         - Local Repositories
@@ -76634,6 +76781,10 @@ paths:
       description: |
         Returns the paths to upload. With `complete: true` the server deletes every path the list leaves out;
         `deleted` removes paths explicitly (a rename is a deleted path plus a new one).
+
+        A client that can send the rest of a page again sets `resumable: true`: the server then stops at its time budget (counted from the arrival
+        of the request) and reports how many deletions were applied (`deletedProcessed`) and how many entries it judged (`processed`); the
+        client sends the entries from `processed` on again. Without it, and with `complete: true`, a page is always judged whole.
       operationId: diffLocalRepoManifest
       security:
         - bearerAuth: []
@@ -76665,6 +76816,10 @@ paths:
                 complete:
                   type: boolean
                   default: false
+                resumable:
+                  type: boolean
+                  default: false
+                  description: The client will send the entries the server did not judge again (see `processed`).
                 deleted:
                   type: array
                   items:
@@ -76689,14 +76844,46 @@ paths:
                     type: integer
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+                  processed:
+                    type: integer
+                    description: How many of the page's entries were judged (all of them unless the page was `resumable` and ran out of time).
+                  deletedProcessed:
+                    type: integer
+                    description: How many of the page's `deleted` paths were applied.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
-          description: Too many manifest entries
+          description: Too many manifest entries (`too_many_entries`, with `detail.limit`), or a body over the size limit (`body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/files:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -76753,10 +76940,17 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
           description: |
-            Two different refusals. A batch over `limits.maxBatchFiles` or `limits.maxBatchBytes`, or a body over the size limit, stores nothing and
-            answers `{ "detail": "..." }`. An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
+            Two different refusals. A batch of more than `limits.maxBatchFiles` files, a batch of several files over `limits.maxBatchBytes` (one
+            file may be larger), or a body over the size limit, stores nothing and answers `{ "detail": { "reasonCode": ..., "message": ... } }`
+            with `reasonCode` `batch_too_large` or `body_too_large` (and `error.reasonCode` repeats it). An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
             and answers with the body below: send the files in `rejected` again only after removing something, and do not commit a repository
             believing that every file arrived.
           content:
@@ -76765,13 +76959,33 @@ paths:
                 type: object
                 properties:
                   detail:
-                    type: string
+                    oneOf:
+                      - type: string
+                      - $ref: '#/components/schemas/LocalRepoRefusal/properties/detail'
+                  error:
+                    $ref: '#/components/schemas/LocalRepoRefusal/properties/error'
                   stored:
                     type: array
                     items:
                       type: string
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`; nothing was stored.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was stored. A file the volume cannot take without eating into the reserve is `rejected` with `insufficient_space` instead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/commit:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -76779,7 +76993,13 @@ paths:
       tags:
         - Local Repositories
       summary: Start indexing the pushed files
-      description: Bumps the repository generation and starts a sync. Safe to call after every burst of changes.
+      description: |
+        Asks for the pushed files to be published as a new generation, and starts a sync once they are. Safe to call after every burst of changes.
+
+        The publishing is a background build: this call waits a short time for a small repository and otherwise answers `202` at once. The
+        reply's `commit.epoch` is the commit asked for; the files are published when `commit.committedEpoch` reaches it, and `state` stays
+        `syncing` until then. A commit made while a build runs gets the next epoch when files were pushed since the build took its snapshot,
+        and otherwise joins it. A build that failed is reported as `failed` with `commit.reason`; commit again to repeat it.
       operationId: commitLocalRepo
       security:
         - bearerAuth: []
@@ -76799,7 +77019,7 @@ paths:
                   description: What the client left out before sending, as a count per reason (`ignored_folder`, `binary`, `too_large`, `linked`, `unreadable`). Shown in the status.
       responses:
         '202':
-          description: Accepted; the current status
+          description: Accepted; the current status, with the `commit` object
           content:
             application/json:
               schema:
@@ -76810,6 +77030,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
 
   # -------------------- Skills --------------------
   /api-toolsets/validate:

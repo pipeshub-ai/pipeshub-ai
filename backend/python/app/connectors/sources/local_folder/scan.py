@@ -41,12 +41,13 @@ DEFAULT_IGNORES = [
 
 
 # For a pushed repository. The client sends what git lists (its .gitignore already applied), so only what git would not know is left out:
-# tool caches, dependency folders, compiled and binary files, and artifact folders at the top of the repository. A source folder that merely
-# shares a build-output name (`internal/build`, `cmd/out`, `lib/env`, `pkg/dist`) is code.
+# tool caches, dependency folders (`node_modules/`, a top-level `vendor/`), and compiled, minified and binary files. A folder named like build
+# output (`build/`, `out/`, `dist/`, `target/`) is not left out by its name: if git lists it, the repository keeps source there (Chromium's
+# `build/`), and if git does not, the client never sends it.
 PUSHED_REPO_IGNORES = [
     ".git/", ".hg/", ".svn/", "node_modules/", "__pycache__/", ".venv/", ".tox/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/", ".idea/",
     ".vscode/", ".next/", ".nuxt/", ".gradle/", ".terraform/", "*.egg-info/", ".DS_Store",
-    "/dist/", "/build/", "/target/", "/out/", "/coverage/", "/vendor/",
+    "/coverage/", "/vendor/",
     *[p for p in DEFAULT_IGNORES if p.startswith("*.") or p in ("package-lock.json",)],
 ]
 
@@ -263,9 +264,8 @@ class _Glob:
                     if ch != "/":
                         nxt.add((i, False))
                 elif kind == "dstar":
-                    if ch != "\n":
-                        nxt.add((i, False))
-                elif kind == "opt" and ch != "\n":
+                    nxt.add((i, False))
+                elif kind == "opt":
                     nxt.add((i, True))  # inside the group: ".*" runs on
                     if ch == "/":
                         nxt.add((i + 1, False))  # and a "/" may end it
@@ -280,6 +280,9 @@ class _Rule:
     regex: _Glob
     negate: bool
     dir_only: bool
+    # ("lit", name) or ("suf", ".ext") for a pattern that is a plain name or ``*`` followed by a plain name; None for any other glob.
+    simple: tuple[str, str] | None = None
+    anchored: bool = False
 
 
 def parse_ignore(lines: list[str]) -> list[_Rule]:
@@ -302,7 +305,9 @@ def parse_ignore(lines: list[str]) -> list[_Rule]:
         rx = f"^{body}$" if anchored else f"^(?:.*/)?{body}$"
         try:
             re.compile(rx)  # a line that is not a valid pattern is ignored, as git does; matching itself does not use the expression
-            rules.append(_Rule(_Glob(_glob_tokens(line), anywhere=not anchored), negate, dir_only))
+            plain = not any(c in line for c in "?[\\")  # a name or "*" + a name; a "/" after the star ("*/x") reads as "x under any top folder", which only the matcher knows
+            simple = (("lit", line) if plain and "*" not in line else ("suf", line[1:]) if plain and line.startswith("*") and "*" not in line[1:] and "/" not in line[1:] else None)
+            rules.append(_Rule(_Glob(_glob_tokens(line), anywhere=not anchored), negate, dir_only, simple, anchored))
         except re.error as exc:  # git ignores a bad line too
             logger.warning("Folder: ignoring malformed ignore pattern %r: %s", line, exc)
     return rules
@@ -317,6 +322,21 @@ class IgnoreStack:
     def extended(self, base: str, rules: list[_Rule]) -> IgnoreStack:
         return IgnoreStack([*self.layers, (base, rules)]) if rules else self
 
+    def _index(self) -> _PathIndex | None:
+        """The set index when every rule is plain and none negates (and no layer is scoped to a folder); None when the matcher must decide."""
+        if not hasattr(self, "_path_index"):
+            plain = all(not base and all(r.simple is not None and not r.negate for r in rules) for base, rules in self.layers)
+            self._path_index = _PathIndex([r for _, rules in self.layers for r in rules]) if plain else None
+        return self._path_index
+
+    def path_ignored(self, rel: str) -> bool:
+        """Whether a file is ignored, or any folder above it is: ``ignored`` for each folder prefix and for the file, from sets when the rules allow."""
+        index = self._index()
+        if index is not None:
+            return index.ignored(rel)
+        parts = rel.split("/")
+        return any(self.ignored("/".join(parts[:i]), True) for i in range(1, len(parts))) or self.ignored(rel, False)
+
     def ignored(self, rel: str, is_dir: bool) -> bool:  # noqa: FBT001
         verdict = False
         for base, rules in self.layers:
@@ -329,6 +349,43 @@ class IgnoreStack:
         return verdict
 
 
+class _PathIndex:
+    """The verdict of a stack of plain rules (names and ``*.suffix``, no negation) for a whole path, from sets instead of the matcher.
+
+    It is the same answer as asking ``IgnoreStack.ignored`` for every directory prefix and for the file: a rule that is not dir-only applies to
+    every component, a dir-only rule to directory components, an anchored rule to the prefix that spells its whole pattern. With no negation
+    the last matching rule is any matching rule, so the order of the rules and layers does not matter."""
+
+    def __init__(self, rules: list[_Rule]) -> None:
+        lit: dict[bool, set[str]] = {True: set(), False: set()}  # keyed by the rule's dir_only
+        suf: dict[bool, list[str]] = {True: [], False: []}
+        alit: dict[bool, set[str]] = {True: set(), False: set()}
+        asuf: dict[bool, list[str]] = {True: [], False: []}
+        for r in rules:
+            assert r.simple is not None
+            kind, text = r.simple
+            if kind == "lit":
+                (alit if r.anchored else lit)[r.dir_only].add(text)
+            else:
+                (asuf if r.anchored else suf)[r.dir_only].append(text)
+        self.lit, self.anchored_lit = lit, alit
+        self.suf_t = {k: tuple(v) for k, v in suf.items()}
+        self.anchored_suf_t = {k: tuple(v) for k, v in asuf.items()}
+
+    def ignored(self, rel: str) -> bool:
+        parts = rel.split("/")
+        last = len(parts) - 1
+        prefix = ""
+        for i, comp in enumerate(parts):
+            prefix = f"{prefix}/{comp}" if i else comp
+            for dir_only in ((False, True) if i < last else (False,)):
+                if comp in self.lit[dir_only] or (self.suf_t[dir_only] and comp.endswith(self.suf_t[dir_only])):
+                    return True
+                if prefix in self.anchored_lit[dir_only] or (i == 0 and self.anchored_suf_t[dir_only] and comp.endswith(self.anchored_suf_t[dir_only])):
+                    return True
+        return False
+
+
 # ------------------------------------------------------------------- walking
 
 @dataclass(frozen=True)
@@ -336,6 +393,7 @@ class Entry:
     rel: str
     size: int
     mtime_ns: int
+    sha: str = ""  # known from a manifest row (a snapshot read); empty for a file the walk found on disk
 
 
 def walk(
