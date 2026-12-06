@@ -672,6 +672,34 @@ env_unquoted() {
   printf '%s' "${val:-${2:-}}"
 }
 
+# A value the operator typed into .env, written so that this script can source it and Compose reads the same
+# value: as it is when it is plain, otherwise in single quotes, where neither expands anything. Fails, printing
+# nothing, for a value that cannot be written that way: one with a quote, a $ or a backtick inside, a
+# backslash between double quotes, or a trailing comment.
+sourceable_env_value() {
+  local v="$1"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' ]]; then
+    v="${v:1:${#v}-2}"
+  elif [[ ${#v} -ge 2 && "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"
+    [[ "$v" != *\\* ]] || return 1
+  else
+    [[ "$v" != *" #"* ]] || return 1
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+  fi
+  [[ "$v" != *[\'\"\$\`]* ]] || return 1
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
+}
+
+# Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
+# the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
+# is the installer's too and needs no entry here.
+INSTALLER_OWNED_ENV_KEYS=(
+  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT
+)
+
 # Render an optional knob for .env: the operator's value when one is set,
 # otherwise a commented hint. .env is rewritten from scratch whenever the wizard
 # runs, so a knob documented only in env.template is invisible after a fresh
@@ -3654,6 +3682,23 @@ ENVFILE
       fi
     done < "$PIPESHUB_ENV_EXTRA"
     { printf '\n# From %s\n' "$PIPESHUB_ENV_EXTRA"; cat "$PIPESHUB_ENV_EXTRA"; } >> "$ENV_FILE"
+  fi
+  # Keys added to the old .env by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) are not in the template above: carry
+  # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
+  if [[ -n "${_backup:-}" ]]; then
+    _carried=""
+    for _old_key in $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$_backup" | tr -d = | awk '!seen[$0]++'); do
+      [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
+      ! grep -qE "^(# )?${_old_key}=" "$ENV_FILE" || continue
+      _old_val="$(grep -E "^${_old_key}=" "$_backup" | tail -1 | cut -d= -f2-)"
+      if ! _old_val="$(sourceable_env_value "$_old_val")"; then
+        # Never print the value: these are secrets.
+        warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick or comment); copy it from $(basename "$_backup") by hand."
+        continue
+      fi
+      [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
+    done
+    [[ -z "$_carried" ]] || printf '\n# Kept from the previous .env\n%s' "$_carried" >> "$ENV_FILE"
   fi
 
   success ".env written to $ENV_FILE (permissions: owner read/write only)"
