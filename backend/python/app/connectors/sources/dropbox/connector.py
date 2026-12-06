@@ -2149,9 +2149,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         Process a single record group (team folder) event from the Dropbox audit log.
         """
         try:
-            self.logger.debug(f"Processing record group event: {event}")
-
             event_type = event.event_type._tag
+            # Not the whole event: its actor and participants carry members' emails and names.
+            self.logger.debug(f"Processing record group event: {event_type}")
 
             if event_type == "team_folder_create":
                 await self._handle_record_group_created_event(event, users)
