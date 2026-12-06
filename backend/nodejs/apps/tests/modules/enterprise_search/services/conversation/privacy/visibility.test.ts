@@ -1626,6 +1626,26 @@ describe('the reader check: who may see an answer', () => {
       (await readerView(reader(who), session, rows, { deps: w.deps, member: true, perRecordView })).rows as Row[]
     const byId = (rows: Row[], id: unknown) => rows.find((r) => String(r._id) === String(id)) as Row
 
+    it("the structured answers Dana's reply carries (a non-record option, her own words) reach only her, labels on or off", async () => {
+      const t = cardTurn()
+      const answers = [{ questionUuid: 'q-1', optionIds: ['__something_else__'], text: 'CANARY-R-TYPED the private figure' }]
+      const reply: Row = { ...t.reply, answers }
+      const rows = t.rows.map((r) => (r === t.reply ? reply : r))
+      for (const labelled of [true, false]) {
+        const w = world(rows)
+        const deps = labelled ? w.deps : { ...w.deps, labelRule: async () => false }
+        const read = async (who: string) =>
+          (await readerView(reader(who), session, rows, { deps, member: true, perRecordView })).rows as Row[]
+        for (const who of [BOB, CAROL]) {
+          const got = byId(await read(who), reply._id)
+          expect(got.content, `${who} labelled=${labelled}`).to.equal(PICKS_WITHHELD)
+          expect(got, `${who} labelled=${labelled}`).to.not.have.property('answers')
+          expect(JSON.stringify(got)).to.not.include('CANARY-R')
+        }
+        expect(byId(await read(DANA), reply._id).answers, `labelled=${labelled}`).to.deep.equal(answers)
+      }
+    })
+
     it("Bob, who can't read the card, and Carol, who can, get only that Dana answered it, in the form that joins her question's turn; Dana gets it whole", async () => {
       const t = cardTurn()
       const w = world(t.rows)

@@ -744,13 +744,16 @@ export const withheldCardAnswer = <T extends object>(row: T): T => {
     : SELECTIONS_TEXT.test(text)
       ? CARD_PICKS_WITHHELD
       : CARD_ANSWER_WITHHELD;
-  const view: Plain = { ...r, content };
+  // The structured reply (option ids, typed words) is what its author said too.
+  const { answers: _answers, ...rest } = r;
+  const view: Plain = { ...rest, content };
   return view as T;
 };
 
 /** What every other person's model gets of an answer to a card: that it was answered, never with what. */
 const cardAnswerForModel = <T extends object>(row: T): T => {
-  const view: Plain = { ...(row as Plain), content: CARD_ANSWER_WITHHELD };
+  const { answers: _answers, ...rest } = row as Plain;
+  const view: Plain = { ...rest, content: CARD_ANSWER_WITHHELD };
   return view as T;
 };
 

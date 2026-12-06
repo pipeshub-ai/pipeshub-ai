@@ -487,13 +487,15 @@ const withheldCardAnswer = <T extends object>(row: T): T => {
     : opening.startsWith('User selections:')
       ? `User selections:\n${CARD_ANSWER_WITHHELD}`
       : CARD_ANSWER_WITHHELD;
-  const view: Plain = { ...r, content };
+  const { answers: _answers, ...rest } = r;
+  const view: Plain = { ...rest, content };
   return view as T;
 };
 
 /** What another person's model gets of it: only that it was answered. */
 const cardAnswerForModel = <T extends object>(row: T): T => {
-  const view: Plain = { ...(row as Plain), content: CARD_ANSWER_WITHHELD };
+  const { answers: _answers, ...rest } = row as Plain;
+  const view: Plain = { ...rest, content: CARD_ANSWER_WITHHELD };
   return view as T;
 };
 
