@@ -499,7 +499,8 @@ def listing_statements() -> list[str]:
                 kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
     q = kgl.Params([None, None, None])
     out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2)),
-            kgl.name_sample_sql("a b", kgl.Params([None, None, None]))] + [kgl.name_pilot_sql("a b", f, d, kgl.Params([None, None, None])) for f in kgl.SORTS for d in ("ASC", "DESC")]
+            kgl.name_sample_sql("a b", kgl.Params([None, None, None])),
+            kgl.name_proof_sql("a b", kgl.Params([None, None, None]))]
     return out
 
 

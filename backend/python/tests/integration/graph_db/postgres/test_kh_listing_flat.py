@@ -1189,21 +1189,20 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_listed(pg_
 async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_what_the_walk_lists(pg_db, monkeypatch) -> None:
     """A search that most of the connector's rows keep, on a connector large enough that it would keep more than twice what the trigram read may hand on: the read
     would build the bitmap of the whole pattern only for the page to walk the sort order anyway. A sample of the connector's rows tells it first, and a first page
-    whose order holds its rows at the front walks without the read. A rare search, a common one on a connector too small, one the front of the page's order does not
-    hold, and one only the row past a wide gap of the keys keeps still read by the index. Every page lists the same rows and total as the walk."""
+    walks without the read once the connector's first rows by key prove more matches than the read may hand on (a read bounded by rows). A rare search, a common one
+    the proof does not reach, and one only the row past a wide gap of the keys keeps still read by the index. Every page lists the same rows and total as the walk."""
     p, org = prov(pg_db), new_org()
     named = {f"n{i:02d}": (f"item {i} handle" if i % 5 else f"rare {i} note") for i in range(30)}
     await _seed_named(p, pg_db, org, named)
     readable = sorted(named)[::2]
     monkeypatch.setattr(kh_listing, "NAME_SAMPLE", 10)
-    monkeypatch.setattr(kh_listing, "NAME_PILOT", 5)
     real_fetch = kh_listing.indexed_fetch
-    pilots: list[int] = []
+    proofs: list[int] = []
 
     async def fetch(tx, sql, *v):      # noqa: ANN202
         got = await real_fetch(tx, sql, *v)
-        if "kg.listing_name_pilot" in sql:
-            pilots.append(got[0]["hits"])
+        if "kg.listing_name_proof" in sql:
+            proofs.append(got[0]["hits"])
         return got
     monkeypatch.setattr(kh_listing, "indexed_fetch", fetch)
 
@@ -1212,27 +1211,26 @@ async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_wha
 
     async def both(q: str, sort_dir: str) -> tuple[list[str], dict, list[str], dict]:
         kw = {"granted_ids": readable, "sort_dir": sort_dir, "filters": {"search_query": q}}
-        pilots.clear()
+        proofs.clear()
         got, _, first = await walk(p, org, 2, **kw)
         with monkeypatch.context() as m:
             m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
             want, _, old = await walk(p, org, 2, **kw)
         return got, first, want, old
-    # 24 of 30 keep "item" (6 "rare"): past 2 x 5, not past 2 x 30. By name descending the first rows are the "rare" ones: the walk would read past them, so the index.
-    # A first page needs 3 rows (2 and one more); only a first page runs the pilot, and it walks when the pilot holds them.
-    for hits_max, q, by_index, sort_dir in ((10, "rare", True, "ASC"), (5, "item", False, "ASC"), (30, "item", True, "ASC"), (5, "item", True, "DESC")):
+    # 24 of 30 keep "item" (6 "rare"): proved past 5 within the first rows read, never past 30 (the read stops at what the sample says it needs, here all 31 rows).
+    for hits_max, q, by_index, sort_dir in ((10, "rare", True, "ASC"), (5, "item", False, "ASC"), (5, "item", False, "DESC"), (30, "item", True, "ASC")):
         monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", hits_max)
         got, first, want, old = await both(q, sort_dir)
         assert got == want and first["total"] == old["total"], (q, got, want)
-        assert (not pilots or pilots[0] < 3) == by_index, (hits_max, q, sort_dir, pilots)
+        assert (not proofs or proofs[0] <= hits_max) == by_index, (hits_max, q, sort_dir, proofs)
     # A connector whose keys hold a wide gap before one row (keys are shared by every node of the org): the probes that fall in the gap all land on that row, so it is
-    # one row, not most of the sample, and a search that only it keeps still reads by the index (no pilot: the sample already refused).
+    # one row, not most of the sample, and a search that only it keeps still reads by the index (no proof: the sample already refused).
     await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9000000000, 3, 'far', 3, k.sk, 'zebra', 'zebra', "
                  "decode(regexp_replace(encode(convert_to('zebra', 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
     monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
-    pilots.clear()
+    proofs.clear()
     await walk(p, org, 2, granted_ids=readable, filters={"search_query": "zebra"})
-    assert pilots == [], pilots
+    assert proofs == [], proofs
 
 
 async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:

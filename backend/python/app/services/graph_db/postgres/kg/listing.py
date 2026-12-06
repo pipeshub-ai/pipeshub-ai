@@ -140,16 +140,13 @@ def name_sample_sql(query: str, p: Params) -> str:
             "ORDER BY r.sk LIMIT 1) r")
 
 
-# How many of the connector's first ``$3`` live rows in the listing's order (``page_sql`` with no filter, so its LIMIT bounds the rows read, not the matches) the search keeps:
-# the rows a first page's walk reads before any other. Keys spread evenly can still miss a common word's absence from the front of the order.
-def name_pilot_sql(query: str, field_: str, sort_dir: str, p: Params) -> str:
-    return (f"/* pipeshub:kg.listing_name_pilot */ SELECT count(*) FILTER (WHERE true{filters_sql({'search_query': query}, p)}) AS hits "
-            f"FROM ({page_sql(field_, sort_dir, 'next', '', None).removeprefix('/* pipeshub:kg.listing_page */ ')}) r")
+# How many of the connector's first ``$3`` live rows by key the search keeps (``filters_sql``): a read bounded by rows, not by matches. More than NAME_HITS_MAX of them
+# is proof that the trigram read would hand on more than it may, so the listing would walk anyway.
+def name_proof_sql(query: str, p: Params) -> str:
+    return (f"/* pipeshub:kg.listing_name_proof */ SELECT count(*) FILTER (WHERE true{filters_sql({'search_query': query}, p)}) AS hits "
+            f"FROM (SELECT r.name_key FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND {LIVE} ORDER BY r.sk LIMIT $3) r")
 
 
-# Whether the connector holds more than ``$3`` rows: its ``$3 + 1``-th row by key (an index-only read of records_app, at most $3 entries).
-NAME_REACH = ("/* pipeshub:kg.listing_name_reach */ SELECT EXISTS (SELECT 1 FROM (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 "
-              "ORDER BY r.sk OFFSET $3 LIMIT 1) x) AS beyond")
 # The keys ('code:id') of the connector's nodes whose changes the projection has not taken yet (the capture logs a node under its connector, and under the
 # one it left), ``$3`` at most: their kg rows may still hold the names the graph no longer has, which the listing's search reads.
 NAME_PENDING = ("/* pipeshub:kg.listing_name_pending */ SELECT e AS key FROM kg.graph_changes c CROSS JOIN LATERAL unnest(c.ends) AS e "
