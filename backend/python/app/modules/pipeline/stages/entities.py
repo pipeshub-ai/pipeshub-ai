@@ -51,6 +51,29 @@ def _provider_down(extraction: NamedEntityExtraction) -> bool:
     return 0 < stats.windows_unavailable == stats.windows_failed
 
 
+#: The extra top-level key an entities output carries. Older builds read the stored extraction through
+#: ``read_stored_extraction``, which drops unknown fields.
+MENTION_SNAPSHOT_KEY = "mentionSnapshot"
+
+
+def entities_output(extraction: NamedEntityExtraction, snapshot: dict[str, Any] | None) -> str:
+    if snapshot is None:
+        return extraction.model_dump_json()
+    return json.dumps({**json.loads(extraction.model_dump_json()), MENTION_SNAPSHOT_KEY: snapshot})
+
+
+def read_mention_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept entities output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(MENTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
 class EntitiesIO(StageIO, Protocol):
     async def current_record_ids(self, job: StageJob) -> list[str]:
         """Bound records still on ``job.rev``; empty when every one moved on."""
@@ -158,5 +181,5 @@ class EntitiesStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=extraction.model_dump_json(),
+            output=entities_output(extraction, getattr(io, "mention_snapshot", lambda: None)()),
         )

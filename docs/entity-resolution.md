@@ -150,6 +150,10 @@ can open.
 - The merge model is shown a candidate's name and aliases. Its output is a
   decision about ids and never reaches a user.
 
+## Mentions of same-content copies
+
+A record that duplicates an indexed twin owes the twin's named-entity mentions (`entitiesOwed`) until the entities stage of its content revision has ended; the revision's follower job writes them by key from the mention snapshot kept with the stage output, with no resolver or model call. Both the copies that were attached at once and those promoted when the twin finished indexing take this one path. Copies promoted by an earlier release carry no marker and keep the mentions they were last given until they, or their twin, are reindexed.
+
 ## Restoring stored labels
 
 Records enriched by releases that wrote canonical names into

@@ -40,6 +40,13 @@ PINNED = {
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
     # Work-fields builds stamped 11 for their own rule; 12 is above it.
     12: "b6101eee3bcea3edff6dea846da04c33f9c80a5903160f66f7871b25c0d36cc0",  # recordType + RELEASE, ITERATION
+    # Builds of this change made before it moved above main's generation stamped 13, with one of two rules: most of those commits wrote
+    # `375180d3...` (the owed fields without `owedSince`), and a few wrote this one (with it). Neither is pinned as a current rule: the current
+    # generation is above both, so a database stamped 13 is widened to the current rule (RecordSchemaGuard.ensure_wide) whichever it carries.
+    13: "07726cf93e12dd46373b06e8c5c7285393248f88abb7d6817c400cd659471fce",  # an earlier build of the owed-enrichment change (+ classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince)
+    14: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince (an earlier build of this change: its rule before main took 12; stamped 14)
+    # This change on top of main's 12: its owed fields as well (an earlier build had them at 12 with `d3a722d5...`, a rule main's 12 does not share).
+    15: "2d04ee5e4006726a69f9d20a6b6ee86979a87ff3a327d797a565920204484f69",  # + the owed fields, duplicateReconcileToken, owedSince, on top of main's 12
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -110,3 +117,9 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
         "record_group_schema changed: raise RECORD_GROUP_SCHEMA_GENERATION and pin the new hash in this file"
     )
     assert generation_of_schema(record_group_schema) == RECORD_GROUP_SCHEMA_GENERATION
+
+
+def test_a_new_generation_is_the_next_number() -> None:
+    """A process applies its schema only while the live generation is lower, so a skipped number is a schema that installs which ran this
+    build never apply: a change takes the generation after the last pinned one, and whichever change merges later takes the next."""
+    assert sorted(PINNED) == list(range(min(PINNED), RECORD_SCHEMA_GENERATION + 1))
