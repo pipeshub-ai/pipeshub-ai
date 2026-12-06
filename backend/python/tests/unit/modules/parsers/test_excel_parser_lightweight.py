@@ -195,3 +195,25 @@ async def test_a_sheet_with_unique_headers_reads_as_before(parser: ExcelParser) 
 
     assert _texts(container) == ["Region: Nordics, col_1: x, 2025: 10, 0: 1.5"]
     assert [b.data["row_number"] for b in container.blocks] == [2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        (
+            [["Quarterly sales", None, None], ["Region", "Q1", "Q2"], ["North", 10, 20]],
+            ["Quarterly sales: Region, col_1: Q1, col_2: Q2", "Quarterly sales: North, col_1: 10, col_2: 20"],
+        ),
+        ([["Name", "Alice"], ["Age", 30], ["City", "Oslo"]], ["Name: Age, Alice: 30", "Name: City, Alice: Oslo"]),
+    ],
+    ids=["title-row", "key-value"],
+)
+async def test_a_title_row_or_a_key_value_sheet_keeps_every_value_under_the_first_row(
+    parser: ExcelParser, rows: list[list[object]], expected: list[str],
+) -> None:
+    """With no model the first row with a value names the columns, even when it is a title or the first pair of a
+    key-value sheet. Golden: every value reaches the text; the labels are the first row's."""
+    parser.load_workbook_from_binary(_xlsx_bytes(rows))
+
+    assert _texts(await parser.create_blocks_lightweight()) == expected
