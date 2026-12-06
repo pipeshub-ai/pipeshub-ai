@@ -35,6 +35,7 @@ from app.edition_config import (
 )
 from app.modules.demo_data.router import demo_data_router
 from app.utils import error_class
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.request_context import set_service_suffix
@@ -128,6 +129,7 @@ from app.telemetry.setup import setup_telemetry
 from app.utils.pdf_stream_conversion import document_conversion_available  # noqa: E402 - after set_service_suffix(), like the imports around it
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog  # noqa: E402 - after set_service_suffix(), like the imports around it
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -1014,8 +1016,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built (about a million objects) lives as long as the process: no gen-2 collection walks it again. Each
+    # walk held the GIL, and with it this loop, for about half a second, more than once a minute in a large sync. Frozen
+    # before anything starts, so no work in flight (a token refresh holding a credential in a cycle) is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     # Initialize container
     app_container = await get_initialized_container()
+    # What the container and its stores built lives as long as the imports: frozen too, before the next await. The container
+    # has scheduled its background tasks (knowledge hub listing, plan keeper, departments), and none has run yet.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     app.container = app_container  # type: ignore
 
     app.state.config_service = app_container.config_service()

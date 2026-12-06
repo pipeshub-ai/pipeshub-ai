@@ -928,11 +928,18 @@ class TestShutdownContainerResources:
 # ---------------------------------------------------------------------------
 # lifespan
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_heap_freeze() -> Iterator[MagicMock]:
+    """The lifespan freezes the process's heap for good; a test worker's heap stays collectable."""
+    with patch("app.connectors_main.freeze_startup_heap") as freeze:
+        yield freeze
+
+
 class TestLifespan:
     """Tests for lifespan() context manager."""
 
     @pytest.mark.parametrize("exit_with", [None, RuntimeError("serving failed"), asyncio.CancelledError()])
-    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None) -> None:
+    async def test_loop_lag_monitor_runs_while_serving_and_always_stops(self, exit_with: BaseException | None, _no_heap_freeze: MagicMock) -> None:
         """Started before the app serves; stopped however the lifespan exits, as its watchdog is a thread."""
         from app.connectors_main import lifespan
 
@@ -944,9 +951,10 @@ class TestLifespan:
         toolsets = MagicMock()
         toolsets.list_toolsets.return_value = []
         monitor = MagicMock()
+        froze_first: list[bool] = []
 
         with (
-            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container) as init,
             patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=registry),
             patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
             patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
@@ -957,9 +965,16 @@ class TestLifespan:
             patch("app.connectors_main.get_toolset_registry", return_value=toolsets),
             patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
             patch("app.connectors_main.loop_lag_monitor_from_env", return_value=monitor) as from_env,
+            patch("app.connectors_main.configure_envelope", new_callable=AsyncMock) as envelope,
         ):
             with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                init.side_effect = lambda: froze_first.append(_no_heap_freeze.call_count) or mock_container
+                envelope.side_effect = lambda *_: froze_first.append(_no_heap_freeze.call_count)
                 async with lifespan(mock_app):
+                    # The imports are frozen before the container exists, and what it built right after, before the next await
+                    # lets the background tasks it scheduled run: no work in flight is frozen with either.
+                    assert froze_first == [1, 2]
+                    assert _no_heap_freeze.call_count == 2
                     monitor.start.assert_called_once()
                     monitor.stop.assert_not_called()
                     if exit_with is not None:
