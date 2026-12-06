@@ -5,6 +5,8 @@ permission edges, the deadline across a full sync and a restart, refusals that a
 notice, and the personal connector, which shares the code.
 """
 
+from datetime import datetime, timezone
+
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
@@ -279,7 +281,10 @@ async def test_renamed_then_404_is_deleted_at_once_known_limit(world, org) -> No
 
 async def test_many_hidden_repos_send_one_line_and_do_not_crowd_other_problems_out(world, org) -> None:
     """One combined line for every hidden repository, so a real failure still shows in the 10-line notice."""
-    from app.connectors.core.base.connector.failure_notices import _problem_text
+    from app.connectors.core.base.connector.failure_notices import (
+        MAX_LISTED,
+        _problem_text,
+    )
     gh = world.gh
     lost = [gh.add_repo(org["org"], f"lost-{i}", files={"a.py": "a"}) for i in range(11)]
     broken = gh.add_repo(org["org"], "broken", files={"b.py": "b"})
@@ -292,7 +297,15 @@ async def test_many_hidden_repos_send_one_line_and_do_not_crowd_other_problems_o
     await world.sync(expect_error=True)
     problems = world.connector.run_state.problems
     hidden = [p for p in problems if "answers 404" in p]
-    assert len(hidden) == 1 and "hid them" in hidden[0] and "and will delete their records on" in hidden[0], problems
+    assert len(hidden) == 1 and "hid them" in hidden[0], problems
+    line = hidden[0]
+    # The notice names the first MAX_LISTED repositories by name, then "and others".
+    names = sorted(r.full_name for r in lost)
+    shown = [n for n in names if n in line]
+    assert shown == names[:MAX_LISTED] and line.count("lost-") == MAX_LISTED and "and others" in line, line
+    first_delete = min((await marker(world)).values()) + repo_scope.MISSING_REPO_GRACE_MS
+    date = datetime.fromtimestamp(first_delete / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+    assert f"will delete their records on {date} unless" in line, line
     assert "broken" in _problem_text(world.connector.run_state)
 
 
