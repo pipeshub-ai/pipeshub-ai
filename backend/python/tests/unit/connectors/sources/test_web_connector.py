@@ -168,6 +168,13 @@ class TestWebConnectorConfig:
     async def test_init_missing_config(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=None)
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
+
+    @pytest.mark.asyncio
+    async def test_init_config_that_is_not_a_dict_is_still_a_config_error(self):
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=["not", "a", "dict"])
         assert await connector.init() is False
 
     @pytest.mark.asyncio

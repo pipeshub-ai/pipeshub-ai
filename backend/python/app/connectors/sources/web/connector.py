@@ -763,11 +763,12 @@ class WebConnector(BaseConnector):
                 use_cache=use_cache
             )
 
-            if not config or not isinstance(config, dict):
+            # No saved config at all is a connector nobody has given a URL yet.
+            if config is not None and not isinstance(config, dict):
                 self.logger.error("❌ WebPage config not found")
                 raise ValueError("Web connector configuration not found")
 
-            sync_config = config.get("sync") or {}
+            sync_config = (config or {}).get("sync") or {}
             url = sync_config.get("url")
             if not url:
                 self.logger.error("❌ WebPage url not found")
