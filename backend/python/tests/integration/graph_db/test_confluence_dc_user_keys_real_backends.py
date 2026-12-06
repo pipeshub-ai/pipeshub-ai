@@ -35,7 +35,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     ConfluenceDataCenterConnector,
 )
-from app.models.entities import RecordGroupType, RecordType, WebpageRecord
+from app.models.entities import AppUser, RecordGroupType, RecordType, WebpageRecord
 from app.models.permission import PermissionType
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -267,3 +267,30 @@ async def test_an_address_two_accounts_share_is_left_as_it_was(world: dict[str, 
         assert {n: await _reads(world, n) for n in readers} == seen
         assert set(before) <= set(after), "a linked user lost the link"
     assert removed == []
+
+
+async def test_a_guest_whose_address_goes_to_a_new_key_keeps_nothing_restricted_to_the_old_one(
+    world: dict[str, Any],
+) -> None:
+    """A user linked without org membership (written as a guest, as another connector may write it) holds a page
+    through a restriction on its key. Its address goes to a new key: the page is no longer the user's, and the link
+    names the new key."""
+    processor, connector_id, run = world["processor"], world["connector_id"], world["run"]
+    email = _email("guest", run)
+    await processor.on_new_app_users([AppUser(
+        app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id=connector_id, source_user_id="k-guest-old",
+        org_id=world["org_id"], email=email, full_name="guest", is_guest=True)])
+    node = next(link.id for link in await processor.get_app_user_links(connector_id) if link.email == email)
+    world["user_keys"].append(node)
+    assert node not in {u.id for u in await processor.get_all_app_users(connector_id)}, "not an org member"
+    await _restricted_page(world, "guest's", "k-guest-old")
+
+    async def granted() -> set[str]:
+        return {r.get("id") or r.get("_key") for r in await processor.get_user_granted_records(connector_id, node)}
+
+    assert world["pages"]["guest's"] in await granted()
+
+    await _list_users(world, [*_people(world, alice="k-alice", dave="k-dave"), ("k-guest-new", email)])
+    assert world["pages"]["guest's"] not in await granted()
+    assert {link.source_user_id for link in await processor.get_app_user_links(connector_id)
+            if link.id == node} == {"k-guest-new"}
