@@ -808,12 +808,14 @@ async def fetch_ancestor_metadata(
     *,
     fields: str,
     concurrency: int = ANCESTOR_FETCH_CONCURRENCY,
+    not_found: Optional[set] = None,
 ) -> Dict[str, dict]:
     """Fetch one placeholder-sweep frontier level from source with bounded concurrency.
 
     Returns metadata keyed by external record id. An id missing from the result
     could not be read: the folder was deleted, or it is the parent of a
-    shared-with-me item that this user has no access to.
+    shared-with-me item that this user has no access to. Ids Drive answered 404
+    for are also added to ``not_found`` when given; other failures may pass.
     """
     semaphore = asyncio.Semaphore(concurrency)
 
@@ -834,6 +836,8 @@ async def fetch_ancestor_metadata(
                     return None
                 return (file_id, metadata)
             except HttpError as e:
+                if not_found is not None and e.resp.status == HttpStatusCode.NOT_FOUND.value:
+                    not_found.add(file_id)
                 logger.warning(
                     f"Placeholder sweep: cannot read ancestor {file_id} "
                     f"(HTTP {e.resp.status}); keeping it as a stub"
