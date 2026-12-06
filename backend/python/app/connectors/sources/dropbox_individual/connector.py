@@ -359,7 +359,7 @@ class DropboxIndividualConnector(BaseConnector):
             self.logger.info("Dropbox Individual client initialized successfully.")
             return True
         except Exception as e:
-            self.logger.error(f"Failed to initialize Dropbox Individual client: {e}", exc_info=True)
+            self.logger.error(f"Failed to initialize Dropbox Individual client: {type(e).__name__}")
             return False
 
 
@@ -537,7 +537,7 @@ class DropboxIndividualConnector(BaseConnector):
             )
 
         except Exception as ex:
-            self.logger.error(f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {ex}", exc_info=True)
+            self.logger.error(f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {type(ex).__name__}")
             self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", ex)
             return None
 
@@ -627,7 +627,7 @@ class DropboxIndividualConnector(BaseConnector):
                     yield (record_update.record, record_update.new_permissions or [], record_update)
                 await asyncio.sleep(0)
             except Exception as e:
-                self.logger.error(f"Error processing item in generator: {e}", exc_info=True)
+                self.logger.error(f"Error processing item in generator: {type(e).__name__}")
                 self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", e)
                 continue
 
@@ -929,7 +929,7 @@ class DropboxIndividualConnector(BaseConnector):
         try:
             await self._sync_steps()
         except Exception as ex:
-            self.logger.error(f"❌ Error in Dropbox Individual connector run: {ex}", exc_info=True)
+            self.logger.error(f"❌ Error in Dropbox Individual connector run: {type(ex).__name__}")
             if is_auth_error(ex):
                 self._health.auth_failed(ex)
             else:
@@ -1061,7 +1061,7 @@ class DropboxIndividualConnector(BaseConnector):
             raise
         except Exception as e:
             self.logger.error(
-                f"Error creating signed URL for record {record.id}: {e}", exc_info=True
+                f"Error creating signed URL for record {record.id}: {type(e).__name__}"
             )
             raise to_stream_error(e, connector=self.display_name) from e
 
@@ -1091,7 +1091,7 @@ class DropboxIndividualConnector(BaseConnector):
         except Exception as e:
             if is_source_outage(e):
                 raise
-            self.logger.error(f"Dropbox connection test failed: {e}", exc_info=True)
+            self.logger.error(f"Dropbox connection test failed: {type(e).__name__}")
             return False
         if not response.success:
             self.logger.error(f"Dropbox connection test failed: {response.error}")
@@ -1138,7 +1138,7 @@ class DropboxIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    self.logger.error(f"Error checking record {record.id} at source: {type(e).__name__}")
                     continue
 
             # Update DB only for records that changed at source
@@ -1161,7 +1161,7 @@ class DropboxIndividualConnector(BaseConnector):
                 self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
-            self.logger.error(f"Error during Dropbox Individual reindex: {e}", exc_info=True)
+            self.logger.error(f"Error during Dropbox Individual reindex: {type(e).__name__}")
             raise
 
     async def _check_and_fetch_updated_record(
@@ -1223,7 +1223,7 @@ class DropboxIndividualConnector(BaseConnector):
             return (record_update.record, record_update.new_permissions or [])
 
         except Exception as e:
-            self.logger.error(f"Error checking Dropbox Individual record {record.id} at source: {e}", exc_info=True)
+            self.logger.error(f"Error checking Dropbox Individual record {record.id} at source: {type(e).__name__}")
             return None
 
     def handle_webhook_notification(self, notification: Dict) -> None:
