@@ -904,13 +904,41 @@ class TestContentSync:
 
 
 class TestAuditLogRestrictionChanges:
-    async def test_first_sync_only_starts_the_audit_clock(self, atlassian_api, db, store, search) -> None:
+    async def test_the_first_sync_reads_the_audit_window_it_opened_when_it_started(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
 
         await connector.run_sync()
 
-        assert atlassian_api.calls("GET", AUDIT) == []
+        assert len(atlassian_api.calls("GET", AUDIT)) == 1, "the window opened at the start is read at the end"
         assert audit_key(store)["last_sync_time_ms"] > 0
+
+    async def test_a_restriction_added_while_the_first_sync_runs_is_applied(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        search.add("page", 0, listing([content("p1")]))
+        # Restricted after the page was read, while the first sync still runs: only the audit log reports it.
+        atlassian_api.on("GET", AUDIT, {
+            "entities": [{
+                "type": {"category": "Pages and Blogs", "action": "Content restriction added"},
+                "affectedObjects": [{"name": "x", "type": "Page", "id": "p1"}, {"name": "Eng", "type": "Space", "id": "10"}],
+            }],
+            "pagingInfo": {"lastPage": True},
+        })
+        atlassian_api.on("GET", f"{API}/content/p1", {**content("p1"), "type": "page"})
+        restricted = {"n": 0}
+
+        def p1_restrictions(_request: Any) -> Any:
+            restricted["n"] += 1  # the content sync's read sees it open; the audit pass's read sees it restricted
+            return json_response(
+                restricted_to(users=[{"userKey": "alice"}]) if restricted["n"] > 1 else {"viewContentRestrictions": {"results": []}}
+            )
+
+        atlassian_api.on("GET", f"{API}/content/p1/restriction/relevantViewRestrictions", p1_restrictions)
+
+        await connector.run_sync()
+
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        assert [p.email for p in db.record_permissions["p1"]] == ["alice@example.com"]
 
     async def test_restriction_changes_from_the_audit_log_are_applied_to_synced_pages_only(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -919,6 +947,7 @@ class TestAuditLogRestrictionChanges:
         await connector.run_sync()
         assert db.records["p1"].access_rule == AccessRule.STRICT
         first_clock = audit_key(store)["last_sync_time_ms"]
+        first_sync_reads = len(atlassian_api.calls("GET", AUDIT))  # the window the first sync opened at its start
         search.add("page", 0, listing([]))
 
         def event(obj_id: str, category: str = "Pages and Blogs", kind: str = "Page") -> dict[str, Any]:
@@ -939,7 +968,7 @@ class TestAuditLogRestrictionChanges:
 
         await connector.run_sync()
 
-        audit_calls = atlassian_api.calls("GET", AUDIT)
+        audit_calls = atlassian_api.calls("GET", AUDIT)[first_sync_reads:]
         assert [AtlassianApiStub.query(r).get("pageCursor") for r in audit_calls] == [None, "cur-2"]
         assert AtlassianApiStub.query(audit_calls[0])["categories"] == "Pages and Blogs"
         assert db.records["p1"].access_rule == AccessRule.RESTRICTED
