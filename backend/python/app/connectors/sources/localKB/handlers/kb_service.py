@@ -55,7 +55,7 @@ from app.connectors.services.vector_cleanup_events import (
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import RestoreRefused
 from app.core.db.errors import CommitOutcomeUnknown
-from app.core.org_context import current_org_id
+from app.core.org_context import bound_org_id, current_org_id
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
@@ -159,9 +159,24 @@ FOLDER_DEPTH_LIMIT_REASON = (
     f"Folders can be nested at most {KB_MAX_FOLDER_DEPTH} levels deep. "
     "Move this content higher up, or flatten some of the folders."
 )
+UPLOAD_PATH_SEGMENT_REASON = (
+    'An upload path cannot have a folder named ".", ".." or only whitespace, or an empty '
+    "segment: each would create a folder with that literal name. Remove those segments "
+    "from the path and retry."
+)
+# Same wording as the gateway's FOLDER_NAME_DOT_MESSAGE, so both layers refuse alike.
+FOLDER_NAME_DOT_REASON = 'Folder names cannot be ".", ".." or only whitespace.'
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
+# A request with no organization bound reads no user at all: the same answer the routes give for a missing orgId.
+NO_ORG_REASON = "userId and orgId are required"
+
+
+def _no_org() -> dict:
+    return {"success": False, "code": 400, "reason": NO_ORG_REASON}
+
+
 OWNER_USER_ID_HIDDEN_ONLY_REASON = (
     "ownerUserId is only valid when creating a hidden knowledge base"
 )
@@ -253,6 +268,37 @@ def folder_levels_in_path(file_path: str) -> int:
     """Folder levels a relative upload path adds: 'a/b/c.txt' -> 2."""
     parts = [part for part in (file_path or "").split("/") if part]
     return max(len(parts) - 1, 0)
+
+
+def is_dot_folder_name(name: str) -> bool:
+    """Whether a folder name is really a path component: "." or ".." once trimmed.
+
+    The gateway refuses these (and blank names) for folder create and rename; this
+    is the same rule for callers that reach the connector directly. Any other name
+    with dots (".env", "..keep", "...", "a.b") is a real name.
+    """
+    return name.strip() in (".", "..")
+
+
+def upload_path_has_invalid_segment(file_path: str) -> bool:
+    """Whether a relative upload path has a segment that would mint a bogus folder.
+
+    Each "/"-joined segment of an upload path becomes a folder (the last becomes
+    the file), and those folder names are stored as sent. So a folder segment
+    that is ".", ".." or blank once trimmed (the gateway refuses the same names
+    for folder create and rename), or an empty segment anywhere ("a//b.txt",
+    "/a.txt", "a/"), would create a real folder with that literal name. The
+    file segment is held to "."/".." and empty only: the file's own name comes
+    from the record, not the path. Names like "..txt", ".env" or "..." are left
+    alone. An empty path (a file uploaded to the root) has no folder segments
+    and is fine.
+    """
+    if not file_path:
+        return False
+    *folders, leaf = file_path.split("/")
+    if any(not folder.strip() or is_dot_folder_name(folder) for folder in folders):
+        return True
+    return leaf.strip() in ("", ".", "..")
 
 
 def restored_name(name: str, attempt: int, *, is_file: bool) -> str:
@@ -503,7 +549,8 @@ class KnowledgeBaseService:
         code = _provider_refusal_code(result)
         if code is not None and isinstance(result, dict) and result.get("reason"):
             return {"success": False, "code": code, "reason": result["reason"]}
-        self.logger.error("❌ Graph provider could not %s: %s", action, result)
+        # The provider's own text can carry driver detail: the log names the action and the code only.
+        self.logger.error("❌ Graph provider could not %s (code %s)", action, result.get("code") if isinstance(result, dict) else None)
         return {"success": False, "code": 500, "reason": action_failed(action)}
 
     async def _destination_folder_refusal(
@@ -551,6 +598,7 @@ class KnowledgeBaseService:
         permission_denied_reason: Optional[str] = None,
         *,
         for_write: bool = False,
+        org_id: str | None = None,
     ) -> tuple[Optional[str], Optional[str], Optional[Dict]]:
         """
         Resolve user + KB access in one place, minimising DB round-trips.
@@ -573,8 +621,14 @@ class KnowledgeBaseService:
                 insufficient (overrides the generic message).
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
+            org_id: the request's org when the caller has it; else the bound one. With neither, no user is read.
         """
-        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        org_id = org_id or bound_org_id()
+        if not org_id:
+            return None, None, _no_org()
+        user, refusal = await self._read_or_refusal(
+            get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+        )
         if refusal:
             return None, None, refusal
         if not user:
@@ -598,7 +652,8 @@ class KnowledgeBaseService:
 
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
-        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+        # The request's org (a job binds none and gets no role): never the org of a team or collection
+        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org())
 
         if not user_role:
             # No permission edge at all → 404 (do NOT reveal whether the KB exists;
@@ -640,7 +695,9 @@ class KnowledgeBaseService:
         """Resolve Mongo userIds to graph user _keys for KB permission graph ops."""
         if not user_ids:
             return [], None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        if not bound_org_id():
+            return None, _no_org()
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         try:
             mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -668,7 +725,9 @@ class KnowledgeBaseService:
         """Error dict unless every team exists in the requester's org."""
         if not team_ids:
             return None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        if not bound_org_id():
+            return _no_org()
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         teams = await self.graph_provider.get_nodes_by_field_in(
             CollectionNames.TEAMS.value, "id", team_ids, ["id", "orgId"]
@@ -796,7 +855,9 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 400, "reason": reason}
 
             # Step 1: Look up user
-            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            user, refusal = await self._read_or_refusal(
+                get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            )
             if refusal:
                 return refusal
             if not user:
@@ -814,7 +875,7 @@ class KnowledgeBaseService:
             created_by = user_id
             owner_key = requester_key
             if owner_user_id and owner_user_id != user_id:
-                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id)
+                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id, org_id=org_id)
                 if not owner:
                     self.logger.warning(f"⚠️ Owner not found in org {org_id}: {owner_user_id}")
                     return {
@@ -1081,7 +1142,9 @@ class KnowledgeBaseService:
             self.logger.info(f" Listing knowledge bases for user {user_id}")
 
             self.logger.info(f"Looking up user by user_id: {user_id}")
-            user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+            user, refusal = await self._read_or_refusal(
+                get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            )
             if refusal:
                 return refusal
             if not user:
@@ -1242,7 +1305,7 @@ class KnowledgeBaseService:
             self.logger.info(f"🚀 Deleting knowledge base {kb_id}")
             user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
-                permission_denied_reason="Only KB owners can delete knowledge bases",
+                permission_denied_reason="Only KB owners can delete knowledge bases", org_id=org_id,
             )
             if err:
                 # _resolve_user_and_kb_access already logged the denial at warning level;
@@ -1379,7 +1442,9 @@ class KnowledgeBaseService:
                 if restore_status is not _KEEP_STATUS:
                     await self._restore_status(kb_id, restore_status)
                 return refused
-            paid_result_record_ids = await connector_record_ids(self.graph_provider, self.logger, org_id, kb_id)
+            paid_result_record_ids = await connector_record_ids(
+                self.graph_provider, self.config_service, self.logger, org_id, kb_id,
+            )
 
             # From here the cascade may have removed part of the KB, so the status stays DELETING.
             try:
@@ -1678,9 +1743,11 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
@@ -1741,9 +1808,11 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
@@ -1820,6 +1889,8 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate that folder exists and belongs to the KB
             folder_exists = await self.graph_provider.validate_folder_in_kb(
@@ -1966,7 +2037,11 @@ class KnowledgeBaseService:
     async def _record_edit_context(self, user_id: str, record_id: str) -> tuple[dict | None, dict | None]:
         """(the record's KB context, None) when the user may edit it, else (None, refusal)."""
         # The user first: the KB context read answers None when it fails, so an outage would read as a missing record.
-        user, refusal = await self._read_or_refusal(get_caller_user(self.graph_provider, user_id, raise_on_error=True))
+        if not bound_org_id():
+            return None, _no_org()
+        user, refusal = await self._read_or_refusal(
+            get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=bound_org_id())
+        )
         if refusal:
             return None, refusal
         kb_context = await self.graph_provider._get_kb_context_for_record(record_id)
@@ -1984,7 +2059,7 @@ class KnowledgeBaseService:
             }
         user_key = user.get("id") or user.get("_key")
         user_role = await self.graph_provider.get_user_kb_permission(
-            kb_context.get("kb_id"), user_key
+            kb_context.get("kb_id"), user_key, org_id=_ambient_org()
         )
         if not user_role:
             # No role on the KB → hide existence (404), consistent with the read path.
@@ -2296,7 +2371,7 @@ class KnowledgeBaseService:
                     ),
                 }
             kb_id = record.get("connectorId")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True)
+            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True, org_id=org_id)
             if err:
                 return err
             if is_live_record(record):
@@ -2698,7 +2773,7 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 404, "reason": "Knowledge base not found"}
             _user_key, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=list(RESTORE_FILE_ROLES),
-                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON,
+                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON, org_id=org_id,
             )
             if err:
                 return err
@@ -2988,7 +3063,9 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                if not bound_org_id():
+                    return _no_org()
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -3207,7 +3284,9 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                if not bound_org_id():
+                    return _no_org()
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -3810,6 +3889,9 @@ class KnowledgeBaseService:
                 return self._validation_failure(validation, "upload these files")
             if (deleting := await self._refuse_if_deleting(kb_id)):
                 return deleting
+
+            if any(upload_path_has_invalid_segment(f.get("filePath", "")) for f in files):
+                return {"success": False, "code": 400, "reason": UPLOAD_PATH_SEGMENT_REASON}
 
             added_levels = max((folder_levels_in_path(f.get("filePath", "")) for f in files), default=0)
             if await self._exceeds_folder_depth(parent_folder_id, added_levels):

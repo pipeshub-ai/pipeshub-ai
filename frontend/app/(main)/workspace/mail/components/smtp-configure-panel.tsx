@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -399,16 +400,7 @@ export function SmtpConfigurePanel({
                   <MaterialIcon name="lock" size={16} color="var(--slate-11)" />
                 </TextField.Slot>
                 <TextField.Slot side="right">
-                  <Box
-                    onClick={() => setShowPassword((v) => !v)}
-                    style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-                  >
-                    <MaterialIcon
-                      name={showPassword ? 'visibility_off' : 'visibility'}
-                      size={16}
-                      color="var(--slate-11)"
-                    />
-                  </Box>
+                  <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />
                 </TextField.Slot>
               </SecretTextField>
             </Box>

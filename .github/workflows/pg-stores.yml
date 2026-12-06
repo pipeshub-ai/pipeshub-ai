@@ -17,6 +17,7 @@ on:
       - 'backend/nodejs/apps/tests/storage/fingerprint-model/**'
       - 'backend/nodejs/apps/tests/stores/**'
       - 'backend/nodejs/apps/tests/libs/repositories/**'
+      - 'backend/nodejs/apps/tests/libs/db/pg-harness.ts'
       - 'backend/nodejs/apps/src/modules/agent-harness/**'
       - 'backend/nodejs/apps/src/modules/control-plane/**'
       - 'backend/nodejs/apps/tests/modules/agent-harness/**'
@@ -116,6 +117,12 @@ jobs:
           REPLICA_SET_AVAILABLE: 'false'
         run: npm run test:cleanup-stores -- --reporter xunit --reporter-option output="$RUNNER_TEMP/cleanup-stores-junit.xml"
 
+      - name: Import layer (test:pg-import)
+        working-directory: backend/nodejs/apps
+        env:
+          PG_TEST_BINS: /usr/lib/postgresql/${{ matrix.pg }}/bin
+        run: npm run test:pg-import -- --reporter xunit --reporter-option output="$RUNNER_TEMP/pg-import-junit.xml"
+
       - name: Agent harness and control-plane stores (test:pg-harness)
         working-directory: backend/nodejs/apps
         env:
@@ -158,3 +165,9 @@ jobs:
           --allow "SS1 participant events on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PE-10: a recorder that succeeds commits the share with its event, in the same unit"
           --allow "continue privately (SS3): postgres::FK-3, AT-1: Bob forks Alice's shared session: his turns copied, hers stubbed, nothing of hers anywhere"
           --allow "postgres memory, in-memory collaborators::a chat open to its project, shared with nobody: its owner's personal memories stay out, as in a shared one"
+
+      # Checked on its own: its cases exist only for the versions in PG_TEST_BINS, so without it the file registers none, and the
+      # shared check above would still pass on the other reports' cases.
+      - name: The import layer ran, none skipped
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-import-junit.xml"

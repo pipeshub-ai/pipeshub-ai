@@ -81,6 +81,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     ),
     "get_records_by_record_group": (Rule.LIVE, "reindex keyset walk"),
     "get_records_by_parent_record": (Rule.LIVE, "reindex keyset walk"),
+    "sample_record_ids_in_group": (Rule.LIVE, "access sample of a code repository"),
     "get_records_owned_by": (Rule.LIVE, "a returning owner's records read again as it: one in the trash stays closed until it comes back"),
     "get_record_by_weburl": (Rule.LIVE, "resolves links and agent references"),
     "get_records_by_weburls": (Rule.LIVE, "joins a record to the records at the addresses it pastes"),
@@ -91,6 +92,8 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_entity_candidate_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
     "page_record_ids_by_type": (Rule.LIVE, "the record-people backfill links live records only"),
     "get_permitted_entity_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
+    "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (
         Rule.LIVE, "the Location trail's ancestor check: the access check admits no trashed folder",

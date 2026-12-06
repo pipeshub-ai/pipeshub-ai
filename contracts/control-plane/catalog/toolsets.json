@@ -9062,11 +9062,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.1d69cd2674dc",
+      "ref": "toolset:pipeshub/knowledgegraph@c.ebfbf6d03101",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.1d69cd2674dc",
+      "version": "c.ebfbf6d03101",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9424,6 +9424,89 @@
             "sink": null,
             "provider": "platform",
             "digest": "sha256:1b4b40a2dc6fc7b010a4a67c97f9dc412048fe8fc5629130ad165932a77b49a1"
+          },
+          {
+            "name": "find_records",
+            "description": "Filter, count, total and group every record the user can open, exactly",
+            "inputSchema": {
+              "parameters": [
+                {
+                  "name": "where",
+                  "type": "array",
+                  "description": "Conditions that must all hold (see the description).",
+                  "required": false,
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                {
+                  "name": "aggregate",
+                  "type": "object",
+                  "description": "{\"op\": \"count\" | \"sum\" | \"min\" | \"max\" | \"avg\", \"field\": number field}; default count.",
+                  "required": false,
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "enum": [
+                        "count",
+                        "sum",
+                        "min",
+                        "max",
+                        "avg"
+                      ]
+                    },
+                    "field": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "name": "group_by",
+                  "type": "object",
+                  "description": "One of {\"field\": value field}, {\"month\": date field}, {\"person_role\": role}, {\"by_person\": true}, {\"organization\": true}.",
+                  "required": false
+                },
+                {
+                  "name": "describe",
+                  "type": "array",
+                  "description": "Value fields whose values among the matches to list, with counts (top 20); any other name looks up the attributes of that name.",
+                  "required": false,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "name": "top",
+                  "type": "integer",
+                  "description": "Groups to return (1-20, default 10).",
+                  "required": false,
+                  "default": 10
+                },
+                {
+                  "name": "limit",
+                  "type": "integer",
+                  "description": "Records per page (0-50, default 20); 0 returns only the totals.",
+                  "required": false,
+                  "default": 20
+                },
+                {
+                  "name": "sort",
+                  "type": "string",
+                  "description": "Row order: \"newest\" (default), \"oldest\", or \"<date or number field> asc|desc\".",
+                  "required": false
+                },
+                {
+                  "name": "cursor",
+                  "type": "string",
+                  "description": "Cursor from the previous page's output, copied exactly. Omit for the first page.",
+                  "required": false
+                }
+              ]
+            },
+            "effect": "read",
+            "sink": null,
+            "provider": "platform",
+            "digest": "sha256:a8f133c4d2e7781e19d05669e9579cb41c1cf730473399c757a0eef76c0570f3"
           },
           {
             "name": "find_records_by_value",
@@ -9849,7 +9932,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:7432ca7da9ba1a427aceadd5462db1359626cc363385a686d5ddc8fcae408fdf",
+      "descriptorSetDigest": "sha256:235af988e5a08ea23bcf8dafc539523bb9f181add7bbe3d6fcd7db0dd72f12ad",
       "deprecated": false,
       "createdAt": 0
     },
