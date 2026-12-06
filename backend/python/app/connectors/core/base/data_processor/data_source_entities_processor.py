@@ -687,9 +687,8 @@ def save_would_publish(incoming: Record, stored: StoredRow | None, *, publishes_
         reindex_restored = process._trash_outcome(incoming, existing, publishes_event=publishes_event)
         if reindex_restored is None:
             return False
-    return _status_requests_event(
-        incoming, process._saved_indexing(incoming, existing, reindex_restored=reindex_restored).final_status
-    )
+    saved = process._saved_indexing(incoming, existing, reindex_restored=reindex_restored, publishes_event=publishes_event)
+    return _status_requests_event(incoming, saved.final_status)
 
 
 def _stored_view(row: StoredRow) -> SimpleNamespace:
@@ -2904,7 +2903,10 @@ class DataSourceEntitiesProcessor:
         return cls._reindexes_on_restore(record, existing_record)
 
     @classmethod
-    def _saved_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> "SavedIndexing":
+    def _saved_indexing(
+        cls, record: Record, existing_record: Record, *, reindex_restored: bool,
+        publishes_event: bool = True, content_changed: bool = False,
+    ) -> "SavedIndexing":
         """The indexing state a save of *record* over its stored row leaves, from the two rows alone (no write).
 
         ``status`` is what the save stores before a restore's re-queue, ``final_status`` the one it ends with.
@@ -2912,7 +2914,13 @@ class DataSourceEntitiesProcessor:
         keeps = False
         status = record.indexing_status
         if record.origin != OriginTypes.UPLOAD:
-            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored)
+            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored) or (
+                # A write that publishes no event changes no state: a re-queue with no event behind it strands the record.
+                not publishes_event and not content_changed and not reindex_restored
+                and record.indexing_status in _SYNC_DEFAULT_STATUSES
+                and record.external_revision_id == existing_record.external_revision_id
+                and not (existing_record.indexing_status == ProgressStatus.COMPLETED.value and not record.is_placeholder)
+            )
             if keeps:
                 # a stub is never indexed: the AUTO_INDEX_OFF the save gave it wins over a stale stored status
                 status = status if record.is_placeholder else existing_record.indexing_status
@@ -3917,7 +3925,10 @@ class DataSourceEntitiesProcessor:
                 keeps_stored_indexing = False
                 record.indexing_status = self._new_record_status(record.indexing_status)
             else:
-                saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
+                saved = self._saved_indexing(
+                    record, existing_record, reindex_restored=reindex_restored,
+                    publishes_event=publishes_event, content_changed=content_changed,
+                )
                 keeps_stored_indexing = saved.keeps
                 if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
                     # Indexing owns these fields and, with nothing to re-index, may
@@ -3926,19 +3937,6 @@ class DataSourceEntitiesProcessor:
                     # decides the skip.
                     self._preserve_indexing_state(record, existing_record)
                 record.indexing_status = saved.status
-                if (
-                    not keeps_stored_indexing
-                    and not reindex_restored
-                    and record.origin != OriginTypes.UPLOAD
-                    and not (
-                        existing_record.indexing_status == ProgressStatus.COMPLETED.value
-                        and not record.is_placeholder
-                    )
-                ):
-                    self._settle_unfinished_record(
-                        record, existing_record,
-                        publishes_event=publishes_event, content_changed=content_changed,
-                    )
             if not record.weburl:
                 record.weburl = existing_record.weburl
                 # The stored link keeps its stored visibility: a record sent without a link must not show a hidden one.
@@ -4205,10 +4203,7 @@ class DataSourceEntitiesProcessor:
         await self._publish_record_titles((title_changes or {}).values())
         # Only what the save asked to index: an unchanged record keeps its outcome or
         # its pending event, and a status the publish does not know is never re-sent.
-        publishable = [
-            record for record in records_to_publish
-            if _requests_index_event(record) and not record.keeps_indexing_state
-        ]
+        publishable = [record for record in records_to_publish if _requests_index_event(record)]
         if len(publishable) < len(records_to_publish):
             self.logger.debug(
                 "Publishing indexing events for %d of %d saved records; the rest are unchanged, "
@@ -4597,38 +4592,6 @@ class DataSourceEntitiesProcessor:
         else:
             kind = ChangeKind.UNCHANGED
         progress.note_record(record.id, kind)
-
-    def _settle_unfinished_record(
-        self,
-        record: Record,
-        existing_record: Record,
-        *,
-        publishes_event: bool,
-        content_changed: bool,
-    ) -> None:
-        """Decide the indexing status of a stored connector record whose stored state is not kept.
-
-        Reached only when ``_keeps_stored_indexing`` said no, for a save that still
-        carries the connector's default status:
-
-        - a status the connector chose (AUTO_INDEX_OFF from a filter) stands;
-        - changed content is indexed again;
-        - a write that publishes nothing changes no state;
-        - anything else (a record not yet indexed, a stored status the save may now
-          answer) is indexed.
-        """
-        if record.indexing_status not in _SYNC_DEFAULT_STATUSES or content_changed:
-            return
-        if record.external_revision_id != existing_record.external_revision_id:
-            record.indexing_status = ProgressStatus.NOT_STARTED.value
-            return
-        if not publishes_event:
-            # Nothing will be published from this write, so nothing may change state.
-            self._preserve_indexing_state(record, existing_record)
-            record.keeps_indexing_state = True
-            return
-        record.indexing_status = ProgressStatus.NOT_STARTED.value
-        self._stamp_queued_at(record)
 
     def _preserve_indexing_state(self, record: Record, existing_record: Record) -> None:
         """Carry the stored indexing lifecycle onto a metadata-only write.

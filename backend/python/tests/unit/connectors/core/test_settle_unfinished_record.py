@@ -11,6 +11,7 @@ from app.config.constants.arangodb import Connectors as ConnectorsEnum
 from app.config.constants.arangodb import OriginTypes, ProgressStatus
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    SavedIndexing,
 )
 from app.models.entities import FileRecord, RecordType
 
@@ -34,40 +35,40 @@ def _record(status: str = ProgressStatus.QUEUED.value, revision: str = "rev-1") 
     )
 
 
-def _settle(incoming: FileRecord, stored: FileRecord, *, publishes_event: bool = True, content_changed: bool = False) -> FileRecord:
-    processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
-    processor._settle_unfinished_record(
-        incoming, stored, publishes_event=publishes_event, content_changed=content_changed
+def _settle(
+    incoming: FileRecord, stored: FileRecord, *, publishes_event: bool = True, content_changed: bool = False
+) -> SavedIndexing:
+    return DataSourceEntitiesProcessor._saved_indexing(
+        incoming, stored, reindex_restored=False, publishes_event=publishes_event, content_changed=content_changed
     )
-    return incoming
 
 
 def test_changed_content_is_indexed() -> None:
     out = _settle(_record(revision="rev-2"), _record(ProgressStatus.FAILED.value))
-    assert out.indexing_status == ProgressStatus.NOT_STARTED.value
+    assert out.status == ProgressStatus.NOT_STARTED.value
 
 
 def test_a_status_the_connector_chose_stands() -> None:
-    out = _settle(_record(ProgressStatus.AUTO_INDEX_OFF.value), _record(ProgressStatus.FAILED.value))
-    assert out.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value
-    assert not out.keeps_indexing_state
+    out = _settle(_record(ProgressStatus.AUTO_INDEX_OFF.value), _record(ProgressStatus.PAUSED.value))
+    assert out.status == ProgressStatus.AUTO_INDEX_OFF.value
+    assert not out.keeps
 
 
 def test_a_record_the_filters_now_allow_is_indexed() -> None:
     out = _settle(_record(), _record(ProgressStatus.AUTO_INDEX_OFF.value))
-    assert out.indexing_status == ProgressStatus.NOT_STARTED.value
+    assert out.status == ProgressStatus.NOT_STARTED.value
 
 
 def test_a_write_that_publishes_nothing_changes_no_state() -> None:
-    out = _settle(_record(), _record(ProgressStatus.FAILED.value), publishes_event=False)
-    assert out.indexing_status == ProgressStatus.FAILED.value
-    assert out.keeps_indexing_state
+    out = _settle(_record(), _record(ProgressStatus.PAUSED.value), publishes_event=False)
+    assert out.status == ProgressStatus.PAUSED.value
+    assert out.keeps
 
 
 def test_a_content_update_is_indexed_whatever_the_revision_says() -> None:
-    out = _settle(_record(), _record(ProgressStatus.FAILED.value), content_changed=True)
-    assert out.indexing_status == ProgressStatus.QUEUED.value
-    assert not out.keeps_indexing_state
+    out = _settle(_record(), _record(ProgressStatus.PAUSED.value), content_changed=True, publishes_event=False)
+    assert out.status == ProgressStatus.NOT_STARTED.value
+    assert not out.keeps
 
 
 async def test_an_unchanged_failed_record_is_not_sent_to_indexing() -> None:

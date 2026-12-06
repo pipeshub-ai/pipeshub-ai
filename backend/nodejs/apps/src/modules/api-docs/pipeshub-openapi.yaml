@@ -12206,9 +12206,11 @@ components:
             isActive: { type: boolean }
             run:
               allOf: [{ $ref: '#/components/schemas/ConnectorSyncRun' }]
+              type: object
               nullable: true
             lastRun:
               allOf: [{ $ref: '#/components/schemas/ConnectorSyncRun' }]
+              type: object
               nullable: true
             recentRuns:
               type: array
@@ -12216,6 +12218,7 @@ components:
               items: { $ref: '#/components/schemas/ConnectorSyncRun' }
             lastError:
               allOf: [{ $ref: '#/components/schemas/ConnectorSyncError' }]
+              type: object
               nullable: true
             awaitingFirstSync: { type: boolean }
             readyAt: { type: integer, nullable: true }

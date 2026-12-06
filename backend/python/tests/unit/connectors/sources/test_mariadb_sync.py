@@ -733,7 +733,8 @@ class TestFullSyncUnlink:
         world.point.data.pop(SYNC_STATE_KEY, None)
         await world.sync()
         assert noted == []
-        assert ("update", "shop.orders") in world.store.writes
+        # Unchanged, so written again as it is rather than re-published.
+        assert ("new", "shop.orders") in world.store.writes
         assert world.connector.full_sync_coverage().complete
         assert world.connector.sync_stats.errors == 0
 
@@ -775,7 +776,8 @@ class TestFullSyncUnlink:
         world.profile_fails = set()
         world.store.writes.clear()
         await world.sync()
-        assert {("update", "shop.customers"), ("column", "shop.customers.id"),
+        # The catalog revision did not change, so the table is written again as it is.
+        assert {("new", "shop.customers"), ("column", "shop.customers.id"),
                 ("column", "shop.customers.name")} <= set(world.store.writes)
 
     async def test_a_clean_full_sync_is_complete_and_notes_nothing(self, world) -> None:

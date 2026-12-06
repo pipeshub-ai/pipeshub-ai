@@ -14,7 +14,7 @@ const TONE: Record<ProgressTone, { icon: string; color: string }> = {
   busy: { icon: 'sync', color: 'var(--accent-11)' },
   warn: { icon: 'warning', color: 'var(--amber-11)' },
   error: { icon: 'error', color: 'var(--red-11)' },
-  off: { icon: 'pause_circle', color: 'var(--gray-10)' },
+  off: { icon: 'pause_circle', color: 'var(--gray-11)' },
 };
 
 /** A connector's state in one line, with a bar only when there is a real total. */

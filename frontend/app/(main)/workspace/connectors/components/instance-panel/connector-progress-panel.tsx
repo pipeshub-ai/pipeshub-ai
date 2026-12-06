@@ -25,7 +25,7 @@ const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
 function Stat({ label, value }: { label: string; value: string | number }) {
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--gray-10)' }}>{label}</Text>
+      <Text size="1" style={{ color: 'var(--gray-11)' }}>{label}</Text>
       <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
         {typeof value === 'number' ? value.toLocaleString() : value}
       </Text>
@@ -36,7 +36,7 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <Flex direction="column" gap="3">
-      <Text size="1" weight="medium" style={{ color: 'var(--gray-10)', textTransform: 'uppercase', letterSpacing: '0.04px' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.04px' }}>
         {title}
       </Text>
       {children}
@@ -55,7 +55,7 @@ function RunRow({ run, source }: { run: SyncRun; source: string }) {
   const icon =
     run.outcome === 'succeeded' ? { name: 'check_circle', color: 'var(--jade-11)' }
       : run.outcome === 'failed' ? { name: 'error', color: 'var(--red-11)' }
-        : { name: 'remove_circle_outline', color: 'var(--gray-10)' };
+        : { name: 'remove_circle_outline', color: 'var(--gray-11)' };
   const duration = durationLabel(t, run);
   const changed = run.counts.new + run.counts.changed;
   return (
@@ -150,7 +150,7 @@ export function ConnectorProgressPanel({
             <Text size="2" weight="medium" style={{ color: 'var(--red-11)' }}>{errorTitle(t, failure.code, source)}</Text>
             <Text size="2" style={{ color: 'var(--gray-12)' }}>{errorAction(t, failure.code, source)}</Text>
             {failure.detail ? (
-              <Text size="1" style={{ color: 'var(--gray-10)', wordBreak: 'break-word' }}>
+              <Text size="1" style={{ color: 'var(--gray-11)', wordBreak: 'break-word' }}>
                 {t(`${K}.error.detail`, { detail: failure.detail })}
               </Text>
             ) : null}
@@ -174,7 +174,7 @@ export function ConnectorProgressPanel({
             {run.counts.filtered ? <Stat label={t(`${K}.count.filtered`)} value={run.counts.filtered} /> : null}
             {run.counts.containers ? <Stat label={t(`${K}.count.containers`)} value={run.counts.containers} /> : null}
           </Grid>
-          {run.approximate ? <Text size="1" style={{ color: 'var(--gray-10)' }}>{t(`${K}.approximate`)}</Text> : null}
+          {run.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
         </Section>
       ) : null}
 
