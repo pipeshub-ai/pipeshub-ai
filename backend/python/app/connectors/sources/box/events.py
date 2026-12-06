@@ -487,8 +487,9 @@ class EventReconciler:
         processor = c.data_entities_processor
         kind = revocation.principal_type
         if await c._copies_no_source_access():
-            # Unlicensed: stored access stays as it is, and the full sync a licence owes reads Box's state.
-            return APPLIED
+            # Unlicensed: no grant is removed now. The removal stays on its mark for a licensed run, since a full sync
+            # that Box refuses a collaborator read on keeps the stored grant.
+            return UNSURE
         try:
             if kind == 'GROUP':
                 group = await processor.get_user_group_by_external_id(
@@ -606,6 +607,9 @@ class EventReconciler:
             else:
                 settled = await self._settles(self._apply_item(mark))
             if settled:
+                if mark.revocations and await self.c._copies_no_source_access():
+                    # Unlicensed: the read wrote no grants, so the removal is still owed.
+                    continue
                 self.marks.pop(mark.key, None)
                 continue
             if mark.key in self._failed_this_run:

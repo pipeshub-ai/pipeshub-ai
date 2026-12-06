@@ -5161,6 +5161,16 @@ async def test_a_new_record_below_a_folder_removed_with_nothing_stored_is_writte
     assert {p.email for p in written[0][1]} == {erin}, "without Alice, whose feed removed the folder above it"
 
 
+async def test_without_a_licence_key_a_new_record_whose_shares_were_not_read_is_kept(ws: Workspace) -> None:
+    ws.world.add_item("c", "c.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    await ws.sync()
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed: the file's shares are not read
+
+    written = await _flush_one(ws, _new_file_record("c", "top"), [], unsettled="top")
+
+    assert [r.external_record_id for r, _ in written] == ["c"], "no shares read is not 'nobody else opens it'"
+
+
 async def test_a_new_record_shared_with_a_group_the_directory_wont_list_is_written_without_the_reporter(
     ws: Workspace,
 ) -> None:

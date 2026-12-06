@@ -1074,7 +1074,9 @@ class TestSharingEvents:
         connector = await synced_connector(box_api, db, checkpoints)
         db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed from here on
         box_api.requests.clear()
-        box_api.add_event("COLLABORATION_REMOVE", collab_event_source(box_api, "fold-a", BOB, collab_id))
+        source = collab_event_source(box_api, "fold-a", BOB, collab_id)
+        box_api.collaborations["fold-a"].clear()
+        box_api.add_event("COLLABORATION_REMOVE", source)
         box_api.add_file("file-2", "notes.pdf", ALICE, parent="fold-a")
         box_api.add_event("UPLOAD", {
             **item_event("file-2"), "item_name": "notes.pdf", "parent": {"type": "folder", "id": "fold-a"},
@@ -1092,6 +1094,26 @@ class TestSharingEvents:
             r.path for r in box_api.requests
             if "collaboration" in r.path or r.path.startswith(("/2.0/users/", "/2.0/groups"))
         ]
+
+    async def test_a_collaborator_removed_while_unlicensed_loses_the_folder_once_licensed(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        enterprise(box_api, db)
+        box_api.add_folder("fold-a", "Team", ALICE)
+        collab_id = box_api.collaborate("fold-a", BOB)
+        connector = await synced_connector(box_api, db, checkpoints)
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+        source = collab_event_source(box_api, "fold-a", BOB, collab_id)
+        box_api.collaborations["fold-a"].clear()
+        box_api.add_event("COLLABORATION_REMOVE", source)
+        await connector.run_sync()
+        assert "fold-a" in db.readable(BOB_EMAIL), "unlicensed, stored access stays"
+
+        db.skips_permission_writes = AsyncMock(return_value=False)  # licensed again, no new event
+        await connector.run_sync()
+
+        # The removal was kept on its mark while unlicensed, so the licensed run applies it.
+        assert "fold-a" not in db.readable(BOB_EMAIL)
 
     async def test_without_a_licence_key_a_rewritten_file_keeps_who_it_is_shared_with(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)

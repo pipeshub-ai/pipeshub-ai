@@ -2524,7 +2524,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         True when any share is still open to someone. False when a read finds the file in the trash (for everyone),
         or when every share answered a definite "cannot open" (not found, a known refusal). Otherwise None: a share
         could not be decided (a failed read, an unlistable group, an audience nobody answered for), which is never
-        taken as "nobody can"."""
+        taken as "nobody can". Unlicensed, the file's shares were not read, so it is None too."""
+        if await self._copies_no_source_access():
+            return None
         by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
         synced = await self._synced_user_emails()
         sources: dict[str, GoogleDriveDataSource] = {}

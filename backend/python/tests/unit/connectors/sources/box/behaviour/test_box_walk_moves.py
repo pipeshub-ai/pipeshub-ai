@@ -412,6 +412,22 @@ class TestWhoTheSweepAsks:
         connector._linked_users.pop("u-dee")
         assert await connector._grantees_of("file-f") == ["u-bob"]
 
+    async def test_unlicensed_a_group_held_record_is_held_not_taken_as_unseen(self, box_api, db, checkpoints) -> None:
+        """Unlicensed, no group's members are read, so who holds f.txt through g-team is unknown: the sweep's lookup
+        answers None and puts it in ``held`` (kept by the full sync, uncounted), rather than asking only bob."""
+        box_api.resolves_groups = True
+        grantee_world(box_api, db)
+        add(box_api, db, "u-dee")
+        box_api.add_group("g-team", "Team readers", ("u-dee",))
+        box_api.collaborate("file-f", "g-team", kind="group")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+
+        held: set[str] = set()
+        assert await connector._grantees_of("file-f", held=held) is None and held == {"file-f"}
+        assert await connector._grantees_of("file-f") is not None, "walks and events keep their answer"
+
     async def test_the_sweep_writes_what_a_pipeshub_user_inactive_in_pipeshub_reads(self, box_api, db, checkpoints) -> None:
         """zed (a Box account outside PipesHub) shares f.txt with bob, who is then inactive in PipesHub: no walk reads
         bob's root, and none reads zed's. The sweep asks zed, who sees f.txt where it was. Every PipesHub user, active or

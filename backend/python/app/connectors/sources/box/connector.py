@@ -266,6 +266,9 @@ class _Sweep:
     ungranted: list[str] = field(default_factory=list)
     # The item's owner read it and Box named the trash; after a gap walk such a record is deleted.
     trashed_by_owner: set[str] = field(default_factory=set)
+    # Unlicensed, nobody asked showed it and a group holds it whose members were not read: kept, and not counted as a
+    # failed ask, since no licence-less run can answer it.
+    held: set[str] = field(default_factory=set)
 
 
 # Box statuses of an account that can sign in; `inactive` cannot (User resource, https://developer.box.com/reference/resources/user/).
@@ -2027,7 +2030,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             user, readers, stored=unreached, sweep=sweep, owner_reads=(user.email or "").lower() in readers,
         )
         await self._apply_sweep(sweep)
-        self._unvouched |= sweep.failed - {u.record.external_record_id for u in sweep.writes}
+        self._unvouched |= (sweep.failed | sweep.held) - {u.record.external_record_id for u in sweep.writes}
 
     async def _pipeshub_emails(self, *, everyone: bool = False) -> set[str]:
         """The emails of the active PipesHub users, lowercased; with ``everyone``, of every user of the org, active or not.
@@ -2335,16 +2338,17 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """An account this run may send As-User for: linked, and not found unable to sign in."""
         return bool(box_id) and not self._sign_in_refused and box_id in self._linked_users and self._may_act_as(box_id)
 
-    async def _grantees_of(self, item_id: str) -> list[str] | None:
+    async def _grantees_of(self, item_id: str, *, held: set[str] | None = None) -> list[str] | None:
         """The linked accounts a sweep may ask about a stored record (``_grant_holders``), at most SWEEP_GRANTEES of them
         in Box-id order. None when the graph could not be read."""
-        holders = await self._grant_holders(item_id)
+        holders = await self._grant_holders(item_id, held=held)
         return None if holders is None else sorted(holders, key=lambda b: (len(b), b))[:SWEEP_GRANTEES]
 
-    async def _grant_holders(self, item_id: str) -> set[str] | None:
+    async def _grant_holders(self, item_id: str, *, held: set[str] | None = None) -> set[str] | None:
         """The linked accounts holding a grant on a stored record or on a folder of its drive above it: users with one of
         their own, and the members of groups with one (by this run's group lists). None when the graph could not be
-        read."""
+        read. With ``held``, also None when a group holds a grant and, unlicensed, no group's members were read; the
+        item then goes into ``held``."""
         processor = self.data_entities_processor
         try:
             record = await processor.get_record_by_external_id(self.connector_id, item_id)
@@ -2371,6 +2375,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 node = parent
         except Exception as e:
             error_class.log_failure(self.logger, "box.sweep.grantees_read_failed", e, include_error_text=False)
+            return None
+        if held is not None and groups and await self._copies_no_source_access():
+            held.add(item_id)
             return None
         by_login = {(u.email or "").lower(): box_id for box_id, u in self._linked_users.items() if u.email}
         found = {by_login[e] for u in users if (e := (getattr(u, "email", None) or "").lower()) in by_login}
@@ -2434,9 +2441,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if grantees_asked:
                     break
                 grantees_asked = True
-                grantees = await self._grantees_of(item_id)
+                grantees = await self._grantees_of(item_id, held=sweep.held)
                 if grantees is None:
-                    failed = True
+                    failed = item_id not in sweep.held
                     break
                 order += [g for g in grantees if g not in order]
                 continue
@@ -2613,6 +2620,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 await flush()
 
         try:
+            # Unlicensed, no collaborator is read, so who reads a record is unknown: each is written (its content
+            # updated, its stored grants kept by the processor), never left to the unlink as read by nobody.
+            unread_acl = await self._copies_no_source_access()
             ds = self.data_source.for_user(user.source_user_id)
             # Every folder first: whether one is read in PipesHub can depend on the folders above it.
             read_folders: list[RecordUpdate] = []
@@ -2626,8 +2636,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             unverified = set() if sweep is not None else self._folders_unverified(read_folders, folders, answered)
             self._unvouched |= unverified
             folders_read = self._folders_read_in_pipeshub(read_folders, readers)
-            if owner_reads:
-                folders_read |= {u.record.external_record_id for u in read_folders if still_owned(u)}
+            if owner_reads or unread_acl:
+                folders_read |= {u.record.external_record_id for u in read_folders if unread_acl or still_owned(u)}
             for update in self._parents_first(read_folders):
                 await settle(update, read=update.record.external_record_id in folders_read,
                              decided=update.record.external_record_id not in unverified)
@@ -2637,7 +2647,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if not readable_as_owner():
                     break
                 if update := await self._reread_item(user, item_id, is_folder=False, ds=ds, sweep=sweep, answered=answered):
-                    await settle(update, read=(owner_reads and still_owned(update)) or self._read_in_pipeshub(update, readers)
+                    await settle(update, read=unread_acl or (owner_reads and still_owned(update))
+                                 or self._read_in_pipeshub(update, readers)
                                  or update.record.parent_external_record_id in folders_read,
                                  decided=sweep is not None or (bool(update.record.rewrite_permissions)
                                                                and update.record.parent_external_record_id not in unverified))
@@ -2827,15 +2838,18 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         await self._apply_sweep(sweep)
         await self._delete_trashed_after_a_gap(sweep)
         spare = sweep.failed - {u.record.external_record_id for u in sweep.writes}
-        self._asks_answered |= set(sweep.kinds) - spare
+        self._asks_answered |= set(sweep.kinds) - spare - sweep.held
         if spare:
             self._unvouched |= spare
             kept = await self._record_ids(await self._spared_by_count(spare))
             self._keep_records(sorted(kept.values()))
+        if sweep.held:
+            self._unvouched |= sweep.held
+            self._keep_records(sorted((await self._record_ids(sweep.held)).values()))
         swept = self._read_complete and not self._sign_in_refused
         self._read_complete = run_complete and swept
         self.logger.info("box.sweep.done", extra={
-            "records_read": len(sweep.kinds), "records_shown": len(sweep.shown), "records_kept": len(spare),
+            "records_read": len(sweep.kinds), "records_shown": len(sweep.shown), "records_kept": len(spare | sweep.held),
         })
         return swept
 

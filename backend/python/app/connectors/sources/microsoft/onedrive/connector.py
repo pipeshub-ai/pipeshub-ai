@@ -92,6 +92,7 @@ from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
     SHAREPOINT_HEALTH_FORBIDDEN,
     SHAREPOINT_HEALTH_REFUSED,
+    LicenceGateUnreadable,
     OneDrivePermissionsMixin,
     _read_failure,
 )
@@ -1016,6 +1017,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
         except DrivePageIncompleteError:
             raise
+        except LicenceGateUnreadable as e:
+            # Not dropped with the page saved past it: the page is read again, or the run stops.
+            if hold_page_on_incomplete_walk:
+                raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
+            raise
         except Exception as ex:
             self.logger.error(f"❌ Error processing delta item {item.id}: {ex}", exc_info=True)
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
@@ -1177,7 +1183,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # Allow other tasks to run
                 await asyncio.sleep(0)
 
-            except DrivePageIncompleteError:
+            except (DrivePageIncompleteError, LicenceGateUnreadable):
                 raise
             except Exception as e:
                 self.logger.error(f"❌ Error processing item in generator: {e}", exc_info=True)

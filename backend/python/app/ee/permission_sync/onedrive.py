@@ -97,6 +97,11 @@ def _held_page_attempts(sync_point: Optional[dict[str, Any]], url: str) -> int:
     return 0
 
 
+class LicenceGateUnreadable(Exception):
+    """Whether the connector may write access could not be read (``skips_permission_writes`` failed): the item that
+    asked is not written, and its delta page is read again."""
+
+
 class OneDrivePermissionsMixin:
     """The permission-reading half of ``OneDriveConnector``."""
 
@@ -106,7 +111,10 @@ class OneDrivePermissionsMixin:
         (``skips_permission_writes``), so the answers below only keep the run whole: an item counts as taking its
         folder's access (nothing of its own to read, so no grants), and nothing is left owed or queued, which would
         hold delta pages back or queue every item to be read again."""
-        return await self.data_entities_processor.skips_permission_writes(self.connector_id)
+        try:
+            return await self.data_entities_processor.skips_permission_writes(self.connector_id)
+        except Exception as e:
+            raise LicenceGateUnreadable("the connector's access limit could not be read or set") from e
 
     async def _get_drive_scope(self, drive_id: str) -> ListUniquePermissions | None:
         """Which items of a drive carry their own permissions; None when that can't be read."""
@@ -947,6 +955,8 @@ class OneDrivePermissionsMixin:
         and the delta link has moved past the change, so an item that became unique in
         between would otherwise keep its folder's access until it next changes.
         """
+        if await self._copies_no_source_access():
+            return  # unlicensed: no list is read; the answers stay for a licensed run
         decided = self._inheriting_from_full_read.pop(drive_id, {})
         if not decided:
             return

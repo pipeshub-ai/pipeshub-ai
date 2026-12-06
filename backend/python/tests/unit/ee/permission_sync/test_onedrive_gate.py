@@ -10,8 +10,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.sources.microsoft.onedrive.connector import OneDriveConnector
-from app.ee.permission_sync.onedrive import OneDrivePermissionsMixin, _FolderWalk
+from app.connectors.sources.microsoft.onedrive.connector import (
+    DrivePageIncompleteError,
+    OneDriveConnector,
+)
+from app.ee.permission_sync.onedrive import (
+    LicenceGateUnreadable,
+    OneDrivePermissionsMixin,
+    _FolderWalk,
+)
 
 
 def _connector(*, gated: bool) -> OneDriveConnector:
@@ -73,11 +80,9 @@ async def test_gated_connector_reads_nothing_from_the_source(name: str, args: tu
     _assert_nothing_read(connector)
 
 
-@pytest.mark.asyncio
-async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> None:
-    connector = _connector(gated=True)
-    processor = connector.data_entities_processor
-    processor.get_record_by_external_id = AsyncMock(return_value=None)
+def _new_file(connector: OneDriveConnector) -> MagicMock:
+    """A new file the delta lists, passing every filter."""
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed")
     connector.msgraph_client.get_file_permission = AsyncMock()
     item = _item()
@@ -89,6 +94,13 @@ async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> 
     item.parent_reference.path = "/drive/root:"
     connector._pass_date_filters = MagicMock(return_value=True)
     connector._pass_extension_filter = MagicMock(return_value=True)
+    return item
+
+
+@pytest.mark.asyncio
+async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> None:
+    connector = _connector(gated=True)
+    item = _new_file(connector)
 
     update = await connector._process_delta_item(item)
 
@@ -97,6 +109,31 @@ async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> 
     assert update.new_permissions == []
     connector.msgraph_client.get_file_permission.assert_not_called()
     assert connector.scope_reader.method_calls == []
+
+
+@pytest.mark.asyncio
+async def test_gated_run_keeps_the_full_read_answers_for_a_licensed_run() -> None:
+    connector = _connector(gated=True)
+    connector._inheriting_from_full_read = {"drive-1": {"unique-1": "item-1"}}
+    connector._drive_scopes["drive-1"] = scope = MagicMock()
+
+    await connector._verify_scanned_inheritance("drive-1")
+
+    assert connector._inheriting_from_full_read == {"drive-1": {"unique-1": "item-1"}}
+    assert scope.method_calls == []
+    _assert_nothing_read(connector)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("hold", "raised"), [(True, DrivePageIncompleteError), (False, LicenceGateUnreadable)])
+async def test_an_unreadable_access_limit_does_not_drop_the_item(hold: bool, raised: type) -> None:
+    connector = _connector(gated=False)
+    item = _new_file(connector)
+    connector.data_entities_processor.skips_permission_writes = AsyncMock(side_effect=RuntimeError("limit not set"))
+
+    # Neither returned as nothing (the page would be saved past it) nor swallowed.
+    with pytest.raises(raised):
+        await connector._process_delta_item(item, hold_page_on_incomplete_walk=hold)
 
 
 @pytest.mark.asyncio
