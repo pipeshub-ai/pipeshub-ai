@@ -508,6 +508,12 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
   out="$(crash_looping_containers)"
   check "a container the run created counts all its restarts" "$out" "mongodb (7 restarts"
 )
+# The checks above eval the functions on their own; the script runs top to bottom, so the order matters too.
+snap_def="$(grep -n '^snapshot_restarts()' "$INNER_INSTALLER" | cut -d: -f1)"
+first_call="$(grep -n '^  prepare_mongo_for_launch$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
+if [[ -n "$snap_def" && -n "$first_call" && "$snap_def" -lt "$first_call" ]]; then pass "snapshot_restarts is defined before the launch uses it"; else fail "snapshot_restarts is defined before the launch uses it ($snap_def vs $first_call)"; fi
+resets="$(grep -c '^_RESTART_BASELINE=""' "$INNER_INSTALLER")"
+check_exact "the baseline is reset once, before the snapshot, not after the stack starts" "$resets" "1"
 
 echo "== In-tree installer: damaged Redis append-only log (real function) =="
 eval "$(extract_fn repair_redis_aof "$INNER_INSTALLER")"
