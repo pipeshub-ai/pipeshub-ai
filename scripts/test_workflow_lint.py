@@ -320,6 +320,26 @@ class TestTestPaths(LintCase):
         found = wl.run_checks(repo)
         self.assertEqual({f.rule for f in found}, {"WF-TESTPATH"}, "\n".join(map(str, found)))
 
+    def test_sec_d_12_a_shell_default_expansion_is_not_read_as_a_dash_path(self) -> None:
+        self.write("tests/unit/test_a.py", "")
+        self.run_step('pytest "${T:-tests/unit/test_a.py}"\n')
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_an_absolute_working_directory_is_ignored(self) -> None:
+        self.write("abs/tests/test_a.py", "")
+        self.run_step("pytest tests/test_a.py\n", wd=str(self.root / "abs"))  # an absolute path that exists
+        self.assertOnly("WF-TESTPATH")
+
+    def test_sec_d_12_job_level_env_and_working_directory_count(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.workflow(GOOD.replace("    runs-on: ubuntu-latest", "    runs-on: ubuntu-latest\n    env:\n      T: tests/unit/test_a.py"
+                                   "\n      U: tests/unit/test_gone.py\n    defaults:\n      run:\n"
+                                   "        working-directory: backend/python")
+                      + "      - run: pytest $T $U\n")
+        found = self.assertOnly("WF-TESTPATH")
+        self.assertEqual(len(found), 1)
+        self.assertIn("test_gone.py", str(found[0]))
+
     def test_sec_d_12_a_path_named_twice_in_a_step_is_reported_once(self) -> None:
         self.run_step("pytest tests/unit/test_gone.py\npytest tests/unit/test_gone.py\n")
         self.assertEqual(len(self.assertOnly("WF-TESTPATH")), 1)

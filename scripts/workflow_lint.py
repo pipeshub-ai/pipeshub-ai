@@ -195,7 +195,7 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
     return findings
 
 
-_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*[\w.-]*tests?/[\w./-]*?\.py)\b")
+_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.][\w.-]*/)*(?:[\w.][\w.-]*)?tests?/[\w./-]*?\.py)\b")
 _CD = re.compile(r"(?<![\w.-])cd\s+['\"]?([\w.][\w./-]*)")
 _MATRIX_KEY = re.compile(r"matrix\.([\w-]+)")
 
