@@ -395,9 +395,8 @@ describe('the records chosen for a conversation reach a durable child run (spec 
       const logger = { ...silentHarnessLogger, warn: (message: string, meta?: Record<string, unknown>) => lines.push({ message, meta }) };
       const scope = { orgId: 'o', actorId: 'a', sessionId: 's' };
       const never = () => new Promise<readonly string[]>(() => undefined);
-      const started = Date.now();
+      // A source that never answers: this resolves at all only because the read stops waiting.
       expect(await readChosenRecords(never, scope, logger, 'run.x', 20)).to.deep.equal({ kind: 'unavailable' });
-      expect(Date.now() - started).to.be.lessThan(2000);
       const late = () => new Promise<readonly string[]>((resolve) => setTimeout(() => resolve(['rec-a']), 60));
       expect(await readChosenRecords(late, scope, logger, 'run.x', 20)).to.deep.equal({ kind: 'unavailable' });
       expect(lines).to.have.length(2);

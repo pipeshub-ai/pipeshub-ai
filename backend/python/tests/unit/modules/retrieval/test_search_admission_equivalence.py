@@ -34,6 +34,7 @@ import app.modules.retrieval.retrieval_service as mod
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from harness_core.knowledge.publications import ScopeInputs, effective_scope
+from tests.support.settle import settle
 
 ORG = "o1"
 APPS = ("a1", "a2", "a3")
@@ -552,7 +553,7 @@ class _Review:
 
 async def _with_review(
     service: Any, seed: int, behave: Any, *, records_take: float = 0.0, budget: float | None = REVIEW_SECONDS,  # noqa: ANN401
-    seen: list[Any] | None = None,
+    seen: list[Any] | None = None, records_wait: Any = None,  # noqa: ANN401
 ) -> tuple[set[str], set[str], float]:
     import time
 
@@ -567,6 +568,8 @@ async def _with_review(
 
         async def slow_records(ids: Any, org_id: Any) -> Any:  # noqa: ANN401
             await asyncio.sleep(records_take)
+            if records_wait is not None:
+                await records_wait()
             return real(ids, org_id)
 
         service.graph_provider.get_records_by_record_ids = AsyncMock(side_effect=slow_records)
@@ -584,37 +587,56 @@ async def _with_review(
 
 @pytest.mark.asyncio
 async def test_a_review_runs_beside_the_rest_of_the_search_not_after_it(service: Any) -> None:  # noqa: ANN401
-    async def slow() -> None:
-        await asyncio.sleep(0.3)
+    review_started = asyncio.Event()
+    records_started = asyncio.Event()
 
-    hits, expected, took = await _with_review(service, WITH_HITS[0], slow, records_take=0.3, budget=0.3)
+    # Each waits for the other to have started: run one after the other, neither would ever end.
+    async def review() -> None:
+        review_started.set()
+        await records_started.wait()
+
+    async def records() -> None:
+        records_started.set()
+        await review_started.wait()
+
+    hits, expected, _ = await settle(_with_review(service, WITH_HITS[0], review, budget=0.3, records_wait=records))
     assert hits == expected
-    # Both take 0.3 s: one after the other would be 0.6 s.
-    assert 0.29 <= took < 0.55, took
 
 
 @pytest.mark.asyncio
 async def test_a_review_that_never_ends_holds_the_search_until_its_deadline_and_no_longer(service: Any) -> None:  # noqa: ANN401
-    async def forever() -> None:
-        await asyncio.sleep(60)
+    cancelled = asyncio.Event()
 
-    hits, expected, took = await _with_review(service, WITH_HITS[0], forever, budget=0.2)
+    async def forever() -> None:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    hits, expected, took = await settle(_with_review(service, WITH_HITS[0], forever, budget=0.2))
     assert hits == expected
-    assert 0.19 <= took < 0.6, took
+    assert took >= 0.19, took
+    # No longer: the search ended the review at its deadline.
+    await settle(cancelled.wait())
 
 
 @pytest.mark.asyncio
 async def test_a_review_that_ignores_its_cancellation_cannot_hold_the_search(service: Any) -> None:  # noqa: ANN401
+    finished = asyncio.Event()
+
     async def stubborn() -> None:
         for _ in range(30):
             try:
                 await asyncio.sleep(0.1)
             except asyncio.CancelledError:
                 continue
+        finished.set()
 
-    hits, expected, took = await _with_review(service, WITH_HITS[0], stubborn, budget=0.1)
+    hits, expected, _ = await _with_review(service, WITH_HITS[0], stubborn, budget=0.1)
     assert hits == expected
-    assert took < 0.6, took
+    # The search went on while the review was still ignoring its cancellation.
+    assert not finished.is_set()
 
 
 @pytest.mark.asyncio

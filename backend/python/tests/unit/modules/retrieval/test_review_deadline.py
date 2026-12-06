@@ -27,6 +27,7 @@ from app.modules.retrieval.retrieved_review import (
 from tests.support.bound_org import bind_test_org
 from tests.support.retrieved_review_world import Rec, World, _Admission
 from tests.support.review_seam import ReviewClock
+from tests.support.settle import settle
 
 BUDGET = 0.5
 
@@ -265,17 +266,20 @@ class TestCancellation:
     async def test_a_review_that_ignores_its_cancellation_cannot_hold_the_call(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        finished = asyncio.Event()
+
         async def stubborn(*_a: Any) -> None:  # noqa: ANN401
             for _ in range(20):
                 try:
                     await asyncio.sleep(0.1)
                 except asyncio.CancelledError:
                     continue
+            finished.set()
 
         install(monkeypatch, stubborn, budget=0.05)
-        started = time.monotonic()
         assert is_plain(await call({}))
-        assert time.monotonic() - started < 0.5
+        # The call went on while the review was still ignoring its cancellation.
+        assert not finished.is_set()
         assert rr.review_failures() == {"timeout": 1}
 
     @pytest.mark.asyncio
@@ -297,7 +301,7 @@ class TestCancellation:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.wait_for(cancelled.wait(), 1)
+        await settle(cancelled.wait())
 
 
 class TestTheCallReadsNothing:

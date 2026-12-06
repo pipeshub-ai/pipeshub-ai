@@ -38,6 +38,11 @@ from harness_core.failpoints import Raise
 from harness_core.journal.types import JournalEvent
 from harness_core.kernel.durable.ports import RunEnding
 from harness_core.testing import ModelScript, ScriptedModel, armed
+from harness_core.testing.contracts.durable_ports import (
+    GateCase,
+    PreRunGateContract,
+    PreRunStepContract,
+)
 from harness_core.testing.durable import ScriptedModelPort
 from harness_core.testing.durable_ports import SlotPreRunGate
 from harness_core.tools.registry import ToolRegistry
@@ -480,3 +485,36 @@ async def test_an_assembled_run_a_trigger_started_or_a_child_run_gets_no_step_an
     ):
         assert PRE_RUN_QUESTIONS_KEY not in [s.key for s in runtime.pre_run]
         assert isinstance(runtime.pre_run_gate, ClarificationGate)
+
+
+# ---- the durable port contracts, run against these adapters ----
+
+
+class TestPreRunQuestionsStepContract(PreRunStepContract):
+    @pytest.fixture
+    def pre_run_step(self, monkeypatch: pytest.MonkeyPatch) -> PreRunQuestionsStep:
+        async def ask(context: Any, prefetched: Any) -> Any:  # noqa: ANN401
+            return _card("r1", "r2")
+
+        monkeypatch.setattr(edition_services, "pre_run_questions", stamped_check(ask), raising=False)
+        return PreRunQuestionsStep(SimpleNamespace(context=_ctx()), SimpleNamespace(query="the request"), 0.01)
+
+
+class TestPreRunQuestionsGateContract(PreRunGateContract):
+    @pytest.fixture
+    def gate_case(self) -> GateCase:
+        return GateCase(
+            PreRunQuestionsGate(),
+            asks={PRE_RUN_QUESTIONS_SLOT: _slot("r1", "r2")},
+            proceeds={PRE_RUN_QUESTIONS_SLOT: {"intent": "the request", "questions": []}},
+        )
+
+
+class TestAnyPreRunGateContract(PreRunGateContract):
+    @pytest.fixture
+    def gate_case(self) -> GateCase:
+        return GateCase(
+            AnyPreRunGate(SlotPreRunGate("other.slot"), PreRunQuestionsGate()),
+            asks={PRE_RUN_QUESTIONS_SLOT: _slot("r1", "r2")},
+            proceeds={PRE_RUN_QUESTIONS_SLOT: {"intent": "the request", "questions": []}},
+        )

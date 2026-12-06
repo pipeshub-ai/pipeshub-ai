@@ -24,6 +24,7 @@ from app.modules.retrieval import retrieved_review as rr
 from app.modules.retrieval.retrieved_review import ReviewUnusedError
 from tests.support.bound_org import bind_test_org
 from tests.support.review_seam import ReviewClock
+from tests.support.settle import settle
 
 BUDGET = 0.5
 
@@ -251,21 +252,24 @@ class TestCancellation:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.wait_for(cancelled.wait(), 1)
+        await settle(cancelled.wait())
 
     @pytest.mark.asyncio
     async def test_a_check_that_ignores_its_cancellation_cannot_hold_the_turn(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        finished = asyncio.Event()
+
         async def stubborn(*_a: Any) -> None:  # noqa: ANN401
             for _ in range(20):
                 try:
                     await asyncio.sleep(0.1)
                 except asyncio.CancelledError:
                     continue
+            finished.set()
 
         install(monkeypatch, stubborn, budget=0.05)
-        started = time.monotonic()
         assert await pre_run_question(_request(), "q", None) is None
-        assert time.monotonic() - started < 0.5
+        # The turn went on while the check was still ignoring its cancellation.
+        assert not finished.is_set()
 
     @pytest.mark.asyncio
     async def test_a_check_that_cancels_itself_is_a_failed_check_not_a_cancelled_turn(
