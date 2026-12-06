@@ -11,7 +11,7 @@ Linear.
 ## Running it
 
 Set up the integration suite as [integration-tests/README.md](../../README.md) describes. The stack reads
-`SECRET_KEY` from `deployment/docker-compose/integration/.env`. Then:
+`SECRET_KEY` from `deployment/docker-compose/integration/.env`; it must match the one in `integration-tests/.env.local`. Then:
 
 ```bash
 cd deployment/docker-compose
