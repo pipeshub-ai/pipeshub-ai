@@ -142,13 +142,23 @@ def detect_layout_boxes_batch(
     heron = None if os.environ.get("PDF_TABLE_MODEL", "heron") == "off" else _session("heron")
     if heron is None:
         return [None] * len(imgs_rgb)
+    gate = _session("gate")
+    out: list[Optional[dict]] = []
+    todo: list[int] = []
+    for i, img in enumerate(imgs_rgb):
+        try:
+            go, small = (True, []) if gate is None else _gate(gate, img)
+        except Exception as e:
+            logger.warning("Table model failed on a page, using rule-based tables: %s", e)
+            out.append(None)
+            continue
+        # gate_only: the pictures are the gate's small boxes, not heron's.
+        out.append({"table": [], "picture": small, "caption": [], "gate_only": True})
+        if go:
+            todo.append(i)
+    if not todo:
+        return out
     try:
-        gate = _session("gate")
-        gated = [(True, []) if gate is None else _gate(gate, img) for img in imgs_rgb]
-        out: list[Optional[dict]] = [{"table": [], "picture": small, "caption": []} for _, small in gated]
-        todo = [i for i, (go, _) in enumerate(gated) if go]
-        if not todo:
-            return out
         sizes = [imgs_rgb[i].shape[1::-1] for i in todo]  # (w, h)
         labels, boxes, scores = heron.run(None, {
             "images": np.ascontiguousarray(np.stack([
@@ -158,8 +168,11 @@ def detect_layout_boxes_batch(
             "orig_target_sizes": np.array(sizes, np.int64),
         })
     except Exception as e:
+        # Only the pages sent to heron fall back; the gate's results for the others stand.
         logger.warning("Table model failed on a page, using rule-based tables: %s", e)
-        return [None] * len(imgs_rgb)
+        for i in todo:
+            out[i] = None
+        return out
 
     def pick(k: int, label: int, min_score: float) -> list[tuple[tuple[float, float, float, float], float]]:
         w, h = sizes[k]
