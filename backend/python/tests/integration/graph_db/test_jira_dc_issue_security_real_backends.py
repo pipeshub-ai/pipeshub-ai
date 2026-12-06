@@ -857,3 +857,32 @@ async def test_a_user_already_linked_elsewhere_that_takes_an_address_reads_its_i
     assert not await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
     await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming carol's user
     assert by_key["PROJ-21"] in await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
+
+
+async def test_a_guest_whose_address_goes_to_a_new_account_loses_what_the_old_account_was_granted(
+    world: dict[str, Any],
+) -> None:
+    """gina was written as a guest (no org membership, so not among the stored org members) and reads PROJ-21 only as
+    its reporter. Her address goes to a new user: PROJ-21 is no longer hers, and her stored link names the new key."""
+    by_key = await _sync_browse_project(world, [{"type": "reporter"}])
+    processor, connector, graph = world["processor"], world["connector"], world["graph"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    gina = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER20001", org_id=org_id,
+                   email=_email("gina", run), full_name="gina", is_active=True, is_guest=True)
+    await processor.on_new_app_users([gina])
+    node = await graph.get_user_by_email(gina.email, org_id=org_id)
+    world["user_keys"].append(node.id)
+    assert gina.email not in {u.email for u in await processor.get_all_app_users(connector_id)}, "a guest is no org member"
+    await _write(world, [_reporter("PROJ-21", "2024-06-16T10:00:00.000+0000", "JIRAUSER20001", "gina")],
+                 users=[*_users(world), gina])
+    assert by_key["PROJ-21"] in await graph.filter_accessible_record_ids([by_key["PROJ-21"]], "JIRAUSER20001", org_id)
+
+    new_gina = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="JIRAUSER20900",
+                       org_id=org_id, email=gina.email, full_name="gina", is_active=True)
+    listed = [*_users(world), new_gina]
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+
+    assert not await graph.filter_accessible_record_ids([by_key["PROJ-21"]], "JIRAUSER20001", org_id)
+    links = {link.id: link.source_user_id for link in await processor.get_app_user_links(connector_id)}
+    assert links[node.id] == "JIRAUSER20900"
