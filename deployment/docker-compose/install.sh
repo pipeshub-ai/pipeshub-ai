@@ -5383,6 +5383,7 @@ prepare_mongo_for_launch() {
   # Baseline before anything starts, so the post-start checks below can tell a
   # crash loop from restarts this run had nothing to do with.
   snapshot_mongo_restarts
+  snapshot_restarts
 }
 
 if $_USE_BUILD; then
@@ -5528,10 +5529,24 @@ sys.exit(0 if all(s.get(k) == 'healthy' for k in required) else 1)
 # names the actual symptom instead of guessing a cause. exit 137 = killed (often
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
+# Every container's RestartCount before this run starts anything. The count is a lifetime one, so a container that
+# crash-looped weeks ago would read as looping now and end the health wait early; only restarts since then count.
+_RESTART_BASELINE=""
+snapshot_restarts() {
+  local id
+  _RESTART_BASELINE=""
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
+    _RESTART_BASELINE="${_RESTART_BASELINE}${id} $(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)
+"
+  done
+}
 crash_looping_containers() {
-  local id name count exit_code
+  local id name count base exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
     count="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
+    # A container this run created or recreated has a new id, so all of its restarts are this run's.
+    base="$(printf '%s' "${_RESTART_BASELINE:-}" | awk -v i="$id" '$1==i{print $2; exit}')"
+    count=$(( ${count:-0} - ${base:-0} ))
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"

@@ -496,6 +496,17 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
   check "reports container above restart threshold" "$out" "mongodb (7 restarts"
   check "report includes last exit code" "$out" "last exit 139"
   if [[ "$out" == *redis* ]]; then fail "must ignore containers under threshold"; else pass "ignores containers under threshold"; fi
+  # Restarts from before this run started anything are not a crash loop now.
+  eval "$(extract_fn snapshot_restarts "$INNER_INSTALLER")"
+  snapshot_restarts
+  out="$(crash_looping_containers)"
+  if [[ -z "$out" ]]; then pass "restarts from before this run are not a crash loop"; else fail "restarts from before this run are not a crash loop ($out)"; fi
+  _RESTART_BASELINE="c1 3"
+  out="$(crash_looping_containers)"
+  check "restarts since the baseline still count" "$out" "mongodb (4 restarts"
+  _RESTART_BASELINE="c9 50"
+  out="$(crash_looping_containers)"
+  check "a container the run created counts all its restarts" "$out" "mongodb (7 restarts"
 )
 
 echo "== In-tree installer: damaged Redis append-only log (real function) =="
