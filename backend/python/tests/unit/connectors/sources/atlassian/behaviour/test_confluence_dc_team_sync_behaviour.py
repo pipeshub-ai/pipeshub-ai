@@ -695,6 +695,16 @@ class TestPlaceholderSweep:
             "an unchanged page keeps its version and revision"
         )
 
+    async def test_a_reindexed_placeholder_stays_a_placeholder(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        stub = page_stub("5")
+        stub.external_revision_id = "3"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+
+        result = await connector._check_and_fetch_updated_record("org-1", stub)
+
+        assert result is not None and result[0].is_placeholder is True, "a filtered ancestor is never indexed"
+
     async def test_a_full_sync_ends_with_the_sweep(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
         db.records["10"] = page_stub("10")
