@@ -49,7 +49,7 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
     conversationId: slot.convId,
     messageId: answerId,
   });
-  // An edition may also tell a person who left the tab, not only the chat (a desktop notice).
+  // An extension may also tell a person who left the tab, not only the chat (a desktop notice).
   // Its failure must not cost the person the unread mark or the toast below.
   try {
     const told: unknown = chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });

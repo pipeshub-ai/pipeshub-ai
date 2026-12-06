@@ -187,7 +187,7 @@ describe('an answer that is not announced', () => {
   });
 });
 
-describe('the edition hears of every answer of yours that finished (stream.onAnswerReady)', () => {
+describe('the extension hears of every answer of yours that finished (stream.onAnswerReady)', () => {
   const original = chatExtension.stream.onAnswerReady;
   const hook = vi.fn();
   beforeEach(() => {
@@ -225,7 +225,7 @@ describe('the edition hears of every answer of yours that finished (stream.onAns
 
   it('a hook that throws still leaves the unread mark and the toast', () => {
     hook.mockImplementation(() => {
-      throw new Error('edition broke');
+      throw new Error('extension broke');
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
@@ -235,7 +235,7 @@ describe('the edition hears of every answer of yours that finished (stream.onAns
   });
 
   it('an async hook that rejects gets the same warning, and the unread mark and the toast stay', async () => {
-    const failure = new Error('edition broke later');
+    const failure = new Error('extension broke later');
     hook.mockImplementation(() => Promise.reject(failure));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
