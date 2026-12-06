@@ -139,13 +139,20 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     `memoryKey` and the after-turn pass's known-list skip) match exact normalised keys, so they never see a
     paraphrase; they count only lexical-reach misses, which `pinnedMiss` already counts.
   - **Labelled lookups, the production half of the measure D8 waits on.** In the reference deployment, people who
-    opt in see their own lookups, empty or not: the query and the memories it returned. For each they pick, from
-    their own Memories page, a memory that answered it and was not returned, if there was one. It counts as a miss
-    only if that memory was `servableTo` the run at the time (D2); a suppressed, pending or inaccessible memory was
-    rightly not returned and would not be returned by D8 either. A non-empty lookup can miss too, when it returns a
-    memory that shares a word ("prefer") and misses the one that answers ("ThinkPad"). Everything shown was already
-    given to that person's own run or is on their own Memories page, so no one sees memory they could not see
-    before.
+    opt in see their own lookups, empty or not: the query and the memories it returned.
+    - For each they pick a memory that answered it and was not returned, if there was one, from a paged,
+      searchable list of the memories `servableTo` that lookup's run: their own `user` and `session` memories at any
+      age and the `agent` memories that run was served, not only the Memories page's newest 200.
+    - Eligibility is as of the lookup. For opted-in people, each lookup records the ids servable to its run at that
+      moment (ids only, no content). The pick list shows those ids, and a pick counts as a miss only if its id is in
+      that record. Suppressing or restoring a memory afterwards changes neither.
+    - The record respects erasure and access: a deleted memory's id is removed from every record and the pick list;
+      the list re-checks `passingTurns` when shown, so it never displays what the person can no longer open; all
+      records are erased when the person opts out.
+
+    A non-empty lookup can miss too, when it returns a memory that shares a word ("prefer") and misses the one that
+    answers ("ThinkPad"). Everything shown was already served to that person's own run, so no one sees memory they
+    could not see before.
   - The recall suite gains a *paraphrase slice* (at least 40 cases whose request and answering memory share no
     `memoryTerms` token, the tokens BM25 actually scores) and an *absent slice* (at least 40 cases where nothing
     stored answers). The lexical baseline on both is measured, not assumed. The slices measure what D8 would add and
@@ -194,9 +201,19 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - At `propose`, a match against current memories on the key a tombstone uses (owner, scope, the conversation for
     `session` scope, and `memoryKey`, the normalised content) returns the existing id. An `agent` memory matches on
     `agentKey` and `memoryKey`, whoever wrote it.
-  - A key hit counts only against a memory that is `servableTo` the proposing run. On such a hit nothing new is
-    stored and `memory.proposed` logs `duplicateOf`. An existing `agent` memory whose source this reader cannot
-    open is not a hit: the new proposal is stored with its own source, so the fact stays recallable from it.
+  - **The duplicate test is not the serving rule.** A hit is any current row on the key, whatever its state:
+    `pending`, `proposed` (waiting for review) or `accepted`, including one suppressed with `recall: false`. Matching
+    only what is served would store a second copy of a suppressed fact, which could settle and be recalled
+    ("Don't use this again" would not survive the next time the fact is said), and would queue every restatement
+    again under always-review.
+  - On a hit nothing new is stored and `memory.proposed` logs `duplicateOf`. The proposer's turn label is added to
+    the existing row as a *corroborating source* (`corroborations`, at most 5, oldest dropped). It only adds ways to
+    pass the source check: a reader passes if the row's own label or any corroboration passes (`passingTurns`). It
+    never changes the row's status, review or integrity. So the fact stays recallable from the proposer's source
+    even if the first source later becomes unreadable to them.
+  - The one exception: an existing `agent` row whose label and corroborations all fail `passingTurns` for the
+    proposer is not a hit, and the proposal is stored with its own source. Adding a corroboration to a row the
+    proposer cannot read would not let them recall it, and storing nothing would lose the fact for them.
   - The same fact said in a second conversation does not hit the key, because the key holds the conversation for
     `session` scope. It is stored as that conversation's own `session` memory, the only way the second conversation
     can recall it (`recallableFor` requires the conversation to match).
@@ -212,11 +229,15 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
   - its origin is `user` and its label is first party (the person typed it);
   - the old one is superseded (kept for audit, never recalled);
   - the old wording is buried, so the after-turn pass cannot learn it again.
-- A correction always retires its target, even when D3 would call its text a duplicate. If the edited text matches
-  another current memory, the target is superseded by that memory (`supersededBy` names it) and nothing new is
-  stored; otherwise the correction is stored and `replaces` the target. Either way the old wording is never left
-  current.
-- The row keeps its place in the list, and the person sees one memory, not two.
+- A correction always retires its target, even when its text is a duplicate. It matches on D3's key, not on "any
+  current memory":
+  - If the key hits a row that is `servableTo` this person now, the target is superseded by that row
+    (`supersededBy` names it), the person's typed text is added to it as a corroboration, and nothing new is stored.
+  - Otherwise (no hit, or a hit on a row the person cannot be served: `pending`, `proposed`, suppressed, or one whose
+    source fails `passingTurns` for them) the correction is stored and `replaces` the target, so the edited fact
+    never depends on a row recall would not give them.
+  - Either way the old wording is never left current.
+- When a new row is stored, it keeps the target's place in the list, and the person sees one memory, not two.
 - Deleting the edited memory deletes its chain, as a correction's delete does today.
 
 ### D5. A small profile, pinned in every run (MEM-05e)
@@ -324,7 +345,10 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 
 - One more store method (`search`), with indexes on MongoDB and PostgreSQL and a migration (`backend/db/`), on the
   shared contract.
-- A new kind and a new field (`profile`, `recall`) on the memory record, both stores, both contract suites.
+- A new kind and two new fields (`profile`; `recall`, `corroborations`) on the memory record, both stores, both
+  contract suites. The source check (`passingTurns`) learns to pass on a corroboration.
+- For people who opt in to labelling (reference deployment only), a per-lookup record of servable ids, erased with
+  each memory and on opt-out.
 - Settlement gains a rule that sends some first-party memories to review: more review prompts for people who ask to
   remember a contact or a link. Accepted as the price of the high-impact case.
 - The answer UI gains one disclosure; every string in all ten locales.
