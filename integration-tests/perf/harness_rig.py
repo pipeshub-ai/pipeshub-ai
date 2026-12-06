@@ -70,7 +70,10 @@ class Infra:
 
 def new_user() -> str:
     """A user id of the rig's org; a new one per sample keeps the admission quota and history out of the numbers."""
-    return f"{_RUN_USERS}{next(_USER_COUNT):06x}"
+    n = next(_USER_COUNT)
+    if n > 0xFFFFFF:
+        raise RuntimeError("a rig run drew more users than a 24-digit id holds")
+    return f"{_RUN_USERS}{n:06x}"
 
 
 def load1() -> float:

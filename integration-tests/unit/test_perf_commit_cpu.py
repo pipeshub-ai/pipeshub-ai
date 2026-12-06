@@ -198,6 +198,17 @@ def test_perfd_10_every_user_a_run_draws_is_its_own_and_a_24_digit_id() -> None:
     assert ORG not in users
 
 
+def test_perfd_10_a_run_past_the_last_24_digit_id_fails_rather_than_return_a_longer_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    import itertools
+
+    import harness_rig
+
+    monkeypatch.setattr(harness_rig, "_USER_COUNT", itertools.count(0xFFFFFF))
+    assert len(harness_rig.new_user()) == 24
+    with pytest.raises(RuntimeError):
+        harness_rig.new_user()
+
+
 def test_perfd_10_both_n16_profiles_that_start_in_step_warm_up_the_same_way() -> None:
     import inspect
 
