@@ -29,13 +29,16 @@ MAX_LEG = 1_000             # the most rows it returns
 
 def lexical_sql(extra: str) -> str:
     """The function's rows in score order with ``ok``: whether the scope's extra conditions (``scope.extra_sql(first_param=11)``: fixed
-    text, every value a ``$n``) hold. Without extra conditions every row is ``ok``."""
+    text, every value a ``$n``) hold. Without extra conditions every row is ``ok``.
+
+    Equal scores are in point id order, here and at the function's own cut at ``$10`` rows (retrieval_0012), so which of a tie larger
+    than the cut is returned does not depend on the order the points were written in."""
     return f"""/* pipeshub:pgvector.lexical */
     SELECT p.point_sk, p.point_id, (true{extra}) AS ok
       FROM retrieval.search_sparse($2::smallint, $3::bigint[], $4::real[], $5::text[], $6::text[], $7::text[],
                                    $8::text[], $9::text[], $10::int) s
       JOIN retrieval.points p ON p.org_id = $1 AND p.point_sk = s.point_sk
-     ORDER BY s.score DESC, s.point_sk"""
+     ORDER BY s.score DESC, p.point_id"""
 
 
 _FLOAT32_MAX = 3.4028234663852886e38

@@ -470,7 +470,8 @@ functions:
   #   in windows, until the rest cannot reach the answer. When the sum is not below it, terms join the candidates, cheapest first, up to
   #   all of them (the exhaustive sum).
   # Membership: all four arms NULL = the whole org; otherwise a point passes when its group is in p_direct or has a member in an arm; a
-  # tombstoned point never passes.
+  # tombstoned point never passes. Equal scores rank by point id at every cut (retrieval_0012), so which of a tie is returned does not
+  # depend on the order the points were written in (point_sk).
   - name: retrieval.search_sparse
     class: read
     scope: org
@@ -492,7 +493,7 @@ functions:
       DECLARE v_space smallint; v_n bigint; v_kept boolean; v_tomb boolean; v_big boolean; v_tot bigint; v_k int; v_t bigint[]; v_f double precision[];
               v_ub double precision[]; v_df bigint[]; v_nt int; v_j int; v_i int; v_pj double precision; v_sk bigint; v_sc double precision;
               v_bsk bigint[]; v_bsc double precision[]; v_nc int; v_w int; v_cut boolean; v_last double precision; v_sks bigint[];
-              v_scs double precision[]; v_theta double precision;
+              v_scs double precision[]; v_theta double precision; v_pids uuid[];
       BEGIN
         IF cardinality(p_terms) < 1 OR cardinality(p_weights) <> cardinality(p_terms) THEN
           RAISE EXCEPTION 'search_sparse: invalid arguments' USING ERRCODE = '22023';
@@ -562,7 +563,7 @@ functions:
         IF v_nc <= v_k AND (v_big OR v_nc * v_nt <= 2 * v_tot) THEN
           RETURN QUERY
             SELECT a.sk, sum(e.f * x.w) AS sc
-              FROM (SELECT p.point_sk AS sk FROM (
+              FROM (SELECT p.point_sk AS sk, p.point_id AS pid FROM (
                       SELECT m.group_key FROM retrieval.group_members m
                        WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 1 AND m.member_id = ANY(p_apps)
                       UNION SELECT m.group_key FROM retrieval.group_members m
@@ -577,7 +578,7 @@ functions:
              CROSS JOIN LATERAL (SELECT q.w FROM retrieval.postings q
                                   WHERE q.org_id = v_org AND q.collection_id = p_collection AND q.space_id = v_space
                                     AND q.term = e.term AND q.point_sk = a.sk LIMIT 1) x
-             GROUP BY a.sk ORDER BY sc DESC, a.sk LIMIT p_leg;
+             GROUP BY a.sk, a.pid ORDER BY sc DESC, a.pid LIMIT p_leg;
           RETURN;
         END IF;
         -- v_j: how many of the most common terms stay out of the candidates (v_pj: the sum of their bounds). First the terms with a bound
@@ -587,9 +588,12 @@ functions:
           v_pj := coalesce((SELECT sum(u) FROM unnest(v_ub[1:v_j]) u), 0);
           -- the candidates by partial sum, best first, read as rows (the sort spills to disk, nothing is held here but a window): the best
           -- p_leg * 128 (a top-N sort), then, if they do not decide, all of them. A last row with no point flushes the window: a FOR
-          -- query runs as a cursor, which never runs in parallel, so the arms of its UNION ALL come in order
+          -- query runs as a cursor, which never runs in parallel, so the arms of its UNION ALL come in order. The stream breaks ties by
+          -- point_sk (the postings carry no point id) but never decides on it: equal scores are ranked by point id (the window reads it
+          -- from the point row it checks anyway), a row is cut only when it scores below the answer, and a pass decides only when the
+          -- rows it did not hold score below it too, so a tie wider than the first pass is read in full
           FOREACH v_k IN ARRAY ARRAY[p_leg * 128, NULL] LOOP
-            v_sks := '{}'; v_scs := '{}'; v_theta := NULL; v_bsk := '{}'; v_bsc := '{}'; v_w := p_leg * 2; v_nc := 0; v_cut := false; v_last := NULL;
+            v_sks := '{}'; v_scs := '{}'; v_pids := '{}'; v_theta := NULL; v_bsk := '{}'; v_bsc := '{}'; v_w := p_leg * 2; v_nc := 0; v_cut := false; v_last := NULL;
             FOR v_sk, v_sc IN
               SELECT a.sk, a.sc FROM (
                 SELECT x.point_sk AS sk, sum(e.f * x.w) AS sc
@@ -601,8 +605,9 @@ functions:
             LOOP
               IF v_sk IS NOT NULL THEN
                 -- the rest score at most this partial sum plus v_pj (a margin of 1e-9 covers the rounding of the sums); with no term left
-                -- out the order is the answer's, so a full answer is final
-                IF v_theta IS NOT NULL AND (v_j = 0 OR v_sc + v_pj + 1e-9 * (abs(v_sc) + abs(v_pj) + abs(v_theta)) < v_theta) THEN
+                -- out the partial sum is the score: the rest score at most this one, and one equal to the answer's last may still enter
+                IF v_theta IS NOT NULL AND ((v_j = 0 AND v_sc < v_theta)
+                                            OR (v_j > 0 AND v_sc + v_pj + 1e-9 * (abs(v_sc) + abs(v_pj) + abs(v_theta)) < v_theta)) THEN
                   v_cut := true;
                 ELSE
                   v_bsk := v_bsk || v_sk; v_bsc := v_bsc || v_sc; v_nc := v_nc + 1; v_last := v_sc;
@@ -611,15 +616,16 @@ functions:
               IF cardinality(v_bsk) > 0 AND (v_sk IS NULL OR v_cut OR cardinality(v_bsk) >= v_w) THEN
                 -- the window's points that pass (the point exists, carries no tombstone whatever the filter, passes the arms), scored on
                 -- the left-out terms too, merged into the answer
-                SELECT coalesce(array_agg(z.sk ORDER BY z.sc DESC, z.sk), '{}'), coalesce(array_agg(z.sc ORDER BY z.sc DESC, z.sk), '{}')
-                  INTO v_sks, v_scs
-                  FROM (SELECT y.sk, y.sc FROM (
-                          SELECT c.sk, c.sc + coalesce((SELECT sum(n.f * x.w) FROM unnest(v_t[1:v_j], v_f[1:v_j]) AS n(term, f)
+                SELECT coalesce(array_agg(z.sk ORDER BY z.sc DESC, z.pid), '{}'), coalesce(array_agg(z.sc ORDER BY z.sc DESC, z.pid), '{}'),
+                       coalesce(array_agg(z.pid ORDER BY z.sc DESC, z.pid), '{}')
+                  INTO v_sks, v_scs, v_pids
+                  FROM (SELECT y.sk, y.sc, y.pid FROM (
+                          SELECT c.sk, m.pid, c.sc + coalesce((SELECT sum(n.f * x.w) FROM unnest(v_t[1:v_j], v_f[1:v_j]) AS n(term, f)
                                                           CROSS JOIN LATERAL (SELECT q.w FROM retrieval.postings q
                                                             WHERE q.org_id = v_org AND q.collection_id = p_collection AND q.space_id = v_space
                                                               AND q.term = n.term AND q.point_sk = c.sk LIMIT 1) x), 0) AS sc
                             FROM unnest(v_bsk, v_bsc) AS c(sk, sc) JOIN LATERAL (
-                              SELECT 1 AS ok FROM retrieval.points p
+                              SELECT p.point_id AS pid FROM retrieval.points p
                                WHERE p.org_id = v_org AND p.point_sk = c.sk
                                  AND (p_must_vrids IS NULL OR p.group_key = ANY(p_must_vrids))
                                  AND ((p_apps IS NULL AND p_groups IS NULL AND p_roots IS NULL AND p_direct IS NULL)
@@ -630,8 +636,8 @@ functions:
                                                          OR (m.kind = 3 AND m.member_id = ANY(p_roots)))))
                                  AND NOT (v_tomb AND EXISTS (SELECT 1 FROM retrieval.point_tombstones x WHERE x.org_id = v_org AND x.point_sk = p.point_sk))
                                LIMIT 1) m ON true
-                          UNION ALL SELECT u.sk, u.sc FROM unnest(v_sks, v_scs) AS u(sk, sc)) y
-                        ORDER BY y.sc DESC, y.sk LIMIT p_leg) z;
+                          UNION ALL SELECT u.sk, u.pid, u.sc FROM unnest(v_sks, v_pids, v_scs) AS u(sk, pid, sc)) y
+                        ORDER BY y.sc DESC, y.pid LIMIT p_leg) z;
                 IF cardinality(v_sks) >= p_leg THEN v_theta := v_scs[p_leg]; END IF;
                 v_bsk := '{}'; v_bsc := '{}'; v_w := least(v_w * 2, 4096);     -- windows grow, up to a fixed size: memory stays bounded
               END IF;
@@ -639,11 +645,11 @@ functions:
             END LOOP;
             -- decided: the rest could not reach the answer, the pass held every candidate, or those it did not hold cannot reach it
             EXIT WHEN v_cut OR v_k IS NULL OR v_nc < v_k OR (v_theta IS NOT NULL
-                   AND (v_j = 0 OR v_last + v_pj + 1e-9 * (abs(v_last) + abs(v_pj) + abs(v_theta)) < v_theta));
+                   AND ((v_j = 0 AND v_last < v_theta) OR (v_j > 0 AND v_last + v_pj + 1e-9 * (abs(v_last) + abs(v_pj) + abs(v_theta)) < v_theta)));
           END LOOP;
           -- exact when no term is left out, or when a point that has none of the candidates' terms (it scores at most v_pj) cannot enter
           IF v_j = 0 OR (v_theta IS NOT NULL AND v_pj + 1e-9 * (abs(v_pj) + abs(v_theta)) < v_theta) THEN
-            RETURN QUERY SELECT u.sk, u.sc FROM unnest(v_sks, v_scs) AS u(sk, sc) ORDER BY u.sc DESC, u.sk;
+            RETURN QUERY SELECT u.sk, u.sc FROM unnest(v_sks, v_scs, v_pids) AS u(sk, sc, pid) ORDER BY u.sc DESC, u.pid;
             RETURN;
           END IF;
           -- the least common left-out terms join: with a full answer, until the bounds of the rest sum below its last score (the next pass
