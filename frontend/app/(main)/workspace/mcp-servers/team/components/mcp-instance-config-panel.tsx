@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Callout, Flex, Grid, IconButton, RadioGroup, Text, TextField, Tooltip } from '@radix-ui/themes';
@@ -8,7 +9,8 @@ import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-b
 import { toast } from '@/lib/store/toast-store';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { isProcessedError, apiClient, fieldErrorsOf } from '@/lib/api';
+import { apiClient, fieldErrorsOf } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { isMcpInstanceReadOnly, McpInheritedCallout, McpManageAccess } from '@/config';
 import { useWorkspaceDrawerNestedModalHost, WorkspaceRightPanel } from '../../../components/workspace-right-panel';
 import {
@@ -464,11 +466,7 @@ export function McpInstanceConfigPanel({
         });
       }
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(
-        t('workspace.mcpServers.toasts.credentialsSaveError'),
-        detail ? { description: detail } : undefined
-      );
+      toastApiFailure(error, t('workspace.mcpServers.toasts.credentialsSaveError'));
     }
   };
 
@@ -483,8 +481,7 @@ export function McpInstanceConfigPanel({
         setMcpServerLogo(instanceId, null);
       }
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.logoSaveError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.logoSaveError'));
     }
   };
 
@@ -567,8 +564,7 @@ export function McpInstanceConfigPanel({
         } catch (error) {
           if (ended()) return;
           // The server is saved but the access chosen here is not; stay open so a retry can apply it.
-          const detail = isProcessedError(error) ? error.message : undefined;
-          toast.error(t('workspace.mcpServers.toasts.accessSaveError'), detail ? { description: detail } : undefined);
+          toastApiFailure(error, t('workspace.mcpServers.toasts.accessSaveError'));
           return;
         }
       }
@@ -584,8 +580,7 @@ export function McpInstanceConfigPanel({
       // failure is one toast (the requests above opt out of the global one).
       const onField = formErrors.applyServerErrors(fieldErrorsOf(error), ['name', 'url', 'command']);
       if (!onField) {
-        const detail = isProcessedError(error) ? error.message : undefined;
-        toast.error(t('workspace.mcpServers.toasts.saveError'), detail ? { description: detail } : undefined);
+        toastApiFailure(error, t('workspace.mcpServers.toasts.saveError'));
       }
     } finally {
       if (!ended()) setIsSaving(false);
@@ -722,21 +717,7 @@ export function McpInstanceConfigPanel({
               placeholder={credentialsPlaceholder ?? t('workspace.mcpServers.oauthConfig.clientSecretPlaceholder')}
             >
               <TextField.Slot side="right">
-                <IconButton
-                  aria-label={showOauthClientSecret ? t('common.hideValue') : t('common.showValue')}
-                  type="button"
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={() => setShowOauthClientSecret((v) => !v)}
-                  style={{ cursor: 'pointer', ...(isMobile ? { minWidth: 44, minHeight: 44 } : null) }}
-                >
-                  <MaterialIcon
-                    name={showOauthClientSecret ? 'visibility_off' : 'visibility'}
-                    size={16}
-                    color="var(--gray-11)"
-                  />
-                </IconButton>
+                <PasswordRevealButton shown={showOauthClientSecret} onToggle={() => setShowOauthClientSecret((v) => !v)} />
               </TextField.Slot>
             </SecretTextField>
             <McpClientSecretPrefixHint prefix={resolvedTemplate?.clientSecretPrefix} secret={oauthClientSecret} />

@@ -23,6 +23,9 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL]
     image: pipeshub-ai:latest
     restart: always
+    # Indexing and durable agent runs drain on stop: the process monitor waits up
+    # to 40 s for them, then Node has up to 20 s (see docker-compose.yml).
+    stop_grace_period: 60s
     build:
       context: ../../../
       dockerfile: Dockerfile

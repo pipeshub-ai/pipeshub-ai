@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { FilterPanelFooterExtras } from '@/config';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel } from '@/chat/store';
@@ -111,7 +112,11 @@ export function MobileQueryOptionsSheet({
         />
       )}
       {activePanel === 'connectors' && (
-        <CollectionsTab selection={selection} onSelectionChange={setFilters} />
+        <>
+          <CollectionsTab selection={selection} onSelectionChange={setFilters} />
+          {/* The same footer the desktop filter panel draws, so a filter added there is reachable on a phone too. */}
+          <FilterPanelFooterExtras selection={selection} onSelectionChange={setFilters} />
+        </>
       )}
       {activePanel === 'agent-resources' && (
         <Flex

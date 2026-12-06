@@ -3,11 +3,6 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, cleanup } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
-// The flag is read when the module loads, so it is set before the import.
-vi.hoisted(() => {
-  process.env.NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE = 'true';
-});
-
 const getCodeGraphRepos = vi.fn();
 vi.mock('../../../api', () => ({
   ConnectorsApi: { getCodeGraphRepos: () => getCodeGraphRepos() },

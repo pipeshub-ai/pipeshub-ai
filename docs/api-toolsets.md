@@ -136,6 +136,28 @@ private address (in the integration compose stack it is the `openapi-fixture` se
 - YAML aliases are refused, so a small spec can't expand into a huge one.
 - An answer larger than 256 KB is cut before the model sees it.
 - An OAuth sign-in can be finished only by the person who started it, once, within 10 minutes.
+  It is saved only if the toolset still has the scheme and the hosts it was started with
+  (`credentials_still_apply`): an edit that changes them, or a delete, while it is in progress
+  refuses it, and the member signs in again.
+- The OAuth app is stored with the scheme, the hosts and the full token URL it was saved with, and
+  is used only while the toolset still has them, so its secret goes only to that token URL. If a
+  save stops half-way and leaves the stored app and the toolset's settings mismatched, sign-ins and
+  calls are refused until an admin saves the settings again. An edit that leaves the app out keeps
+  it only if it was saved for the edited settings; an edit with a blank secret keeps the stored
+  secret only if it was saved for the full token URL of the new settings, so an edit that changes
+  the token URL (or makes a relative one resolve to another URL) needs the secret entered again. A
+  refused save changes nothing, and the admin enters the app or its secret again.
+- A sign-in, and credentials a member or admin enters, are stored with the scheme and hosts they
+  were made for. Ones made for other settings, or issued by another token host, are not used or
+  renewed, also by a call that was already running; the member signs in or enters them again. A
+  sign-in is renewed only at the token URL configured now, so after an edit of the token URL's path,
+  or of the base URL's path when the token URL is relative to it (no leading slash), a still-valid
+  access token is used until it expires, and then the member signs in again.
+- An OAuth app, sign-in or credential saved before these checks existed has no stored settings. An
+  app is used with the current settings, as before, until an admin saves the settings again.
+  Sign-ins and credentials are checked only against the token host that issued them (credentials
+  without tokens are not checked) until they are saved again; renewing a sign-in does not add the
+  settings.
 - A toolset an agent uses can't be deleted; remove it from the agents first. If PipesHub can't
   tell which agents use it, nothing is deleted.
 
@@ -146,6 +168,10 @@ private address (in the integration compose stack it is the `openapi-fixture` se
   URL), so it must be an address the member's browser can open.
 - Swagger 2.0, form and multipart bodies, file uploads, OpenID Connect and mutual TLS are not
   supported.
+- The configuration store has no compare-and-set, so a sign-in that finishes at the same moment
+  as such an edit is saved can still be stored. After a change of the API host or the token URL's
+  origin it is not used or renewed. After a change of only the token URL's path, its access token
+  stays usable until it expires and renewing it is refused. Disconnecting removes it.
 
 ## Design
 

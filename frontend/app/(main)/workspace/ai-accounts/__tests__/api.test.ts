@@ -40,17 +40,21 @@ beforeEach(() => {
 
 describe('ModelAccountsApi', () => {
   it.each([
-    ['503 on a read', refused(503, 'store down'), false, { kind: 'unavailable', status: 503, message: null }],
+    ['503 on a read', refused(503, 'store down'), false, { kind: 'unavailable', status: 503, message: 'store down' }],
     ['no response (network)', refused(undefined, 'Network error'), false, { kind: 'unavailable', status: null, message: null }],
-    ['403', refused(403, 'Model settings are managed by the user'), true, { kind: 'forbidden', status: 403, message: null }],
+    ['403', refused(403, 'Model settings are managed by the user'), true, {
+      kind: 'forbidden',
+      status: 403,
+      message: 'Model settings are managed by the user',
+    }],
     ['400 from userAdminCheck', refused(400, 'Admin access required'), false, { kind: 'forbidden', status: 400, message: null }],
     ['400 on a write', refused(400, 'apiKey: This is not an OpenAI API key.'), true, {
       kind: 'invalid',
       status: 400,
       message: 'apiKey: This is not an OpenAI API key.',
     }],
-    ['404', refused(404, 'gone'), true, { kind: 'not_found', status: 404, message: null }],
-    ['500', refused(500, 'boom'), false, { kind: 'failed', status: 500, message: null }],
+    ['404', refused(404, 'gone'), true, { kind: 'not_found', status: 404, message: 'gone' }],
+    ['500', refused(500, 'boom'), false, { kind: 'failed', status: 500, message: 'boom' }],
   ])('AC-4: %s', (_name, error, write, expected) => {
     expect(toAccountsError(error, write)).toEqual(expected);
   });

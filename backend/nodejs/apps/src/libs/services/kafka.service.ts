@@ -23,8 +23,10 @@ import {
 } from '../context/request-context';
 import {
   EnvelopeRejected,
+  isSigned,
   runWithEnvelope,
   signMessage,
+  signableText,
 } from '../context/envelope';
 import {
   DocStoreReadOnlyError,
@@ -39,6 +41,14 @@ function signIfTopic(
   value: Record<string, unknown>,
 ): Record<string, unknown> {
   return topic === undefined ? value : signMessage(topic, value);
+}
+
+/** A text message signed as an object when it can be; otherwise the text itself, sent as before. */
+function signedText(value: unknown, topic: string | undefined): unknown {
+  const text = topic === undefined ? null : signableText(value);
+  if (!text || topic === undefined) return value;
+  const signed = signMessage(topic, injectEnvelope(text));
+  return isSigned(signed) ? signed : value;
 }
 
 @injectable()
@@ -180,7 +190,7 @@ export abstract class BaseKafkaProducerConnection
             topic,
             injectEnvelope({ ...(message.value as Record<string, unknown>) }),
           )
-        : message.value;
+        : signedText(message.value, topic);
     return {
       key: message.key,
       value: JSON.stringify(value),

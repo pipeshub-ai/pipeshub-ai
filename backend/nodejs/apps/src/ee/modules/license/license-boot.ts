@@ -10,6 +10,7 @@ import {
   type RequestHandler,
   type Response,
 } from 'express';
+import { z } from 'zod';
 import type { Container } from 'inversify';
 import { spawnDetached } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
@@ -19,6 +20,7 @@ import {
 } from '../../../libs/edition/edition-boot';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import type { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
@@ -74,6 +76,20 @@ const defaultStore: LicenseStore = {
 
 const logger = Logger.getInstance({ service: 'License' });
 
+// The file is checked against its signature by the install, so it passes through as sent: only its presence and
+// shape (a JSON object) are checked here.
+const installBodySchema = z.object({
+  body: z.object({
+    license: z
+      .unknown()
+      .refine(
+        (value) =>
+          typeof value === 'object' && value !== null && !Array.isArray(value),
+        'license must be the license file (a JSON object)',
+      ),
+  }),
+});
+
 /** Only an admin reads or installs the license; an OAuth app the admin authorised for something else is refused. */
 export function createLicenseRouter(
   container: Container,
@@ -105,6 +121,7 @@ export function createLicenseRouter(
   router.post(
     '/',
     ...admin,
+    ValidationMiddleware.validate(installBodySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const result = await installLicense(
@@ -113,7 +130,10 @@ export function createLicenseRouter(
         );
         if (result.installed) {
           logger.info('License installed', {
-            licenseId: result.status.license?.licenseId,
+            // The file just verified and stored; the one in force may be another (a renewal installed ahead).
+            licenseId: (
+              req.body as { license: { license?: { licenseId?: unknown } } }
+            ).license.license?.licenseId,
             status: result.status.status,
             permissionSync: result.status.permissionSync,
           });

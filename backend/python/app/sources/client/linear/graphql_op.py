@@ -54,10 +54,20 @@ class LinearGraphQLOperations:
                 trashed
                 archivedAt
                 canceledAt
+                dueDate
                 state {
                     id
                     name
                     type
+                }
+                cycle {
+                    id
+                    name
+                    number
+                }
+                projectMilestone {
+                    id
+                    name
                 }
                 assignee {
                     ...UserFields
@@ -139,10 +149,20 @@ class LinearGraphQLOperations:
                 trashed
                 archivedAt
                 canceledAt
+                dueDate
                 state {
                     id
                     name
                     type
+                }
+                cycle {
+                    id
+                    name
+                    number
+                }
+                projectMilestone {
+                    id
+                    name
                 }
                 assignee {
                     id
@@ -464,8 +484,8 @@ class LinearGraphQLOperations:
 
         "users": {
             "query": """
-                query users($first: Int, $after: String, $filter: UserFilter, $orderBy: PaginationOrderBy) {
-                    users(first: $first, after: $after, filter: $filter, orderBy: $orderBy) {
+                query users($first: Int, $after: String, $filter: UserFilter, $orderBy: PaginationOrderBy, $includeDisabled: Boolean) {
+                    users(first: $first, after: $after, filter: $filter, orderBy: $orderBy, includeDisabled: $includeDisabled) {
                         nodes {
                             ...UserFields
                         }
@@ -1174,12 +1194,32 @@ class LinearGraphQLOperations:
             "description": "Ids of issues, for reconciling what is stored with what Linear has"
         },
 
+        "teamCycles": {
+            "query": """
+                query teamCycles($first: Int, $after: String, $filter: CycleFilter) {
+                    cycles(first: $first, after: $after, filter: $filter) {
+                        nodes {
+                            id number name startsAt endsAt completedAt createdAt updatedAt
+                            isActive isFuture isPast
+                        }
+                        pageInfo {
+                            hasNextPage
+                            endCursor
+                        }
+                    }
+                }
+            """,
+            "fragments": [],
+            "description": "A team's cycles, written as iteration records"
+        },
+
         "projectIds": {
             "query": """
                 query projectIds($first: Int, $after: String, $filter: ProjectFilter, $includeArchived: Boolean) {
                     projects(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived) {
                         nodes {
-                            id trashed archivedAt updatedAt teams(first: 50) { nodes { id } pageInfo { hasNextPage endCursor } }
+                            id trashed archivedAt updatedAt health progress
+                            teams(first: 50) { nodes { id } pageInfo { hasNextPage endCursor } }
                             externalLinks(first: 50) { nodes { id updatedAt } pageInfo { hasNextPage endCursor } }
                             projectMilestones(first: 50) { nodes { id updatedAt } pageInfo { hasNextPage endCursor } }
                         }

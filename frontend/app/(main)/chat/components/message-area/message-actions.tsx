@@ -13,6 +13,7 @@ import { useCommandStore } from '@/lib/store/command-store';
 import { BUILTIN_BUS } from '../../builtin-commands';
 import { ChatMessageExtras, chatExtension, chatModelOptions, FeedbackDislikeExtras } from '@/config';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { useChatSpeechSynthesis } from '@/lib/hooks/use-chat-speech-synthesis';
@@ -24,6 +25,7 @@ import { modelDisplayLabel } from '../../utils/apply-conversation-model-info';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { useCoarsePointer } from '../selected-collections';
+import { toastApiFailure } from '@/lib/api/error-toast';
 
 // ========================================
 // Types & Constants
@@ -214,7 +216,8 @@ export function MessageActions({
   const scopedSlotId = useScopedSlotId();
   const answerSlotId = useAnswerSlotId();
   const ownsChat = useChatStore((s) => (answerSlotId ? s.slots?.[answerSlotId]?.isOwner : undefined) !== false);
-  const canFork = allowFork ?? ownsChat;
+  const isTemporaryChat = useChatStore((s) => Boolean(answerSlotId && s.slots?.[answerSlotId]?.isTemporaryChat));
+  const canFork = (allowFork ?? ownsChat) && !isTemporaryChat;
   // Only the owner may rate or regenerate an agent chat (the server refuses a recipient with 404),
   // so a recipient of a shared agent chat is not offered those buttons.
   const isAgentThread = useChatStore((s) => Boolean(answerSlotId && s.slots?.[answerSlotId]?.threadAgentId));
@@ -238,13 +241,14 @@ export function MessageActions({
 
   const { isSpeaking, isSupported: isTtsSupported, speak, stop: stopSpeech } = useChatSpeechSynthesis({
     lang: i18n.language,
-    onError: (error, refusal) => {
+    onError: (error, refusal, cause) => {
       if (refusal) {
         toast.error(refusal);
       } else if (error === 'not-supported') {
         toast.error(t('chat.ttsNotSupported'));
       } else {
-        toast.error(t('chat.ttsFailed'));
+        // The server's reason when it wrote one for a reader; otherwise our own line.
+        toast.error(getUserFacingErrorMessage(cause, t('chat.ttsFailed')));
       }
     },
   });
@@ -282,8 +286,8 @@ export function MessageActions({
       // Pressed once saved, as the form's own submit does: a failed save leaves the button as it was.
       setFeedbackGiven('like');
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     }
   }, [messageId, scopedSlotId, t]);
 
@@ -299,8 +303,8 @@ export function MessageActions({
       setFeedbackGiven('like');
       setLikeOpen(false);
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     } finally {
       setLikeSubmitting(false);
     }
@@ -345,8 +349,8 @@ export function MessageActions({
       // Pressed once saved, as the form's own submit does: a failed save leaves the button as it was.
       setFeedbackGiven('dislike');
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     }
   }, [messageId, scopedSlotId, t, dislikeExtra]);
 
@@ -363,8 +367,8 @@ export function MessageActions({
       setFeedbackGiven('dislike');
       setDislikeOpen(false);
       toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-    } catch {
-      toast.error(t('chat.feedbackError', 'Failed to submit feedback'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback'));
     } finally {
       setDislikeSubmitting(false);
     }
@@ -421,8 +425,8 @@ export function MessageActions({
         }),
       );
       toast.success(t('chat.toasts.forkSuccess'));
-    } catch {
-      toast.error(t('chat.toasts.forkError'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.toasts.forkError'));
     } finally {
       setIsForking(false);
     }
@@ -441,10 +445,13 @@ export function MessageActions({
           setCopiedTooltipOpen(false);
         }, 2000);
       } catch {
-        // Clipboard API may fail in some contexts
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
+        toast.error(
+          t('chat.copyFailed', { defaultValue: "Couldn't copy. Select the text and copy it manually." }),
+        );
       }
     },
-    [],
+    [t],
   );
 
   const handleCopyMarkdown = useCallback(() => {

@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState, useEffect, useRef } from 'react';
 import { Flex, Box, Text, Button, TextField, Spinner } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -203,25 +204,7 @@ export function StepSmtp({
               disabled={submitting}
             >
               <TextField.Slot side="right">
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    padding: '0',
-                    display: 'flex',
-                    alignItems: 'center',
-                  }}
-                >
-                  <span
-                    className="material-icons-outlined"
-                    style={{ fontSize: '14px', color: 'var(--gray-11)' }}
-                  >
-                    {showPassword ? 'visibility_off' : 'visibility'}
-                  </span>
-                </button>
+                <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />
               </TextField.Slot>
             </SecretTextField>
           </Flex>

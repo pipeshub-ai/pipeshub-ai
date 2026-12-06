@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -147,14 +148,36 @@ class McpAdmin:
 
     def listed_manifest(self, server: Server, *, attempts: int = 4) -> Any:  # noqa: ANN401
         """The manifest once the server answers: a cold STDIO runner can outlast one listing (502/504)."""
-        for attempt in range(attempts):
-            listed = self.manifest(server)
-            if listed.status == 200:
-                return listed
-            if listed.status not in (502, 504) or attempt == attempts - 1:
+        return _listed(lambda: self.manifest(server), f"the manifest of {server.name}", attempts)
+
+    def approves_tools(self, server: Server) -> bool:
+        """Whether this build has an admin approve a server's MCP tools (an edition's ``mcp_tool_admission``). A build
+        without one has no manifest route: the path falls through to the web app, which answers a page, not JSON
+        (app/harness/mcp_hub/tool_admission.py: a connected server's discovered tools are usable at once)."""
+        answer = self.manifest(server)
+        for _ in range(3):
+            # A cold STDIO runner can outlast one listing (502/504), on a build that approves as on one that does not.
+            if answer.status not in (502, 504):
                 break
             time.sleep(5)
-        raise StackError(f"the manifest of {server.name} -> {listed.status}: {str(listed.body)[:400]}")
+            answer = self.manifest(server)
+        if answer.status != 200:
+            raise StackError(f"the manifest of {server.name} -> {answer.status}: {str(answer.body)[:400]}")
+        return isinstance(answer.body, dict)
+
+    def usable(self, server: Server, names: list[str]) -> Json | None:
+        """Makes ``names`` usable by a run as this build does it, and records each one's exported name: an admin's
+        approval where the build asks for one (its answer), else the server's discovered tools as listed (None)."""
+        if self.approves_tools(server):
+            return self.approve(server, names)
+        path = f"/api/v1/mcp-servers/instances/{server.instance_id}/tools"
+        listed = _listed(lambda: self.api.request("GET", path), f"the tools of {server.name}", 4)
+        found = {str(t.get("name")): str(t.get("namespacedName") or "") for t in listed.body.get("tools") or []}
+        missing = [n for n in names if not found.get(n)]
+        if missing:
+            raise StackError(f"{server.name} lists no {missing}: {sorted(found)}")
+        server.tools = {n: found[n] for n in names}
+        return None
 
     def put_manifest(self, server: Server, tools: list[Json], *, api: Api | None = None) -> Any:  # noqa: ANN401
         return (api or self.api).request("PUT", f"/api/v1/mcp-servers/instances/{server.instance_id}/manifest",
@@ -255,3 +278,15 @@ def _redirect(url: str) -> str:
             return location
         raise StackError(f"the OAuth provider answered {answer.code}: {answer.read()[:300]!r}") from None
     raise StackError("the OAuth provider did not redirect")
+
+
+def _listed(read: Callable[[], Any], what: str, attempts: int) -> Any:
+    """A listing once the server answers with JSON: a cold STDIO runner can outlast one listing (502/504)."""
+    for attempt in range(attempts):
+        listed = read()
+        if listed.status == 200 and isinstance(listed.body, dict):
+            return listed
+        if listed.status not in (502, 504) or attempt == attempts - 1:
+            break
+        time.sleep(5)
+    raise StackError(f"{what} -> {listed.status}: {str(listed.body)[:400]}")
