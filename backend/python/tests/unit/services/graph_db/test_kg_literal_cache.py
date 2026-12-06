@@ -109,8 +109,8 @@ async def test_a_spent_wait_takes_the_chunks_the_other_read_kept_so_far(monkeypa
             await (first if sks == [1, 2] else second).wait()
             return await super().fetchrow(sql, org, sks)
     other = asyncio.create_task(kg_read.literals(_Chunked(reads, delay=0), "o1", [1, 2, 3, 4]))
-    while not kg_read._READING:
-        await asyncio.sleep(0)
+    await asyncio.sleep(0)                              # the other read has started and waits on its first chunk
+    assert kg_read._READING
     waiter = asyncio.create_task(kg_read.literals(_Tx(reads, delay=0), "o1", [1, 2, 3, 4]))
     await asyncio.sleep(0)                              # the waiter waits for the other read, with nothing kept yet
     first.set()
