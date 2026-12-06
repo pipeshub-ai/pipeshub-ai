@@ -83,11 +83,11 @@
     "reasoning": ["admin", "off", "low", "on"]
   },
   "overrides": {
-    "webSearch": {"type": "bool", "liveness": "live", "modes": "*", "policy": "webSearchDefault", "consumer": "planned"},
+    "webSearch": {"type": "bool", "liveness": "live", "modes": "private", "policy": "webSearchDefault", "consumer": "planned"},
     "agentChatMode": {"type": "enum", "values": ["agent", "quick"], "liveness": "live", "modes": "private", "policy": "agentChatMode", "consumer": "planned"},
-    "rerankTopN": {"type": "int", "min": 0, "max": 200, "liveness": "live", "modes": "*", "policy": "retrieval.rerankTopN", "consumer": "planned"},
-    "keepMax": {"type": "int", "min": 1, "max": 30, "liveness": "live", "modes": "*", "policy": "retrieval.keepMax", "consumer": "planned"},
-    "promptProfile": {"type": "enum", "values": ["standard", "compact_plus", "compact"], "liveness": "live", "modes": "*", "policy": "promptProfile", "consumer": "planned"},
+    "rerankTopN": {"type": "int", "min": 0, "max": 200, "liveness": "live", "modes": "private", "policy": "retrieval.rerankTopN", "consumer": "planned"},
+    "keepMax": {"type": "int", "min": 1, "max": 30, "liveness": "live", "modes": "private", "policy": "retrieval.keepMax", "consumer": "planned"},
+    "promptProfile": {"type": "enum", "values": ["standard", "compact_plus", "compact"], "liveness": "live", "modes": "private", "policy": "promptProfile", "consumer": "planned"},
     "reasoning": {"type": "enum", "values": ["off", "low", "on"], "liveness": "live", "modes": "private", "policy": "reasoning", "consumer": "planned"},
     "indexing.classify": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.classify", "consumer": "planned"},
     "indexing.imageDescription": {"type": "bool", "liveness": "live_per_record", "modes": "*", "policy": "indexing.imageDescription", "consumer": "planned"},

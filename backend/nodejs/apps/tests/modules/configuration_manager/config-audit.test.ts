@@ -397,7 +397,7 @@ describe('Configuration audit events', function () {
       // Last of the AI model routes: a bulk save replaces the seeded models the others need.
       { method: 'POST', path: '/aiModelsConfig', body: { llm: [{ provider: 'openAI', configuration: { model: 'gpt-4o', apiKey: SECRET } }] }, events: [update('ai_models')] },
       // The AI mode is saved in the AI models document; the body confirms the preview of the document as it is now.
-      { method: 'PUT', path: '/ai-mode', body: () => aiModeBody({ mode: 'cloud', overrides: { webSearch: false } }), events: [update('ai_models')] },
+      { method: 'PUT', path: '/ai-mode', body: () => aiModeBody({ mode: 'cloud', overrides: { 'indexing.classify': false } }), events: [update('ai_models')] },
       { method: 'PUT', path: '/web-search/settings', body: { includeImages: false }, events: [update('web_search')] },
       { method: 'POST', path: '/web-search/providers', body: { provider: 'tavily', configuration: { apiKey: SECRET } }, events: [update('web_search')] },
       { method: 'PUT', path: '/web-search/providers/key-serper', body: { provider: 'serper', configuration: { apiKey: SECRET }, isDefault: true }, events: [update('web_search')] },

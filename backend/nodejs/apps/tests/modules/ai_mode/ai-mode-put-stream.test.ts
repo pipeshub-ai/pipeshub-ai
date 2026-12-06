@@ -109,6 +109,16 @@ describe('PUT /ai-mode: the change stream', function () {
     }
   })
 
+  for (const [key, value] of [['reasoning', 'on'], ['webSearch', true], ['promptProfile', 'standard'], ['rerankTopN', 8], ['keepMax', 5]] as const) {
+    it(`refuses a cloud PUT that sets the Private-only ${key} with a 400, and saves nothing`, async () => {
+      const before = kv.values.get(configPaths.aiModels)
+      const r = await put('cloud', 'sha256:' + '0'.repeat(64), { [key]: value })
+      expect(r.status, r.text).to.equal(400)
+      expect(r.text).to.include(`${key} can only be set in a private mode`)
+      expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+    })
+  }
+
   it('checks the local model, saves the mode and the re-points in one write, and tells the LLM consumers', async () => {
     const p = await preview('cpu', { webSearch: true })
     const r = await put('cpu', p.diffHash, { webSearch: true })

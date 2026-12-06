@@ -24,6 +24,13 @@ const NODE_COPY = join(REPO, 'backend', 'nodejs', 'apps', 'src', 'modules', 'ai_
 const read = (path: string) => readFileSync(path);
 const contract = JSON.parse(read(SOURCE).toString('utf8'));
 
+const PRIVATE_ONLY_READS: Array<[string, unknown]> = [
+  ['webSearch', true],
+  ['promptProfile', 'standard'],
+  ['rerankTopN', 8],
+  ['keepMax', 5],
+];
+
 describe('AI mode contract (Node half)', () => {
   it('ships a copy byte-identical to contracts/ai-mode/profiles.json', () => {
     expect(read(NODE_COPY).equals(read(SOURCE)), 'copy contracts/ai-mode/profiles.json over the Node copy').to.equal(true);
@@ -82,6 +89,11 @@ describe('AI mode contract (Node half)', () => {
     expect(validateOverrides('cpu', { keepMax: 1.5 })).to.have.length(1);
     expect(validateOverrides('cpu', { promptProfile: 'huge' })).to.have.length(1);
     expect(validateOverrides('cloud', { agentChatMode: 'quick' })).to.have.length(1);
+    // Read only in Private modes, so a cloud org cannot set them.
+    for (const [key, value] of PRIVATE_ONLY_READS) {
+      expect(validateOverrides('cloud', { [key]: value }), key).to.deep.equal([`${key} can only be set in a private mode`]);
+      expect(validateOverrides('cpu', { [key]: value }), key).to.deep.equal([]);
+    }
     expect(validateOverrides('cpu', [])).to.have.length(1);
   });
 

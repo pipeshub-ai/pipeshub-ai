@@ -24,6 +24,8 @@ describe('AI mode contract in the dashboard', () => {
     const privateOnly = AI_MODE_OVERRIDE_SPECS.filter((spec) => spec.modes === 'private');
     expect(privateOnly.length).toBeGreaterThan(0);
     for (const spec of privateOnly) expect(overrideAppliesTo(spec, 'cloud'), spec.key).toBe(false);
-    expect(overridesForMode(AI_MODE_OVERRIDE_SPECS, 'cloud', { agentChatMode: 'quick', webSearch: true })).toEqual({ webSearch: true });
+    expect(
+      overridesForMode(AI_MODE_OVERRIDE_SPECS, 'cloud', { agentChatMode: 'quick', webSearch: true, 'indexing.classify': false }),
+    ).toEqual({ 'indexing.classify': false });
   });
 });

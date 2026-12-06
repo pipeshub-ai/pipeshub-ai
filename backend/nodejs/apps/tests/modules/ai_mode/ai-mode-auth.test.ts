@@ -39,7 +39,7 @@ describe('AI mode routes: who may call them', function () {
   const READ = `pat:${OAuthScopeNames.CONFIG_READ}`
   const WRITE = `pat:${OAuthScopeNames.CONFIG_READ},${OAuthScopeNames.CONFIG_WRITE}`
   const NONE = `pat:${OAuthScopeNames.USER_READ}`
-  const body = { mode: 'cloud', overrides: { webSearch: false }, contractVersion: 1 }
+  const body = { mode: 'cloud', overrides: { 'indexing.classify': false }, contractVersion: 1 }
 
   const GET_CASES: Array<[string, string, number]> = [
     ['an admin in a session', 'admin', 200],

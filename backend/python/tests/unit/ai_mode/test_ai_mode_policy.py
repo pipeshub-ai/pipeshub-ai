@@ -96,6 +96,15 @@ def test_overrides_apply_where_their_mode_scope_allows() -> None:
     assert dropped == ("agentChatMode", "reasoning")  # Private-only keys
 
 
+@pytest.mark.parametrize(("key", "value"), [("webSearch", True), ("promptProfile", "standard"), ("rerankTopN", 8), ("keepMax", 5)])
+def test_settings_only_private_modes_read_are_dropped_in_cloud(key: str, value: object) -> None:
+    contract = load_contract()
+    cloud, dropped = apply_overrides(contract.policy("cloud"), {key: value}, contract)
+    assert (cloud, dropped) == (contract.policy("cloud"), (key,))
+    cpu, dropped = apply_overrides(contract.policy("cpu"), {key: value}, contract)
+    assert dropped == () and cpu != contract.policy("cpu")
+
+
 @pytest.mark.parametrize(
     "overrides",
     [{"rerankTopN": 201}, {"keepMax": 0}, {"keepMax": True}, {"webSearch": "yes"}, {"promptProfile": "tiny"}, {"x": 1}],
