@@ -554,6 +554,14 @@ class TestExtraConnectorRoots(unittest.TestCase):
                 self._load(nested)
             self.assertIn("overlap", str(stopped.exception))
 
+    def test_a_downstream_listing_of_ee_takes_the_place_of_the_built_in_permission_readers(self) -> None:
+        for listed, kind in (("core backend/python/app/ee\n", "core"), ("root backend/python/app/ee\n", "root")):
+            with self.subTest(file=listed):
+                more = self._load(listed)
+                self.assertNotIn("backend/python/app/ee/permission_sync", more.CONNECTOR_CORE)
+                folders = more.CONNECTOR_CORE if kind == "core" else more.CONNECTOR_ROOTS
+                self.assertIn("backend/python/app/ee", folders)
+
     def test_listed_paths_are_normalised(self) -> None:
         more = self._load("root ./tools/connectors/\ncore tools//framework\n")
         self.assertEqual(more.CONNECTOR_ROOTS[3:], ("tools/connectors",))

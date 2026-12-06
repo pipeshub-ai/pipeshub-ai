@@ -2516,6 +2516,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             for candidate in await self._members_with_access(record, _MAX_STREAM_CANDIDATES):
                 metadata_result = await self.data_source.files_get_metadata(
                     path=external_id,
+                    # Without a licence key no member is read, and this flag still tells whether the file is shared.
+                    include_has_explicit_shared_members=True,
                     team_member_id=candidate,
                     team_folder_id=team_folder_id
                 )
