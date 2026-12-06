@@ -127,12 +127,12 @@ async def _new_world(graph: Neo4jProvider, run: str, org_id: str, connector_id: 
 
 
 def _confluence(world: dict[str, Any], *, dave: str, cut_short: bool = False, twin: bool = False,
-                emails_shown: bool = False) -> None:
+                emails_shown: bool = False, rows: tuple[dict, ...] = (), members: tuple[dict, ...] = ()) -> None:
     """Confluence as the connector reads it: the user search (a deleted account shows as "Former user"), and one
     group, everyone's, whose member list carries emails. ``dave`` holds dave's address. The search hides every email,
     except on a read ``cut_short``, where its first page shows dave's and the next page and the member list fail.
     ``twin``: a second account, the twin's, holds dave's address in other case. ``emails_shown``: the search shows
-    the address of dave's account and the twin's."""
+    the address of dave's account and the twin's. ``rows`` and ``members``: more user search rows and group members."""
     run = world["run"]
     accounts = {**PEOPLE, "dave": dave}
     shown = {"dave"} if cut_short or emails_shown else set()
@@ -140,11 +140,14 @@ def _confluence(world: dict[str, Any], *, dave: str, cut_short: bool = False, tw
               for name, acc in accounts.items()]
     if dave != PEOPLE["dave"]:
         listed.append({"user": {"accountId": PEOPLE["dave"], "displayName": "Former user"}})
+    more_members = members
     members = [{"accountId": acc, "email": _email(name, run), "accountStatus": "active"} for name, acc in accounts.items()]
     if twin:
         listed.append({"user": {"accountId": TWIN, "displayName": "twin",
                                 **({"email": _email("dave", run).upper()} if emails_shown else {})}})
         members.append({"accountId": TWIN, "email": _email("dave", run).upper(), "accountStatus": "active"})
+    listed += [{"user": row} for row in rows]
+    members = [*members, *more_members]
     failed = MagicMock(status=500, json=MagicMock(return_value={}))
     ds = MagicMock()
     ds.search_users = AsyncMock(side_effect=[_resp({"results": listed}), failed if cut_short else _resp({"results": []})] * 10)
@@ -305,3 +308,44 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
     assert all(as_main[name] <= after[name] for name in as_main), "a user lost a page"
     assert {name: after[name] - as_main[name] for name in after if after[name] != as_main[name]} in (
         {"dave": {"new dave"}}, {"twin": {"new dave"}})
+
+
+@pytest.mark.parametrize("shown_by", ["user search", "group member list"])
+async def test_an_external_collaborators_address_given_to_a_new_account_takes_nothing_the_old_account_was_granted(
+    world: dict[str, Any], shown_by: str,
+) -> None:
+    """An external collaborator is saved as a guest, with no org membership, so ``get_all_app_users`` leaves it out.
+    Its address passes to a new account, shown by the user search or only by a group's member list: the page
+    restricted to the old account is no longer theirs, and their link names the new account."""
+    processor, graph, connector_id, run = world["processor"], world["graph"], world["connector_id"], world["run"]
+    email = _email("guest", run)
+    await _link_everyone(world)
+    await processor.on_new_app_users([AppUser(
+        app_name=Connectors.CONFLUENCE, connector_id=connector_id, source_user_id="acc-guest", org_id=world["org_id"],
+        email=email, full_name="guest", is_active=False, is_guest=True)])
+    (guest,) = [link for link in await processor.get_app_user_links(connector_id) if link.email == email]
+    world["user_keys"].append(guest.id)
+    assert guest.id not in {u.id for u in await processor.get_all_app_users(connector_id)}, "a guest, not a member"
+    _confluence(world, dave=PEOPLE["dave"])
+    await _sync_users_and_groups(world)
+    page = _page(world, "guest page", True)
+    await processor.on_new_records([(page, [await world["connector"]._create_permission_from_principal(
+        "user", "acc-guest", PermissionType.READ, create_pseudo_group_if_missing=True)])])
+
+    async def guest_holds_page() -> bool:
+        rows = await graph.client.execute_query(
+            "MATCH (:User {id: $u})-[:PERMISSION]->(:Record {id: $r}) RETURN count(*) AS n",
+            parameters={"u": guest.id, "r": page.id})
+        return rows[0]["n"] > 0
+
+    assert await guest_holds_page()
+
+    search = shown_by == "user search"
+    _confluence(world, dave=PEOPLE["dave"],
+                rows=({"accountId": "acc-guest-new", "displayName": "guest", **({"email": email} if search else {})},),
+                members=() if search else ({"accountId": "acc-guest-new", "email": email, "accountStatus": "active"},))
+    await _sync_users_and_groups(world)
+
+    assert not await guest_holds_page()
+    links = {link.id: link.source_user_id for link in await processor.get_app_user_links(connector_id)}
+    assert links[guest.id] == "acc-guest-new"
