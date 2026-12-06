@@ -34,6 +34,7 @@ from app.ee.permission_sync.jira_comment_access import (
 from app.ee.permission_sync.jira_issue_security import (
     BROWSE_ISSUE_HOLDER_TYPES,
     HOLDER_GROUP,
+    HOLDER_GROUP_FIELD,
     HOLDER_USER,
     UNREADABLE_REASONS,
     IssueSecurityContext,
@@ -42,12 +43,17 @@ from app.ee.permission_sync.jira_issue_security import (
     classify_scheme_response,
     collect_paged_values,
     custom_field_ids_from_members,
+    field_group_entries,
+    field_group_ids,
+    group_members_digest,
     http_status_is_transient,
     index_members,
     level_group_external_id,
     level_group_grants,
     level_readers,
+    picker_group_external_id,
     plan_level_reread,
+    read_security_level,
     refuses_a_scope,
     roles_for_levels,
     scheme_has_no_levels,
@@ -686,6 +692,7 @@ class JiraCloudPermissionsMixin:
         self._group_ids_by_name = {}
         # A group this read leaves unread is unknown to level readers, though the graph keeps its stored members.
         self._group_members = {}
+        self._groups_complete = False
         if await self._copies_no_source_access():
             return {}
         try:
@@ -712,6 +719,7 @@ class JiraCloudPermissionsMixin:
                 return None
             if not groups:
                 self.logger.info("No groups found in Jira")
+                self._groups_complete = True
                 return {}
 
             self.logger.info(f"Found {len(groups)} groups. Fetching members...")
@@ -743,7 +751,8 @@ class JiraCloudPermissionsMixin:
                 # Add group to batch (with or without members)
                 user_groups_batch.append((user_group, _listed(app_users, listed)))
 
-            self._group_members = {k: v for k, v in groups_members_map.items() if v is not None}
+            # None for a group listed whose members were not read: unknown, never "no member" (``groups_complete``).
+            self._group_members = groups_members_map
             unread = {group_id: (user_group, group_name) for group_id, group_name, user_group, app_users in
                       (r for r in results if r is not None) if group_id and app_users is None}
             closed_groups: list[tuple[AppUserGroup, list[AppUser]]] = []
@@ -781,6 +790,7 @@ class JiraCloudPermissionsMixin:
 
             # A list cut short may miss a group that took a name since: no name resolves then.
             self._group_ids_by_name = {} if fetch_failed else group_ids_by_name
+            self._groups_complete = not fetch_failed
             return None if fetch_failed else groups_members_map
 
         except StoredAccessReadError:
@@ -1315,6 +1325,7 @@ class JiraCloudPermissionsMixin:
         context = IssueSecurityContext(
             knowledge=knowledge,
             scheme_id=scheme_id,
+            group_names_are_ids=False,  # GroupName.groupId "uniquely identifies the group"; a name may be another's id
             scheme_forbidden=response.status == HttpStatusCode.FORBIDDEN.value,
             defer_checkpoint=http_status_is_transient(response.status),
             read_status=response.status if knowledge == SchemeKnowledge.UNKNOWN else None,
@@ -1354,7 +1365,10 @@ class JiraCloudPermissionsMixin:
             members = (True, index_members(values))
             if cached:
                 self._scheme_members[scheme_id] = members
-        context.members_readable, context.members_by_level = members
+        # A group holder is "`parameter` : group name, `value` : group ID" (api-group-permission-schemes): one with no id is
+        # resolved by name to the group listed with it, or to no group, never granted by its name (``_by_group_id``).
+        context.members_readable = members[0]
+        context.members_by_level = {lid: self._by_group_id(holders) for lid, holders in members[1].items()}
         context.custom_field_ids = custom_field_ids_from_members(context.members_by_level)
         return context
 
@@ -1408,6 +1422,36 @@ class JiraCloudPermissionsMixin:
                 grants, self._group_members, self._role_members)
         return out
 
+    @staticmethod
+    def _field_group_levels(security: IssueSecurityContext) -> list[str]:
+        """The levels where a group picker can make someone Browse names on an issue read it alone (``_reads_alone``): a
+        ``groupCustomField`` holder, in a project whose Browse holders name people on each issue."""
+        if not security.browse_holders:
+            return []
+        return sorted(lid for lid, holders in security.members_by_level.items()
+                      if any(isinstance(h, dict) and h.get("type") == HOLDER_GROUP_FIELD for h in holders))
+
+    async def _save_field_groups(
+        self, project_key: str, field_levels: list[str], stored: dict[str, Any], *, every_issue: bool, reread_levels: set[str],
+    ) -> None:
+        """Save, per level of ``field_levels``, the groups the group pickers of its issues select with a digest of their
+        members, so the next sync reads the level's issues again when one of those groups changes (and only then).
+        A level whose every stored issue was read this sync holds only the groups seen; any other adds them to those
+        saved. After a failed issue the saved digests stay and a group first seen is saved unread, so the next sync
+        reads the level again."""
+        to_save: dict[str, dict[str, str]] = {}
+        for lid in field_levels:
+            kept = stored.get(lid) if isinstance(stored.get(lid), dict) else {}
+            seen = self._field_groups_seen.get(lid, set())
+            if self._issue_build_failures:
+                to_save[lid] = {**dict.fromkeys(seen, "?"), **kept}
+                continue
+            groups = seen if every_issue or lid in reread_levels else {*kept, *seen}
+            to_save[lid] = {gid: group_members_digest(self._group_members.get(gid, [] if self._groups_complete else None))
+                            for gid in sorted(groups)}
+        if to_save != stored:
+            await self._update_project_sync_checkpoint(project_key, level_field_groups=json.dumps(to_save, sort_keys=True))
+
     def _by_group_id(self, holders: list[Any]) -> list[Any]:
         """A level's holders with each group named only by its name resolved to its id (``_group_ids_by_name``): members are
         held by group id, and a name may equal another group's id. One that does not resolve names no group read."""
@@ -1428,7 +1472,8 @@ class JiraCloudPermissionsMixin:
 
     async def _reindex_level_readers(
         self, security: IssueSecurityContext, project_key: str, synced: dict[str, AppUser], level_id: str | None,
-    ) -> None:
+        fields: dict[str, Any] | None = None,
+    ) -> set[str]:
         """Add the readers of ``level_id`` (``_level_readers``) to ``security`` for a reindex, from members read now: the
         sync's are as old as the last sync, and a person Jira removed since must not read an issue alone through them.
 
@@ -1438,20 +1483,29 @@ class JiraCloudPermissionsMixin:
         a sync would hold (``_member_directory``) and as the sync resolves them (``_role_actor_members``, the lead's account),
         groups at most ``REINDEX_GROUP_READS`` per project. One not read in full, or a group past the cap (a role's too), is
         unknown: its level grants no one alone (``LEVEL_MEMBERS_UNREAD``), and the issue waits for the next sync. The sync's
-        member maps are left as they are."""
+        member maps are left as they are. The groups the issue's group pickers select for the level are read the same way
+        (``group_members``); returns their ids."""
         if not security.browse_holders or level_id not in security.members_by_level:
-            return
+            return set()
+        users = {**{u.source_user_id: u for u in self._listed_without_email() if u.source_user_id}, **synced}
+        for entry in field_group_entries(security.members_by_level[level_id], fields or {}):
+            if _is_app_group(entry.get("name")) and isinstance(entry.get("groupId"), str) and entry["groupId"]:
+                # As the sync leaves it out of every group read: no member, and nothing read.
+                security.reindex_groups.setdefault(entry["groupId"], [])
+        picked, _ = field_group_ids(security.members_by_level[level_id], fields or {})
+        for group_id in sorted(picked):
+            await self._reindex_group_members(security, group_id, users)
+        security.group_members = security.reindex_groups
         if security.level_readers is None:
             security.level_readers = {}
         if level_id in security.level_readers:
-            return
+            return picked
         grants, skipped = level_group_grants(
             self._by_group_id(security.members_by_level[level_id]), project_key=project_key,
             user_by_id=self._grant_directory(synced), app_roles_mapping=self._level_roles_by_id())
         if set(skipped) - {HOLDER_USER}:
             security.level_readers[level_id] = None
-            return
-        users = {**{u.source_user_id: u for u in self._listed_without_email() if u.source_user_id}, **synced}
+            return picked
         for grant in grants:
             if grant.entity_type == EntityType.GROUP:
                 await self._reindex_group_members(security, str(grant.external_id), users)
@@ -1459,6 +1513,7 @@ class JiraCloudPermissionsMixin:
                 security.reindex_roles[str(grant.external_id)] = await self._reindex_role_members(
                     security, project_key, str(grant.external_id), users)
         security.level_readers[level_id] = level_readers(grants, security.reindex_groups, security.reindex_roles)
+        return picked
 
     async def _reindex_group_members(
         self, security: IssueSecurityContext, group_id: str, users: dict[str, AppUser],
@@ -1546,16 +1601,31 @@ class JiraCloudPermissionsMixin:
         """Write the record group of each level: its holders that name the same people on every
         issue, once (``level_group_grants``). A level the scheme no longer lists is written with
         none, so its issues close at once. One write per level, whatever the number of its issues."""
+        groups = await self._level_group_entries(project_id, project_key, security, [(lid, None) for lid in level_ids],
+                                                 user_by_account_id)
+        if groups:
+            await self.data_entities_processor.on_new_record_groups(groups)
+
+    async def _level_group_entries(
+        self, project_id: str, project_key: str, security: IssueSecurityContext, levels: list[tuple[str, set[str] | None]],
+        user_by_account_id: dict[str, AppUser],
+    ) -> list[tuple[RecordGroup, list[Permission]]]:
+        """The record groups ``_write_level_groups`` writes, one per ``(level, picked)``. With ``picked``, the record group
+        of the level's issues whose group pickers select those groups (``picker_group_external_id``): the same holders, and
+        those groups."""
         groups: list[tuple[RecordGroup, list[Permission]]] = []
-        for level_id in level_ids:
+        for level_id, picked in levels:
             grants, skipped = level_group_grants(
                 security.members_by_level.get(level_id, []), project_key=project_key,
                 user_by_id=user_by_account_id, app_roles_mapping=self._level_roles,
             )
+            external_id = picker_group_external_id(project_id, level_id, picked) if picked \
+                else level_group_external_id(project_id, level_id)
+            grants += [Permission(entity_type=EntityType.GROUP, external_id=gid, type=PermissionType.READ)
+                       for gid in sorted(picked or ()) if gid not in {g.external_id for g in grants}]
             if skipped:
                 self.logger.warning(
                     f"Security level {level_id} of {project_key}: holders of type {skipped} were not granted")
-                external_id = level_group_external_id(project_id, level_id)
                 # Only an unfinished user read leaves a user holder unknown; a role holder resolves (or not) from the role
                 # list the levels apply (``roles_for_levels``), so past its bound the group drops the roles' groups.
                 if self._user_read_unfinished and HOLDER_USER in skipped and await \
@@ -1566,7 +1636,7 @@ class JiraCloudPermissionsMixin:
             groups.append((RecordGroup(
                 id=str(uuid4()),
                 org_id=self.data_entities_processor.org_id,
-                external_group_id=level_group_external_id(project_id, level_id),
+                external_group_id=external_id,
                 parent_external_group_id=project_id,
                 connector_id=self.connector_id,
                 connector_name=self.connector_name,
@@ -1577,8 +1647,7 @@ class JiraCloudPermissionsMixin:
                 access_rule=AccessRule.RESTRICTED,
                 access_only=True,  # its issues are listed where they are filed, not under it
             ), grants))
-        if groups:
-            await self.data_entities_processor.on_new_record_groups(groups)
+        return groups
 
     async def _ensure_level_group(
         self, project_id: str, project_key: str, security: IssueSecurityContext, level_id: str | None,
@@ -1595,6 +1664,65 @@ class JiraCloudPermissionsMixin:
         if not skipped and level_id:
             await self._write_level_groups(project_id, project_key, security, [level_id], user_by_account_id)
         return skipped
+
+    async def _ensure_picker_group(
+        self, record: Record, project_id: str, project_key: str, security: IssueSecurityContext, fields: dict[str, Any],
+        user_by_account_id: dict[str, AppUser], *, once: bool = True,
+    ) -> None:
+        """Write the record group a leveled issue inherits when its group pickers select groups (``picker_group_external_id``)
+        before the issue is written; ``once`` per project sync."""
+        level_id = read_security_level(fields)[1]
+        picked, _ = field_group_ids(security.members_by_level.get(level_id or "", []), fields)
+        if not level_id or not picked or record.access_group_external_id != picker_group_external_id(project_id, level_id, picked):
+            return
+        self._picker_groups_used.add(record.access_group_external_id)
+        if once and record.access_group_external_id in self._picker_groups_written:
+            return
+        await self._write_picker_groups(project_id, project_key, security, [(level_id, sorted(picked))], user_by_account_id)
+
+    async def _write_picker_groups(
+        self, project_id: str, project_key: str, security: IssueSecurityContext, picks: list[tuple[str, list[str]]],
+        user_by_account_id: dict[str, AppUser],
+    ) -> None:
+        """Write the record group of each ``(level, picked groups)`` (``picker_group_external_id``), one write per level: the
+        level's holders that name the same people on every issue and those groups, or no grant when the level no longer
+        gives one (``_field_group_levels``)."""
+        field_levels = self._field_group_levels(security)
+        by_level: dict[str, list[list[str]]] = {}
+        for level_id, group_ids in picks:
+            by_level.setdefault(level_id, []).append(list(group_ids))
+        for level_id, picked in by_level.items():
+            if level_id in field_levels:
+                groups = await self._level_group_entries(
+                    project_id, project_key, security, [(level_id, set(gids)) for gids in picked], user_by_account_id)
+            else:
+                groups = [(RecordGroup(
+                    id=str(uuid4()), org_id=self.data_entities_processor.org_id,
+                    external_group_id=picker_group_external_id(project_id, level_id, set(gids)),
+                    parent_external_group_id=project_id, connector_id=self.connector_id, connector_name=self.connector_name,
+                    name=f"Security level: {security.level_names.get(level_id, level_id)}", group_type=RecordGroupType.PROJECT,
+                    inherit_permissions=True, access_rule=AccessRule.RESTRICTED, access_only=True,
+                ), []) for gids in picked]
+            if groups:
+                await self.data_entities_processor.on_new_record_groups(groups)
+            if level_id in field_levels:
+                for gids in picked:
+                    self._picker_groups_written[picker_group_external_id(project_id, level_id, set(gids))] = (level_id, gids)
+
+    async def _save_picker_groups(
+        self, project_key: str, stored: list[tuple[str, list[str]]], *, every_issue: bool, reread_levels: set[str],
+    ) -> None:
+        """Save the record groups of picked groups the next sync writes before any issue (``_write_picker_groups``): those
+        written with grants this sync, less one no issue inherits now when every stored issue of its level was written. After
+        a failed issue every saved one stays, so one a failed issue may still inherit is written again (or closed)."""
+        keep = {(lid, tuple(gids)) for ext, (lid, gids) in self._picker_groups_written.items()
+                if ext in self._picker_groups_used or not (every_issue or lid in reread_levels)}
+        if self._issue_build_failures:
+            keep |= {(lid, tuple(gids)) for lid, gids in stored}
+            keep |= {(lid, tuple(gids)) for lid, gids in self._picker_groups_written.values()}
+        to_save = sorted([lid, list(gids)] for lid, gids in keep)
+        if to_save != sorted([lid, gids] for lid, gids in stored):
+            await self._update_project_sync_checkpoint(project_key, picker_groups=json.dumps(to_save))
 
     async def _record_security_levels(
         self, project_key: str, levels: dict[str, str], *, force: bool = False,

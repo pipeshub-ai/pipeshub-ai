@@ -121,6 +121,8 @@ from app.ee.permission_sync.jira_issue_security import (
     close_kept_issues,
     closed_level_groups,
     custom_field_ids_from_members,
+    field_group_ids,
+    group_members_digest,
     level_reads_alike,
     levels_after_walk,
     pre_walk_marker,
@@ -592,8 +594,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
-        # last group and role read, so a level's members are known (``level_readers``). One not read then is unknown.
-        self._group_members: dict[str, list[AppUser]] = {}
+        # last group and role read, so a level's members are known (``level_readers``). One not read then is unknown (None).
+        self._group_members: dict[str, list[AppUser] | None] = {}
+        # The last group read listed every group, so a group it did not list has no member (``groups_complete``).
+        self._groups_complete: bool = False
+        # Level id -> the groups the group pickers of the issues this project sync wrote select (``_save_field_groups``).
+        self._field_groups_seen: dict[str, set[str]] = {}
+        # The record groups of picked groups (``picker_group_external_id``) this project sync wrote with grants, each with its
+        # level and groups, and those an issue it wrote inherits (``_save_picker_groups``).
+        self._picker_groups_written: dict[str, tuple[str, list[str]]] = {}
+        self._picker_groups_used: set[str] = set()
         self._role_members: dict[str, list[AppUser]] = {}
         # True when the group list stopped on something other than 401/403 (rate limit, outage,
         # dropped connection): the groups are there and could not be read this time.
@@ -1811,6 +1821,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         issues_to_retry: str | None = None,
         people_reread: str | None = None,
         people_read: int | None = None,
+        level_field_groups: str | None = None,
+        picker_groups: str | None = None,
         *,
         add_retry: str | None = None,
         ack_retry: dict[str, str] | None = None,
@@ -1849,6 +1861,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 "issues_to_retry": issues_to_retry if issues_to_retry is not None else existing.get("issues_to_retry"),
                 "people_reread": people_reread if people_reread is not None else existing.get("people_reread"),
                 "people_read": people_read if people_read is not None else existing.get("people_read"),
+                "level_field_groups": level_field_groups if level_field_groups is not None else existing.get("level_field_groups"),
+                "picker_groups": picker_groups if picker_groups is not None else existing.get("picker_groups"),
                 "reindex_retry": json.dumps(requests, sort_keys=True),
             }
 
@@ -3952,6 +3966,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._issue_security[project_id] = security
         security.level_readers = self._level_readers(
             security, project_key, self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id}))
+        security.group_members, security.groups_complete = self._group_members, self._groups_complete
+        self._field_groups_seen, self._picker_groups_written, self._picker_groups_used = {}, {}, set()
         self._issue_build_failures = 0
         self._issue_search_cut_short = False
         self._parents_to_retry = set()
@@ -3980,6 +3996,20 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         browse = security.browse_fingerprint()
         if not is_new_project and browse not in ("?", stored_browse):
             reread, changed_levels = "project", None
+        field_levels = self._field_group_levels(security) if readable and not security.defer_checkpoint else []
+        try:
+            stored_field_groups = json.loads((project_sync_data or {}).get("level_field_groups") or "{}")
+        except (TypeError, ValueError):
+            stored_field_groups = {}
+        if not isinstance(stored_field_groups, dict):
+            stored_field_groups = {}
+        # Who is in a group a group picker selects moves no issue's `updated` and no level digest: a level whose picked
+        # groups gained or lost a member (or that no sync tracked yet) reads its issues again.
+        moved = [lid for lid in field_levels if not isinstance(stored_field_groups.get(lid), dict) or any(
+            digest != group_members_digest(self._group_members.get(gid, [] if self._groups_complete else None))
+            for gid, digest in stored_field_groups[lid].items())]
+        if moved and not is_new_project and reread in (None, "levels"):
+            reread, changed_levels = "levels", sorted({*(changed_levels or []), *moved})
         browse_to_save = browse
         if browse == "?" and stored_browse != "?":
             # Saved before the walk, as the level marker is: issues written meanwhile keep their stored grants, and
@@ -3998,6 +4028,19 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # As an issue's own grants: the synced directory, and the linked accounts a list cut short did not show.
                 self._grant_directory({user.source_user_id: user for user in jira_users if user.source_user_id}),
             )
+        try:
+            stored_pickers = [(str(lid), sorted(str(g) for g in gids)) for lid, gids in
+                              json.loads((project_sync_data or {}).get("picker_groups") or "[]")]
+        except (TypeError, ValueError):
+            stored_pickers = []
+        # Browse holders unread: no issue is moved to or from these groups now, so they keep what they hold.
+        pickers_known = readable and not security.defer_checkpoint and security.browse_holders is not None
+        if pickers_known:
+            # Before any issue, as the level groups: a changed level's other holders reach the record groups of its picked
+            # groups at once, and one of a level that no longer holds a group picker holder (or is gone, or a project whose
+            # Browse no longer names people on each issue) is written with no grant, so an issue still inheriting it closes.
+            await self._write_picker_groups(project_id, project_key, security, stored_pickers, self._grant_directory(
+                {user.source_user_id: user for user in jira_users if user.source_user_id}))
         # A changed level's issues are read again even when its group's write holds the change: a sub-task holds a copy of
         # its level's holders, and an OPEN issue a grant to a user holder who reads it alone (``_reads_alone``).
         unreadable = not readable and security.knowledge != SchemeKnowledge.NONE
@@ -4177,6 +4220,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     f"Some issues of {project_key} could not be read again; re-reading them next sync"
                 )
 
+        every_issue = is_new_project or reread in ("leveled", "project") or placement_reread
+        reread_levels = set(changed_levels or []) if reread == "levels" else set()
+        if readable and not security.defer_checkpoint:  # otherwise nothing was settled: the saved groups stay
+            await self._save_field_groups(project_key, field_levels, stored_field_groups,
+                                          every_issue=every_issue, reread_levels=reread_levels)
+        if pickers_known:
+            await self._save_picker_groups(project_key, stored_pickers, every_issue=every_issue, reread_levels=reread_levels)
         saved_retry = await self._save_issues_to_retry(project_key, saved_retry)
         if self.data_entities_processor.full_sync_running(self.connector_id) is True:
             if self._issue_search_cut_short:
@@ -5430,6 +5480,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                                                                  existing_record.access_rule)), None),
             )
             permissions = self._directory_grants(permissions, user_by_account_id)
+            level_id = read_security_level(fields)[1]
+            if security.browse_holders and level_id:
+                self._field_groups_seen.setdefault(level_id, set()).update(
+                    field_group_ids(security.members_by_level.get(level_id, []), fields)[0])
+                await self._ensure_picker_group(issue_record, project_id, project_key, security, fields,
+                                                self._grant_directory(user_by_account_id))
             if skipped_holders and (logged := (project_id, read_security_level(fields)[1], ",".join(skipped_holders))) \
                     not in self._skipped_holders_logged:
                 self._skipped_holders_logged.add(logged)
@@ -7402,9 +7458,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 )
                 if security_by_project is not None:
                     security_by_project[project_ref] = security
+            picked_groups: set[str] = set()
             if not (fields.get("issuetype") or {}).get("subtask"):  # a sub-task's level readers are never used (``grouped``)
-                await self._reindex_level_readers(
-                    security, project.get("key") or project_ref, synced_user_by_account_id or {}, read_security_level(fields)[1])
+                picked_groups = await self._reindex_level_readers(
+                    security, project.get("key") or project_ref, synced_user_by_account_id or {}, read_security_level(fields)[1],
+                    fields)
 
             # The epic's level may have changed since the last sync read it.
             await self._learn_parent_levels([issue], refresh=True, security=security)
@@ -7486,13 +7544,19 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             permissions = self._directory_grants(permissions, synced_user_by_account_id or {})
             # The level's members are not known in this process yet (no sync since it started): written without a grant
             # through them, never wider, and read again by the next sync.
-            members_pending = LEVEL_MEMBERS_UNREAD in skipped_holders
+            # Or its group pickers select groups the next sync must track (``_save_field_groups``): a later change of who is
+            # in them moves neither its `updated` nor a level digest.
+            members_pending = LEVEL_MEMBERS_UNREAD in skipped_holders or bool(picked_groups)
             skipped_holders = [h for h in skipped_holders if h != LEVEL_MEMBERS_UNREAD]
             if settled and not skipped_holders and issue_record.access_group_external_id:
                 skipped_holders = await self._ensure_level_group(
                     project_id, project.get("key") or project_ref,
                     security, read_security_level(fields)[1], self._grant_directory(synced_user_by_account_id or {}),
                 )
+                if not skipped_holders:
+                    await self._ensure_picker_group(
+                        issue_record, project_id, project.get("key") or project_ref, security, fields,
+                        self._grant_directory(synced_user_by_account_id or {}), once=False)
             if not settled or skipped_holders:
                 # The level could not be read in full (a null level always can), or a holder
                 # did not resolve (application roles are read by the sync): writing would
