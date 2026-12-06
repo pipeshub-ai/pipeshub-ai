@@ -18,6 +18,11 @@ from connector_lifecycle import (
     destructor,
     source_unavailable,
 )
+from connectors.web.sim_world import (  # noqa: F401 - fixtures of the web_sim suite
+    sim_world,
+    web_sim,
+    web_sim_people,
+)
 from helper.graph_provider import GraphProviderProtocol
 from helper.web_fixtures import WebFixtures
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]

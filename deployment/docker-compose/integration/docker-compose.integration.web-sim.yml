@@ -1,0 +1,47 @@
+# Web and RSS simulators for the web_sim and rss_sim suites (integration-tests/connectors/web/web_sim_test.py,
+# integration-tests/connectors/rss/rss_sim_test.py). An override, used after the stack's own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.web-sim.yml up -d
+#
+# Both connectors take the address from their settings. The web simulator answers its generated sites by host name
+# (network aliases below), the RSS connector uses the service name rss-sim, and every one of these names has to be in
+# WEB_CONNECTOR_ALLOWED_HOSTS because they resolve to private addresses. web-fixtures stays listed for the web and
+# rss suites. The test process drives each simulator's control API on its published port
+# (integration-tests/connectors/web_sim.env, rss_sim.env).
+services:
+  web-sim:
+    image: ${WEB_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["web"]
+    environment:
+      CONNSIM_SOURCES: web
+      # Flaky pages count their failures in one process's memory.
+      CONNSIM_WORKERS: "1"
+    ports:
+      - "127.0.0.1:8135:80"
+    networks:
+      default:
+        aliases:
+          - docs.websim.test
+          - www.docs.websim.test
+          - blog.websim.test
+          - mirror.websim.test
+          - site4.websim.test
+          - site5.websim.test
+          - site6.websim.test
+    mem_limit: 512m
+
+  rss-sim:
+    image: ${WEB_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["rss"]
+    environment:
+      CONNSIM_SOURCES: rss
+      CONNSIM_WORKERS: "1"
+    ports:
+      - "127.0.0.1:8136:80"
+    mem_limit: 512m
+
+  pipeshub-ai:
+    environment:
+      - WEB_CONNECTOR_ALLOWED_HOSTS=web-fixtures,rss-sim,docs.websim.test,www.docs.websim.test,blog.websim.test,mirror.websim.test,site4.websim.test,site5.websim.test,site6.websim.test

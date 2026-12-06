@@ -321,6 +321,10 @@ CONNECTOR_SHARDS = {
     "connectors-4": (
         "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "salesforce",
     ),
+    "connectors-4": (
+        "google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim",
+        "rss_sim",
+    ),
     "connectors-5": ("google_drive_workspace", "s3"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
@@ -420,6 +424,8 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "network_share": ("smb",),
     "nextcloud": ("nextcloud", "nextcloud_sim"),
     "rss": ("rss",),
+    "nextcloud": ("nextcloud",),
+    "rss": ("rss", "rss_sim"),
     "salesforce": ("salesforce",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "smb": ("smb",),
@@ -443,6 +449,7 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     # Marked drupal_wiki_sim, which no shard selects (it runs on dispatch); core still collects the files.
     "drupal_wiki": (),
     "nextcloud": ("nextcloud", "nextcloud_sim"),
+    "rss": ("rss", "rss_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
@@ -475,6 +482,8 @@ CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "outlook": ("core",),
     "notion": ("core",),
     "github_teams": ("connectors-1",),
+    # The RSS simulator suite uses the web folder's simulator helpers; web_sim runs on dispatch, which counts as core.
+    "web": ("connectors-4", "core"),
     "gmail": ("connectors-3",),
     "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
     "jira": ("connectors-1", "connectors-4", "core"),
