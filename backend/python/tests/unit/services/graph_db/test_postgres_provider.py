@@ -183,8 +183,8 @@ def test_the_provider_keeps_the_config_service_callers_read_from_it() -> None:
 # ---- the methods the interface gained so that callers need not know the concrete provider ----------------------------------------------------
 
 HELPERS = ["_normalize_name", "_normalized_name_variants_lower", "_generate_upload_message", "_analyze_upload_structure", "_populate_file_destinations"]
-CALLER_METHODS = ["_get_kb_context_for_record", "_fetch_existing_file_names_in_parent", "_validate_upload_context", "get_user_app_ids",
-                  "get_user_permission_app_ids", "_create_reindex_event_payload", "delete_inherit_permissions_relation_record_group", "get_user_apps",
+CALLER_METHODS = ["_get_kb_context_for_record", "_fetch_existing_file_names_in_parent", "_validate_upload_context",
+                  "_create_reindex_event_payload", "delete_inherit_permissions_relation_record_group", "get_user_apps",
                   "delete_all_edges_for_node", "get_template", "clone_agent_template", "get_all_agent_templates", "update_agent_template",
                   "delete_agent_template", "get_all_agents", "update_agent", "delete_agent"]
 
@@ -284,7 +284,7 @@ async def test_get_user_by_email_reads_only_the_ambient_org(org_id: str | None, 
 
     p = object.__new__(IdentityMixin)
     p.logger = logging.getLogger("t")
-    p._principals_by_email = AsyncMock(return_value=[{"doc": {"email": "a@x.io"}}])      # the vetted read, which takes the ambient org itself
+    p._principals_by_email = AsyncMock(return_value=[{"doc": {"email": "a@x.io", "orgId": "o1"}}])      # the vetted read, which takes the ambient org itself
     user = object()
     with for_org("o1", job="t"), patch.object(identity, "_arango", lambda d, _c: d), \
             patch.object(identity.User, "from_arango_user", return_value=user):

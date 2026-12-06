@@ -76,6 +76,7 @@ def _processor() -> MagicMock:
     proc.on_new_user_groups = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
     proc.note_kept_user_group = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     return proc
 
 

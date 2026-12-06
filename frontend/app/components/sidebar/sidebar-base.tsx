@@ -189,7 +189,9 @@ export function SidebarBase({
       );
       widthRef.current = clamped;
       const hasSecondary = !!secondaryRef.current;
-      const clusterW = hasSecondary ? clamped + SIDEBAR_WIDTH : clamped;
+      // The secondary panel floats over the page, so it adds no width to the cluster
+      const clusterW = clamped;
+      const backdropLeft = hasSecondary ? clamped + SIDEBAR_WIDTH : clamped;
 
       if (primaryRef.current) {
         primaryRef.current.style.width = `${clamped}px`;
@@ -471,7 +473,8 @@ export function SidebarBase({
 
   // Reserve horizontal space for primary + secondary so the panel is not
   // clipped by the app shell's overflow:hidden (secondary is position:absolute).
-  const sidebarClusterWidth = secondaryPanel ? sidebarWidth + SIDEBAR_WIDTH : sidebarWidth;
+  const sidebarClusterWidth = sidebarWidth;
+  const backdropLeft = secondaryPanel ? sidebarWidth + SIDEBAR_WIDTH : sidebarWidth;
 
   return (
     <Box
@@ -486,6 +489,8 @@ export function SidebarBase({
         // that carries explicit height from the 100vh flex parent.
         alignSelf: 'stretch',
         height: '100%',
+        // Lift the whole cluster above the page while the floating panel is open
+        zIndex: secondaryPanel ? 30 : undefined,
       }}
     >
       <SidebarFocusStyle />

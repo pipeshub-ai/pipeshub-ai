@@ -71,6 +71,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'notFound',
     'limits',
     'earlierResults',
+    'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
   if (isObj(v.errorStop))

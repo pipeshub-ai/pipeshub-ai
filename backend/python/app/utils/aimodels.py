@@ -11,12 +11,13 @@ import socket
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse, urlsplit
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
     from botocore.config import Config as BotocoreConfig
 
+import httpx
 from langchain_core.embeddings.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -197,6 +198,37 @@ def _is_locally_served_endpoint(endpoint: str | None) -> bool:
     return "." not in host
 
 
+_SHOWN_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*")
+_SHOWN_HOST = re.compile(r"[a-z0-9._\-]+|[0-9a-f:.]+")
+
+
+def _shown(endpoint: object) -> str:
+    """*endpoint* as it may appear in an error or log line: the scheme and host only, quoted.
+
+    Never userinfo, port, path, query or fragment. A parser ends the authority at the first
+    ``/``, ``?`` or ``#`` in a password or token and would show what is left as the host, so
+    the host is shown only when the text after the last ``@``, parsed the same way, names the
+    same one. A port that is not a number (a password's second ``:`` part) fails the parse.
+    Anything that does not parse that safely is shown as ``<redacted-url>``.
+    """
+    if not isinstance(endpoint, str):
+        return repr(type(endpoint).__name__)
+    try:
+        parsed = urlsplit(endpoint)
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port  # a non-numeric port is where the rest of a "user:password" ends up
+        if "@" in endpoint:
+            after = urlsplit("//" + endpoint.rpartition("@")[2])
+            if (after.hostname or "").lower() != host:
+                host = ""
+            _ = after.port
+    except ValueError:
+        host = ""
+    if not (host and _SHOWN_SCHEME.fullmatch(parsed.scheme) and _SHOWN_HOST.fullmatch(host)):
+        return repr("<redacted-url>")
+    return repr(f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}")
+
+
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
 
 
@@ -208,6 +240,7 @@ def _endpoint_host(endpoint: object) -> str:
     """
     if not isinstance(endpoint, str):
         raise ValueError(f"Model endpoint must be a URL, got {type(endpoint).__name__}.")
+    host: str | None
     try:
         parsed = urlparse(endpoint if _URL_SCHEME.match(endpoint) else f"//{endpoint}")
         host = (parsed.hostname or "").lower()
@@ -217,8 +250,12 @@ def _endpoint_host(endpoint: object) -> str:
             # Clients convert the name with IDNA before connecting, which reads "。" and
             # "．" as dots: "169.254．169.254" is dialed as 169.254.169.254.
             host = host.encode("idna").decode("ascii")
-    except ValueError as e:
-        raise ValueError(f"Model endpoint {endpoint!r} must be an http(s) URL.") from e
+    except ValueError:
+        # The parser's own error can quote the raw netloc, password included, so it is
+        # not kept as the cause or context: raise outside this handler.
+        host = None
+    if host is None:
+        raise ValueError(f"Model endpoint {_shown(endpoint)} must be an http(s) URL.")
     return host.removesuffix(".")
 
 
@@ -241,7 +278,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
     ip = literal_ip(host)
     if (ip is not None and is_never_allowed_address(ip)) or host == "metadata.google.internal":
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a link-local or cloud metadata address, which is never allowed."
+            f"Model endpoint {_shown(endpoint)} is a link-local or cloud metadata address, which is never allowed."
         )
     if (
         private_addresses_blocked()
@@ -249,7 +286,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
         and (_ip_is_blocked(ip) if ip is not None else _is_locally_served_endpoint(f"//{host}"))
     ):
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a private or internal address, which this deployment "
+            f"Model endpoint {_shown(endpoint)} is a private or internal address, which this deployment "
             f"does not allow ({PRIVATE_ADDRESS_SWITCH_ENV})."
         )
 
@@ -261,8 +298,8 @@ def _resolved_addresses(host: str) -> list[IPAddress]:
 
 def _unresolved_reason(endpoint: str, error: Exception | None) -> str:
     if isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN:
-        return f"Model endpoint {endpoint!r} could not be checked: temporary DNS failure. Try again."
-    return f"Model endpoint {endpoint!r} does not resolve: no address was found for its host name."
+        return f"Model endpoint {_shown(endpoint)} could not be checked: temporary DNS failure. Try again."
+    return f"Model endpoint {_shown(endpoint)} does not resolve: no address was found for its host name."
 
 
 async def require_public_endpoint(endpoint: str | None) -> None:
@@ -294,7 +331,7 @@ async def require_public_endpoint(endpoint: str | None) -> None:
         raise ValueError(_unresolved_reason(endpoint, lookup_error)) from lookup_error
     reason = address_refusal(addresses, allow_private=private_allowed_for(endpoint))
     if reason is not None:
-        raise ValueError(f"Model endpoint {endpoint!r} resolves to {reason}.")
+        raise ValueError(f"Model endpoint {_shown(endpoint)} resolves to {reason}.")
 
 
 def _endpoint_client_kwargs(base_url: str, config: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -742,12 +779,14 @@ def _ambient_cloud_credentials_allowed(model_config: Mapping[str, Any]) -> bool:
 # TOGETHER_API_KEY, OLLAMA_API_KEY) and sends it to the model's configured endpoint,
 # with the hosts that key belongs to. No hosts: the endpoint is whatever the admin
 # typed (an Azure resource), so it is never the key's own.
+# Fireworks' own host: the server-key allowlist below and the rule that reduces a stored embeddings endpoint on it to the stock base use this one name.
+FIREWORKS_HOST = "api.fireworks.ai"
 _SERVER_KEY_HOSTS: dict[str, tuple[str, ...]] = {
     "openAI": ("api.openai.com",),
     # Gateways read OPENAI_API_KEY too, so only OpenAI's own host may get it.
     "openAICompatible": ("api.openai.com",),
     "litellmProxy": ("api.openai.com",),
-    "fireworks": ("api.fireworks.ai",),
+    "fireworks": (FIREWORKS_HOST,),
     "together": ("api.together.xyz", "api.together.ai"),
     "ollama": ("ollama.com",),
     "azureOpenAI": (),
@@ -836,12 +875,56 @@ def openai_async_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, An
     return kwargs
 
 
+FIREWORKS_BASE_URL = f"https://{FIREWORKS_HOST}/inference/v1"
+
+
+def _parse_http_url(value: str) -> ParseResult | None:
+    """``value`` parsed, or None when it is not an http(s) URL the HTTP client would accept: no scheme or host, an unclosed bracket, a
+    non-numeric port, a control character. The port and the HTTP client's own parse are read here because ``urlparse`` checks neither."""
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+            return None
+        parsed.port  # noqa: B018 - reading it is the check: a bad port raises ValueError here
+        httpx.URL(value)
+    except (ValueError, httpx.InvalidURL):
+        return None
+    return parsed
+
+
+def _fireworks_base_url(endpoint: object) -> str:
+    """The base URL a Fireworks embeddings client dials, from the stored ``endpoint``.
+
+    Before the endpoint was honoured the stored value was ignored, so installs hold values nobody validated. None of
+    them may stop working on upgrade: a blank, non-text or unusable value (no scheme or host, a bad port or bracket, a control character) falls back to the stock base URL (with a
+    warning for the scheme-less one, which is a mistake the admin should fix), and a value on Fireworks' own host
+    (any path, a trailing dot, a trailing ``/embeddings``, a trailing slash) is reduced to the ``/inference/v1`` base. A value on
+    another host is used as given, minus a trailing ``/embeddings``.
+    """
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return FIREWORKS_BASE_URL
+    value = endpoint.strip().rstrip("/")
+    parsed = _parse_http_url(value)
+    if parsed is None:
+        logger.warning(
+            "The stored Fireworks embedding endpoint is not an http(s) URL the client can use; using %s. Set it to a full URL such as %s",
+            FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,  # the stored value is not logged: it may carry credentials
+        )
+        return FIREWORKS_BASE_URL
+    if value.endswith("/embeddings"):
+        value = value[: -len("/embeddings")].rstrip("/")
+        parsed = _parse_http_url(value) or parsed
+    if (parsed.hostname or "").lower().rstrip(".") == FIREWORKS_HOST:
+        return FIREWORKS_BASE_URL      # whatever the path: the client appends /embeddings to the one base Fireworks serves
+    return value
+
+
 def get_embedding_model(
     provider: str, config: dict[str, Any], model_name: str | None = None, sdk_retries: int | None = None,
 ) -> Embeddings:
     """Build the embeddings client of a configured provider. ``sdk_retries`` is how many times its SDK repeats a failed
     request on its own (``None``: the SDK's default). Providers whose clients are already built without retries
-    (every OpenAI-protocol one, see ``_set_openai_client_limits_kwargs``) keep that whatever the value."""
+    (every OpenAI-protocol one, Fireworks and Together included, see ``_set_openai_client_limits_kwargs``) keep that whatever the value."""
     embeddings = _get_embedding_model_impl(provider, config, model_name, sdk_retries)
     return _decorate_embeddings(embeddings, provider, model_name, config)
 
@@ -850,7 +933,12 @@ def _get_embedding_model_impl(
     provider: str, config: dict[str, Any], model_name: str | None = None, sdk_retries: int | None = None,
 ) -> Embeddings:
     configuration = config['configuration']
-    require_allowed_endpoint(configuration.get("endpoint"))
+    # Fireworks ignored its stored endpoint until it was honoured, so a value nobody validated (blank, not text, not http(s)) falls back
+    # to the stock URL: it is normalized first and the destination it resolves to is the one checked, metadata addresses included.
+    fireworks_endpoint = (
+        _fireworks_base_url(configuration.get("endpoint")) if provider == EmbeddingProvider.FIREWORKS.value else None
+    )
+    require_allowed_endpoint(fireworks_endpoint or configuration.get("endpoint"))
     is_default = config.get("isDefault")
     if model_name is None and not iter_model_names(configuration):
         # A saved or submitted config with no model name is the admin's to fix; the no-config default is
@@ -924,11 +1012,16 @@ def _get_embedding_model_impl(
         fireworks_embeddings = FireworksEmbeddings(
             model=model_name,
             api_key=configuration['apiKey'],
-            base_url=configuration['endpoint'],
+            base_url=fireworks_endpoint,
         )
-        if sdk_retries is not None:
-            fireworks_embeddings.client.max_retries = sdk_retries  # an OpenAI client: read on every request
-        return _guard_clients(fireworks_embeddings, ("client",), configuration['endpoint'])
+        # Same limits as every OpenAI-protocol embeddings client; the SDK client reads both on every request.
+        limits: dict[str, Any] = {}
+        _set_openai_client_limits_kwargs(limits, provider, fireworks_endpoint)
+        # FireworksEmbeddings builds its client against api.fireworks.ai and drops the base_url it is given.
+        fireworks_embeddings.client.base_url = fireworks_endpoint
+        fireworks_embeddings.client.timeout = limits["timeout"]
+        fireworks_embeddings.client.max_retries = limits["max_retries"]
+        return _guard_clients(fireworks_embeddings, ("client",), fireworks_endpoint)
 
     elif provider == EmbeddingProvider.GEMINI.value:
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -1087,8 +1180,7 @@ def _get_embedding_model_impl(
             base_url=configuration['endpoint'],
         )
         _set_embedding_dimensions_kwarg(together_kwargs, dimensions)
-        if sdk_retries is not None:
-            together_kwargs["max_retries"] = sdk_retries
+        _set_openai_client_limits_kwargs(together_kwargs, provider, configuration.get("endpoint"))
         return _guard_clients(TogetherEmbeddings(**together_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.VOYAGE.value:

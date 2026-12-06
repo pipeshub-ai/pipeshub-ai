@@ -82,7 +82,10 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
   public async execute(): Promise<AIServiceResponse<T>> {
     const url = this.buildUrl();
     const sanitizedHeaders = this.sanitizeHeaders(this.headers);
-    const budget = AbortSignal.timeout(this.timeoutMs);
+    // The caller's signal too (an upload whose client left): the query service then sees the disconnect and stops.
+    const budget = this.signal
+      ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), this.signal])
+      : AbortSignal.timeout(this.timeoutMs);
     const requestOptions: RequestInit = {
       method: this.method,
       headers: sanitizedHeaders,

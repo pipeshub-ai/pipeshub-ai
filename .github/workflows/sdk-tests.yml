@@ -38,7 +38,7 @@ env:
   # The open-api commit whose generation settings this job uses (gen.yaml, workflow.yaml, the
   # overlay, filter_sdk_spec.py and the Speakeasy CLI version in generate-sdks.yml), so the SDK
   # under test equals the published one. Move it when open-api changes them.
-  OPEN_API_REF: 11f2c863fb3ec8fb591ccd98baaa26b83f548603
+  OPEN_API_REF: 97e6d703ec3ac29b2e2bb681c6d5508ac8a5b767
   COMPOSE_FILE: integration/docker-compose.integration.neo4j.yml
   SDK_WORK_DIR: ${{ github.workspace }}/sdk-work
   SDK_RELEASED_DIR: ${{ github.workspace }}/sdk-released
@@ -236,10 +236,13 @@ jobs:
             echo "${pair%%=*}=${image}" >> "$GITHUB_ENV"
           done
 
+      # The integration compose file requires SECRET_KEY on every `docker compose` call, not only
+      # `up`, so each compose step below (build, up, logs, down) sets it.
       - name: Build the app
         working-directory: deployment/docker-compose
         env:
           DOCKER_BUILDKIT: "1"
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" build pipeshub-ai
 
       - name: Start the app
@@ -362,6 +365,8 @@ jobs:
       - name: Collect Docker logs
         if: ${{ always() }}
         working-directory: deployment/docker-compose
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: |
           mkdir -p "$SDK_REPORTS_DIR/docker-logs"
           docker compose -f "$COMPOSE_FILE" ps -a > "$SDK_REPORTS_DIR/docker-logs/_containers.txt" 2>&1 || true
@@ -396,4 +401,6 @@ jobs:
       - name: Stop the app
         if: ${{ always() }}
         working-directory: deployment/docker-compose
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" down -v

@@ -131,8 +131,14 @@ class TestSaving:
     def test_accepted(self, settings: dict[str, str]) -> None:
         check_oauth_url_settings("Zendesk", settings)
 
-    def test_other_connectors_are_untouched(self) -> None:
-        check_oauth_url_settings("Jira", {"tokenUrl": "http://evil.example"})
+    def test_a_rule_less_connector_still_gets_the_destination_guard(self) -> None:
+        # Jira has no Zendesk-style rule, but an OAuth app's destination URLs are still held
+        # to a public https host, so the client secret cannot be sent off-site or inside.
+        with pytest.raises(ValueError):
+            check_oauth_url_settings("Jira", {"tokenUrl": "http://evil.example"})
+        with pytest.raises(ValueError):
+            check_oauth_url_settings("Jira", {"authorizeUrl": "https://169.254.169.254/oauth/authorize"})
+        check_oauth_url_settings("Jira", {"tokenUrl": "https://auth.atlassian.com/oauth/token"})
 
     async def test_saving_credentials_with_an_http_token_url_is_refused(self) -> None:
         config_service = AsyncMock()
