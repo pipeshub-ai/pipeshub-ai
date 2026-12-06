@@ -1030,7 +1030,9 @@ class QdrantService(IVectorDBService):
             if config.enable_sparse
             else None
         )
-        optimizers_config = OptimizersConfigDiff(default_segment_number=8)
+        # One optimization job per shard at a time: unlimited jobs on a big first load saturate the disk and stall
+        # every write. Reconcile moves older collections to the same value (_pending_storage_patches).
+        optimizers_config = OptimizersConfigDiff(default_segment_number=8, max_optimization_threads=1)
 
         hnsw_kwargs: dict = {
             "on_disk": _on_disk(tiers.hnsw, legacy=config.on_disk_hnsw),

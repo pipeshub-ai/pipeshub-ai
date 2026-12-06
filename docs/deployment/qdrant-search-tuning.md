@@ -118,6 +118,19 @@ a layout choice: setting it does not stop the autotuner, and reconcile never
 changes it, because Qdrant fixes it at creation. Measurements and what happens
 to existing collections: [vector-db-sizing.md](vector-db-sizing.md#dense-vector-datatype).
 
+**One optimization at a time.** Every new Qdrant collection is created with
+`optimizers_config.max_optimization_threads = 1`: it runs one optimization job
+at a time instead of as many as the CPUs allow. On a large first index several
+jobs at once saturated a small Qdrant's disk and stalled every write behind
+them; one at a time keeps peak disk traffic to one job. The cost is a slower
+backlog: segments not yet indexed wait longer for their index build, and until
+then search scans them in full, so search on that collection is slower until
+the backlog drains. The limit is per collection (one shard each), not
+server-wide: several collections indexing at once run one job each. It is not
+a setting. A collection created before this keeps the server default (as many
+as the CPUs allow) until the storage reconcile below runs, whose first step
+sets the same value.
+
 **How Qdrant gets them.** A structure with a tier is sent its `memory` field
 and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
 stays memory-mapped on a server that ignores `memory`. A structure without a
@@ -142,7 +155,8 @@ not checked on any store, as before.
 
 **Existing collections.** None of this changes a collection that exists. With
 `VECTOR_STORAGE_RECONCILE_ENABLED=true` the storage reconcile moves one setting
-per pass toward the layout, but only settings that were chosen: the
+per pass toward the layout. On Qdrant its first step, when needed, is one
+optimization thread (above); after that, only settings that were chosen: the
 quantization type and encodings only when the preset or `VECTOR_QUANTIZATION`
 and its encodings name them, and a tier only when its variable is set. A
 structure that already has a tier nobody chose here keeps it, and a quantized
