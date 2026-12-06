@@ -467,3 +467,16 @@ def test_a_reread_mostly_in_cjk_replaces_the_page() -> None:
     page, lost = merge_page(first, reread, 0.85)
 
     assert (page, lost) == (reread, None)
+
+
+async def test_a_cjk_document_drops_a_line_rapidocr_read_in_a_script_no_engine_reads() -> None:
+    """Read by RapidOCR alone (the document's own layer is CJK): a Greek line in its read is not indexed, and the
+    page is partial."""
+    japanese = [(c, 0.99) for c in "契約書第三条支払条件について納品は二〇二六年四月末日までとする"]
+    engines = Engines(other={1: _lines_page(1, [japanese, GREEK_LINE_REREAD])})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60, script="CJK")
+
+    assert engines.calls == [("rapidocr", [1])]
+    assert result.pages[0].text == " ".join(c for c, _ in japanese)
+    assert dict(result.unread) == {1: "unsupported_script"}
