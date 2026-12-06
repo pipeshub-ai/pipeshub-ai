@@ -773,7 +773,35 @@ class TestIncludeByFolderPendingOwner:
 
         assert before > 0 and len(box_api.calls("GET", "/2.0/folders/999")) == before
         assert SCOPE_HELD_ITEM in item_codes(connector)
-        assert checkpoints.kv[UNFOUND] == {"filter": '{"exclude": false, "folders": ["400", "999"]}', "ids": ["999"]}
+        kept = checkpoints.kv[UNFOUND]
+        assert (kept["filter"], kept["ids"]) == ('{"exclude": false, "folders": ["400", "999"]}', ["999"])
+
+    async def test_a_user_added_since_is_asked(self, box_api, db, checkpoints) -> None:
+        """A Box user who joins after 999 was found as no one, and whom no walk reads either, is asked about it at the
+        next full sync: they may see it."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        box_api.add_user("7001", "zoe@acme.test", "Zoe")
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert "7001" in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_filter_changed_and_changed_back_looks_again(self, box_api, db, checkpoints) -> None:
+        """In [Proj, 999], then In [Proj] (found, so nothing is missing), then In [Proj, 999] again: 999 is looked for
+        again, not taken from the answer kept under the first filter."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ, "999"))
+        again_as_a_full_sync(checkpoints)
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
 
     async def test_a_changed_filter_looks_again(self, box_api, db, checkpoints) -> None:
         connector = await eve_picked(box_api, db, checkpoints, "999")

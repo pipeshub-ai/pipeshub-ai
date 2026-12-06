@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -3179,6 +3180,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._chosen_owner_hints_read = {}
         self._chosen_owner_logins = {}
         folders = scope.folders
+        await self._forget_unfound_of_another_filter(folders.key())
         if folders.exclude or folders.is_everything:
             return scope
         self._chosen_owner_hints = await self._read_chosen_owner_hints(folders.folder_ids)
@@ -3213,7 +3215,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
         sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
         listing in the folder browser leaves no owner hint. A folder that look found as none of them, each answering
-        Box's plain 404, is not looked for that way again until the folder filter changes (``_read_unfound``)."""
+        Box's plain 404, is not looked for that way again until the folder filter or those users change
+        (``_read_unfound``)."""
         scope = self._scope
         if not scope.folders.missing:
             return scope
@@ -3225,7 +3228,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         unwalked = ([u for u in await self._unwalked_box_users() if u not in left_out]
                     if self.data_source is not None else [])
         key = scope.folders.key()
-        kept = await self._read_unfound(key) if unwalked else frozenset()
+        kept = await self._read_unfound(key, unwalked) if unwalked else frozenset()
         unfound: set[str] = set()
         for folder_id in sorted(scope.folders.missing):
             place = await self._chosen_folder_place(folder_id, scope, also=left_out)
@@ -3240,7 +3243,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                         unfound.add(folder_id)
             found[folder_id] = place
         if unwalked and unfound != kept:
-            await self._save_unfound(key, unfound)
+            await self._save_unfound(key, unwalked, unfound)
         located = scope.locate_folders(found)
         await self._save_chosen_owner_hints(scope.folders.folder_ids)
         return located
@@ -3397,9 +3400,27 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     def _unfound_path(self) -> str:
         return f"/services/connectors/{self.connector_id}/box/folder_filter_unfound"
 
-    async def _read_unfound(self, key: str) -> frozenset[str] | None:
-        """The chosen folders a finished look among the users no walk reads found as none of them, under the folder
-        filter ``key``; None when they were kept for another filter, empty when none are kept or they cannot be read."""
+    @staticmethod
+    def _readers_mark(readers: Iterable[str]) -> str:
+        """The users a look read a folder as, short however many there are."""
+        return hashlib.sha256(",".join(sorted(readers)).encode()).hexdigest()
+
+    async def _forget_unfound_of_another_filter(self, key: str) -> None:
+        """Forget the chosen folders a look found as no one once the folder filter they were kept for is not the one
+        applied, so a filter changed and changed back looks for them again."""
+        try:
+            state = await self.config_service.get_config(
+                self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
+            )
+            if isinstance(state, dict) and state and state.get("filter") != key:
+                await self.config_service.set_config(self._unfound_path(), {}, keep_in_cache=False)
+        except Exception as e:  # ``_read_unfound`` still keeps them only for the filter they were kept for
+            error_class.log_failure(self.logger, "box.scope.unfound_unforgotten", e, include_error_text=False)
+
+    async def _read_unfound(self, key: str, readers: Iterable[str]) -> frozenset[str] | None:
+        """The chosen folders a finished look among the users no walk reads (``readers``) found as none of them, under
+        the folder filter ``key``; None when they were kept for another filter or other users (a user added since was
+        never asked), empty when none are kept or they cannot be read."""
         try:
             state = await self.config_service.get_config(
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
@@ -3409,15 +3430,13 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return frozenset()
         if not isinstance(state, dict) or not state:
             return frozenset()
-        # shortcut: a filter changed and changed back with no full sync missing a folder in between keeps its old
-        # answer; forget it in ``_locate_chosen_folders`` if that matters.
-        if state.get("filter") != key:
+        if state.get("filter") != key or state.get("readers") != self._readers_mark(readers):
             return None
         return frozenset(str(f) for f in state.get("ids") or [])
 
-    async def _save_unfound(self, key: str, folder_ids: set[str]) -> None:
+    async def _save_unfound(self, key: str, readers: Iterable[str], folder_ids: set[str]) -> None:
         try:
-            kept = {"filter": key, "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS]}
+            kept = {"filter": key, "readers": self._readers_mark(readers), "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS]}
             await self.config_service.set_config(self._unfound_path(), kept, keep_in_cache=False)
         except Exception as e:  # looked for again next full sync
             error_class.log_failure(self.logger, "box.scope.unfound_unsaved", e, include_error_text=False)
