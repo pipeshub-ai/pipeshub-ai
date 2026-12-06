@@ -6902,7 +6902,9 @@ class TestStreamRecord:
         assert result is not None  # StreamingResponse
 
     @staticmethod
-    def _page_stream_with_unlisted_attachments(stored_children: list[Any]) -> tuple[ConfluenceConnector, Any]:
+    def _page_stream_with_unlisted_attachments(
+        stored_children: list[Any], shown: str | None = "logo.png",
+    ) -> tuple[ConfluenceConnector, Any]:
         c = _mk_connector()
         record = MagicMock(
             record_type=RecordType.CONFLUENCE_PAGE, record_name="My Page", external_record_id="p1", id="rec-1",
@@ -6912,15 +6914,18 @@ class TestStreamRecord:
         ds = MagicMock()
         ds.get_page_attachments = AsyncMock(return_value=_mk_resp(503, {}))
         c._get_fresh_datasource = AsyncMock(return_value=ds)
-        c._fetch_page_data_with_adf = AsyncMock(return_value={"id": "p1", "body": {"atlas_doc_format": {"value": "{}"}}})
+        body = {"type": "doc", "content": [
+            {"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": shown}}] if shown else []}
+        c._fetch_page_data_with_adf = AsyncMock(
+            return_value={"id": "p1", "body": {"atlas_doc_format": {"value": json.dumps(body)}}})
         c.data_entities_processor.get_records_by_parent = AsyncMock(return_value=stored_children)
         c._parse_confluence_page_to_blocks = AsyncMock(return_value=MagicMock(model_dump_json=MagicMock(return_value="{}")))
         return c, record
 
     @pytest.mark.asyncio
     async def test_stream_page_fails_when_its_attachments_cannot_be_listed_and_records_exist(self) -> None:
-        """Images with file records could not be inlined; the page is retried rather than indexed without them."""
-        image = MagicMock(record_type=RecordType.FILE, mime_type="image/png")
+        """The body shows an image that has a file record; the page is retried rather than indexed without it."""
+        image = MagicMock(record_type=RecordType.FILE, mime_type="image/png", record_name="logo.png")
         c, record = self._page_stream_with_unlisted_attachments([image])
         with pytest.raises(HTTPException) as caught:
             await c.stream_record(record)
@@ -6929,6 +6934,15 @@ class TestStreamRecord:
     @pytest.mark.asyncio
     async def test_stream_page_without_attachment_records_streams_when_the_list_fails(self) -> None:
         c, record = self._page_stream_with_unlisted_attachments([])
+        assert await c.stream_record(record) is not None
+
+    @pytest.mark.asyncio
+    async def test_stream_page_with_records_none_shown_streams_when_the_list_fails(self) -> None:
+        """A rate-limited list does not fail a page whose body shows none of its attachment records."""
+        other = MagicMock(record_type=RecordType.FILE, mime_type="application/pdf", record_name="doc.pdf")
+        c, record = self._page_stream_with_unlisted_attachments([other])
+        assert await c.stream_record(record) is not None
+        c, record = self._page_stream_with_unlisted_attachments([other], shown=None)
         assert await c.stream_record(record) is not None
 
     @pytest.mark.asyncio
@@ -9126,7 +9140,7 @@ class TestSyncContentEmbeddedImages:
     async def _sync_with_stored_image(
         *, image_size: object = 1024, in_body: bool = True, in_comment: bool = False,
         stored_revision: str = "1", listed_revision: str = "1", adf_status: int = 200,
-        stored_status: str = "COMPLETED", stored_mime: str = MimeTypes.BLOCKS.value,
+        stored_status: str = "COMPLETED", stored_mime: str = MimeTypes.BLOCKS.value, alt: str = "photo.png",
     ) -> list[str]:
         """Sync a page whose image attachment was stored as a file record before; return the deleted record ids."""
         c = _mk_connector()
@@ -9135,7 +9149,7 @@ class TestSyncContentEmbeddedImages:
         if image_size is not None:
             image["fileSize"] = image_size
         attachments = [image, {"id": "pdf-1", "title": "doc.pdf", "mediaType": "application/pdf", "fileSize": 10}]
-        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file"}}
+        media = {"type": "media", "attrs": {"id": "fid-1", "type": "file", "alt": alt}}
         ds = _mock_ds_for_embedded_images(
             content_type="page", attachments_v2=attachments, adf_status=adf_status,
             adf_body={"type": "doc", "content": [media] if in_body else []},
@@ -9178,6 +9192,11 @@ class TestSyncContentEmbeddedImages:
         A page whose image could not be downloaded fails its indexing, so it ends here as FAILED.
         """
         assert await self._sync_with_stored_image(stored_status=status) == []
+
+    @pytest.mark.asyncio
+    async def test_image_shown_under_another_name_keeps_the_file_record(self) -> None:
+        """A page stream without the attachment list matches records by name, so only those may go."""
+        assert await self._sync_with_stored_image(alt="A diagram of the flow") == []
 
     @pytest.mark.asyncio
     async def test_html_page_keeps_the_file_record(self) -> None:

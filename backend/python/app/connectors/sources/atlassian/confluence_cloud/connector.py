@@ -288,6 +288,15 @@ MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_INLINE_IMAGE_BYTES_PER_PAGE = 40 * 1024 * 1024
 
 
+def _normalized_name(name: object) -> str:
+    return str(name or "").strip().lower()
+
+
+def _media_name(media_info: dict[str, Any]) -> str:
+    """The file name an ADF media node shows, as `_resolve_confluence_attachment_id` matches it by name."""
+    return _normalized_name(media_info.get("filename") or media_info.get("alt"))
+
+
 def images_not_inlined(attachments: list[dict[str, Any]]) -> set[str]:
     """Image attachments left out of the page body, so they stay attachment records instead.
 
@@ -2494,7 +2503,8 @@ class ConfluenceConnector(BaseConnector):
                             attachment_data.get("_links") or {}
                         ).get("next")
                         embedded_image_ids: set[str] = set()
-                        # Images in the page body of known size: the ones the page's own blocks carry once it is indexed.
+                        # Images in the page body of known size, shown under their file name: the ones the page's own
+                        # blocks carry once it is indexed, and that a page stream can match to their records by name.
                         body_image_ids: set[str] = set()
 
                         # An empty v1 list that says more exist is read through v2 like a non-empty one.
@@ -2570,7 +2580,9 @@ class ConfluenceConnector(BaseConnector):
                                             mime_type = attachment_mime_types.get(attachment_id, "")
                                             if mime_type.startswith("image/") and attachment_id not in oversized_image_ids:
                                                 embedded_image_ids.add(attachment_id)
-                                                if self._attachment_size_known(attachments, attachment_id):
+                                                if self._attachment_size_known(attachments, attachment_id) and (
+                                                    _media_name(media_info) in self._attachment_names(attachments, attachment_id)
+                                                ):
                                                     body_image_ids.add(attachment_id)
 
                                 # Comments are streamed into the page only when indexed; otherwise their images stay files.
@@ -3500,12 +3512,32 @@ class ConfluenceConnector(BaseConnector):
                     unread=False,
                 )
 
-    async def _has_attachment_records(self, page_id: str) -> bool:
-        """Whether the page has stored attachment file records (folders aside)."""
+    async def _shows_attachment_records(self, page_id: str, page_data: dict[str, Any]) -> bool:
+        """Whether the page body shows an image whose stored file record a sync may remove.
+
+        Without the attachment list a body image can only be matched to a record by name; a sync
+        removes a record only when the name matches too, so this finds every record it may remove.
+        """
+        adf = ((page_data.get("body") or {}).get("atlas_doc_format") or {}).get("value")
+        if isinstance(adf, str):
+            try:
+                adf = json.loads(adf)
+            except json.JSONDecodeError:
+                adf = None
+        names = {_media_name(m) for m in extract_media_from_adf(adf)} - {""} if isinstance(adf, dict) else set()
+        if not names:
+            return False
         children = await self.data_entities_processor.get_records_by_parent(
             connector_id=self.connector_id, parent_external_record_id=page_id
         )
-        return any(c.record_type == RecordType.FILE and not _is_folder(c) for c in children)
+        return any(
+            c.record_type == RecordType.FILE and not _is_folder(c) and _normalized_name(c.record_name) in names
+            for c in children
+        )
+
+    @staticmethod
+    def _attachment_names(attachments: list[dict[str, Any]], attachment_id: str) -> set[str]:
+        return {_normalized_name(att.get("title")) for att in attachments if att.get("id") == attachment_id}
 
     @staticmethod
     def _attachment_size_known(attachments: list[dict[str, Any]], attachment_id: str) -> bool:
@@ -6134,9 +6166,9 @@ class ConfluenceConnector(BaseConnector):
                 except Exception as e:
                     self.logger.warning(f"Failed to fetch attachments for streaming: {e}", exc_info=True)
                     attachments_data = []
-                if attachments_cut_short and await self._has_attachment_records(record.external_record_id):
-                    # Without the full list its images that still have file records can't be inlined, and a
-                    # sync removes those records once the page is indexed.
+                if attachments_cut_short and await self._shows_attachment_records(record.external_record_id, page_data):
+                    # Without the full list the body's images that still have file records can't be inlined,
+                    # and a sync removes those records once the page is indexed.
                     raise InlineImageUnavailable(f"The attachments of page {record.external_record_id} could not be listed")
 
                 attachment_children_map = await self._process_page_attachments_for_children(
