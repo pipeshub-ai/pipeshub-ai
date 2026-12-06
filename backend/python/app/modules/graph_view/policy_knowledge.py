@@ -136,7 +136,10 @@ class KnowledgeVisibilityPolicy:
                 out.add(nid)
             elif kind == "team" and ident in team_ids:
                 out.add(nid)
-            elif kind in {"user", "person"} and (ident == key or ident in co_members or _supported(nid, mentioned_from, readable)):
+            elif kind in {"user", "person"} and (
+                ident == key or ident == self._user_id or ident == "me" or ident in co_members
+                or _supported(nid, mentioned_from, readable)
+            ):
                 out.add(nid)
             elif kind in {"group", "role"} and ident in own_groups:
                 out.add(nid)

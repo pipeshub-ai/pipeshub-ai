@@ -50,8 +50,9 @@ class KnowledgeSource:
                for a in q.anchors):
             policy_edges = set(policy_edges) | {_MEMBERSHIP}
 
-        raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=q.anchors)
         key = await self._user_key()
+        caller_anchor = self._caller_anchor(q.anchors, key)
+        raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=q.anchors)
         teams, _total = await self._graph.get_user_teams(
             key, org_id=self._org_id, is_org_admin=await self._admin(q), include_service_accounts=False, limit=500,
         )
@@ -73,7 +74,14 @@ class KnowledgeSource:
             if row["type"] not in KNOWLEDGE_EDGE_TYPES and row["type"] != _MEMBERSHIP:
                 continue
             src, dst = _nid(row["fromKind"], row["fromId"]), _nid(row["toKind"], row["toId"])
-            if src not in set(q.anchors) and dst not in set(q.anchors):
+            if caller_anchor and src == _nid("user", key):
+                src = caller_anchor
+            if caller_anchor and dst == _nid("user", key):
+                dst = caller_anchor
+            anchors = set(q.anchors)
+            if caller_anchor:
+                anchors.add(_nid("user", key))
+            if src not in anchors and dst not in anchors:
                 continue
             # Another person's membership of a synced group is not a hop.
             if row["type"] == _MEMBERSHIP and row["toKind"] in {"group", "role"} and row["fromId"] != key:
@@ -93,15 +101,25 @@ class KnowledgeSource:
             anchors=list(q.anchors), truncated=truncated, graph_status="ready",
         )
 
+    def _caller_anchor(self, anchors: list[str], key: str) -> str | None:
+        """The anchor that is this caller, including ``user:me`` and the account id."""
+        aliases = {key, self._user_id, "me"}
+        for anchor in anchors:
+            parsed = parse_knowledge_id(anchor)
+            if parsed and parsed[0] == "user" and parsed[1] in aliases:
+                return anchor
+        return None
+
     def _membership_rows(self, anchors: list[str], key: str, teams: list[dict]) -> list[dict]:
         anchor_set = set(anchors)
         rows: list[dict] = []
-        caller = _nid("user", key)
+        caller = self._caller_anchor(anchors, key) or _nid("user", key)
         for team in teams:
             tid = team["id"]
             team_nid = _nid("team", tid)
-            if caller in anchor_set or team_nid in anchor_set:
-                rows.append({"fromKind": "user", "fromId": key, "toKind": "team", "toId": tid, "type": _MEMBERSHIP})
+            if caller in anchor_set or _nid("user", key) in anchor_set or team_nid in anchor_set:
+                parsed = parse_knowledge_id(caller)
+                rows.append({"fromKind": "user", "fromId": parsed[1] if parsed else key, "toKind": "team", "toId": tid, "type": _MEMBERSHIP})
             if team_nid in anchor_set:
                 for member in team.get("members") or []:
                     mid = member.get("id")
@@ -136,7 +154,8 @@ class KnowledgeSource:
             props["recordCount"] = count
             props["recordCountAtLeast"] = bool(ent.get("capped"))
         elif kind in {"user", "person"}:
-            user = await self._graph.get_user_by_user_id(user_id=ident, org_id=self._org_id)
+            who = self._user_id if kind == "user" and ident in {key, self._user_id, "me"} else ident
+            user = await self._graph.get_user_by_user_id(user_id=who, org_id=self._org_id)
             if user:
                 label = user.get("fullName") or ident
                 if user.get("email"):

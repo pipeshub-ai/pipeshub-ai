@@ -21,6 +21,8 @@ export interface ToolbarProps {
   onForward: () => void;
   onFit: () => void;
   onToggleView: () => void;
+  /** Direction and include-tests belong to the code graph. */
+  codeControls?: boolean;
 }
 
 export function Toolbar(props: ToolbarProps) {
@@ -37,20 +39,23 @@ export function Toolbar(props: ToolbarProps) {
           <span aria-hidden="true"><MaterialIcon name="arrow_forward" size={18} /></span>
         </IconButton>
       </Tooltip>
-      <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
-        <SegmentedControl.Root size="2" value={props.direction} onValueChange={(v) => props.onDirection(v as Direction)}>
-          {/* In the order the picture reads: what uses it on the left, what it uses on the right. */}
-          <SegmentedControl.Item value="inbound">{t('graph.ui.direction.inbound')}</SegmentedControl.Item>
-          <SegmentedControl.Item value="any">{t('graph.ui.direction.any')}</SegmentedControl.Item>
-          <SegmentedControl.Item value="outbound">{t('graph.ui.direction.outbound')}</SegmentedControl.Item>
-        </SegmentedControl.Root>
-      </div>
-      <Text as="label" size="2">
-        <Flex gap="2" align="center">
-          <Switch checked={props.includeTests} onCheckedChange={props.onIncludeTests} />
-          {t('graph.ui.includeTests')}
-        </Flex>
-      </Text>
+      {props.codeControls !== false ? (
+        <>
+          <div style={{ maxWidth: '100%', overflowX: 'auto' }}>
+            <SegmentedControl.Root size="2" value={props.direction} onValueChange={(v) => props.onDirection(v as Direction)}>
+              <SegmentedControl.Item value="inbound">{t('graph.ui.direction.inbound')}</SegmentedControl.Item>
+              <SegmentedControl.Item value="any">{t('graph.ui.direction.any')}</SegmentedControl.Item>
+              <SegmentedControl.Item value="outbound">{t('graph.ui.direction.outbound')}</SegmentedControl.Item>
+            </SegmentedControl.Root>
+          </div>
+          <Text as="label" size="2">
+            <Flex gap="2" align="center">
+              <Switch checked={props.includeTests} onCheckedChange={props.onIncludeTests} />
+              {t('graph.ui.includeTests')}
+            </Flex>
+          </Text>
+        </>
+      ) : null}
       {!props.tableView && !props.tableOnly ? (
         <Tooltip content={t('graph.ui.fit')}>
           <IconButton variant="soft" size="2" disabled={!props.hasGraph} aria-label={t('graph.ui.fit')} onClick={props.onFit}>

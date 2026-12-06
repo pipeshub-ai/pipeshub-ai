@@ -1,7 +1,7 @@
 'use client';
 
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FAMILY_HUE,
@@ -51,7 +51,7 @@ export interface DetailPanelProps {
   path?: PathView | null;
   onClosePath?: () => void;
   /** Knowledge only: the caller's own chain to this node. */
-  onWhy?: (id: NodeId) => Promise<{ id: string; label?: string }[]>;
+  onWhy?: (id: NodeId) => Promise<{ id: string; label?: string; kind?: string }[]>;
 }
 
 const line = (hue: string, dashed = false) => (
@@ -111,7 +111,8 @@ export function DetailPanel(props: DetailPanelProps) {
 
 function Details({ model, selection, edgeSelection = null, focus = null, onOpen, onExpand, onShowMore, onOnly, onSelect, selectionGone = false, readLines, pathFrom = null, onStartPath, onPathTo, path = null, onWhy }: DetailPanelProps) {
   const { t, i18n } = useTranslation();
-  const [why, setWhy] = useState<{ id: string; label?: string }[] | null>(null);
+  const [why, setWhy] = useState<{ id: string; label?: string; kind?: string }[] | null>(null);
+  useEffect(() => { setWhy(null); }, [selection]);
   const fmt = (n: number) => n.toLocaleString(i18n.language);
   const names = displayLabels(model.nodes);
   const edge = edgeSelection ? model.edges[edgeSelection] : undefined;
@@ -201,7 +202,10 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
           </Button>
         ) : null}
         {onWhy ? (
-          <Button size="2" variant="soft" onClick={() => void onWhy(node.id).then(setWhy)}>
+          <Button size="2" variant="soft" onClick={() => {
+            setWhy(null);
+            void onWhy(node.id).then(setWhy).catch(() => setWhy(null));
+          }}>
             {t('graph.knowledge.why', { defaultValue: 'Why can I see this?' })}
           </Button>
         ) : null}
@@ -218,7 +222,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         </Flex>
       ) : null}
       {why ? (
-        <Text size="2">{why.map((step) => step.label || step.id).join(' → ')}</Text>
+        <Text size="2">{why.map((step) => step.label || step.kind || t('graph.knowledge.step', { defaultValue: 'Step' })).join(' → ')}</Text>
       ) : null}
       {groups.length ? (
         <Flex direction="column" gap="1">

@@ -257,7 +257,6 @@ export function FilePreviewInlinePanel({
               {t('kb.chatWithSelection')}
             </Button>
           )}
-          {relatedRecordId ? <RelatedRecords recordId={relatedRecordId} /> : null}
           {canDownload && (
             <IconButton
               variant="ghost"
@@ -293,6 +292,12 @@ export function FilePreviewInlinePanel({
           )}
         </Flex>
       </Flex>
+
+      {relatedRecordId ? (
+        <Box px="4" pt="3">
+          <RelatedRecords recordId={relatedRecordId} />
+        </Box>
+      ) : null}
 
       {/* ── Tabs ── */}
       <Box
