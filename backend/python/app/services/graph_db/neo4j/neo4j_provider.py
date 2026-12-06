@@ -265,6 +265,7 @@ from app.services.graph_db.common.utils import (
     within_param,
 )
 from app.services.graph_db.conditions import (
+    CONTAINS_TEXT,
     EQ,
     GE,
     IS_NULL,
@@ -2631,7 +2632,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise ValueError("after_key needs sort_field='_key'")
         try:
             label = collection_to_label(collection)
-            where_clauses, parameters = self._condition_clauses(conditions)
+            where_clauses, parameters = self._condition_clauses(conditions, collection=collection)
             parameters.update({"skip": skip, "limit": limit})
             if filters:
                 for field, value in filters.items():
@@ -5925,8 +5926,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return bool(rows)
 
     @staticmethod
-    def _condition_clauses(conditions: Sequence[Cond], var: str = "n") -> tuple[list[str], dict[str, Any]]:
-        """``WHERE`` terms and parameters for ``conditions`` on ``var`` (field names are parameters, never inlined)."""
+    def _condition_clauses(
+        conditions: Sequence[Cond], var: str = "n", collection: str | None = None,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """``WHERE`` terms and parameters for ``conditions`` on ``var`` (field names are parameters, never inlined).
+
+        ``collection`` names the JSON-encoded fields (stored here as JSON text): ``contains_text`` treats them as the
+        objects they are, never as text."""
+        json_fields = JSON_ENCODED_FIELDS.get(collection, frozenset()) if collection else frozenset()
         clauses: list[str] = []
         parameters: dict[str, Any] = {}
         no_value = {
@@ -5934,11 +5941,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             NOT_TRUE: "coalesce({f}, false) <> true", NOT_FALSE: "coalesce({f} = false, false) = false",
         }
         for i, cond in enumerate(conditions):
+            # A document's `_key` is the node's `id` here.
+            name = "id" if cond.field == "_key" else cond.field
             # A plain name is written as a property, so the planner can use an index on it; any other through a parameter.
-            if _PLAIN_PROPERTY.fullmatch(cond.field):
-                field = f"{var}.`{cond.field}`"
+            if _PLAIN_PROPERTY.fullmatch(name):
+                field = f"{var}.`{name}`"
             else:
-                parameters[f"f{i}"] = cond.field
+                parameters[f"f{i}"] = name
                 field = f"{var}[$f{i}]"
             if cond.op in no_value:
                 clauses.append(no_value[cond.op].format(f=field))
@@ -5953,6 +5962,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             elif cond.op == GE:
                 # A comparison across types is null, which WHERE drops: only a number passes.
                 clauses.append(f"coalesce({field} >= $v{i}, false)")
+            elif cond.op == CONTAINS_TEXT:
+                if name in json_fields:
+                    clauses.append("false")
+                    continue
+                # toLower of a non-string raises, and AND does not short-circuit: CASE tests the type first.
+                clauses.append(
+                    f"CASE WHEN {field} IS :: STRING NOT NULL THEN replace(toLower(replace({field}, 'İ', 'i')), 'ς', 'σ') "
+                    f"CONTAINS replace(toLower(replace($v{i}, 'İ', 'i')), 'ς', 'σ') ELSE false END"
+                )
             else:
                 clauses.append(f"({field} IS NULL OR {field} <= $v{i})")
         return clauses, parameters
@@ -5972,7 +5990,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         label = collection_to_label(collection)
         self.validator.validate_node_update(collection, updates)
         neo4j_updates = self._arango_to_neo4j_node(updates, collection)
-        clauses, parameters = self._condition_clauses(conditions)
+        clauses, parameters = self._condition_clauses(conditions, collection=collection)
         parameters.update({"key": key, "updates": neo4j_updates})
         unset_clause = ""
         for j, name in enumerate(unset):
@@ -6103,7 +6121,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         while this waited is seen by the check."""
         if not keys:
             return []
-        clauses, parameters = self._condition_clauses(conditions)
+        clauses, parameters = self._condition_clauses(conditions, collection=collection)
         parameters["keys"] = list(dict.fromkeys(keys))
         if unless_edges:
             clauses.append(f"NOT {self._edge_exists_cypher(unless_edges, ignore_edges, parameters)}")
@@ -6138,7 +6156,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         for key, updates in updates_by_key.items():
             self.validator.validate_node_update(collection, dict(updates))
             rows_in.append({"k": key, "u": self._arango_to_neo4j_node(dict(updates), collection)})
-        clauses, parameters = self._condition_clauses(conditions)
+        clauses, parameters = self._condition_clauses(conditions, collection=collection)
         parameters["rows"] = rows_in
         rows = await self.client.execute_query(
             f"""
