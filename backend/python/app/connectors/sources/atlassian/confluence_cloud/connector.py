@@ -106,6 +106,7 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
+from app.connectors.sources.atlassian.core.adf_markdown import media_reference
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
     INCLUDE_JIRA_SCOPE,
@@ -279,6 +280,26 @@ class ContentListing(NamedTuple):
 
 # Constant for pseudo-user group prefix
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
+
+# Whether a shown image's file record, by its indexing status, is linked instead of inlining the image.
+# Linked only once the record's content is indexed (COMPLETED). A record still on its way may yet fail,
+# and one waiting for multimodal models is not requeued when they are enabled, while a page re-index
+# restores an inline copy; so every other status keeps the image inline, at worst a second copy until
+# the page is next indexed, never a missing one. Every status is decided here.
+LINKS_RECORD_BY_STATUS: dict[str, bool] = {
+    ProgressStatus.COMPLETED.value: True,
+    ProgressStatus.NOT_STARTED.value: False,
+    ProgressStatus.QUEUED.value: False,
+    ProgressStatus.IN_PROGRESS.value: False,
+    ProgressStatus.PAUSED.value: False,
+    ProgressStatus.FAILED.value: False,
+    ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value: False,
+    ProgressStatus.AUTO_INDEX_OFF.value: False,
+    ProgressStatus.EMPTY.value: False,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: False,
+    ProgressStatus.SKIPPED.value: False,
+    ProgressStatus.PASSWORD_PROTECTED.value: False,
+}
 
 # Largest image inlined into a page's content (10 MiB, as fetch_authenticated_binary allows).
 MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
@@ -2651,12 +2672,14 @@ class ConfluenceConnector(BaseConnector):
                                     if not attachment_id:
                                         continue
 
-                                    if attachment_id in embedded_image_ids:
-                                        continue
                                     existing_attachment = await self.data_entities_processor.get_record_by_external_id(
                                         connector_id=self.connector_id,
                                         external_record_id=attachment_id
                                     )
+                                    # A shown image is inlined unless it already has a record; that record is the
+                                    # page's copy (linked, not inlined), so it stays current like any attachment.
+                                    if attachment_id in embedded_image_ids and existing_attachment is None:
+                                        continue
 
                                     attachment_record = self._transform_to_attachment_file_record(
                                         attachment,
@@ -6101,6 +6124,7 @@ class ConfluenceConnector(BaseConnector):
                     self.logger.warning(f"Failed to fetch attachments for streaming: {e}", exc_info=True)
                     attachments_data = []
 
+                indexed_attachment_ids: set[str] = set()
                 attachment_children_map = await self._process_page_attachments_for_children(
                     attachments_data,
                     record.external_record_id,
@@ -6108,6 +6132,7 @@ class ConfluenceConnector(BaseConnector):
                     record.external_record_group_id,
                     record.weburl,
                     attachment_api_base_url=attachments_api_base_url,
+                    indexed_out=indexed_attachment_ids,
                 )
 
                 # Build MIME types map from attachments_data
@@ -6130,6 +6155,7 @@ class ConfluenceConnector(BaseConnector):
                     attachment_mime_types=attachment_mime_types,
                     attachments_data=attachments_data,
                     record_type=record.record_type,
+                    linked_ids=frozenset(indexed_attachment_ids),
                 )
 
                 # Serialize and stream
@@ -6565,17 +6591,48 @@ class ConfluenceConnector(BaseConnector):
 
         return None
 
+    @staticmethod
+    def _name_linked_media(adf: object, attachments: list[dict[str, Any]], kept_as_records: frozenset[str]) -> None:
+        """Give a linked (not inlined) image that the body shows without a name its attachment's title.
+
+        It is left out of the blocks, so its text reference is all the body keeps of it; a media node
+        with neither ``alt`` nor ``__fileName`` would otherwise leave nothing where it is shown.
+        """
+        if not kept_as_records or not isinstance(adf, dict):
+            return
+        titles = {
+            att.get("fileId"): att.get("title") for att in attachments
+            if att.get("fileId") and str(att.get("id")) in kept_as_records and att.get("title")
+        }
+        stack: list[Any] = [adf]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            attrs = node.get("attrs")
+            # The same name test the parser's text reference uses, so a blank alt counts as none.
+            if (
+                node.get("type") == "media" and isinstance(attrs, dict)
+                and not media_reference(attrs) and attrs.get("id") in titles
+            ):
+                attrs["alt"] = titles[attrs["id"]]
+            stack.extend(node.get("content") or [])
+
     def _create_confluence_media_fetcher(
         self,
         page_id: str,
         content_type: str = "page",
         attachments_data: list[dict[str, Any]] | None = None,
+        kept_as_records: frozenset[str] = frozenset(),
     ) -> Callable[[str, str], Awaitable[str | None]]:
         """
         Create a media fetcher callback bound to a specific Confluence page.
 
         Attachment metadata is loaded at most once per page and discarded when
-        streaming for that page completes.
+        streaming for that page completes. An image whose attachment is in
+        ``kept_as_records`` already has its own file record, which is indexed on its
+        own and linked to the page, so it is not inlined again (the parser keeps a
+        text reference where it is shown).
         """
         captured_page_id = page_id
         captured_content_type = content_type
@@ -6595,6 +6652,12 @@ class ConfluenceConnector(BaseConnector):
                     captured_page_id,
                     record_type,
                 )
+            if kept_as_records:
+                attachment_id = self._resolve_confluence_attachment_id(
+                    {"id": media_id, "filename": alt_text, "alt": alt_text}, page_attachments
+                )
+                if attachment_id and str(attachment_id) in kept_as_records:
+                    return None
             return await self._fetch_confluence_media_as_base64(
                 captured_page_id,
                 media_id,
@@ -6979,6 +7042,7 @@ class ConfluenceConnector(BaseConnector):
         attachment_mime_types: dict[str, str] | None = None,
         attachments_data: list[dict[str, Any]] | None = None,
         record_type: RecordType | None = None,
+        linked_ids: frozenset[str] | None = None,
     ) -> BlocksContainer:
         """
         Parse Confluence page ADF content into BlocksContainer with comments.
@@ -6999,6 +7063,8 @@ class ConfluenceConnector(BaseConnector):
             attachment_mime_types: Map of attachment_id -> mime_type
             attachments_data: List of attachment objects from API (for fileId matching)
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
+            linked_ids: Attachments whose indexed record is linked instead of inlining the image
+                (default: every attachment in ``attachment_children_map``)
 
         Returns:
             BlocksContainer with BlockGroups and Blocks
@@ -7024,10 +7090,16 @@ class ConfluenceConnector(BaseConnector):
         content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
 
         # One fetcher for the page and its comments, so the page's image budget covers both.
-        media_fetcher = self._create_confluence_media_fetcher(page_id, content_type, attachments_data=attachments_data)
+        # An image is linked as a child instead of inlined when its file record's status links it
+        # (``LINKS_RECORD_BY_STATUS``): one indexed copy each. Any other status keeps the image inline.
+        kept_as_records = frozenset(attachment_children_map or {}) if linked_ids is None else linked_ids
+        media_fetcher = self._create_confluence_media_fetcher(
+            page_id, content_type, attachments_data=attachments_data, kept_as_records=kept_as_records,
+        )
 
         # 1. Parse ADF content to blocks (title prepended inside parse_adf as block 0)
         page_title_str = str(page_title).strip() if page_title and str(page_title).strip() else None
+        self._name_linked_media(adf_dict, attachments_data or [], kept_as_records)
         blocks, block_groups = await parser.parse_adf(
             adf_content=adf_dict if adf_dict else {},
             media_fetcher=media_fetcher if adf_dict else None,
@@ -7035,9 +7107,6 @@ class ConfluenceConnector(BaseConnector):
             page_id=page_id,
             page_title=page_title_str,
         )
-
-        # Track attachment IDs that are used (embedded images)
-        used_attachment_ids: set[str] = set()
 
         # Helper function to resolve media from ADF to attachment IDs
         def resolve_attachment_id(media_info: dict[str, Any]) -> str | None:
@@ -7062,22 +7131,6 @@ class ConfluenceConnector(BaseConnector):
                             return att_id
 
             return None
-
-        def is_image_attachment(attachment_id: str) -> bool:
-            """Check if attachment is an image based on MIME type."""
-            _attachment_mime_types = attachment_mime_types or {}
-            mime_type = _attachment_mime_types.get(attachment_id, "")
-            return mime_type.startswith("image/")
-
-        # Images left out of the body stay attachment records
-        not_inlined = images_not_inlined(attachments_data or [])
-
-        # Track which attachments were used as images in blocks
-        if adf_dict:
-            for media_info in extract_media_from_adf(adf_dict):
-                attachment_id = resolve_attachment_id(media_info)
-                if attachment_id and is_image_attachment(attachment_id) and attachment_id not in not_inlined:
-                    used_attachment_ids.add(attachment_id)
 
         # 2. Fetch and process comments
         footer_comments: list[dict[str, Any]] = []
@@ -7175,6 +7228,7 @@ class ConfluenceConnector(BaseConnector):
                         continue
 
                     # Parse comment ADF directly to Blocks
+                    self._name_linked_media(comment_body_adf, attachments_data or [], kept_as_records)
                     comment_blocks, comment_block_groups = await parser.parse_adf(
                         adf_content=comment_body_adf,
                         media_fetcher=media_fetcher,
@@ -7260,14 +7314,13 @@ class ConfluenceConnector(BaseConnector):
                     version = comment.get("version", {})
                     author_id = version.get("authorId", "Unknown")
 
-                    # Get file attachments used in this comment (images excluded)
+                    # Attachment records used in this comment (an image with a record is linked, not inlined)
                     comment_children: list[ChildRecord] = []
                     for media_info in extract_media_from_adf(comment_body_adf):
                         attachment_id = resolve_attachment_id(media_info)
                         if attachment_id and attachment_id in (attachment_children_map or {}):
                             comment_attachment_ids.add(attachment_id)
-                            if not is_image_attachment(attachment_id) or attachment_id in not_inlined:
-                                comment_children.append(attachment_children_map[attachment_id])
+                            comment_children.append(attachment_children_map[attachment_id])
 
                     # Create BlockComment for metadata only
                     block_comment = BlockComment(
@@ -7313,14 +7366,12 @@ class ConfluenceConnector(BaseConnector):
                             for att in comment.attachments:
                                 comment_attachment_ids.add(att.id)
 
-        # 6. Build non-comment attachments (excluding embedded images)
+        # 6. Build non-comment attachments; an image shown in the body that has a record is one of them
         remaining_attachments: list[ChildRecord] = []
         if attachment_children_map:
             for attachment_id, child_record in attachment_children_map.items():
                 if attachment_id in comment_attachment_ids:
                     continue  # Used in comment
-                if attachment_id in used_attachment_ids:
-                    continue  # Embedded image - already in blocks as IMAGE
                 remaining_attachments.append(child_record)
 
         # 7. Post-process blocks (fix indices, list numbering, grouping)
@@ -7416,12 +7467,14 @@ class ConfluenceConnector(BaseConnector):
         space_id: str,
         page_weburl: str | None,
         attachment_api_base_url: str | None = None,
+        indexed_out: set[str] | None = None,
     ) -> dict[str, ChildRecord]:
         """Link a page's stored attachment records as children of its blocks.
 
         Read only: the sync owns attachment records (it applies the attachment indexing
         filters and leaves images shown in the page out), so streaming never creates one.
         An attachment added since the last sync is linked once the sync has stored it.
+        ``indexed_out`` collects the ids whose record's status links it (``LINKS_RECORD_BY_STATUS``).
         """
         attachment_children_map: dict[str, ChildRecord] = {}
         for attachment in attachments_data:
@@ -7438,6 +7491,8 @@ class ConfluenceConnector(BaseConnector):
                     child_id=existing_record.id,
                     child_name=existing_record.record_name,
                 )
+                if indexed_out is not None and LINKS_RECORD_BY_STATUS.get(existing_record.indexing_status, False):
+                    indexed_out.add(str(attachment_id))
         return attachment_children_map
 
     async def _fetch_attachment_content(self, record: Record) -> AsyncGenerator[bytes, None]:
