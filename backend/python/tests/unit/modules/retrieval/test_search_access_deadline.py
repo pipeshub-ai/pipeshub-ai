@@ -395,3 +395,88 @@ async def test_record_id_notices_do_not_starve_or_fail_search_on_timeout(
     assert len(result["searchResults"]) == 1
     assert "accessNotices" not in result
     assert order == ["check_access", "notice_gate"]
+
+
+async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.permissions import access_status
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "2.0")
+    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 0.05)
+
+    allow_cleanup = asyncio.Event()
+    gate_cancelled = asyncio.Event()
+    apps_cancelled = asyncio.Event()
+
+    async def hung_cleanup_gate(*_args: object, **_kwargs: object) -> dict[str, object]:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            gate_cancelled.set()
+            await allow_cleanup.wait()
+            raise
+        return {}
+
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"vr1": "rec1"})
+    service.graph_provider.check_access = AsyncMock(
+        return_value=AccessCheck(node_ids=frozenset({"rec1"}), records_by_vrid={"vr1": "rec1"}),
+    )
+    service.graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=hung_cleanup_gate)
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
+
+    try:
+        with deadline_mod.deadline_after(15.0):
+            result = await settle(service.search_with_filters(
+                queries=["how do I roll back"],
+                user_id="u1",
+                org_id="o1",
+                time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
+            ))
+        assert result["status"] == Status.SUCCESS.value
+        assert len(result["searchResults"]) == 1
+        assert "accessNotices" not in result
+        assert len(mod._BACKGROUND_NOTICE_TASKS) >= 1
+        await asyncio.sleep(0)
+        assert gate_cancelled.is_set()
+    finally:
+        allow_cleanup.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert mod._BACKGROUND_NOTICE_TASKS == set()
+
+    # Verify _notice_apps also stops at its wait budget without awaiting cancellation cleanup.
+    allow_cleanup.clear()
+
+    async def hung_cleanup_apps(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            apps_cancelled.set()
+            await allow_cleanup.wait()
+            raise
+        return []
+
+    service.graph_provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": ["app1"]})
+    try:
+        with (
+            deadline_mod.deadline_after(15.0),
+            patch.object(access_status, "read_apps", AsyncMock(side_effect=hung_cleanup_apps)),
+        ):
+            apps_result = await settle(service.search_with_filters(
+                queries=["how do I roll back"],
+                user_id="u1",
+                org_id="o1",
+                time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
+            ))
+        assert apps_result["status"] == Status.SUCCESS.value
+        assert "accessNotices" not in apps_result
+        assert len(mod._BACKGROUND_NOTICE_TASKS) == 1
+        await asyncio.sleep(0)
+        assert apps_cancelled.is_set()
+    finally:
+        allow_cleanup.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert mod._BACKGROUND_NOTICE_TASKS == set()

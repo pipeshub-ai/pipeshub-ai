@@ -1245,12 +1245,28 @@ class _TransientContainers(Exception):
         result: AccessibleContainers,
         *,
         timed_out: bool = False,
-        budget: float | None = None,
+        deadline: float | None = None,
     ) -> None:
         super().__init__("accessible containers query failed")
         self.result = result
         self.timed_out = timed_out
-        self.budget = budget
+        self.deadline = deadline
+
+
+def _is_access_timeout_error(error: BaseException) -> bool:
+    """Return True when ``error`` (or its cause chain) is ``TimeoutError`` or a
+    Neo4j server transaction-expiry error (``TransactionTimedOut*``)."""
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, TimeoutError):
+            return True
+        code = getattr(cause, "code", None)
+        if isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
+            return True
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], node: str = "n") -> list[str]:
@@ -10559,7 +10575,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
                 if found.fallback_reason == "query_failed":
                     # memo keeps no failure: retried next ask or by longer-budget waiters
-                    raise _TransientContainers(found, timed_out=bool(timed_out), budget=compute_budget)
+                    raise _TransientContainers(found, timed_out=bool(timed_out), deadline=deadline)
                 return found
 
             tried_own = False
@@ -10568,7 +10584,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     try:
                         return await memo(key, compute)
                     except _TransientContainers as e:
-                        if not tried_own and e.timed_out and e.budget is not None:
+                        if not tried_own and e.timed_out and e.deadline is not None:
                             tried_own = True
                             continue
                         return e.result
@@ -10576,8 +10592,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 try:
                     return await asyncio.wait_for(memo(key, compute), timeout=rem)
                 except _TransientContainers as e:
-                    cur_rem = remaining_timeout(deadline)
-                    if not tried_own and e.timed_out and e.budget is not None and cur_rem > e.budget:
+                    _ = remaining_timeout(deadline)
+                    if (
+                        not tried_own
+                        and e.timed_out
+                        and e.deadline is not None
+                        and deadline > e.deadline
+                    ):
                         tried_own = True
                         continue
                     return e.result
@@ -10647,7 +10668,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if isinstance(apps, AccessibleContainers):
                 return apps
         except Exception as exc:
-            if isinstance(exc, TimeoutError) and _timed_out is not None:
+            if _is_access_timeout_error(exc) and _timed_out is not None:
                 _timed_out.append(True)
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
                                     op="_get_accessible_containers")
@@ -22243,7 +22264,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         from app.utils.turn_memo import memo
 
         return await memo(
-            ("kh_access_v3", user_key, org_id),
+            ("kh_access_v3", user_key, org_id, timeout),
             lambda: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=timeout),
         )
 

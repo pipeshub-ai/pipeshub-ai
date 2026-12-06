@@ -460,7 +460,6 @@ async def test_failed_content_search_cancels_by_name_task_immediately() -> None:
 
 
 @pytest.mark.asyncio
-async def test_route_timeout_during_by_name_task_cleanup_returns_search_timed_out(
 async def test_hung_by_name_cleanup_stops_at_budget_and_returns_failed_content_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -470,7 +469,6 @@ async def test_hung_by_name_cleanup_stops_at_budget_and_returns_failed_content_r
 
     from app.api.routes import search as search_route
 
-    monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "0.05")
     monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "2.0")
 
     req = MagicMock()
@@ -503,8 +501,6 @@ async def test_hung_by_name_cleanup_stops_at_budget_and_returns_failed_content_r
             raise
 
     try:
-        with patch.object(search_route, "_unindexed_matches", side_effect=slow_cleanup_by_name):
-            response = await search_route.search(
         with (
             patch.object(search_route, "_BY_NAME_CLEANUP_WAIT_SECONDS", 0.05),
             patch.object(search_route, "_unindexed_matches", side_effect=slow_cleanup_by_name),
@@ -514,7 +510,6 @@ async def test_hung_by_name_cleanup_stops_at_budget_and_returns_failed_content_r
                 body=search_route.SearchQuery(query="pricing", rewriteQuery=False, limit=10),
                 retrieval_service=retrieval,
                 graph_provider=MagicMock(),
-            )
             ))
         assert cancelled.is_set()
         assert len(search_route._BACKGROUND_TITLE_TASKS) == 1
@@ -525,7 +520,6 @@ async def test_hung_by_name_cleanup_stops_at_budget_and_returns_failed_content_r
 
     assert search_route._BACKGROUND_TITLE_TASKS == set()
     assert response.status_code == 503
-    assert json.loads(response.body)["status"] == "search_timed_out"
     assert json.loads(response.body)["status"] == "permission_check_unavailable"
 
 
