@@ -29,7 +29,7 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
+from app.connectors.core.base.error.stream_errors import not_found_at_source, raise_for_stream_fetch
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
@@ -69,6 +69,7 @@ from .common.utils import (
     sync_window_start,
 )
 from .constants import ISSUE_PAGE_SIZE
+from .issue_reconciler import issue_moved
 from .models import GitHubLiterals, RecordUpdate
 
 if TYPE_CHECKING:
@@ -789,9 +790,11 @@ class IssuesSync:
                 message=issue_res.error,
             )
         issue = issue_res.data
+        if await self._moved_out(repo_id, issue, issue_number):
+            raise not_found_at_source(c.display_name)
 
         markdown_raw: str = getattr(issue, "body", "") or ""
-        body_with_images = await c.comments.embed_images_as_base64(markdown_raw)
+        body_with_images = await c.comments.embed_images_as_base64(markdown_raw, record)
         linked: set[str] = set()
         child_records, remaining = await c.comments.make_child_records_of_attachments(markdown_raw, record, linked)
 
@@ -824,6 +827,25 @@ class IssuesSync:
         wire_block_group_parent_children(block_groups)
         blocks_container = BlocksContainer(blocks=[], block_groups=block_groups)
         return blocks_container.model_dump_json(indent=2).encode(GitHubLiterals.UTF_8.value)
+
+    async def _moved_out(self, repo_id: int, issue: Any, number: int) -> bool:
+        """True when the issue now lives in another repository, so its content is not this record's.
+
+        A repository renamed since its lookup was cached redirects too, so a mismatch
+        is checked again against a fresh lookup before it counts. A failed lookup
+        counts as moved: serving another repository's issue is worse than a retry.
+        """
+        c = self.c
+
+        def moved(res: Any) -> bool:
+            return not res.success or res.data is None or issue_moved(
+                issue, res.data.owner.login, res.data.name, number,
+            )
+
+        if not moved(await c.runtime.get_repo_by_id(repo_id)):
+            return False
+        await c.runtime.forget_repo_lookup(repo_id)
+        return moved(await c.runtime.get_repo_by_id(repo_id))
 
     # ------------------------------------------------------------------
     # Reindex helpers
@@ -859,6 +881,9 @@ class IssuesSync:
             self.logger.error("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
             return None
         issue = issue_res.data
+        if await self._moved_out(repo_id, issue, number):
+            self.logger.info("GitHub issue of record %s moved to another repository; not reindexing it", record.id)
+            return None
         new_rev = str(epoch_ms_or_now(issue.updated_at))
         if getattr(record, "external_revision_id", None) == new_rev:
             return None

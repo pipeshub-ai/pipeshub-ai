@@ -94,6 +94,7 @@ def make_mock_connector() -> MagicMock:
         return await runtime.ds_call(c.data_source.get_repo_by_id, repo_id)
 
     runtime.get_repo_by_id = AsyncMock(side_effect=_get_repo_by_id)
+    runtime.forget_repo_lookup = AsyncMock()
     c.runtime = runtime
 
     rsp = MagicMock()

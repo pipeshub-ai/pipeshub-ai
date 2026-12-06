@@ -1073,6 +1073,22 @@ class TestReindexCheck:
         )
         assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is None
 
+    async def test_a_transferred_issue_is_not_reindexed_from_its_new_repository(self) -> None:
+        c = make_mock_connector()
+        moved = _issue(number=3, title="Private report")
+        moved.html_url = "https://github.com/acme/security/issues/3"
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "get_repo_by_id": ok_response(make_repo(repo_id=42)),
+            "get_issue": ok_response(moved),
+        })
+        record = TicketRecord(
+            id="r1", org_id="org-1", record_name="x", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+            external_revision_id="stale-rev",
+        )
+        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is None
+
     async def test_issue_lookup_failure_returns_none(self) -> None:
         c = make_mock_connector()
         c.runtime.ds_call.side_effect = _dispatch(c, {
@@ -1212,6 +1228,51 @@ class TestBuildTicketBlocks:
 
         assert b"Crash" in payload
         c.comments.build_issue_comment_blocks.assert_awaited_once()
+
+    @staticmethod
+    def _record() -> TicketRecord:
+        return TicketRecord(
+            id="r1", org_id="org-1", record_name="Crash", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+        )
+
+    async def test_a_transferred_issue_is_not_served_as_this_record(self) -> None:
+        """GitHub answers 301 for a transferred issue and the client follows it, so the
+        answer is the new (possibly private) repository's issue."""
+        c = make_mock_connector()
+        moved = _issue(number=3, title="Private report")
+        moved.html_url = "https://github.com/acme/security/issues/3"
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "get_repo_by_id": ok_response(make_repo(repo_id=42)),
+            "get_issue": ok_response(moved),
+        })
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+
+        with pytest.raises(HTTPException) as exc:
+            await IssuesSync(c).build_ticket_blocks(self._record())
+
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
+        c.comments.embed_images_as_base64.assert_not_awaited()
+        c.runtime.forget_repo_lookup.assert_awaited_once_with(42)
+
+    async def test_a_repository_renamed_since_the_cached_lookup_is_not_taken_for_a_transfer(self) -> None:
+        c = make_mock_connector()
+        issue = _issue(number=7, title="Crash")  # html_url under acme/widgets, the new name
+        lookups = iter([make_repo(repo_id=42, name="old-name")] * 2 + [make_repo(repo_id=42)])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(issue)
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
+        c.runtime.forget_repo_lookup.assert_awaited_once_with(42)
 
     async def test_repo_resolve_failure_raises(self) -> None:
         c = make_mock_connector()
