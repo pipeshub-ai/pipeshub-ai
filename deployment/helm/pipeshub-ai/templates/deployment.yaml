@@ -261,6 +261,11 @@ spec:
             - name: node-logs
               mountPath: {{ .Values.logging.nodeFiles.path | quote }}
             {{- end }}
+            {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+            # The code graph's scratch tables: an ephemeral volume of their own, sized by codeGraph.scratch.
+            - name: code-graph-scratch
+              mountPath: /data/code-graph-scratch
+            {{- end }}
             {{- if .Values.persistence.enabled }}
             # Shared persistent data (uploads, local KV state, etc.). With multiple
             # replicas this PVC MUST be ReadWriteMany — validation in _helpers.tpl
@@ -395,6 +400,11 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+        - name: code-graph-scratch
+          emptyDir:
+            sizeLimit: {{ include "pipeshub-ai.codeGraphScratchSize" . | trim | quote }}
+        {{- end }}
         {{- if .Values.logging.nodeFiles.enabled }}
         - name: node-logs
           emptyDir: {}

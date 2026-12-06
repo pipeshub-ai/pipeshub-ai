@@ -10,6 +10,7 @@ overwritten (O-6).
 from __future__ import annotations
 
 import random
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -20,7 +21,7 @@ from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
     from logging import Logger
 
     from app.modules.code_graph.edge_builder import EdgeBuildResult
@@ -56,6 +57,9 @@ REQUEST_IN_FLIGHT_MS = 60_000
 # last file makes; the reconciler only needs to look back now and then.
 _DEFER_MS = 30 * 60_000
 _SETTLE_ATTEMPTS = 3
+_OWED_FILES_RETRY_MS = 10 * 60_000
+_WAITING_RETRY_MAX_MS = 10 * 60_000        # a build waiting for memory or scratch disk is tried again within this
+_OWED_FILES_RETRY_MAX_MS = 6 * 3_600_000
 
 
 class BuildOutcome(str, Enum):
@@ -66,7 +70,12 @@ class BuildOutcome(str, Enum):
     WAITING_ON_INDEXING = "waiting_on_indexing"
     RETRYING = "retrying"
     FAILED = "failed"
-    TOO_LARGE = "too_large"
+    TOO_LARGE = "too_large"   # kept so rows written by older releases still parse; never written now
+    # The graph is built except the files in ``skipped`` (they keep the edges they had).
+    PARTIAL = "partial"
+    # No build could run for want of memory or scratch disk; retried, never a failure.
+    WAITING_ON_MEMORY = "waiting_on_memory"
+    DEFERRED_DISK = "deferred_disk"
 
 
 class GraphStatus(str, Enum):
@@ -81,6 +90,9 @@ class GraphStatus(str, Enum):
     RETRYING = "retrying"
     FAILED = "failed"
     TOO_LARGE = "too_large"
+    PARTIAL = "partial"
+    WAITING_ON_MEMORY = "waiting_on_memory"
+    DEFERRED_DISK = "deferred_disk"
 
 
 class BuildState(NamedTuple):
@@ -102,6 +114,21 @@ class BuildState(NamedTuple):
     last_full_build: int | None = None
     # EDGE_RULES_VERSION of the last full build; another means rebuild in full.
     build_version: str | None = None
+    # The records the running build selected, written before its first edge. A retry builds the union of this and a
+    # fresh selection: the previous edges it was chosen from may be partly deleted after a crash.
+    selection: tuple[str, ...] | None = None
+    # Files a build could not process; they keep their edges and join every later selection until one builds.
+    skipped: tuple[str, ...] = ()
+    # What the last full and the last incremental build cost: the crossover between them is derived from these.
+    full_duration_ms: int | None = None
+    incremental_duration_ms: int | None = None
+    incremental_records: int | None = None
+    # Handed out by ``begin``, one more than the last build's: a later owner of the lease always holds a higher one.
+    generation: int = 0
+    # Retries of files a build left out (no readable facts), counted to space them out; reset when none is left.
+    owed_attempts: int = 0
+    # Times in a row a build found no memory or scratch disk: its own count, so waiting never stretches the retry gap of left-out files.
+    waited_attempts: int = 0
 
 
 class PendingBuild(NamedTuple):
@@ -224,7 +251,8 @@ def graph_status(state: BuildState | None) -> GraphStatus:
         return GraphStatus.NEVER_BUILT
     if state.outcome in (BuildOutcome.FAILED.value, BuildOutcome.RETRYING.value,
                          BuildOutcome.TOO_LARGE.value, BuildOutcome.BUILDING.value,
-                         BuildOutcome.WAITING_ON_INDEXING.value):
+                         BuildOutcome.WAITING_ON_INDEXING.value, BuildOutcome.PARTIAL.value,
+                         BuildOutcome.WAITING_ON_MEMORY.value, BuildOutcome.DEFERRED_DISK.value):
         return GraphStatus(state.outcome)
     if state.last_build is None:
         return GraphStatus.NEVER_BUILT
@@ -235,6 +263,9 @@ _STATE_FIELDS = (
     "lastEdgeBuildAt", "edgeBuildPending", "edgeBuildRequestedAt", "edgeBuildRequestId",
     "edgeBuildFullRequestId", "edgeBuildStatus", "edgeBuildAttempts", "edgeBuildNextAttemptAt",
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
+    "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
+    "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
+    "edgeBuildWaitedAttempts",
 )
 
 
@@ -260,7 +291,19 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _str_or_none(row.get("edgeBuildLeaseToken")),
         _ms_or_none(row.get("lastFullEdgeBuildAt")),
         _str_or_none(row.get("edgeBuildVersion")),
+        _str_tuple(row.get("edgeBuildSelection")) if row.get("edgeBuildSelection") is not None else None,
+        _str_tuple(row.get("edgeBuildSkipped")),
+        _ms_or_none(row.get("edgeBuildFullDurationMs")),
+        _ms_or_none(row.get("edgeBuildIncDurationMs")),
+        _ms_or_none(row.get("edgeBuildIncRecords")),
+        _ms_or_none(row.get("edgeBuildGeneration")) or 0,
+        _ms_or_none(row.get("edgeBuildOwedAttempts")) or 0,
+        _ms_or_none(row.get("edgeBuildWaitedAttempts")) or 0,
     )
+
+
+def _str_tuple(value: object) -> tuple[str, ...]:
+    return tuple(v for v in value if isinstance(v, str)) if isinstance(value, (list, tuple)) else ()
 
 
 def _non_empty(value: object) -> bool:
@@ -340,24 +383,84 @@ class BuildStateStore:
     async def begin(self, org_id: str, connector_id: str, record_group_id: str,
                     lease_token: str) -> BuildState:
         """Claim the state for this build's lease and return what it starts from."""
+        before = await self.read_or_empty(org_id, record_group_id)
+        generation = before.generation
+        if generation <= 0:
+            # No state, or none that counts: a full sync deletes a connector's sync points, this one with them, while the
+            # repo's edges stay. The counter starts above what those edges already say, or every edge the earlier builds
+            # wrote would outrank the next builds.
+            generation = await self._highest_edge_generation(org_id, record_group_id)
+        # Only the holder of the repo's lease gets here, so the counter needs no compare-and-set: the next owner reads
+        # what this one wrote.
         await self._upsert(org_id, connector_id, record_group_id, {
             "edgeBuildStatus": BuildOutcome.BUILDING.value,
             "edgeBuildLeaseToken": lease_token,
+            "edgeBuildGeneration": generation + 1,
         })
         return await self.read_or_empty(org_id, record_group_id)
 
+    async def _highest_edge_generation(self, org_id: str, record_group_id: str) -> int:
+        """The highest generation any of the repo's code-graph edges carries (one aggregate statement)."""
+        from app.modules.code_graph.edge_builder import CODE_GRAPH_SOURCE
+        try:
+            return int(await self._graph.max_edge_generation(
+                edge_collection=CollectionNames.RECORD_LINKS.value,
+                filters={"source": CODE_GRAPH_SOURCE, "orgId": org_id, "recordGroupId": record_group_id}) or 0)
+        except NotImplementedError:      # a store without the statement: nothing to start above
+            return 0
+
+    async def persist_selection(self, org_id: str, connector_id: str, record_group_id: str,
+                                records: Iterable[str]) -> None:
+        """Keep the selection durably before the build writes anything (written by the lease holder)."""
+        await self._upsert(org_id, connector_id, record_group_id, {"edgeBuildSelection": sorted(set(records))})
+
+    async def settle_waiting(self, org_id: str, record_group_id: str, *, lease_token: str, now_ms: int,
+                             outcome: BuildOutcome, reason: str, retry_after_ms: int = 60_000, waited: int = 0) -> bool:
+        """No memory or scratch disk for a build now: it stays owed and is tried again, never counted as a failure.
+
+        ``waited`` is how many times in a row it has waited: the gap doubles each time (a minute, then 2, 4, 8, 10 at most), so a host
+        that stays full is not asked every minute, and a build that gets in resets it (``settle_built`` zeroes the count)."""
+        gap_ms = min(_WAITING_RETRY_MAX_MS, retry_after_ms * 2 ** min(max(waited, 0), 10))
+        return await self._settle(org_id, record_group_id, lease_token, lambda _: {
+            "edgeBuildStatus": outcome.value,
+            "edgeBuildPending": True,
+            "edgeBuildWaitedAttempts": max(waited, 0) + 1,
+            "edgeBuildNextAttemptAt": now_ms + gap_ms,
+            "edgeBuildLastError": reason[:500],
+        })
+
     async def settle_built(self, org_id: str, record_group_id: str, *, lease_token: str,
                            start: BuildState, started_at_ms: int, advance_watermark: bool,
-                           full: bool, result: EdgeBuildResult | None = None) -> bool:
-        """A build ran to the end (or found nothing to do)."""
+                           full: bool, result: EdgeBuildResult | None = None,
+                           skipped: Iterable[str] | None = None) -> bool:
+        """A build ran to the end (or found nothing to do).
+
+        ``skipped`` files could not be processed: the repo is reported partial, stays owed, and they join the next
+        selection. ``None`` means this settle built nothing and knows nothing new about them, so the persisted list is
+        kept as it is; an empty list says every one was built.
+        """
+        owed_files = tuple(sorted(set(start.skipped if skipped is None else skipped)))
+
+        owed_attempts = (start.owed_attempts + 1) if owed_files else 0
+        gap_ms = min(_OWED_FILES_RETRY_MAX_MS, _OWED_FILES_RETRY_MS * 2 ** min(max(owed_attempts - 1, 0), 10))
+
         def data(now: BuildState) -> dict[str, Any]:
             out: dict[str, Any] = {
-                "edgeBuildStatus": BuildOutcome.READY.value,
-                "edgeBuildPending": still_owed(now, started_at_ms, start.request_id),
+                "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files else BuildOutcome.READY).value,
+                "edgeBuildOwedAttempts": owed_attempts,
+                "edgeBuildWaitedAttempts": 0,
+                "edgeBuildSelection": None,       # the build completed: its persisted selection is spent
+                # Owed until built: a request that finds nothing new would otherwise never retry them.
+                "edgeBuildPending": still_owed(now, started_at_ms, start.request_id) or bool(owed_files),
                 "edgeBuildAttempts": 0,
-                "edgeBuildNextAttemptAt": None,
-                "edgeBuildLastError": None,
+                # Left-out files are retried by the reconciler later, not on the very next sweep.
+                "edgeBuildNextAttemptAt": int(time.time() * 1000) + gap_ms if owed_files else None,
+                # Surfaced: which state the repo is in and when it is tried next (never a file name or a path).
+                "edgeBuildLastError": (f"{len(owed_files)} file(s) have no readable facts; attempt {owed_attempts}, "
+                                       f"next in {gap_ms // 60_000} min") if owed_files else None,
             }
+            if skipped is not None:
+                out["edgeBuildSkipped"] = list(owed_files) or None
             if advance_watermark:
                 out["lastEdgeBuildAt"] = started_at_ms
                 if full:
@@ -367,6 +470,11 @@ class BuildStateStore:
                         out["edgeBuildFullRequestId"] = None
             if result is not None:
                 out["edgeBuildLastDurationMs"] = int(result.duration_s * 1000)
+                if full:
+                    out["edgeBuildFullDurationMs"] = int(result.duration_s * 1000)
+                elif result.files_reresolved:
+                    out["edgeBuildIncDurationMs"] = int(result.duration_s * 1000)
+                    out["edgeBuildIncRecords"] = result.files_reresolved
                 out["edgeBuildLastEdgesWritten"] = result.edges_written
                 out["edgeBuildLastEdgesRemoved"] = result.edges_removed
                 out["edgeBuildLastFilesReresolved"] = result.files_reresolved
@@ -396,16 +504,6 @@ class BuildStateStore:
                 "edgeBuildLastError": f"{type(error).__name__}: {error}"[:500],
             }
         return await self._settle(org_id, record_group_id, lease_token, data)
-
-    async def settle_too_large(self, org_id: str, record_group_id: str, *, lease_token: str,
-                               start: BuildState, started_at_ms: int, reason: str) -> bool:
-        """The repo is past the size a build may load; retrying would not change that."""
-        return await self._settle(org_id, record_group_id, lease_token, lambda now: {
-            "edgeBuildStatus": BuildOutcome.TOO_LARGE.value,
-            "edgeBuildPending": still_owed(now, started_at_ms, start.request_id),
-            "edgeBuildNextAttemptAt": None,
-            "edgeBuildLastError": reason[:500],
-        })
 
     # -- internals ---------------------------------------------------------
 

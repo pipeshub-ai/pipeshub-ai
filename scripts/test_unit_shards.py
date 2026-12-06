@@ -88,6 +88,13 @@ class UnitShardsTest(unittest.TestCase):
         for shard in set(unit_shards.SHARDS) - set(unit_shards.SHARD_MARKERS):
             self.assertNotIn("-m", unit_shards.pytest_args(shard), shard)
 
+    def test_the_code_graph_builds_have_a_shard_of_their_own(self):
+        # Its memory-ceiling tests run whole-repo builds under tracemalloc (minutes of CPU); in connectors-b they took the job
+        # past its 30-minute limit.
+        f = "tests/unit/modules/code_graph/test_reservation_is_a_ceiling.py"
+        owners = [s for s in unit_shards.SHARDS if _collected_by(unit_shards.pytest_args(s), f)]
+        self.assertEqual(owners, ["code-graph"])
+
     def test_core_owns_the_unit_root(self):
         # Anything no other shard claims must still run somewhere.
         self.assertIn(unit_shards.UNIT_ROOT, unit_shards.SHARDS["core"])

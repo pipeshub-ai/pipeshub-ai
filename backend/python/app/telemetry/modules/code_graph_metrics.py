@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 BUILDS = METRICS_BACKEND.counter(
     "pipeshub_code_graph_builds_total",
-    "Edge builds by how they settled: ready, waiting_on_indexing, too_large, error "
+    "Edge builds by how they settled: ready, waiting_on_indexing, partial, waiting_on_memory, deferred_disk, error "
     "(retried with backoff, or failed for good) or lease_lost",
     ["outcome"],
 )

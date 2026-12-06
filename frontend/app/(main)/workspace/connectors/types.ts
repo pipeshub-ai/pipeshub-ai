@@ -613,6 +613,9 @@ export type CodeGraphStatus =
   | 'retrying'
   | 'failed'
   | 'too_large'
+  | 'partial'
+  | 'waiting_on_memory'
+  | 'deferred_disk'
   | 'unknown';
 
 /** Response from GET /api/v1/connectors/{connectorId}/stats */
