@@ -83,7 +83,6 @@
       "files": [
         "deployment/docker-compose/integration/docker-compose.integration.arango.yml",
         "deployment/docker-compose/integration/docker-compose.integration.bookstack-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.jira-cloud-oauth-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.jira-cloud-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",

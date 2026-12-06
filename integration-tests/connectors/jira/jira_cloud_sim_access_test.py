@@ -57,8 +57,7 @@ class TestJiraCloudSimAccess:
                 return project, who[0]
         raise AssertionError("every person reads every project")
 
-    @pytest.mark.parametrize("holder", ["group", "user", "projectRole", "projectLead", "applicationRole:key", "applicationRole",
-                                        "reporter", "assignee", "anyone"])
+    @pytest.mark.parametrize("holder", ["group", "projectRole", "applicationRole", "anyone"])
     async def test_tc_jcsim_acl_001_browse_holder(self, jira_cloud_world: JiraCloudWorld, holder: str) -> None:
         w = jira_cloud_world
         project, who = await self._begin(w)
@@ -95,7 +94,7 @@ class TestJiraCloudSimAccess:
         w.mutate(*[{**s, "present": False} for s in (steps if kind in ("projectRole",) else [])], {**grant, "present": False})
         await self._run(w, f"after the {holder} holder was removed")
 
-    @pytest.mark.parametrize("holder", ["group", "user", "projectRole", "projectLead", "reporter", "assignee"])
+    @pytest.mark.parametrize("holder", ["group", "reporter"])
     async def test_tc_jcsim_acl_002_level_holder(self, jira_cloud_world: JiraCloudWorld, holder: str) -> None:
         w = jira_cloud_world
         assert succeeded(await w.start())

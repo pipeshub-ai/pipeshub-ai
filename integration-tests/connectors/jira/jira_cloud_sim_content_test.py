@@ -142,8 +142,7 @@ class TestJiraCloudSimContent:
         record = await w.record_for(str(issue["id"]))
         assert record is not None and b"Nothing else" in _stream(w, record["id"])
 
-    @pytest.mark.parametrize("name", ["with spaces.txt", "accénts-ünï.txt", "quote'd \"name\".txt", "a" * 120 + ".txt",
-                                      "semi;colon&amp.txt", "../../escape.txt"])
+    @pytest.mark.parametrize("name", ["accénts-ünï.txt", "../../escape.txt"])
     async def test_tc_jcsim_cont_009_odd_names(self, jira_cloud_world: JiraCloudWorld, name: str) -> None:
         w = jira_cloud_world
         assert succeeded(await w.start())

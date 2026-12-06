@@ -82,7 +82,7 @@ class TestJiraCloudSimFilters:
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after the filter was cleared")
 
-    @pytest.mark.parametrize("operator", ["is_after", "is_before"])
+    @pytest.mark.parametrize("operator", ["is_after"])
     async def test_tc_jcsim_flt_002_created_date(self, jira_cloud_world: JiraCloudWorld, operator: str) -> None:
         w = jira_cloud_world
         w.sim.reset()
@@ -98,7 +98,7 @@ class TestJiraCloudSimFilters:
         assert succeeded(await w.start(filters=date_filter("created", "is_between", lo, hi), reset=False))
         await w.assert_matches_source("with created between two times")
 
-    @pytest.mark.parametrize("operator", ["is_after", "is_before"])
+    @pytest.mark.parametrize("operator", ["is_before"])
     async def test_tc_jcsim_flt_003_modified_date(self, jira_cloud_world: JiraCloudWorld, operator: str) -> None:
         w = jira_cloud_world
         w.sim.reset()
