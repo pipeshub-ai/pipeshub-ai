@@ -39,6 +39,8 @@ PINNED = {
     10: "7d343b9badd63aad4db5825c66a0cf482137ae08d8d14527e2e49e68fe136ad3",  # + purgeLastFailedAt
     # A record-index build before main took 10 stamped 10 for its own rule (+ sourceAttributes); 11 is above it.
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
+    # Work-fields builds stamped 11 for their own rule; 12 is above it.
+    12: "b6101eee3bcea3edff6dea846da04c33f9c80a5903160f66f7871b25c0d36cc0",  # recordType + RELEASE, ITERATION
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -49,11 +51,12 @@ APPS_PINNED = {
     1: "98a503a14a4e9c5c6c9d7268889bc88f8e0422abf815da390f0252ad88c51fe8",
     2: "cfdd018a2668045ed11c1fe51a478f0d30ad34001e918821299b1909e4a068bf",  # + accessLimit
     3: "db48101707174de95784700079f30fa221c6913b5fdad4dfc5ceed7573a8dfff",  # + scopeChangedAt, indexingFiltersChangedAt, lastFullSyncDeleteAt
-    # Stamped by record-query builds made before they took generation 3 above, without its fields; 5 follows it so
-    # a database such a build stamped still takes the merged rule.
+    # Stamped by record-query and work-fields builds made before they took generation 3 above, without its fields;
+    # 5 and 6 follow them so a database such a build stamped still takes the merged rule.
     4: "aae66c4a49f862874e1563356442719835fc6c4acb8ac8b905da50ade1c81939",
     5: "ce687bad959023f9cf0cca71f20e3358a9f226b87fdf88aaa6e083e7699a54c2",  # 3 + roleCarriers, roleCarriersVersion, roleCarriersComplete, roleCarriersAfter, roleCarriersScan, roleCarriersClaim, roleCarriersClaimUntil
-    6: "1a60ccff81b9cb1c45e3830726e52512d5cbcf57f8e2aae8a62fe4b7de182ae9",  # 5 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
+    6: "135532f980ebbb86e7298eca7d23c0104be023edc7702c251084bc155bce6575",  # + entityFacetsState, Phase, AfterKey, Errors, Exhausted
+    7: "f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237",  # 6 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
 
 APPS_PINNED.update(extra_app_schema_pins())

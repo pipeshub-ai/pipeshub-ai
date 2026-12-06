@@ -1003,6 +1003,68 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    LicenseView:
+      type: object
+      nullable: true
+      description: A licence as shown to an admin. Null where no licence fills the place.
+      additionalProperties: false
+      required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
+      properties:
+        licenseId: { type: string }
+        licensee: { type: string }
+        type: { type: string, enum: [trial, pro, development] }
+        seats:
+          oneOf:
+            - type: integer
+            - type: string
+              enum: [unlimited]
+        features:
+          type: array
+          items: { type: string }
+          description: What the licence turns on; a licence issued without the field shows `permissionSync`.
+        url: { type: string, nullable: true }
+        notForProduction:
+          type: boolean
+          description: A development licence; every page says the installation is not for production use.
+        startDate: { type: string, format: date-time }
+        endDate: { type: string, format: date-time }
+        graceEndsAt: { type: string, format: date-time }
+    LicenseStatus:
+      type: object
+      additionalProperties: false
+      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace]
+      properties:
+        status:
+          type: string
+          enum: [none, pending, active, expiring, grace, expired]
+        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
+        license:
+          $ref: '#/components/schemas/LicenseView'
+        upcoming:
+          $ref: '#/components/schemas/LicenseView'
+        permissionSync:
+          type: object
+          nullable: true
+          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          additionalProperties: false
+          required: [allowed, until, status]
+          properties:
+            allowed: { type: boolean }
+            until: { type: string, format: date-time, nullable: true }
+            status: { type: string }
+        ignored:
+          type: integer
+          description: Installed files that do not count here (signature, trusted key or web address).
+        upgradeGrace:
+          type: object
+          nullable: true
+          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          additionalProperties: false
+          required: [endsAt, affected]
+          properties:
+            endsAt: { type: string, format: date-time, nullable: true }
+            affected: { type: boolean, nullable: true }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -9871,6 +9933,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY: SharePoint document library
         - LINK: Web link / bookmark
         - PROJECT: Project entity (e.g. Jira project)
+        - RELEASE: A release (Jira version, GitHub or GitLab milestone)
+        - ITERATION: An iteration (Jira sprint, GitLab iteration, Linear cycle)
         - PULL_REQUEST: Source-control pull request
         - MEETING: Meeting record (e.g. Zoom)
         - PRODUCT: Product entity (CRM)
@@ -9902,6 +9966,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY
         - LINK
         - PROJECT
+        - RELEASE
+        - ITERATION
         - PULL_REQUEST
         - MEETING
         - PRODUCT
@@ -43031,6 +43097,104 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /license:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence status
+      description: |
+        The licence key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a licence's signature.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The licence status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseStatus'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Organizations
+      summary: Install or replace the licence key
+      description: |
+        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
+        on permission sync is updated at once.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: installLicense
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license]
+              properties:
+                license:
+                  type: object
+                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+      responses:
+        '200':
+          description: Installed, or already installed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installed, alreadyInstalled, status]
+                properties:
+                  installed:
+                    type: boolean
+                  alreadyInstalled:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/LicenseStatus'
+        '400':
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED or WRONG_ADDRESS."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A different file with the same licence ID is already installed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /org:
     post:
       tags:
@@ -52216,7 +52380,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -52768,7 +52933,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:

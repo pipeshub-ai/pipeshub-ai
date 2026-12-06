@@ -538,6 +538,7 @@ def build_connector_stats_response(
     org_id: str,
     connector_id: str,
     origin: str = "CONNECTOR",
+    reasons: list[dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     """
     Build connector stats response from aggregated query rows.
@@ -553,6 +554,8 @@ def build_connector_stats_response(
         org_id: Organization ID
         connector_id: Connector ID
         origin: Origin type ("CONNECTOR" or "COLLECTION"), defaults to "CONNECTOR"
+        reasons: indexingStatus, reason, cnt rows to group ``byReason`` by, for
+            counts that keep no reason (PostgreSQL's stored counts); None: each row's own.
 
     Returns:
         Formatted stats response dictionary
@@ -568,7 +571,7 @@ def build_connector_stats_response(
         cnt = row.get("cnt", 0)
         total += cnt
         st = row.get("indexingStatus")
-        if st in STATS_REASONED_STATUSES:
+        if st in STATS_REASONED_STATUSES and reasons is None:
             by_reason[(st, row.get("reason"))] = by_reason.get((st, row.get("reason")), 0) + cnt
         if st in indexing_status_counts:
             indexing_status_counts[st] += cnt
@@ -595,6 +598,11 @@ def build_connector_stats_response(
                 record_type_counts[rt]["extractionStatus"][ex] += cnt
             if en in statuses:
                 record_type_counts[rt]["entitiesStatus"][en] += cnt
+
+    for row in reasons or []:
+        st = row.get("indexingStatus")
+        if st in STATS_REASONED_STATUSES:
+            by_reason[(st, row.get("reason"))] = by_reason.get((st, row.get("reason")), 0) + row.get("cnt", 0)
 
     return {
         "orgId": org_id,

@@ -568,3 +568,14 @@ def test_stats_group_unsearchable_records_by_reason() -> None:
         {"indexingStatus": "EMPTY", "reason": None, "count": 1},
     ]
     assert result["stats"]["total"] == 15
+
+    # Counts that keep no reason (PostgreSQL's stored counts) take the reasons from their own rows; the totals stay the counts'.
+    kept = [{k: v for k, v in row.items() if k != "reason"} for row in rows]
+    reasons = [{"indexingStatus": "FAILED", "reason": "Too large", "cnt": 5}, {"indexingStatus": "EMPTY", "reason": "Empty", "cnt": 1},
+               {"indexingStatus": "COMPLETED", "reason": "not reasoned", "cnt": 9}]
+    result = build_connector_stats_response(kept, ["FAILED", "EMPTY", "COMPLETED"], "o", "c", reasons=reasons)
+    assert result["byReason"] == [
+        {"indexingStatus": "FAILED", "reason": "Too large", "count": 5},
+        {"indexingStatus": "EMPTY", "reason": "Empty", "count": 1},
+    ]
+    assert result["stats"]["total"] == 15

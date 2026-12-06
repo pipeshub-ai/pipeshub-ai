@@ -358,6 +358,22 @@ class GitLabDataSource:
 
     # Used by:
     #   gitlab/issues.py - IssuesSync._fetch_issues_batched
+    def list_project_milestones(self, project_id: int | str) -> GitLabResponse:
+        """Every milestone the project's issues can name: its own and its groups'."""
+        try:
+            items = self._project(project_id).milestones.list(get_all=True, include_ancestors=True)
+            return GitLabResponse(success=True, data=items)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    def list_project_iterations(self, project_id: int | str) -> GitLabResponse:
+        """The iterations of the project's groups; iterations belong to groups, not projects."""
+        try:
+            items = self._project(project_id).iterations.list(get_all=True, include_ancestors=True)
+            return GitLabResponse(success=True, data=items)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
     def list_issues(
         self,
         project_id: int | str,
