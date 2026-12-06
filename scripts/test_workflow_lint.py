@@ -278,6 +278,52 @@ class TestTestPaths(LintCase):
         self.assertEqual(self.findings(), [])
 
 
+    def test_sec_d_12_an_unresolvable_start_directory_is_not_checked(self) -> None:
+        for wd in ("${{ github.workspace }}/backend", "$HOME/x", "/abs/dir"):
+            with self.subTest(wd=wd):
+                self.run_step("pytest tests/unit/test_a.py\n", wd=wd)
+                self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_cd_the_check_cannot_follow_makes_the_directory_unknown(self) -> None:
+        for script in ("(cd backend/python && pytest tests/unit/test_a.py)",
+                       "pushd backend/python\npytest tests/unit/test_a.py",
+                       "cd -\npytest tests/unit/test_a.py",
+                       'bash -c "cd backend/python && pytest tests/unit/test_a.py"',
+                       "pytest tests/unit/test_a.py && cd backend/python"):
+            with self.subTest(script=script):
+                self.write("backend/python/tests/unit/test_a.py", "")
+                self.run_step(script + "\n")
+                self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_workflow_level_env_and_list_matrix_values_are_followed(self) -> None:
+        self.write("tests/unit/test_a.py", "")
+        self.workflow(textwrap.dedent("""\
+            name: CI
+            on: [pull_request]
+            permissions:
+              contents: read
+            env:
+              ONE: tests/unit/test_gone.py
+            jobs:
+              t:
+                runs-on: ubuntu-latest
+                strategy:
+                  matrix:
+                    include:
+                      - tests: [tests/unit/test_a.py, tests/unit/test_also_gone.py]
+                steps:
+                  - run: pytest $ONE ${{ matrix.tests }}
+            """))
+        found = self.assertOnly("WF-TESTPATH")
+        self.assertEqual(sorted(str(f).split("tests/unit/")[1].split(" ")[0] for f in found),
+                         ["test_also_gone.py", "test_gone.py"])
+        self.assertTrue(all(":step 1" in str(f) for f in found), "steps are numbered from 1")
+
+    def test_sec_d_12_a_path_named_twice_in_a_step_is_reported_once(self) -> None:
+        self.run_step("pytest tests/unit/test_gone.py\npytest tests/unit/test_gone.py\n")
+        self.assertEqual(len(self.assertOnly("WF-TESTPATH")), 1)
+
+
 class TestTriggersAndOwners(LintCase):
     def test_sec_d_12_a_trigger_that_runs_secrets_on_outsider_input_fails(self) -> None:
         for trigger in wl.UNSAFE_TRIGGERS:
