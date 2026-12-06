@@ -206,11 +206,23 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     (waiting for review) or `accepted`, including one suppressed with `recall: false`. Matching only what is served
     would store a second copy of a suppressed fact, which could settle and be recalled ("Don't use this again" would
     not survive the next time the fact is said), and would queue every restatement again under always-review.
-  - A `pending` row is not a hit: it belongs to a turn still in flight and has no label yet. Two concurrent turns
-    can therefore both store the fact, and the next restatement then dedupes. D1's duplicate gate covers that race.
+  - **Enforced by the store at settlement, not only at `propose`.** A `pending` row has no label until its turn
+    settles, and two chats (or two people on one agent) can propose the same fact before either settles. So the
+    stores hold a unique index on the dedupe key over current settled rows (`proposed` or `accepted`, not
+    superseded): a partial unique index on PostgreSQL and MongoDB, and the same check in the in-memory store, all in
+    the contract suite. Settlement that would make a second such row settles it as a duplicate instead: discarded,
+    with `duplicateOf` logged. The first to settle as `proposed` or `accepted` wins; a row discarded at settlement
+    never holds the key, so a twin still pending then settles normally and the fact is not lost. A row that holds
+    the key and is later rejected in review or deleted does not bring its duplicates back: rejection and deletion
+    are decisions about the fact (deletion also buries it), and a later restatement proposes it afresh, subject to
+    the tombstone.
+  - The check at `propose` stays as the fast path: when a settled row already holds the key, no `pending` row is
+    created.
   - On a hit nothing new is stored and `memory.proposed` logs `duplicateOf`.
   - The one exception: an existing `agent` row whose label fails `passingTurns` for the proposer is not a hit, and the
     proposal is stored with its own source, so the fact is not lost for someone who cannot read the first source.
+    So the `agent` key also holds the label's source documents: the same fact from another source is another key;
+    from the same source, one row.
   - The check runs at every proposal, so it heals itself: if the matched row's source later becomes unreadable to
     a person, their next restatement is no longer a hit and their own copy is stored. Rejected: recording the
     proposer's source on the matched row. A first-party label with no source documents passes for every reader
@@ -238,6 +250,10 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
     conversation, `accepted`, current, not suppressed, and its label passes `passingTurns` for this viewer.
   - Otherwise (no such row, or one that is `proposed`, suppressed or unreadable to them) the correction is stored
     and `replaces` the target, so the edited fact never depends on a row they would not be given.
+  - The correction then holds the key (D3's index): a `pending` twin settles as its duplicate, and a `proposed`
+    twin still waiting for review is withdrawn as its duplicate, since the person has just written the fact
+    themselves. The Memories page edits only the person's own `user` and `session` memories, so no one else's
+    proposal is withdrawn.
   - Either way the old wording is never left current.
 - When a new row is stored, it keeps the target's place in the list, and the person sees one memory, not two.
 - Deleting the edited memory deletes its chain, as a correction's delete does today.
@@ -346,7 +362,8 @@ Eight changes, each its own PR, in this order. D1 comes first because every late
 ## Consequences
 
 - One more store method (`search`), with indexes on MongoDB and PostgreSQL and a migration (`backend/db/`), on the
-  shared contract.
+  shared contract. A partial unique index on the dedupe key (D3) on both stores; existing duplicates are kept by
+  the migration (newest current, the rest superseded by it) before the index is built.
 - A new kind and a new field (`profile`, `recall`) on the memory record, both stores, both contract suites.
 - For people who opt in to labelling (reference deployment only), a per-lookup record of servable ids, erased with
   each memory and on opt-out.
