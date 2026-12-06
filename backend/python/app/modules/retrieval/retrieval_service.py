@@ -962,22 +962,24 @@ class RetrievalService:
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
         answers = [first]
         cut = False
-        for chunk in plan.chunks[1:]:
+        rest = plan.alternatives[1:] if plan.alternatives else [dataclasses.replace(plan, values=chunk, chunks=[]) for chunk in plan.chunks[1:]]
+        for narrowing in rest:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 cut = True
                 break
             try:
                 answers.append(await asyncio.wait_for(
-                    self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=chunk, chunks=[])), timeout=remaining,
+                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing), timeout=remaining,
                 ))
             except asyncio.TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
                 break
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
-        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition.
-        if candidates is None or plan.key != "virtualRecordId" or merged.get("status") != Status.SUCCESS.value:
+        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. The records alternatives
+        # found each met their own condition, so they are fused the same way.
+        if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
             return merged
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).
@@ -986,7 +988,9 @@ class RetrievalService:
             return {**merged, "narrowingIncomplete": True}
         try:
             final = await asyncio.wait_for(
-                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=candidates, chunks=[])), timeout=remaining,
+                self._search_with_filters_once(
+                    *args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
+                ), timeout=remaining,
             )
         except asyncio.TimeoutError:
             return {**merged, "narrowingIncomplete": True}
@@ -1200,10 +1204,10 @@ class RetrievalService:
                     narrowing = _narrowing
                 else:
                     narrowing = await edition_services.extra_vector_narrowing(self.graph_provider, org_id, user_key, scope_request)
-                    if narrowing is not None and narrowing.chunks:
+                    if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
                         if _chunk_sink is not None:
                             _chunk_sink["narrowing"] = narrowing
-                        narrowing = dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                        narrowing = narrowing.alternatives[0] if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
                 plan.narrowing_incomplete = bool(narrowing is not None and narrowing.incomplete)
                 if narrowing is not None and not narrowing.incomplete and not narrowing.values:
                     # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.

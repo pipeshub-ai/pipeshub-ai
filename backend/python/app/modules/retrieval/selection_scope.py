@@ -155,6 +155,9 @@ class VectorNarrowing:
     incomplete: bool = False
     #: Set when the values do not fit one query: the search runs once per chunk (``values`` is the first) and the results are merged. Empty: one query.
     chunks: list[list[str]] = field(default_factory=list)
+    #: Set when a hit may match any of several conditions, each on its own key: the search runs once per alternative (the first is the first search), and the
+    #: records they found are ranked together by one more search. An alternative is a plain narrowing (no chunks, no alternatives of its own). Empty: one condition.
+    alternatives: list[VectorNarrowing] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
