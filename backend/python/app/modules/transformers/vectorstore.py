@@ -4,7 +4,7 @@ Indexing strategy
 -----------------
 1. Obtain dense embeddings from the configured embedding model.
 2. Compute BM25 sparse vectors via SparseEmbedder *only* when the provider declares
-   ``capabilities.supports_sparse_vectors == True`` (currently only Qdrant).
+   ``capabilities.supports_sparse_vectors == True`` (Qdrant and pgvector).
 3. Always store ``page_content`` as plain text in each VectorPoint payload so
    that server-side text-search providers (Redis, OpenSearch) can use it for
    their lexical leg.
@@ -561,6 +561,10 @@ _TEXT_PROCESSING_TIMEOUT_S = 300  # 5 min for sentence-splitting a full record
 # loop waiting seconds for the GIL. The GIL runs one of them at a time anyway, so two threads take as
 # long in total and leave the loop its turn.
 _RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="record-cpu")
+# BM25 sparse vectors (Qdrant, pgvector), one call per embedding batch, are pure-Python too: bounded the same way,
+# but on threads of their own, so a batch of a record already embedding never queues behind the chunking of records
+# just started.
+_SPARSE_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="sparse-cpu")
 
 # Local CPU-served models (default/sentence-transformers/HF) are much slower per
 # batch than hosted API embedding providers, so they get a much longer allowance.
@@ -3122,7 +3126,7 @@ class VectorStore(Transformer):
         embedder = await self._ensure_sparse_embeddings()
         if embedder is None:
             return [None] * len(texts)
-        return await embedder.embed_documents(texts)
+        return await embedder.embed_documents(texts, executor=_SPARSE_CPU)
 
     async def _embed_documents_with_retry(
         self, texts: list[str], record_id: str, witness_out: list[tuple[str, bool]] | None = None,
