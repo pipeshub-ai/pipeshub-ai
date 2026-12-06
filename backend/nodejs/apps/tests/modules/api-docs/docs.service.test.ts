@@ -2,6 +2,10 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as yaml from 'js-yaml'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
+import { useSpecFragment } from '../../../src/modules/api-docs/spec-fragments'
 import { ApiDocsService } from '../../../src/modules/api-docs/docs.service'
 
 describe('api-docs/docs.service', () => {
@@ -122,6 +126,20 @@ describe('api-docs/docs.service', () => {
 
       const spec = yaml.load(service.getSpecYaml() as string) as { paths: Record<string, unknown> }
       expect(Object.keys(spec.paths).filter(hasInternalSegment)).to.deep.equal([])
+    })
+
+    it('drops an internal route a spec fragment adds', async () => {
+      const file = path.join(os.tmpdir(), `docs-fragment-${process.pid}.yaml`)
+      fs.writeFileSync(file, yaml.dump({ paths: { '/things/internal/check': { post: { responses: {} } }, '/things/public': { get: { responses: {} } } } }))
+      try {
+        useSpecFragment([file])
+        await service.initialize()
+        const paths = service.getUnifiedDocs().endpoints.map(e => e.path)
+        expect(paths).to.include('/things/public')
+        expect(paths).to.not.include('/things/internal/check')
+      } finally {
+        fs.rmSync(file, { force: true })
+      }
     })
 
     it('keeps the public routes', async () => {
