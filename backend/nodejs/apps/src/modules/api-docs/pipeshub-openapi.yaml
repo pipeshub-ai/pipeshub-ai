@@ -1159,6 +1159,7 @@ components:
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
+          type: object
           nullable: true
     ConnectorUserInvite:
       type: object
@@ -1205,10 +1206,12 @@ components:
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
+          type: object
           nullable: true
         invite:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserInvite'
+          type: object
           nullable: true
     ConnectAccountLinkToken:
       type: object
@@ -2284,6 +2287,7 @@ components:
       properties:
         decision: { type: string, enum: [accepted, rejected] }
         memory:
+          type: object
           nullable: true
           description: The accepted memory; null once rejected (a rejected memory is deleted)
           allOf:
@@ -2394,9 +2398,9 @@ components:
           maxItems: 200
           items: { type: string }
         pause:
-          nullable: true
           oneOf:
             - type: object
+              nullable: true
               additionalProperties: false
               required: [until]
               properties: { until: { type: integer, minimum: 0, description: Epoch ms } }
@@ -2763,8 +2767,10 @@ components:
         actorId: { type: string, description: The user every run acts as (its creator) }
         agentKey: { type: string, nullable: true }
         agentVersion:
-          nullable: true
-          allOf: [{ $ref: '#/components/schemas/AgentVersionPin' }]
+          oneOf:
+            - $ref: '#/components/schemas/AgentVersionPin'
+            # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+            - { type: integer, nullable: true, enum: [null] }
           description: "The agent version its firings run (OWD-14); a schedule from before versions runs 1. Null for the assistant"
         trigger: { $ref: '#/components/schemas/AgentScheduleTrigger' }
         maxCostUsd: { type: number, nullable: true }
@@ -2976,7 +2982,7 @@ components:
             properties:
               section: { type: string }
               reason: { type: string, enum: [not_offered] }
-        warnings: { nullable: true, description: Attachments the agents service could not make }
+        warnings: { type: array, items: { type: object, additionalProperties: true }, nullable: true, description: Attachments the agents service could not make }
 
     AgentVersionPublished:
       type: object
@@ -5686,6 +5692,7 @@ components:
         authHint:
           allOf:
             - $ref: '#/components/schemas/McpServerAuthHint'
+          type: object
           nullable: true
       required:
         - typeId
@@ -7490,6 +7497,7 @@ components:
             that only adds (a lift included) keeps them: each token, and each
             refresh of it, stays at the limit its user agreed to, and the new
             items reach a user once they connect again.
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/KnowledgeLimit'
@@ -9863,6 +9871,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY: SharePoint document library
         - LINK: Web link / bookmark
         - PROJECT: Project entity (e.g. Jira project)
+        - RELEASE: A release (Jira version, GitHub or GitLab milestone)
+        - ITERATION: An iteration (Jira sprint, GitLab iteration, Linear cycle)
         - PULL_REQUEST: Source-control pull request
         - MEETING: Meeting record (e.g. Zoom)
         - PRODUCT: Product entity (CRM)
@@ -9894,6 +9904,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY
         - LINK
         - PROJECT
+        - RELEASE
+        - ITERATION
         - PULL_REQUEST
         - MEETING
         - PRODUCT
@@ -11288,6 +11300,7 @@ components:
         current:
           allOf:
             - $ref: '#/components/schemas/KnowledgeGraphNodeRefSchema'
+          type: object
           nullable: true
           description: The node that was opened. Null at the root listing.
         breadcrumbs:
@@ -11313,6 +11326,7 @@ components:
         pagination:
           allOf:
             - $ref: '#/components/schemas/KnowledgeGraphPaginationSchema'
+          type: object
           nullable: true
         web_url:
           type: string
@@ -12681,14 +12695,17 @@ components:
                   items:
                     type: string
                 createdAt:
+                  type: object
                   nullable: true
                   allOf:
                     - $ref: '#/components/schemas/DateRangeFilter'
                 updatedAt:
+                  type: object
                   nullable: true
                   allOf:
                     - $ref: '#/components/schemas/DateRangeFilter'
                 size:
+                  type: object
                   nullable: true
                   allOf:
                     - $ref: '#/components/schemas/SizeRangeFilter'
@@ -16973,9 +16990,9 @@ components:
           type: string
           nullable: true
         recordVersion:
-          nullable: true
           oneOf:
             - type: string
+              nullable: true
             - type: number
         origin:
           type: string
@@ -17109,9 +17126,9 @@ components:
           description: Knowledge base id merged from graph record during retrieval (when present).
         point_id:
           description: Qdrant point identifier attached during vector lookup (shape varies by deployment).
-          nullable: true
           oneOf:
             - type: string
+              nullable: true
             - type: integer
             - type: number
     SemanticSearchTableRowHit:
@@ -19728,6 +19745,7 @@ components:
           $ref: '#/components/schemas/AgentEnvironment'
 
     AgentEngineProfile:
+      type: object
       nullable: true
       allOf:
         - $ref: '#/components/schemas/EngineProfileNarrowing'
@@ -20204,6 +20222,7 @@ components:
           type: string
           example: "Agent updated successfully"
         version:
+          type: object
           nullable: true
           allOf: [{ $ref: '#/components/schemas/AgentVersionSummary' }]
           description: The version this save published; null for a draft save or a failed publish
@@ -21901,10 +21920,12 @@ components:
         API for that capability.
       properties:
         tts:
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/SpeechCapabilitySummary'
         stt:
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/SpeechCapabilitySummary'
@@ -27132,10 +27153,10 @@ components:
         required:
           type: boolean
         defaultValue:
-          nullable: true
           description: Default value, typed by `filterType`; `null` when there is none
           oneOf:
             - type: string
+              nullable: true
             - type: boolean
             - type: number
             - type: array
@@ -27207,9 +27228,9 @@ components:
         A stored credential value, returned exactly as it was sent on create or update. Usually a
         string, boolean, number or list of strings, but the value is not checked, so `null`, a
         nested object or an array of other items comes back as well.
-      nullable: true
       anyOf:
         - type: string
+          nullable: true
         - type: boolean
         - type: number
         - type: array
@@ -43556,8 +43577,10 @@ paths:
                   - __v
                 properties:
                   logo:
+                    type: string
                     nullable: true
                   mimeType:
+                    type: string
                     nullable: true
                   _id:
                     type: string
@@ -45052,7 +45075,6 @@ paths:
           description: No such document.
         '500':
           $ref: '#/components/responses/BodyParserFailure'
-  /document/internal/{documentId}/:
     delete:
       tags:
         - Internal Storage
@@ -52076,7 +52098,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -52628,7 +52651,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -80325,9 +80349,9 @@ paths:
           content:
             application/json:
               schema:
-                nullable: true
                 oneOf:
                   - type: string
+                    nullable: true
                   - type: number
                   - type: boolean
                   - type: object
@@ -85228,6 +85252,7 @@ paths:
                       ENABLE_SKILLS: true
                       ENABLE_USER_CONTEXT: true
                   agentHarness:
+                    type: object
                     nullable: true
                     description: The durable harness rollout decision for the caller's org. `ENABLE_AGENT_HARNESS` in `featureFlags` mirrors `useHarness`. Null without an org identity.
                     allOf:
@@ -92017,8 +92042,8 @@ paths:
                       required: [path, ours, theirs]
                       properties:
                         path: { type: string }
-                        ours: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], nullable: true }
-                        theirs: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], nullable: true }
+                        ours: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], type: object, nullable: true }
+                        theirs: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], type: object, nullable: true }
                   repositoryConflicts: { type: array, items: { type: string }, description: "`.git` directories both sides touched" }
                   merged: { type: array, items: { type: string }, description: "Paths the merge wrote or deleted in the target" }
                   kinds:
@@ -93621,7 +93646,7 @@ paths:
                 additionalProperties: false
                 required: [binding, outcome]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
                   outcome: { type: string, enum: [created, updated, unchanged, conflict] }
         '400': { description: A malformed body (an org in the body is refused) }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
@@ -93652,7 +93677,7 @@ paths:
                 additionalProperties: false
                 required: [binding, changedSinceImport]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
                   changedSinceImport: { type: boolean }
         '400': { description: A malformed body }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
@@ -93682,7 +93707,7 @@ paths:
                 additionalProperties: false
                 required: [binding]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
         '400': { description: A malformed body }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
         '403': { description: "CP_FORBIDDEN: the token names no org" }
@@ -93803,7 +93828,7 @@ paths:
                 additionalProperties: false
                 required: [binding]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
         '400': { description: A malformed query }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
         '403': { description: "CP_FORBIDDEN: the token names no org" }
@@ -94067,6 +94092,7 @@ paths:
                 required: [schedule, changed]
                 properties:
                   schedule:
+                    type: object
                     nullable: true
                     allOf: [{ $ref: '#/components/schemas/AgentSchedule' }]
                   changed: { type: boolean }
@@ -94121,6 +94147,7 @@ paths:
                 required: [schedule, changed]
                 properties:
                   schedule:
+                    type: object
                     nullable: true
                     allOf: [{ $ref: '#/components/schemas/AgentSchedule' }]
                   changed: { type: boolean }
@@ -94509,6 +94536,7 @@ paths:
                     properties:
                       used:
                         description: The run's own calls' usage; null on an account no settler ever told one (nothing to reconcile)
+                        type: object
                         nullable: true
                         allOf: [{ $ref: '#/components/schemas/AgentHarnessBudgetUsage' }]
                       reserved: { $ref: '#/components/schemas/AgentHarnessBudgetAmount' }
@@ -95376,6 +95404,7 @@ paths:
                 properties:
                   firing:
                     allOf: [{ $ref: '#/components/schemas/AgentScheduleFiring' }]
+                    type: object
                     nullable: true
                   ignored: { type: string, enum: [paused, duplicate] }
         '400': { description: Malformed headers }
