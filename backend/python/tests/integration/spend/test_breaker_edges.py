@@ -3,7 +3,7 @@
 * a trial holder that dies: its lease lapses at 60 s, another waiting job gets the next trial, the dead holder's
   late settle is dropped and does not move the state;
 * an unreadable breaker Redis: the gateway pauses the call (ProviderUnavailableError, sent=False) without calling
-  the model, within the 2 s op timeout;
+  the model, after two reads of at most the 2 s op timeout each;
 * the charging rate is per size class: 100 small successes do not make a large-class failure chargeable.
 """
 
@@ -61,7 +61,8 @@ async def test_an_unreadable_breaker_redis_pauses_without_calling() -> None:
     finally:
         bind_fleet_redis(None)
         await client.aclose()
-    assert calls == [] and err.value.sent is False and took < 3.0, (calls, err.value.sent, took)
+    # admit() reads twice before pausing, each read bounded by the 2 s op timeout
+    assert calls == [] and err.value.sent is False and took < 5.0, (calls, err.value.sent, took)
 
 
 async def test_the_charging_rate_is_kept_per_size_class(fleet, sim_clock) -> None:

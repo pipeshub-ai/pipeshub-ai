@@ -1617,6 +1617,9 @@
       "uploadFailedNamedRetry": "{{name}} konnte nicht angehängt werden. Bitte versuchen Sie es erneut.",
       "unsupportedType": "Nicht unterstützter Dateityp: {{names}}. Unterstützte Typen: {{types}}.",
       "fileTooLarge": "Datei zu groß: {{names}}. Die maximale Größe beträgt {{maxMb}} MB pro Datei.",
+      "filesTooLarge": "Dateien zu groß: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximal {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Höchstens {{max}} Anhänge pro Nachricht.",
       "pasteTruncated": "\n\n[Inhalt gekürzt: der eingefügte Text überschreitet die maximale Anhangsgröße.]",
       "uploading": "Wird hochgeladen…",
@@ -1946,6 +1949,8 @@
       "kindAction": "Aktion",
       "showMore": "{{count}} weitere anzeigen",
       "askAdmin": "Bitten Sie einen Admin, es zu verbinden",
+      "askOwner": "Persönliche Aktion. Bitten Sie den Eigentümer des Agenten, sie umzustellen.",
+      "ownerUnchecked": "Konnte nicht prüfen, wer dies verbinden kann. Versuchen Sie es gleich noch einmal.",
       "serviceAccount": "Dieser Agent nutzt eigene Verbindungen. Bitten Sie einen Admin, {{tools}} im Agent Builder zu verbinden.",
       "toolsetUnavailable": "Die Anmeldung konnte hier nicht gestartet werden. Verbinden Sie es unter Workspace → Aktionen.",
       "connectedAskAgain": "Verbunden. Fragen Sie erneut, um es zu nutzen.",
@@ -2097,6 +2102,12 @@
         "done": "Fertig",
         "error": "Fehlgeschlagen"
       }
+    },
+    "webSearchOff": {
+      "title": "Die Websuche ist ausgeschaltet",
+      "adminBody": "Ein Admin hat die Websuche für Ihre Organisation ausgeschaltet. Schalten Sie sie unter Workspace → Websuche wieder ein.",
+      "memberBody": "Die Websuche ist für Ihre Organisation ausgeschaltet, daher können Antworten das Web nicht nutzen.",
+      "openSettings": "Einstellungen der Websuche öffnen"
     },
     "webSearchSetup": {
       "title": "Die Websuche ist noch nicht eingerichtet",
@@ -3739,11 +3750,18 @@
       "fileUploadLimit": "Datei-Upload-Limit",
       "fileUploadLimitLabel": "Datei-Upload-Limit",
       "fileUploadLimitDescription": "Maximale Dateigröße für Uploads",
+      "responseLanguage": {
+        "title": "Antwortsprache",
+        "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
+        "default": "An die Frage anpassen (Standard)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Änderungen gelten sofort für alle Datei-Uploads, einschließlich Knowledge Hub und andere Backend-durchgesetzte Uploads",
       "toasts": {
         "saveSuccess": "Datei-Upload-Limit gespeichert",
         "saveSuccessDescription": "Sie können das Limit später ändern",
+        "languageSaveSuccess": "Antwortsprache gespeichert",
+        "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
@@ -4249,7 +4267,9 @@
           "queuedTooltip": "Wartet auf einen freien Synchronisierungsplatz. Die Synchronisierung startet automatisch, sobald einer frei wird.",
           "removing": "Entfernen",
           "removingTooltip": "Diese Instanz wird gelöscht."
-        }
+        },
+        "limited": "Eingeschränkt",
+        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen oder seine Inhalte öffnen. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
       },
       "localFsDesktop": {
         "offlineToast": "Öffnen Sie die PipesHub-Desktop-App auf dem Rechner, dem dieser Ordner gehört, um zu synchronisieren.",
@@ -5360,6 +5380,8 @@
       "verifyingConnection": "Verbindung wird überprüft...",
       "sendImages": "Bilder an LLM senden",
       "sendImagesDescription": "Steuern Sie, ob Bilder während der Websuche an das LLM gesendet werden",
+      "enabledTitle": "Websuche aktivieren",
+      "enabledDescription": "Schalten Sie die Websuche aus, ohne die konfigurierten Anbieter zu löschen. Schalten Sie sie wieder ein, um sie zu nutzen.",
       "imageSettingsTitle": "Bilder",
       "imageSettingsDescription": "Was ein Assistent von den Bildern auf gelesenen Webseiten sieht",
       "maxImages": "Höchstzahl Bilder pro Seite",
@@ -5375,6 +5397,8 @@
         "saveSuccessDescription": "Ihre Änderungen wurden erfolgreich übernommen.",
         "saveError": "Websuche-Einstellungen konnten nicht gespeichert werden",
         "imagesEnabled": "Bilder werden an das LLM gesendet",
+        "enabled": "Websuche aktiviert",
+        "disabled": "Websuche deaktiviert",
         "imagesDisabled": "Bilder werden nicht an das LLM gesendet",
         "maxImagesUpdated": "Bis zu {{count}} Bilder pro Seite werden gesendet",
         "updateError": "Einstellung konnte nicht aktualisiert werden",
@@ -5413,6 +5437,10 @@
         "deleteConfiguration": "Konfiguration löschen"
       },
       "duckduckgoWarning": "Kann auf gemeinsam genutzten Servern blockiert oder gedrosselt werden. Für Teams nicht empfohlen.",
+      "disabledNotice": {
+        "title": "Die Websuche ist aus.",
+        "description": "Ihre Anbieter sind gespeichert, werden aber nicht verwendet. Aktivieren Sie die Websuche, um sie wieder zu nutzen."
+      },
       "notSetUp": {
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."

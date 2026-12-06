@@ -1746,6 +1746,9 @@
       "uploadFailedNamedRetry": "無法附加 {{name}}。請重試。",
       "unsupportedType": "不支援的檔案類型：{{names}}。支援的類型：{{types}}。",
       "fileTooLarge": "檔案過大：{{names}}。每個檔案上限為 {{maxMb}} MB。",
+      "filesTooLarge": "檔案過大：{{groups}}。",
+      "filesTooLargeGroup": "{{names}}（上限 {{maxMb}} MB）",
+      "filesTooLargeSeparator": "；",
       "tooManyFiles": "每則訊息最多 {{max}} 個附件。",
       "pasteTruncated": "\n\n[內容已截斷：貼上的文字超過附件大小上限。]",
       "uploading": "上傳中…",
@@ -2029,6 +2032,8 @@
       "kindAction": "動作",
       "showMore": "顯示另外 {{count}} 個",
       "askAdmin": "請管理員連接",
+      "askOwner": "個人動作。請讓代理的擁有者進行切換。",
+      "ownerUnchecked": "無法確認誰可以連接它。請稍後再試。",
       "serviceAccount": "此代理使用自己的連線。請管理員在 Agent Builder 中連接 {{tools}}。",
       "toolsetUnavailable": "無法在此處開始登入。請在 Workspace → 動作 中連接。",
       "connectedAskAgain": "已連接。再問一次即可使用。",
@@ -2175,6 +2180,12 @@
         "done": "已完成",
         "error": "失敗"
       }
+    },
+    "webSearchOff": {
+      "title": "網頁搜尋已關閉",
+      "adminBody": "管理員已為您的組織關閉網頁搜尋。請在 Workspace → 網頁搜尋中重新開啟。",
+      "memberBody": "您的組織已關閉網頁搜尋，因此回答無法使用網路。",
+      "openSettings": "開啟網頁搜尋設定"
     },
     "webSearchSetup": {
       "title": "網頁搜尋尚未設定",
@@ -3889,11 +3900,18 @@
       "fileUploadLimit": "檔案上傳限制",
       "fileUploadLimitLabel": "檔案上傳限制",
       "fileUploadLimitDescription": "上傳檔案的大小上限",
+      "responseLanguage": {
+        "title": "回覆語言",
+        "description": "聊天和全域智慧代理會使用此語言回答。在 Agent Builder 中建立的智慧代理仍使用各自的指令。",
+        "default": "與提問語言一致（預設）"
+      },
       "fileUploadLimitPlaceholder": "最大 1000",
       "callout": "變更會立即套用於所有檔案上傳，包括 Knowledge Hub 及其他由後端強制執行的上傳",
       "toasts": {
         "saveSuccess": "已儲存檔案上傳限制",
         "saveSuccessDescription": "您日後仍可變更此限制",
+        "languageSaveSuccess": "回覆語言已儲存",
+        "languageSaveSuccessDescription": "從下一則訊息起，新的回答將使用該語言",
         "saveError": "更新實驗室設定失敗",
         "discardSuccess": "已捨棄編輯",
         "discardSuccessDescription": "您的變更已還原"
@@ -4398,7 +4416,9 @@
           "queuedTooltip": "正在等待空閒的同步名額。名額空出後將自動開始。",
           "removing": "移除中",
           "removingTooltip": "此執行個體正在刪除中。"
-        }
+        },
+        "limited": "受限",
+        "limitedTooltip": "此連接器的存取受到限制。只有其限制允許的人員才能看到它或開啟其內容。身為管理員，您可以在此處看到它以便進行管理。"
       },
       "localFsDesktop": {
         "offlineToast": "請在擁有此資料夾的電腦上開啟 PipesHub 桌面應用程式以進行同步。",
@@ -5713,6 +5733,8 @@
       "verifyingConnection": "正在驗證連線...",
       "sendImages": "傳送圖片給 LLM",
       "sendImagesDescription": "控制在網頁搜尋期間是否將圖片傳送給 LLM",
+      "enabledTitle": "啟用網頁搜尋",
+      "enabledDescription": "關閉網頁搜尋而不刪除已設定的供應商。重新開啟即可繼續使用。",
       "imageSettingsTitle": "圖片",
       "imageSettingsDescription": "助理讀取網頁時可看到的圖片",
       "maxImages": "每頁最多圖片數",
@@ -5728,6 +5750,8 @@
         "saveSuccessDescription": "您的變更已成功套用。",
         "saveError": "無法儲存網頁搜尋設定",
         "imagesEnabled": "圖片將會傳送給 LLM",
+        "enabled": "網頁搜尋已啟用",
+        "disabled": "網頁搜尋已停用",
         "imagesDisabled": "圖片將不會傳送給 LLM",
         "maxImagesUpdated": "每頁最多傳送 {{count}} 張圖片",
         "updateError": "無法更新設定",
@@ -5766,6 +5790,10 @@
         "deleteConfiguration": "刪除設定"
       },
       "duckduckgoWarning": "在共用伺服器上可能被封鎖或限速，不建議團隊使用。",
+      "disabledNotice": {
+        "title": "網頁搜尋已關閉。",
+        "description": "您的供應商已儲存但未被使用。開啟「啟用網頁搜尋」即可重新使用。"
+      },
       "notSetUp": {
         "title": "網路搜尋尚未設定。",
         "description": "請在下方選擇一個供應商來開啟。在此之前，組織中的任何人都無法在聊天中搜尋網路。"

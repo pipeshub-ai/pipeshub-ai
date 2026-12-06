@@ -1684,6 +1684,9 @@
       "uploadFailedNamedRetry": "No se ha podido adjuntar {{name}}. Inténtelo de nuevo.",
       "unsupportedType": "Tipo de archivo no admitido: {{names}}. Tipos admitidos: {{types}}.",
       "fileTooLarge": "Archivo demasiado grande: {{names}}. El tamaño máximo es de {{maxMb}} MB por archivo.",
+      "filesTooLarge": "Archivos demasiado grandes: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (máximo {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Máximo {{max}} adjuntos por mensaje.",
       "pasteTruncated": "\n\n[Contenido truncado: el texto pegado superaba el tamaño máximo de adjunto.]",
       "uploading": "Subiendo…",
@@ -1974,6 +1977,8 @@
       "kindAction": "Acción",
       "showMore": "Mostrar {{count}} más",
       "askAdmin": "Pide a un administrador que la conecte",
+      "askOwner": "Acción personal. Pide al propietario del agente que la cambie.",
+      "ownerUnchecked": "No se pudo comprobar quién puede conectarlo. Inténtalo de nuevo en un momento.",
       "serviceAccount": "Este agente usa sus propias conexiones. Pide a un administrador que conecte {{tools}} en Agent Builder.",
       "toolsetUnavailable": "No se pudo iniciar el inicio de sesión aquí. Conéctala en Workspace → Acciones.",
       "connectedAskAgain": "Conectada. Vuelve a preguntar para usarla.",
@@ -2131,6 +2136,12 @@
         "done": "Listo",
         "error": "Error"
       }
+    },
+    "webSearchOff": {
+      "title": "La búsqueda web está desactivada",
+      "adminBody": "Un administrador desactivó la búsqueda web para su organización. Actívela en Workspace → Búsqueda web para volver a usarla.",
+      "memberBody": "La búsqueda web está desactivada para su organización, por lo que las respuestas no pueden usar la web.",
+      "openSettings": "Abrir ajustes de búsqueda web"
     },
     "webSearchSetup": {
       "title": "La búsqueda web aún no está configurada",
@@ -3785,11 +3796,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "Idioma de respuesta",
+        "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
+        "default": "Igual que la pregunta (predeterminado)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "Idioma de respuesta guardado",
+        "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -4297,7 +4315,9 @@
           "queuedTooltip": "Esperando un hueco libre de sincronización. Empezará automáticamente cuando haya uno disponible.",
           "removing": "Eliminando",
           "removingTooltip": "Esta instancia se está eliminando."
-        }
+        },
+        "limited": "Limitado",
+        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo o abrir su contenido. Como administrador, lo ves aquí para poder gestionarlo."
       },
       "localFsDesktop": {
         "offlineToast": "Abre la aplicación de escritorio de PipesHub en el equipo que gestiona esta carpeta para sincronizar.",
@@ -5421,6 +5441,8 @@
       "verifyingConnection": "Verifying connection...",
       "sendImages": "Send images to LLM",
       "sendImagesDescription": "Control whether images are sent to the LLM during web search",
+      "enabledTitle": "Activar la búsqueda web",
+      "enabledDescription": "Desactive la búsqueda web sin eliminar los proveedores configurados. Vuelva a activarla para usarlos.",
       "imageSettingsTitle": "Imágenes",
       "imageSettingsDescription": "Lo que un asistente ve de las imágenes de las páginas web que lee",
       "maxImages": "Máximo de imágenes por página",
@@ -5436,6 +5458,8 @@
         "saveSuccessDescription": "Your changes have been applied successfully.",
         "saveError": "Failed to save web search settings",
         "imagesEnabled": "Images will be sent to LLM",
+        "enabled": "Búsqueda web activada",
+        "disabled": "Búsqueda web desactivada",
         "imagesDisabled": "Images will not be sent to LLM",
         "maxImagesUpdated": "Se enviarán hasta {{count}} imágenes por página",
         "updateError": "Failed to update setting",
@@ -5474,6 +5498,10 @@
         "deleteConfiguration": "Eliminar configuración"
       },
       "duckduckgoWarning": "Puede bloquearse o limitarse en servidores compartidos. No recomendado para equipos.",
+      "disabledNotice": {
+        "title": "La búsqueda web está desactivada.",
+        "description": "Sus proveedores están guardados pero no se usan. Active la búsqueda web para volver a usarlos."
+      },
       "notSetUp": {
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."

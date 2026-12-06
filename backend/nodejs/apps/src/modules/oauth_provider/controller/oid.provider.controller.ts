@@ -187,6 +187,16 @@ export class OIDCProviderController {
             ],
           }
         : {}),
+      // A public client revokes with its client_id alone; introspection needs a secret.
+      revocation_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ],
+      introspection_endpoint_auth_methods_supported: [
+        'client_secret_basic',
+        'client_secret_post',
+      ],
       subject_types_supported: ['public'],
       id_token_signing_alg_values_supported: [
         this.oauthTokenService.getAlgorithm(),

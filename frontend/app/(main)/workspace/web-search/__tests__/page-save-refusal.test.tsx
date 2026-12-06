@@ -65,7 +65,7 @@ describe('Web search page: a refused settings save', () => {
         <WebSearchPage />
       </Theme>,
     );
-    const toggle = await screen.findByRole('switch');
+    const toggle = await screen.findByRole('switch', { name: /send images/i });
     await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(toggle);
 
