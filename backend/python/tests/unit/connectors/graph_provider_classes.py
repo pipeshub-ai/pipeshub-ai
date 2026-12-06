@@ -22,6 +22,7 @@ READS = frozenset("""
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
     count_org_nodes
+    sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
     check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
@@ -64,9 +65,9 @@ READS = frozenset("""
     get_stage_states_with_records get_structure_of_nodes get_switch_pointers get_sync_point get_taxonomy_entities_for_record
     get_taxonomy_entity_membership get_team_owner_removal_info get_team_permissions_and_owner_count get_team_users
     get_team_with_users get_template get_trash_purge_stats get_typed_records_batch get_unreached_taxonomy_entities
-    get_uploaded_document_ids get_user_app_ids get_user_apps get_user_by_email get_user_by_source_id get_user_by_user_id
+    get_uploaded_document_ids get_user_apps get_user_by_email get_user_by_source_id get_user_by_user_id
     get_users_by_emails get_user_connector_instances get_user_directory_groups get_user_group_by_external_id get_user_groups get_user_kb_permission
-    get_user_granted_records get_user_permission_app_ids get_user_sync_state get_user_teams get_users get_users_with_permission_to_node
+    get_user_granted_records get_user_sync_state get_user_teams get_users get_users_with_permission_to_node
     get_virtual_record_holders get_virtual_record_ids_for_record_ids get_virtual_record_ids_in_use has_nodes_by_filters
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending

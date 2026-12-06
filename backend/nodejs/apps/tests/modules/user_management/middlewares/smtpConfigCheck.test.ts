@@ -3,6 +3,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { smtpConfigCheck } from '../../../../src/modules/user_management/middlewares/smtpConfigCheck';
 import { ConfigurationManagerServiceCommand } from '../../../../src/libs/commands/configuration_manager/cm.service.command';
+import { SMTP_NOT_CONFIGURED_MESSAGE } from '../../../../src/modules/mail/utils/smtp-configured';
 
 describe('smtpConfigCheck Middleware', () => {
   let req: any;
@@ -66,88 +67,60 @@ describe('smtpConfigCheck Middleware', () => {
     expect(error.message).to.contain('PipesHub tried to check the email settings');
   });
 
-  it('should call next with InternalServerError when response statusCode is not 200', async () => {
-    executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
-      statusCode: 500,
-      data: { error: { message: 'Server error' } },
+  describe('the configuration service answers non-200', () => {
+    const answer = async (cm: { statusCode: number; data?: unknown; headers?: Record<string, string> }) => {
+      executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves(cm as any);
+      await smtpConfigCheck(cmBackend, scopedJwtSecret)(req, res, next);
+      expect(next.calledOnce).to.be.true;
+      return next.firstCall.args[0];
+    };
+
+    it('a 500 is a 502 in plain words, without the service text', async () => {
+      const error = await answer({ statusCode: 500, data: { error: { message: 'Server error' } } });
+      expect(error).to.have.property('statusCode', 502);
+      expect(error.message).to.contain('PipesHub tried to check the email settings');
+      expect(error.message).not.to.contain('Server error');
     });
 
-    const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
-    await middleware(req, res, next);
+    it('a 503 stays 503 and keeps its Retry-After', async () => {
+      const error = await answer({ statusCode: 503, data: {}, headers: { 'retry-after': '7' } });
+      expect(error).to.have.property('statusCode', 503);
+      expect(error.metadata).to.include({ retryAfter: '7' });
+    });
 
-    expect(next.calledOnce).to.be.true;
-    const error = next.firstCall.args[0];
-    expect(error).to.be.an('error');
-    expect(error.message).to.contain('PipesHub tried to check the email settings');
+    // The call carries a token Node minted: a refusal of it is ours, not the caller's session.
+    for (const status of [401, 403]) {
+      it(`a ${status} to Node's own token is a 502, not the caller's ${status}`, async () => {
+        const error = await answer({ statusCode: status, data: { error: { message: 'invalid token' } } });
+        expect(error).to.have.property('statusCode', 502);
+        expect(error.cause).to.deep.equal({ status });
+      });
+    }
   });
 
-  it('should call next with NotFoundError when credentials data is null', async () => {
-    executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
-      statusCode: 200,
-      data: null,
-    });
+  describe('email not set up is one 400 with reasonCode smtp_not_configured', () => {
+    const cases: Array<[string, unknown]> = [
+      ['nothing stored', null],
+      ['host missing', { port: 587, fromEmail: 'noreply@example.com' }],
+      ['host empty', { host: '', port: 587, fromEmail: 'noreply@example.com' }],
+      ['port missing', { host: 'smtp.example.com', fromEmail: 'noreply@example.com' }],
+      ['from address missing', { host: 'smtp.example.com', port: 587 }],
+    ];
+    for (const [name, data] of cases) {
+      it(name, async () => {
+        executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
+          statusCode: 200,
+          data,
+        });
 
-    const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
-    await middleware(req, res, next);
+        await smtpConfigCheck(cmBackend, scopedJwtSecret)(req, res, next);
 
-    expect(next.calledOnce).to.be.true;
-    const error = next.firstCall.args[0];
-    expect(error).to.be.an('error');
-    expect(error.message).to.equal('Smtp Configuration not found');
-  });
-
-  it('should call next with NotFoundError when host is missing', async () => {
-    executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
-      statusCode: 200,
-      data: {
-        port: 587,
-        fromEmail: 'noreply@example.com',
-      },
-    });
-
-    const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
-    await middleware(req, res, next);
-
-    expect(next.calledOnce).to.be.true;
-    const error = next.firstCall.args[0];
-    expect(error).to.be.an('error');
-    expect(error.message).to.equal('Smtp not configured: Host is missing');
-  });
-
-  it('should call next with NotFoundError when port is missing', async () => {
-    executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
-      statusCode: 200,
-      data: {
-        host: 'smtp.example.com',
-        fromEmail: 'noreply@example.com',
-      },
-    });
-
-    const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
-    await middleware(req, res, next);
-
-    expect(next.calledOnce).to.be.true;
-    const error = next.firstCall.args[0];
-    expect(error).to.be.an('error');
-    expect(error.message).to.equal('Smtp not configured: Port is missing');
-  });
-
-  it('should call next with NotFoundError when fromEmail is missing', async () => {
-    executeStub = sinon.stub(ConfigurationManagerServiceCommand.prototype, 'execute').resolves({
-      statusCode: 200,
-      data: {
-        host: 'smtp.example.com',
-        port: 587,
-      },
-    });
-
-    const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
-    await middleware(req, res, next);
-
-    expect(next.calledOnce).to.be.true;
-    const error = next.firstCall.args[0];
-    expect(error).to.be.an('error');
-    expect(error.message).to.equal('Smtp not configured: From Email is missing');
+        const error = next.firstCall.args[0];
+        expect(error).to.have.property('statusCode', 400);
+        expect(error.metadata).to.include({ reasonCode: 'smtp_not_configured' });
+        expect(error.message).to.equal(SMTP_NOT_CONFIGURED_MESSAGE);
+      });
+    }
   });
 
   it('should refuse with a 400 when an admin turned email off', async () => {
@@ -168,9 +141,10 @@ describe('smtpConfigCheck Middleware', () => {
     const error = next.firstCall.args[0];
     expect(error).to.have.property('statusCode', 400);
     expect(error.message).to.contain('Email is turned off');
+    expect(error.metadata).to.include({ reasonCode: 'email_turned_off' });
   });
 
-  it('should call next with NotFoundError when userId is missing', async () => {
+  it('answers 401, not "Account not found", when the request has no user', async () => {
     req.user.userId = undefined;
 
     const middleware = smtpConfigCheck(cmBackend, scopedJwtSecret);
@@ -178,7 +152,7 @@ describe('smtpConfigCheck Middleware', () => {
 
     expect(next.calledOnce).to.be.true;
     const error = next.firstCall.args[0];
-    expect(error.message).to.equal('Account not found');
+    expect(error).to.have.property('statusCode', 401);
   });
 
   it('should handle errors from the command execution', async () => {

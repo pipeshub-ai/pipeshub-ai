@@ -49,7 +49,7 @@ from app.services.graph_db import edge_effects
 from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
-from app.services.graph_db.errors import UniqueConstraintViolation
+from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.services.permissions.mode import scope_fields_enabled
@@ -139,7 +139,7 @@ _WRITE_CONFLICT = re.compile(r'write-write conflict|"errorNum"\s*:\s*1200\b|\[12
 def is_write_conflict(exception: Exception) -> bool:
     """An ArangoDB write-write conflict (errorNum 1200): another transaction wrote
     the same document; running the whole transaction again is the remedy."""
-    return bool(_WRITE_CONFLICT.search(str(exception)))
+    return error_text_matches(exception, _WRITE_CONFLICT)
 
 
 # The Neo4j conflicts with a concurrent writer that a re-run resolves.
@@ -193,6 +193,15 @@ def _is_retryable(instance: object, exception: Exception) -> bool:
     store = getattr(instance, "data_store_provider", None)
     # `is True`: a mocked provider answers with a truthy mock, which is not a yes.
     return isinstance(store, DataStoreProvider) and store.is_transient_error(exception) is True
+
+
+# True inside a ``GraphDataStore.transaction`` block of this task (``in_store_transaction``).
+_OPEN_TRANSACTION: contextvars.ContextVar[bool] = contextvars.ContextVar("graph_store_open_transaction", default=False)
+
+
+def in_store_transaction() -> bool:
+    """Whether this task is inside a store transaction: a write that opens another one now holds two connections."""
+    return _OPEN_TRANSACTION.get()
 
 
 def is_timeout(instance: object, exception: BaseException, *, explicit: bool | None = None) -> bool:
@@ -1919,6 +1928,16 @@ class GraphDataStore(DataStoreProvider):
 
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:
+        """``_transaction``, with ``in_store_transaction()`` true for the block."""
+        token = _OPEN_TRANSACTION.set(True)
+        try:
+            async with self._transaction(explicit=explicit) as tx_store:
+                yield tx_store
+        finally:
+            _OPEN_TRANSACTION.reset(token)
+
+    @asynccontextmanager
+    async def _transaction(self, *, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:
         """
         Create a graph database transaction store context manager.
 

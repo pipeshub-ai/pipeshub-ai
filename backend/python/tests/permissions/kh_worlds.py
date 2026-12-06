@@ -922,6 +922,51 @@ grants: [[u, d], [u, S], [u, C]]
 gates: [[u, A]]
 """))
 
+# INHERITKID: the record r1 (OPEN, inherits from the declared strict group s2) is read as a member of the open App, so a browse of it opens. Its child r4 (no rule,
+# inherits from r1, granted only to a role the viewer does not hold) hangs below r1 alone: r1 is no seed (the viewer holds no grant on it) and the walk from the
+# App stops at the declaration s2, so no arm reads r4 and the oracle denies it. The listing of r1 must not list it.
+INHERITKID = world_from_data(yaml.safe_load("""
+principals: [{id: u}, {id: g, kind: group}, {id: r, kind: role}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: s0, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A]}
+  - {id: s2, kind: group, connector: A, rule: STRICT, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: r1, kind: record, connector: A, rule: OPEN, parents: [s2], inherits: [s2], belongs: [s0, A]}
+  - {id: r4, kind: record, connector: A, parents: [r1], inherits: [r1], belongs: [s0]}
+grants: [[g, r1], [r, r4]]
+gates: [[u, A]]
+"""))
+
+# INHERITSEED: INHERITKID with the declared group s2 OPEN and granted to the viewer. s2 is admitted by its declaration, so it is no seed for what hangs below
+# it (the check leaves out a seed another arm admits), and r4 stays denied.
+INHERITSEED = world_from_data(yaml.safe_load("""
+principals: [{id: u}, {id: g, kind: group}, {id: r, kind: role}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: s0, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A]}
+  - {id: s2, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: r1, kind: record, connector: A, rule: OPEN, parents: [s2], inherits: [s2], belongs: [s0, A]}
+  - {id: r4, kind: record, connector: A, parents: [r1], inherits: [r1], belongs: [s0]}
+grants: [[u, s2], [g, r1], [r, r4]]
+gates: [[u, A]]
+"""))
+
+# SEEDREACH: a granted OPEN record `seed` that hangs from nothing, with a chain of OPEN records n1..n51 each inheriting from the one above. The check looks at
+# most 50 hops up from a node: n50 (50 hops below the seed) is read, n51 (51 hops) is not, so a browse of n50 lists nothing.
+SEEDREACH_DEPTH = 51
+SEEDREACH = world_from_data({
+    "principals": [{"id": "u"}],
+    "nodes": [
+        {"id": "A", "kind": "app", "app_type": "DRIVE"},
+        {"id": "seed", "kind": "record", "connector": "A", "rule": "OPEN"},
+        *({"id": f"n{i}", "kind": "record", "connector": "A", "rule": "OPEN",
+           "parents": ["seed" if i == 1 else f"n{i - 1}"], "inherits": ["seed" if i == 1 else f"n{i - 1}"]} for i in range(1, SEEDREACH_DEPTH + 1)),
+    ],
+    "grants": [["u", "seed"]],
+    "gates": [["u", "A"]],
+})
+
+
 # DECLMEMBERSTUB (not in KH_WORLDS: Neo4j's legacy browse does not list it, docs/knowledge-hub-browse.md; checked by its own tests): a stub under a declared group the viewer is granted, below a seed the walk from the App does not reach, filed in a declared group the viewer
 # cannot read, over a record that belongs to the granted one. The check admits the stub as the start of a browse, and opening it lists the record, so
 # the declared group lists the stub with an arrow, though no walk from the App reaches the stub and the browse rule does not pass it on.
@@ -939,8 +984,65 @@ grants: [[u, g], [u, d]]
 gates: [[u, A]]
 """))
 
+# FROMAPPSEED2: S is a granted OPEN group the walk from the open App reaches, so the check leaves it out as a seed (another arm admits it) and finds no other:
+# the declared group D below it is skipped by the walk, so the record X (a member of the App) is read and c below X, which inherits from it, is denied.
+FROMAPPSEED2 = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: S, kind: group, connector: A, rule: OPEN, parents: [A], belongs: [A]}
+  - {id: D, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [S], inherits: [S], belongs: [S]}
+  - {id: X, kind: record, connector: A, rule: OPEN, parents: [D], inherits: [D], belongs: [A]}
+  - {id: c, kind: record, connector: A, rule: OPEN, parents: [X], inherits: [X]}
+grants: [[u, S]]
+gates: [[u, A]]
+"""))
+
+# FROMAPPSEED2B: the control. The same, with S not reached from the App (its parent is a strict declaration nobody is granted): S is a seed the check counts,
+# and c is read below it.
+FROMAPPSEED2B = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE, model: APP_LEVEL}
+  - {id: s2, kind: group, connector: A, rule: STRICT, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: S, kind: record, connector: A, rule: OPEN, parents: [s2], inherits: [s2]}
+  - {id: D, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [S], inherits: [S], belongs: [S]}
+  - {id: X, kind: record, connector: A, rule: OPEN, parents: [D], inherits: [D], belongs: [A]}
+  - {id: c, kind: record, connector: A, rule: OPEN, parents: [X], inherits: [X]}
+grants: [[u, S]]
+gates: [[u, A]]
+"""))
+
+# GROUPBELONGS: g is a granted OPEN group that BELONGS_TO the declared group d but hangs from nothing (no hierarchy edge puts it in d's scope). The check reads
+# a group's declared scope through hierarchy edges alone, so g is a seed, and k below it, which inherits from it, is read.
+GROUPBELONGS = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE}
+  - {id: d, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: g, kind: group, connector: A, rule: OPEN, belongs: [d]}
+  - {id: k, kind: record, connector: A, rule: OPEN, parents: [g], inherits: [g], belongs: [g]}
+grants: [[u, d], [u, g]]
+gates: [[u, A]]
+"""))
+
+# TWODECL: the viewer holds two declarations d and e. The record s, granted and OPEN, belongs to e, so the check admits it by the declared arm and it is no seed;
+# c below s (which inherits from it) is denied. A flatten from p, whose declared scope is d's alone, must still leave s out as a seed.
+TWODECL = world_from_data(yaml.safe_load("""
+principals: [{id: u}]
+nodes:
+  - {id: A, kind: app, app_type: DRIVE}
+  - {id: d, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: e, kind: group, connector: A, rule: OPEN, model: RECORD_GROUP_LEVEL, parents: [A], belongs: [A]}
+  - {id: p, kind: record, connector: A, rule: OPEN, parents: [d], inherits: [d], belongs: [d]}
+  - {id: s, kind: record, connector: A, rule: OPEN, parents: [p], inherits: [p], belongs: [e]}
+  - {id: c, kind: record, connector: A, rule: OPEN, parents: [s], inherits: [s]}
+grants: [[u, d], [u, e], [u, s]]
+gates: [[u, A]]
+"""))
+
 KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,
              STUBSEED, NESTSTUB, CAPSTUB, WIDE, HIDESEED, FLATSIDE, REACHSTUB,
-             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER]
+             SCOPEDSIDE, XHOP, XLINK, DECLHIDE, XBADGE, XLINKBADGE, UNPLACED, STUBTOP, PAGSEED, PAGSTORY, DECLPAG, PAGMEMBER, INHERITKID, INHERITSEED, SEEDREACH, FROMAPPSEED2, FROMAPPSEED2B, GROUPBELONGS, TWODECL]

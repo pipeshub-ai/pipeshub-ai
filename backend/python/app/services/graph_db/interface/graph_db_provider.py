@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
+from app import edition as _edition
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -28,6 +29,9 @@ from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.core.org_context import instrument_org_methods
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import Person
+from app.services.graph_db.common.record_group_stamp import (
+    stamp_generic_record_group_writes,
+)
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -87,6 +91,16 @@ class MoveDestinationMissing(RuntimeError):
             f"Record {record_id} was not moved: its new parent {parent_record_id} "
             "is not in the graph or is in the trash"
         )
+
+
+@dataclass
+class ScopeCursor:
+    """Where ``backfill_code_path_scope`` resumes its walk of the code files, by key: ``after`` is the last key (``org``'s, on a store that
+    walks org by org) a batch examined, ``exhausted`` is set when none is left. A batch with a cursor reads only keys past it, so the whole walk
+    reads each code file once instead of re-reading the filled ones in front of the pending ones."""
+    org: str | None = None
+    after: str | None = None
+    exhausted: bool = False
 
 
 @dataclass(frozen=True)
@@ -232,15 +246,38 @@ CONNECTION_BOUND_FILTER_KEYS = {
     "connectionRecordGroups": "recordGroups",
     "connectionRecords": "records",
 }
+#: One more family a build may add (``app.edition``), in the same shape; empty here.
+EXTRA_BOUND_FILTER_KEYS: dict[str, str] = dict(_edition.EXTRA_BOUND_FILTER_KEYS)
 ALLOWED_FILTER_KEYS = {
     **AGENT_BOUND_FILTER_KEYS, **PROJECT_BOUND_FILTER_KEYS, **CONNECTION_BOUND_FILTER_KEYS,
+    **EXTRA_BOUND_FILTER_KEYS,
 }
+#: Every server-set key that limits a turn's rows and must survive each hop from the turn to ``check_access``: the bounds above and the keys a
+#: build adds (``app.edition.EXTRA_REQUEST_FILTER_KEYS``). A hop that copies only ``ALLOWED_FILTER_KEYS`` loses an added filter silently.
+SCOPE_CARRIED_FILTER_KEYS = (*ALLOWED_FILTER_KEYS, *_edition.EXTRA_REQUEST_FILTER_KEYS)
 
 
 class RowScope(Protocol):
-    """Decides whether a ``check_access`` row lies inside a selection."""
+    """Decides whether a ``check_access`` row lies inside a selection.
+
+    A scope may also set ``needs_ancestors = True``. Its rows then carry ``ancestorIds``, the ids above the row
+    (``edition_services.row_ancestors``, asked once for the batch); none when this build looks them up for nobody.
+    A scope that does not set it sees the row as the store returned it."""
 
     def admits(self, row: Mapping[str, Any]) -> bool: ...
+
+
+async def with_ancestors(
+    graph_provider: "IGraphDBProvider", org_id: str, rows: list[dict[str, Any]], scopes: Iterable[RowScope],
+) -> list[dict[str, Any]]:
+    """``rows`` with ``ancestorIds`` added, in one lookup for the batch, when any of ``scopes`` needs them; ``rows``
+    as they are otherwise (and then nothing is looked up)."""
+    if not rows or not any(getattr(scope, "needs_ancestors", False) for scope in scopes):
+        return rows
+    from app import edition_services
+
+    found = await edition_services.row_ancestors(graph_provider, org_id, rows)
+    return [{**row, "ancestorIds": list(found.get(row.get("id"), ()))} for row in rows]
 
 #: Set on a record by ``update_queued_duplicates_status`` in the same write
 #: that promotes its queued duplicates, and cleared by the indexing handler once
@@ -563,9 +600,14 @@ class IGraphDBProvider(ABC):
     #: entity index's pass marker, so a pass saved under another order starts over instead of resuming a cursor that could skip rows.
     ENTITY_INDEX_PAGE_ORDER: str = ""
 
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        """Give the record groups a generic write named the ``repoKey`` their name derives (see ``common/record_group_stamp``). A provider overrides it."""
+        raise NotImplementedError(f"{type(self).__name__} does not stamp the repoKey of a group a generic write names")
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         instrument_org_methods(cls)  # shadow/enforce check of every org_id argument
+        stamp_generic_record_group_writes(cls)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
 
 
     # ==================== Methods callers use that were once only on the concrete providers ====================
@@ -692,16 +734,6 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def _validate_upload_context(self, kb_id: str, user_id: str, org_id: str, parent_folder_id: str | None=None) -> dict:
         """Unified validation for all upload scenarios"""
-        pass
-
-    @abstractmethod
-    async def get_user_app_ids(self, user_key: str, transaction: str | None=None) -> list[str]:
-        """Get list of app IDs the user has access to."""
-        pass
-
-    @abstractmethod
-    async def get_user_permission_app_ids(self, user_key: str, org_id: str, transaction: str | None=None) -> list[str]:
-        """Get app IDs the user can access via a direct or team-based PERMISSION"""
         pass
 
     @abstractmethod
@@ -3710,6 +3742,20 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def sample_record_ids_in_group(
+        self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
+    ) -> list[str]:
+        """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
+        particular order. An override raises on a failed read rather than answering ``[]``.
+
+        This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, which answers ``[]`` on a
+        failed read) and keeps the ones of ``record_type``. PostgreSQL overrides it with a read that stops at ``limit``.
+        """
+        records = await self.get_records_by_record_group(
+            record_group_id=record_group_id, connector_id=connector_id, org_id=org_id, depth=0, limit=limit,
+        ) or []
+        return [r.id for r in records if getattr(r, "record_type", None) == record_type]
+
     @abstractmethod
     async def get_records_by_parent_record(
         self,
@@ -4400,8 +4446,11 @@ class IGraphDBProvider(ABC):
         kb_id: str,
         user_id: str,
         transaction: str | None = None,
+        *,
+        org_id: str | None = None,
     ) -> str | None:
-        """Get user's permission role on a KB (direct or via team)."""
+        """Get user's permission role on a KB (direct or via team). The user, the KB and any team must be of ``org_id`` (else the
+        request's bound org); with none the answer is None."""
         pass
 
 
@@ -5965,7 +6014,7 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None) -> int:
+    async def backfill_code_path_scope(self, limit: int = 5000, *, org_id: str | None = None, cursor: ScopeCursor | None = None) -> int:
         """Copy ``connectorId`` and ``recordGroupId`` from each code file's record onto up to ``limit`` ``codeFiles`` lacking ``connectorId``
         (one whose record has a connector), and set ``repoKey`` (``entities.repo_key`` of ``groupName``) on record groups lacking it.
         With ``org_id``, only that org's rows (under an org context it must be the bound org). Without it, every org's under a system context;
@@ -5973,6 +6022,11 @@ class IGraphDBProvider(ABC):
 
         Returns how many rows this batch updated. 0 does not mean none is left (a writer may have filled the rows the batch picked): ask
         ``code_path_scope_pending``. Idempotent, and safe beside writers: a row a writer gave the fields is not touched.
+
+        With a ``cursor``, a batch examines the next ``limit`` code files lacking ``connectorId`` past it in key order, moves the cursor, and sets
+        ``exhausted`` when the code files are all walked (the record groups are then filled, ``limit`` at a time, as without one). A batch may
+        update 0 rows while the walk goes on: stop on ``exhausted``, not on a count. ``exhausted`` ends only the code-file walk; the record groups are
+        filled ``limit`` at a time, so keep calling, and stop only when ``code_path_scope_pending`` is false.
         """
         pass
 
@@ -7282,6 +7336,7 @@ class IGraphDBProvider(ABC):
         personal_scope: str,
         transaction: str | None = None,
         *,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> list[dict]:
         """
@@ -7295,6 +7350,9 @@ class IGraphDBProvider(ABC):
             team_scope: Team scope value (e.g., "team")
             personal_scope: Personal scope value (e.g., "personal")
             transaction: Optional transaction ID
+            apply_access_limit: Leave out a limited connector (``accessLimit`` set) unless it is
+                of ``org_id`` and its limit admits the user, as the team list for a member does.
+                A connectors page for a member sets it; an admin's leaves it off.
 
         Returns:
             List[Dict]: List of connector instance documents
@@ -7323,6 +7381,7 @@ class IGraphDBProvider(ABC):
         is_agent_active: bool | None = None,
         allowed_connector_types: list[str] | None = None,
         transaction: str | None = None,
+        apply_access_limit: bool = False,
         raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
@@ -7354,6 +7413,9 @@ class IGraphDBProvider(ABC):
             allowed_connector_types: When set, only connectors whose type is in
                 this list are counted and returned
             transaction: Optional transaction ID
+            apply_access_limit: Leave out a limited connector (``accessLimit`` set), in the
+                count too, unless it is of ``org_id`` and its limit admits the user, whatever
+                ``scope``. Independent of ``is_admin``, which only widens past edges.
 
         Returns:
             Tuple of (documents, total_count):
@@ -8559,6 +8621,7 @@ class IGraphDBProvider(ABC):
                 backend without it must fail loudly rather than deny or admit
                 everything.
         """
+        scopes = tuple(scopes)
         asked_nodes = set(node_ids)
         # An empty scope cites nothing, so its virtual record ids need no query.
         asked_vrids = set(virtual_record_ids) if connector_ids != frozenset() else set()
@@ -8571,6 +8634,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set, so a backend written before the limit still answers the rest.
                 **({"timeout": timeout} if timeout is not None else {}),
             )
+            # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
+            rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
         except Exception as exc:
@@ -9911,7 +9976,8 @@ class IGraphDBProvider(ABC):
           ``_key``, ``recordName``, ``recordType``, ``connectorName``,
           ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
-          (``sourceLastModifiedTimestamp``);
+          (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
+          (the JSON text of the source's own fields, ``Record.source_attributes``);
           ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt}``
           from the Ticket node the record IS_OF_TYPE, or None;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals

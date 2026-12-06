@@ -112,6 +112,8 @@ class FilterOptionsResponse:
         has_more: Whether more results are available
         cursor: Optional cursor for cursor-based pagination
         message: Optional error or info message
+        missing: For a lookup of saved values (``ids``), the values that name nothing any more; None when the
+            connector cannot look its values up
     """
     success: bool
     options: list[FilterOption]
@@ -120,6 +122,7 @@ class FilterOptionsResponse:
     has_more: bool
     cursor: str | None = None
     message: str | None = None
+    missing: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization"""
@@ -134,6 +137,8 @@ class FilterOptionsResponse:
             result["cursor"] = self.cursor
         if self.message is not None:
             result["message"] = self.message
+        if self.missing is not None:
+            result["missing"] = self.missing
         return result
 
 

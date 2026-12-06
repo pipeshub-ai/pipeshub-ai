@@ -2791,6 +2791,32 @@ class TestAttachmentMetByTwoWritersAtOnce:
         assert await new_id() == await new_id() == new_record_id(CONNECTOR_ID, "attachment_902")
 
 
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_a_gated_sync_stores_the_issues_and_reads_no_access_from_jira(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000")]})
+        site_db.skips_permission_writes = _no_licence
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        assert len(tickets(site_db)) == 1
+        assert acl(site_db) == [], "the project carries no grant of its own"
+        assert site_db.user_groups == [] and site_db.app_roles == {}
+        assert _access_reads(api, "permissionscheme", "/role", "group/bulk", "issuesecurity") == []
+
+
 def missed_by_full_sync(db: CloudRecordsDb, graph: Any, stored: dict[str, str]) -> set[str]:  # noqa: ANN401
     """External ids of the stored records the unlink after a full sync takes the edges of: still stored,
     neither written by the sync nor noted as kept. Nothing is unlinked when the sync reports an incomplete read."""
@@ -3478,3 +3504,69 @@ class TestAFullSyncKeepsWhatItCouldNotWrite:
 
         with pytest.raises(RuntimeError, match="graph unavailable"):
             await run_full_sync(connector, site_db)  # a failed sync is not followed by the unlink
+
+
+CUSTOM_TYPE = "com.atlassian.jira.plugin.system.customfieldtypes:"
+SITE_FIELDS = [
+    {"id": "customfield_10016", "name": "Story point estimate", "custom": True,
+     "schema": {"type": "number", "custom": CUSTOM_TYPE + "float"}},
+    {"id": "customfield_10050", "name": "Support level", "custom": True,
+     "schema": {"type": "option", "custom": CUSTOM_TYPE + "select"}},
+    {"id": "customfield_10060", "name": "Notes", "custom": True, "schema": {"type": "string", "custom": CUSTOM_TYPE + "textarea"}},
+]
+KEPT = {f"{CONNECTOR_ID}/customfield_10016": 8, f"{CONNECTOR_ID}/customfield_10050": "Gold"}
+
+
+def with_custom_fields(num: int, updated: str) -> dict[str, Any]:
+    found = issue(num, updated)
+    found["fields"].update({"customfield_10016": 8, "customfield_10050": {"value": "Gold"}, "customfield_10060": "long text"})
+    return found
+
+
+class TestCustomFields:
+    """Once records store attribute values, a sync asks Jira for the site's filterable custom fields with every
+    issue and keeps their values on the ticket."""
+
+    @pytest.fixture(autouse=True)
+    def _values_written(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.models import entities
+
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+
+    async def test_a_sync_asks_for_the_custom_fields_and_the_ticket_keeps_their_values(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(SITE_FIELDS))
+        search.add("ENG", None, {"issues": [with_custom_fields(1, "2024-05-01T10:00:00.000+0000")]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        issue_searches = [b for b in search.bodies if 'project = "ENG"' in b["jql"]]
+        assert issue_searches
+        for body in issue_searches:
+            assert {"customfield_10016", "customfield_10050"} <= set(body["fields"]), "the catalog fields are asked for"
+            assert "customfield_10060" not in body["fields"], "long text is left to text search"
+            assert len(body["fields"]) == len(set(body["fields"]))
+        assert getattr(tickets(site_db)["1"], "source_attributes", None) == KEPT
+
+    async def test_a_field_list_that_cannot_be_read_keeps_the_values_a_ticket_holds(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(SITE_FIELDS))
+        search.add("ENG", None, [
+            {"issues": [with_custom_fields(1, "2024-05-01T10:00:00.000+0000")]},
+            {"issues": [with_custom_fields(1, "2024-05-03T10:00:00.000+0000")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert tickets(site_db)["1"].source_attributes == KEPT
+
+        api.on("GET", f"{JIRA}/field", json_response({"errorMessages": ["down"]}, status=503))
+        await connector.run_sync()
+
+        assert tickets(site_db)["1"].version == 1, "the issue was written again"
+        assert tickets(site_db)["1"].source_attributes == KEPT, "an unread field list is not taken for empty fields"
+
