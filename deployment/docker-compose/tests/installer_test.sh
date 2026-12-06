@@ -488,7 +488,9 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
       "ps -aq") echo c1; echo c2; return 0 ;;
     esac
     case "$*" in
+      *c1*RestartCount*Running*) echo 7 true T0 ;; *c1*RestartCount*StartedAt*) echo "7 ${C1_STARTED:-T1}" ;;
       *c1*RestartCount*) echo 7 ;; *c1*Name*) echo /mongodb ;; *c1*ExitCode*) echo 139 ;;
+      *c2*RestartCount*Running*) echo 1 true T0 ;; *c2*RestartCount*StartedAt*) echo 1 T1 ;;
       *c2*RestartCount*) echo 1 ;; *c2*Name*) echo /redis ;; *c2*ExitCode*) echo 0 ;;
     esac
   }
@@ -501,12 +503,20 @@ eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
   snapshot_restarts
   out="$(crash_looping_containers)"
   if [[ -z "$out" ]]; then pass "restarts from before this run are not a crash loop"; else fail "restarts from before this run are not a crash loop ($out)"; fi
-  _RESTART_BASELINE="c1 3"
+  _RESTART_BASELINE="c1 3 true T0"
   out="$(crash_looping_containers)"
   check "restarts since the baseline still count" "$out" "mongodb (4 restarts"
-  _RESTART_BASELINE="c9 50"
+  _RESTART_BASELINE="c9 50 true T0"
   out="$(crash_looping_containers)"
   check "a container the run created counts all its restarts" "$out" "mongodb (7 restarts"
+  # Docker resets the count when it starts a stopped container: what it shows since is all this run's.
+  _RESTART_BASELINE="c1 100 false T0"
+  out="$(crash_looping_containers)"
+  check "a stopped container the run started counts from zero" "$out" "mongodb (7 restarts"
+  # Not started during the run (same start time): its count is history, even when it was stopped.
+  _RESTART_BASELINE="c1 7 false T1"
+  out="$(C1_STARTED=T1 crash_looping_containers)"
+  if [[ -z "$out" ]]; then pass "a container the run did not start is not a crash loop"; else fail "a container the run did not start is not a crash loop ($out)"; fi
 )
 # The checks above eval the functions on their own; the script runs top to bottom, so the order matters too.
 snap_def="$(grep -n '^snapshot_restarts()' "$INNER_INSTALLER" | cut -d: -f1)"
