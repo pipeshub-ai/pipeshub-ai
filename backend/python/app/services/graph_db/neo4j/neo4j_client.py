@@ -40,7 +40,7 @@ from app.exceptions.graph_db_exceptions import (
 )
 from app.services.graph_db.common.transaction_timeout import limited_transaction_timeout
 from app.services.resource_governor.feedback import get_default_downstream_feedback
-from app.utils import error_class
+from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_logged
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
@@ -179,7 +179,26 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
 
 
 def _logged(op: str):  # noqa: ANN202
-    return query_logged("neo4j", op, describe=describe_neo4j_error, skip=_SKIP)
+    logged = query_logged("neo4j", op, describe=describe_neo4j_error, skip=_SKIP)
+    timed = graph_call_metrics.measured("neo4j", op, skip=_SKIP)
+    return lambda method: logged(timed(method))
+
+
+def _note_summary(call: object, summary: Any, run_ms: float) -> None:  # noqa: ANN401
+    """What the server said about a statement: its own time, how long ``run`` took before it started, what it changed."""
+    available = getattr(summary, "result_available_after", None)
+    consumed = getattr(summary, "result_consumed_after", None)
+    server = None if available is None else float(available) + float(consumed or 0)
+    pool = None if available is None else max(0.0, run_ms - float(available))
+    call.note_server(server, pool)
+    counters = getattr(summary, "counters", None)
+    # By the kind of statement the server ran, not by what it changed: an idempotent MERGE or a DELETE that matched nothing is a write too.
+    writes = getattr(summary, "query_type", None) in ("w", "rw") or bool(counters is not None and counters.contains_updates)
+    if writes:
+        changed = {n: v for n in graph_call_metrics.COUNTER_NAMES if counters is not None and (v := getattr(counters, n, 0))}
+        call.note_updates(writes=True, counters=changed or None)
+    else:
+        call.note_updates(writes=False)
 
 
 def _report_neo4j_failure(error: BaseException) -> None:
@@ -864,8 +883,7 @@ class Neo4jClient:
             async def run() -> list[dict[str, Any]]:
                 # Serialize access to the session to prevent concurrent operations
                 async with lock or nullcontext():
-                    result = await runner.run(statement, parameters)
-                    return await self._rows(result, plain=plain, notices=notices)
+                    return await self._run_and_read(runner, statement, parameters, plain=plain, notices=notices)
 
             if marked:
                 self._bulk_in_txn[txn_id] = marked
@@ -900,6 +918,28 @@ class Neo4jClient:
                         query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                     )
 
+    async def _run_and_read(
+        self, runner: Any, statement: Any, parameters: dict[str, Any], *, plain: bool,  # noqa: ANN401
+        notices: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """One statement on a session or transaction, its rows read; the server's figures go to the call being measured.
+
+        ``notices``: when a list is given, the codes of the server's notifications on this statement are appended to it (a hinted index that is
+        missing or still building is a notification, not an error). A caller that asks for them gets them whether or not a call is measured."""
+        call = graph_call_metrics.current_call()
+        if call is None:
+            return await self._rows(await runner.run(statement, parameters), plain=plain, notices=notices)
+        started = time.perf_counter()
+        result = await runner.run(statement, parameters)
+        run_ms = (time.perf_counter() - started) * 1000.0
+        rows = await self._rows(result, plain=plain, notices=notices)
+        try:
+            _note_summary(call, await result.consume(), run_ms)
+        except Exception as e:  # the rows are in hand: a summary the driver cannot give costs a figure, not the call
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.DEBUG, backend="neo4j",
+                                    op="result_summary", include_error_text=False)
+        return rows
+
     @staticmethod
     async def _rows(result: "AsyncResult", *, plain: bool, notices: list[str] | None = None) -> list[dict[str, Any]]:
         if not plain:
@@ -919,8 +959,7 @@ class Neo4jClient:
         async def run() -> list[dict[str, Any]]:
             async with self.driver.session(database=self.database) as session:
                 statement = Query(query, timeout=timeout) if timeout is not None else query
-                result = await session.run(statement, parameters)
-                return await self._rows(result, plain=plain, notices=notices)
+                return await self._run_and_read(session, statement, parameters, plain=plain, notices=notices)
 
         try:
             once = COMMITS_IN_BATCHES.search(query)
