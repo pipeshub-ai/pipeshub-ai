@@ -1,5 +1,6 @@
-"""Dropbox's error text can quote a member's email (docs/logging.md, "Personal data"), so no Dropbox log line carries a
-caught exception's text or a traceback, whose messages repeat it."""
+"""Dropbox's error text can quote a member's email (docs/logging.md, "Personal data"), so nothing the Dropbox connectors
+log, or record as a skipped part of a sync (which reaches the sync's final error and the owner's notice), carries an
+error's text or an email. Unexpected errors keep their frames through ``log_unexpected``, which omits the text."""
 
 import ast
 import logging
@@ -8,7 +9,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.dropbox.errors import error_kind, log_unexpected
+from app.connectors.sources.dropbox.sync_health import (
+    DropboxAuthFailed,
+    DropboxSyncIncomplete,
+    SyncHealth,
+)
 from app.ee.permission_sync.dropbox_team import DropboxPermissionsMixin
+from tests.support.log_capture import assert_not_logged
 
 APP = Path(__file__).resolve().parents[4] / "app"
 DROPBOX_MODULES = [
@@ -19,10 +27,64 @@ DROPBOX_MODULES = [
 LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
 # Exceptions whose message this code builds itself, without the provider's text.
 OWN_MESSAGES = {"GroupAccessRemovalError"}
+EMAIL = "ann@example.com"
+
+
+def _sink(call: ast.Call) -> tuple[str, list[ast.expr]] | None:
+    """What a call prints, when it is somewhere text leaves the connector: a log line, a skipped part, a cut listing."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+    owner = ast.unparse(func.value) if isinstance(func, ast.Attribute) else ""
+    if name in LEVELS and "logger" in owner:
+        return "log", list(call.args)
+    if name == "log_unexpected":
+        return "log_unexpected", list(call.args[1:2])
+    if name == "skipped" and "_health" in owner:
+        return "skipped", list(call.args)
+    if name == "append" and owner.endswith("relisted"):
+        return "relisted", list(call.args)
+    if name == "cut":
+        return "cut", list(call.args)
+    return None
+
+
+def _printed(args: list[ast.expr]) -> list[ast.expr]:
+    """The values printed by ``args``: f-string fields, and every argument that is not itself a string."""
+    out: list[ast.expr] = []
+    for arg in args:
+        if isinstance(arg, ast.JoinedStr):
+            out += [v.value for v in arg.values if isinstance(v, ast.FormattedValue)]
+        elif not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+            out.append(arg)
+    return out
+
+
+def _unwrap(value: ast.expr) -> ast.expr:
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("str", "repr") and value.args:
+        return value.args[0]
+    return value
 
 
 def _leaks(path: Path) -> list[str]:
     found: list[str] = []
+
+    def check(where: str, kind: str, args: list[ast.expr], caught: frozenset[str]) -> None:
+        # A skipped part's error argument has its own rule below.
+        for value in map(_unwrap, _printed(args[:1] if kind == "skipped" else args)):
+            text = ast.unparse(value)
+            if isinstance(value, ast.Name) and value.id in caught:
+                found.append(f"{where} {kind} prints the text of {value.id}")
+            elif isinstance(value, ast.Attribute) and value.attr == "error":
+                found.append(f"{where} {kind} prints {text}, a response's error text")
+            elif isinstance(value, (ast.Name, ast.Attribute)) and "email" in text.lower():
+                found.append(f"{where} {kind} prints {text}, an email")
+        if kind == "skipped" and len(args) > 1:
+            error = args[1]
+            plain = isinstance(error, (ast.Constant, ast.JoinedStr)) or (
+                isinstance(error, ast.Call) and isinstance(error.func, ast.Name) and error.func.id == "error_kind"
+            )
+            if not plain:
+                found.append(f"{where} skipped is handed {ast.unparse(error)}, not error_kind(...)")
 
     def visit(node: ast.AST, caught: frozenset[str]) -> None:
         if isinstance(node, ast.ExceptHandler) and node.name:
@@ -30,20 +92,17 @@ def _leaks(path: Path) -> list[str]:
                 if node.type is not None else set()
             if not kinds <= OWN_MESSAGES:
                 caught = caught | {node.name}
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in LEVELS \
-                and "logger" in ast.unparse(node.func.value):
+        if isinstance(node, ast.Call):
             where = f"{path.name}:{node.lineno}"
-            if node.func.attr == "exception" or any(k.arg == "exc_info" for k in node.keywords):
-                found.append(f"{where} logs a traceback")
-            # What is printed: a replacement field of the message, or a %-style argument after it.
-            printed = [p.value for a in node.args for p in ast.walk(a) if isinstance(p, ast.FormattedValue)]
-            printed += node.args[1:]
-            for shown in printed:
-                value = shown
-                if isinstance(shown, ast.Call) and isinstance(shown.func, ast.Name) and shown.func.id in ("str", "repr"):
-                    value = shown.args[0] if shown.args else None
-                if isinstance(value, ast.Name) and value.id in caught:
-                    found.append(f"{where} logs the text of {value.id}")
+            sink = _sink(node)
+            if sink is not None:
+                kind, args = sink
+                if kind == "log" and (node.func.attr == "exception" or any(k.arg == "exc_info" for k in node.keywords)):
+                    found.append(f"{where} logs a traceback, whose messages carry the error's text")
+                check(where, kind, args, caught)
+        if isinstance(node, ast.Raise) and node.exc is not None:
+            raised = [x for x in ast.walk(node.exc) if isinstance(x, ast.JoinedStr)]
+            check(f"{path.name}:{node.lineno}", "raise", raised, caught)
         for child in ast.iter_child_nodes(node):
             visit(child, caught)
 
@@ -51,36 +110,83 @@ def _leaks(path: Path) -> list[str]:
     return found
 
 
+def _scanned(body: str) -> list[str]:
+    source = f"def f(self, response, user):\n    try:\n        pass\n    except Exception as e:\n        {body}\n"
+    sample = MagicMock(read_text=lambda: source)
+    sample.name = "x.py"
+    return _leaks(sample)
+
+
 @pytest.mark.parametrize("path", DROPBOX_MODULES, ids=lambda p: p.name)
-def test_no_dropbox_log_line_carries_an_errors_text_or_a_traceback(path: Path) -> None:
+def test_nothing_dropbox_prints_carries_an_errors_text_or_an_email(path: Path) -> None:
     assert _leaks(path) == []
 
 
-def test_the_check_finds_a_leak_and_passes_the_type_name() -> None:
-    def scanned(body: str) -> list[str]:
-        sample = MagicMock(read_text=lambda: f"def f(self):\n    try:\n        pass\n    except Exception as e:\n        {body}\n")
-        sample.name = "x.py"
-        return _leaks(sample)
-
-    assert scanned("self.logger.error(f'failed: {e}', exc_info=True)") == ["x.py:5 logs a traceback", "x.py:5 logs the text of e"]
-    assert scanned("self.logger.warning('failed: %s', str(e))") == ["x.py:5 logs the text of e"]
-    assert scanned("self.logger.error(f'failed: {type(e).__name__}')") == []
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("self.logger.error(f'failed: {e}', exc_info=True)", ["traceback", "text of e"]),
+        ("self.logger.warning('failed: %s', str(e))", ["text of e"]),
+        ("self.logger.error(f'failed: {response.error}')", ["response.error"]),
+        ("self._health.skipped(f'files of {user.email}', e)", ["user.email", "handed e"]),
+        ("self._health.skipped('group list', response.error)", ["handed response.error"]),
+        ("raise RuntimeError(f'could not read: {response.error}')", ["response.error"]),
+        ("self.logger.error(f'failed: {type(e).__name__}')", []),
+        ("self._health.skipped(f'files of {user.source_user_id}', error_kind(e))", []),
+    ],
+)
+def test_the_check_finds_each_kind_of_leak(body: str, expected: list[str]) -> None:
+    found = _scanned(body)
+    assert len(found) == len(expected), found
+    assert all(any(e in f for f in found) for e in expected), found
 
 
 @pytest.mark.asyncio
-async def test_a_failed_member_read_logs_the_errors_type_not_its_text(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_failed_member_read_logs_the_errors_kind_not_its_text(caplog: pytest.LogCaptureFixture) -> None:
     connector = type("Connector", (DropboxPermissionsMixin,), {})()
     connector.connector_id = "connector-1"
     connector.logger = logging.getLogger("dropbox-log-privacy")
     connector.data_entities_processor = MagicMock(skips_permission_writes=AsyncMock(return_value=False))
     connector.data_source = MagicMock()
+    # The data source answers a failed call with the SDK's text, as DropboxResponse(success=False, error=str(exc)).
     connector.data_source.sharing_list_file_members = AsyncMock(
-        side_effect=RuntimeError("member ann@example.com is not in the team")
+        return_value=MagicMock(success=False, error=f"ApiError('r', MemberError('not_found:{EMAIL}'))")
     )
 
     with caplog.at_level(logging.DEBUG, logger="dropbox-log-privacy"):
         await connector._convert_dropbox_permissions_to_permissions("id:1", is_file=True, team_member_id="dbmid:a")
 
-    assert caplog.records, "the failure is logged"
-    assert all("ann@example.com" not in (r.getMessage() + (r.exc_text or "")) for r in caplog.records)
-    assert any("RuntimeError" in r.getMessage() for r in caplog.records)
+    assert_not_logged(caplog.records, EMAIL)
+    assert any("not_found" in r.getMessage() for r in caplog.records)
+
+
+def test_a_skipped_part_and_a_refused_sign_in_reach_the_sync_error_without_the_text() -> None:
+    health = SyncHealth()
+    health.skipped("files of Dropbox member dbmid:a", RuntimeError(f"no member {EMAIL}"))
+    health.skipped("group list", error_kind(f"ApiError('r', GroupsListError('not_found:{EMAIL}'))"))
+    with pytest.raises(DropboxSyncIncomplete) as incomplete:
+        health.raise_if_incomplete()
+    assert EMAIL not in str(incomplete.value)
+    assert "RuntimeError" in str(incomplete.value)
+
+    refused = SyncHealth()
+    refused.auth_failed(f"AuthError('invalid_access_token', '{EMAIL}')")
+    with pytest.raises(DropboxAuthFailed) as failed:
+        refused.raise_if_incomplete()
+    assert EMAIL not in str(failed.value)
+    assert "auth_error" in str(failed.value)
+
+
+def test_an_unexpected_error_keeps_its_frames_but_not_its_text(caplog: pytest.LogCaptureFixture) -> None:
+    logger = logging.getLogger("dropbox-log-privacy-frames")
+    try:
+        raise ValueError(f"member {EMAIL} not found")
+    except ValueError as e:
+        with caplog.at_level(logging.DEBUG, logger=logger.name):
+            log_unexpected(logger, "Sync of Dropbox member dbmid:a failed", e)
+
+    assert_not_logged(caplog.records, EMAIL)
+    record = caplog.records[-1]
+    assert record.exc_text, "the stack frames are kept"
+    assert "test_dropbox_log_privacy.py" in record.exc_text
+    assert record.pathname.endswith("test_dropbox_log_privacy.py"), "the line names the caller, not the helper"
