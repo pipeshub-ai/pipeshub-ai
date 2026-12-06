@@ -106,6 +106,7 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
+from app.connectors.sources.atlassian.core.adf_markdown import media_reference
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
     INCLUDE_JIRA_SCOPE,
@@ -281,21 +282,21 @@ class ContentListing(NamedTuple):
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
 
 # Whether a shown image's file record, by its indexing status, is linked instead of inlining the image.
-# Linked when the record's content is indexed or on its way, or when it waits for multimodal models
-# (the page could not index the pixels either, and the record is indexed once they are enabled). Any
-# other status would leave the image's content searchable nowhere, so the page inlines it.
-# Every status is decided here.
+# Linked only once the record's content is indexed (COMPLETED). A record still on its way may yet fail,
+# and one waiting for multimodal models is not requeued when they are enabled, while a page re-index
+# restores an inline copy; so every other status keeps the image inline, at worst a second copy until
+# the page is next indexed, never a missing one. Every status is decided here.
 LINKS_RECORD_BY_STATUS: dict[str, bool] = {
     ProgressStatus.COMPLETED.value: True,
-    ProgressStatus.NOT_STARTED.value: True,
-    ProgressStatus.QUEUED.value: True,
-    ProgressStatus.IN_PROGRESS.value: True,
+    ProgressStatus.NOT_STARTED.value: False,
+    ProgressStatus.QUEUED.value: False,
+    ProgressStatus.IN_PROGRESS.value: False,
     ProgressStatus.PAUSED.value: False,
     ProgressStatus.FAILED.value: False,
     ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value: False,
     ProgressStatus.AUTO_INDEX_OFF.value: False,
     ProgressStatus.EMPTY.value: False,
-    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: True,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value: False,
     ProgressStatus.SKIPPED.value: False,
     ProgressStatus.PASSWORD_PROTECTED.value: False,
 }
@@ -6604,9 +6605,10 @@ class ConfluenceConnector(BaseConnector):
             if not isinstance(node, dict):
                 continue
             attrs = node.get("attrs")
+            # The same name test the parser's text reference uses, so a blank alt counts as none.
             if (
                 node.get("type") == "media" and isinstance(attrs, dict)
-                and not (attrs.get("alt") or attrs.get("__fileName")) and attrs.get("id") in titles
+                and not media_reference(attrs) and attrs.get("id") in titles
             ):
                 attrs["alt"] = titles[attrs["id"]]
             stack.extend(node.get("content") or [])

@@ -8808,10 +8808,11 @@ class TestParseConfluencePageToBlocks:
         assert sorted(self._content_children(container)) == ["doc.pdf", "photo.png"]
 
     @pytest.mark.asyncio
-    async def test_nameless_linked_image_in_a_comment_keeps_a_reference_and_its_comment(self) -> None:
-        """A comment showing only a recorded image with no alt or file name still gets a block and links the record."""
+    @pytest.mark.parametrize("name_attrs", [{}, {"alt": " "}, {"alt": "  ", "__fileName": ""}], ids=["none", "blank", "blanks"])
+    async def test_nameless_linked_image_in_a_comment_keeps_a_reference_and_its_comment(self, name_attrs) -> None:
+        """A comment showing only a recorded image with no (or a blank) name still gets a block and links the record."""
         c = _mk_connector()
-        comment_adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file"}}]}
+        comment_adf = {"type": "doc", "content": [{"type": "media", "attrs": {"id": "fid-1", "type": "file", **name_attrs}}]}
         footer_comments = [{
             "id": "fc1",
             "version": {"authorId": "author-1", "createdAt": "2025-01-01T00:00:00.000Z"},
@@ -8837,8 +8838,9 @@ class TestParseConfluencePageToBlocks:
         assert any(b.type == BlockType.TEXT and "photo.png" in str(b.data) for b in container.blocks)
         assert all(b.type != BlockType.IMAGE for b in container.blocks)
 
-    # ENABLE_MULTIMODAL_MODELS: without a vision or multimodal model an inline image gets no point either.
-    LINKED_STATUSES = {"COMPLETED", "NOT_STARTED", "QUEUED", "IN_PROGRESS", "ENABLE_MULTIMODAL_MODELS"}
+    # Only an indexed record is linked: one on its way may yet fail, and one waiting for multimodal models
+    # is not requeued when they are enabled, while a page re-index restores an inline copy.
+    LINKED_STATUSES = {"COMPLETED"}
 
     def test_every_indexing_status_has_a_link_decision(self) -> None:
         """A new status must be decided explicitly; only the statuses in LINKED_STATUSES link the record."""
