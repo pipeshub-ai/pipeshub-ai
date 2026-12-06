@@ -784,7 +784,7 @@ class BoxWalk:
                 readers.append(reader)
         if await self.c._copies_no_source_access():
             # Without a licence key no collaborator is read; the processor keeps what is stored (``BoxPermissionsMixin``).
-            return AclRead.none_listed()
+            return AclRead.not_read_without_licence()
         last = AclRead(AclStatus.REFUSED)
         for n, reader in enumerate(readers):
             if n and not self._budget_left():

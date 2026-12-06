@@ -1277,8 +1277,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 permissions = list(final_permissions_map.values())
                 file_record.rewrite_permissions = True
                 # The listed collaborations are the ones created on this item, so they are its direct shares. Left
-                # None when the read was not whole, which keeps the stored SHARED_WITH people.
-                file_record.shared_with = [
+                # None when the read was not whole, or not made without a licence key, which keeps the stored
+                # SHARED_WITH people.
+                file_record.shared_with = None if acl.gated else [
                     person for p in acl.permissions
                     if p.entity_type == EntityType.USER and p.type != PermissionType.OWNER
                     and (person := box_person({"id": p.external_id, "login": p.email}))
@@ -1527,9 +1528,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def _read_entry_acl(self, entry: dict, *, ds: BoxDataSource) -> AclRead:
         """The collaborator read of an entry written outside a walk, as ``ds``. Box answering ``has_collaborations``
         false is a complete, empty list; only that skips the read (it is true for inherited collaborations too)."""
-        if has_no_collaborations(entry) or await self._copies_no_source_access():
-            # Unlicensed: no collaborator is read, and the processor keeps the stored grants (``BoxPermissionsMixin``).
+        if has_no_collaborations(entry):
             return AclRead.none_listed()
+        if await self._copies_no_source_access():
+            # Unlicensed: no collaborator is read, and the processor keeps the stored grants (``BoxPermissionsMixin``).
+            return AclRead.not_read_without_licence()
         read = await read_item_acl(ds, str(entry.get('id')), str(entry.get('type')))
         if not read.complete:
             self.logger.warning(

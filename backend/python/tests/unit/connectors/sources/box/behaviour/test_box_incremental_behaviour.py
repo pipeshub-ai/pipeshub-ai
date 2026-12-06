@@ -1093,6 +1093,23 @@ class TestSharingEvents:
             if "collaboration" in r.path or r.path.startswith(("/2.0/users/", "/2.0/groups"))
         ]
 
+    async def test_without_a_licence_key_a_rewritten_file_keeps_who_it_is_shared_with(self, box_api, db, checkpoints) -> None:
+        enterprise(box_api, db)
+        box_api.add_file("file-1", "plan.pdf", ALICE)
+        box_api.collaborate("file-1", BOB)
+        connector = await synced_connector(box_api, db, checkpoints)
+        assert db.records["file-1"].shared_with, "licensed, the direct share is read"
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed from here on
+        box_api.requests.clear()
+        box_api.add_event("UPLOAD", item_event("file-1"), created_by=by(ALICE, box_api))
+
+        await connector.run_sync()
+
+        # No collaborator is read, so who the file is shared with is unknown, not "nobody": None keeps the stored
+        # SHARED_WITH people, where an empty list would remove them.
+        assert db.records["file-1"].shared_with is None
+        assert not [r.path for r in box_api.requests if "collaboration" in r.path]
+
     async def test_an_invite_revoked_in_the_same_batch_is_not_shared(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
         box_api.add_file("file-1", "plan.pdf", ALICE)
