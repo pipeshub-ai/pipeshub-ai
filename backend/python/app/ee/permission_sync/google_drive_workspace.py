@@ -13,7 +13,7 @@ calls these methods; without a licence key it reads no Google groups (the proces
 import hashlib
 import json
 import secrets
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from googleapiclient.errors import HttpError
 
@@ -571,7 +571,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
         return True
 
-    async def _process_group(self, group: Dict) -> None:
+    async def _process_group(self, group: dict) -> None:
         """
         Process a single group: fetch members and create AppUserGroup with AppUser objects.
 
@@ -642,7 +642,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 user_members.append(m)
 
         # Create AppUser objects for each member
-        app_users: List[AppUser] = []
+        app_users: list[AppUser] = []
         for member in user_members:
             try:
                 member_email = member.get("email", "")
@@ -808,7 +808,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if named:
                     await self.data_entities_processor.add_permission_to_record(record, named)
                     # The connector module imports this one, so its reindex ledger is read at call time.
-                    from app.connectors.sources.google.drive.team.connector import _note_grants
+                    from app.connectors.sources.google.drive.team.connector import (
+                        _note_grants,
+                    )
                     _note_grants(named)
             except Exception as e:
                 self.logger.warning(

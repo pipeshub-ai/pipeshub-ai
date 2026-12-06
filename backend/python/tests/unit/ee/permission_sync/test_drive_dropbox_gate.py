@@ -49,26 +49,26 @@ def _assert_nothing_read(connector: object) -> None:
 
 # Every gated method the free connector calls, and what it gets back when the gate holds.
 ENTRY_POINTS = [
-    (DropboxPermissionsMixin, "_convert_dropbox_permissions_to_permissions", ("id:1", True, "dbmid:a"), []),
-    (DropboxPermissionsMixin, "_shared_folder_members", ("sf-1", "dbmid:a"), []),
-    (DropboxPermissionsMixin, "_sync_user_groups", (), None),
-    (DropboxPermissionsMixin, "_sync_group_changes_with_cursor", (), None),
-    (DropboxPermissionsMixin, "_sync_sharing_changes_with_cursor", ("sharing-key", "cursor-1"), None),
-    (GoogleDriveWorkspacePermissionsMixin, "_sync_user_groups", (), None),
-    (GoogleDriveWorkspacePermissionsMixin, "_clear_cut_out_grants_below_limited_folders", (), None),
+    (DropboxPermissionsMixin, "_convert_dropbox_permissions_to_permissions", ("id:1",), {"is_file": True, "team_member_id": "dbmid:a"}, []),
+    (DropboxPermissionsMixin, "_shared_folder_members", ("sf-1", "dbmid:a"), {}, []),
+    (DropboxPermissionsMixin, "_sync_user_groups", (), {}, None),
+    (DropboxPermissionsMixin, "_sync_group_changes_with_cursor", (), {}, None),
+    (DropboxPermissionsMixin, "_sync_sharing_changes_with_cursor", ("sharing-key", "cursor-1"), {}, None),
+    (GoogleDriveWorkspacePermissionsMixin, "_sync_user_groups", (), {}, None),
+    (GoogleDriveWorkspacePermissionsMixin, "_clear_cut_out_grants_below_limited_folders", (), {}, None),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("mixin", "name", "args", "expected"), ENTRY_POINTS, ids=[f"{e[0].__name__}.{e[1]}" for e in ENTRY_POINTS],
+    ("mixin", "name", "args", "kwargs", "expected"), ENTRY_POINTS, ids=[f"{e[0].__name__}.{e[1]}" for e in ENTRY_POINTS],
 )
 async def test_gated_connector_reads_nothing_from_the_source(
-    mixin: type, name: str, args: tuple, expected: object,
+    mixin: type, name: str, args: tuple, kwargs: dict, expected: object,
 ) -> None:
     connector = _connector(mixin, gated=True)
 
-    assert await getattr(connector, name)(*args) == expected
+    assert await getattr(connector, name)(*args, **kwargs) == expected
 
     _assert_nothing_read(connector)
 
@@ -77,7 +77,7 @@ async def test_gated_connector_reads_nothing_from_the_source(
 async def test_gated_dropbox_file_grants_cover_nobody() -> None:
     connector = _connector(DropboxPermissionsMixin, gated=True)
 
-    grants = await connector._convert_dropbox_permissions_to_permissions("id:1", True, "dbmid:a")
+    grants = await connector._convert_dropbox_permissions_to_permissions("id:1", is_file=True, team_member_id="dbmid:a")
 
     # The same answer as a file Dropbox says has no members of its own: the record is written and inherits.
     assert grants == [] and grants.covered_emails == set()

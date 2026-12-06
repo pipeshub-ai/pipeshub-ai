@@ -127,6 +127,7 @@ class DropboxPermissionsMixin:
     async def _convert_dropbox_permissions_to_permissions(
         self,
         file_or_folder_id: str,
+        *,
         is_file: bool,
         team_member_id: Optional[str] = None,
         shared_folder_id: Optional[str] = None
@@ -508,7 +509,7 @@ class DropboxPermissionsMixin:
         )
         self.logger.info(f"Saved the current members of group {group_id}, which an earlier run could not correct")
 
-    async def _process_group_event(self, event) -> None:
+    async def _process_group_event(self, event: TeamEvent) -> None:
         """
         Process a single group-related event from the Dropbox audit log.
         Based on the actual API response structure.
@@ -536,7 +537,7 @@ class DropboxPermissionsMixin:
         except Exception as e:
             self.logger.error(f"Error processing group event of type {getattr(event, 'event_type', 'unknown')}: {e}", exc_info=True)
 
-    async def _handle_group_membership_event(self, event, event_type: str) -> None:
+    async def _handle_group_membership_event(self, event: TeamEvent, event_type: str) -> None:
         group_id, group_name = None, None
         member_email, member_account_id = None, None
 
@@ -592,7 +593,7 @@ class DropboxPermissionsMixin:
                     group_id, group_deleted=False,
                 ) from e
 
-    async def _handle_group_deleted_event(self, event) -> None:
+    async def _handle_group_deleted_event(self, event: TeamEvent) -> None:
         """Handle group_delete events from Dropbox audit log."""
         # Extract group_id from participants
         group_id = None
@@ -623,7 +624,7 @@ class DropboxPermissionsMixin:
                 f"Could not delete group '{group_name}' ({group_id}): {e}", group_id, group_deleted=True
             ) from e
 
-    async def _handle_group_created_event(self, event) -> None:
+    async def _handle_group_created_event(self, event: TeamEvent) -> None:
         """Handle group_create events from Dropbox audit log."""
         # Extract group info from event participants
         group_id = None
@@ -704,7 +705,7 @@ class DropboxPermissionsMixin:
 
         return processor_group, member_permissions
 
-    async def _handle_group_renamed_event(self, event) -> None:
+    async def _handle_group_renamed_event(self, event: TeamEvent) -> None:
         """Handle group_rename events from Dropbox audit log."""
         # Extract group info from event participants
         group_id = None
@@ -771,7 +772,7 @@ class DropboxPermissionsMixin:
                 f"Cannot rename group: Group with external ID {group_id} not found in database"
             )
 
-    async def _handle_group_change_member_role_event(self, event) -> None:
+    async def _handle_group_change_member_role_event(self, event: TeamEvent) -> None:
         """Handle group_change_member_role events from Dropbox audit log."""
         # Extract group and user info from event participants
         group_id = None

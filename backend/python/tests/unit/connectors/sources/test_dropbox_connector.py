@@ -1192,14 +1192,14 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 1
         assert perms[0].type == PermissionType.WRITE
 
     async def test_folder_no_shared_id_returns_empty(self, dropbox_connector):
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "folder-id", False, "team-member", shared_folder_id=None
+            "folder-id", is_file=False, team_member_id="team-member", shared_folder_id=None
         )
         assert perms == []
 
@@ -1209,7 +1209,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert perms is None  # unread, so the stored grants are kept
 
@@ -1228,7 +1228,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 0
 
@@ -1246,7 +1246,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.GROUP
