@@ -669,30 +669,27 @@ class TestPlaceholderSweep:
         assert (page.parent_external_record_id, page.parent_record_type) == ("5", RecordType.CONFLUENCE_PAGE)
         assert top.record_name == "Title 5" and top.access_rule == AccessRule.RESTRICTED
         assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
-        assert gone.access_rule == AccessRule.RESTRICTED and db.record_permissions.get("404", []) == [], (
+        assert gone.access_rule == AccessRule.RESTRICTED and db.record_permissions["404"] == [], (
             "an ancestor the source no longer returns fails closed"
         )
-        assert gone.id in db.kept_records, "kept as stored, not written again"
 
     async def test_a_filled_in_parent_that_did_not_change_keeps_its_grants(self, atlassian_api, db, store) -> None:
         connector = await make_connector(atlassian_api, db, store)
         with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
         await connector._sync_users()
         db.records["5"] = page_stub("5")
+        restriction = f"{API}/content/5/restriction/relevantViewRestrictions"
         atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
-        atlassian_api.on(
-            "GET", f"{API}/content/5/restriction/relevantViewRestrictions", restricted_to(users=[{"userKey": "alice"}])
-        )
+        atlassian_api.on("GET", restriction, restricted_to(users=[{"userKey": "alice"}]))
         db.get_placeholder_records = AsyncMock(side_effect=lambda _cid: [db.records["5"]])
         await connector._sweep_placeholder_records("org-1")
         assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
-        writes_before = len(db.record_batches)
+        reads_before = len(atlassian_api.calls("GET", restriction))
 
         await connector._sweep_placeholder_records("org-1")
 
-        assert len(db.record_batches) == writes_before, "an unchanged parent is not written again"
+        assert len(atlassian_api.calls("GET", restriction)) > reads_before, "its restrictions are read again"
         assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"], "its grants stay"
-        assert db.records["5"].id in db.kept_records, "a full sync keeps its edges"
 
     async def test_a_full_sync_ends_with_the_sweep(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)

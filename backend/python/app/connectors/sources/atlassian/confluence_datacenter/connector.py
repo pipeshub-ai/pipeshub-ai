@@ -561,26 +561,21 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             results = await self._fetch_ancestor_level(org_id, frontier)
 
             backfills: list[tuple[Record, list[Permission]]] = []
-            walked: list[Record] = []
             for stub, result in zip(frontier, results):
-                if not result:
-                    # Unchanged since it was filled in, or the source can't be read: keep the stub as
-                    # stored, as the Cloud sweep does. Written again with no permissions, its grants were
-                    # replaced with none on a full sync, hiding the in-scope pages under it from everyone.
-                    self.data_entities_processor.note_kept_records(self.connector_id, [stub.id])
-                    walked.append(stub)
-                    continue
-                record, permissions = result
+                if result:
+                    record, permissions = result
+                else:
+                    # Re-submit the stub so its BELONGS_TO / PARENT_CHILD edges, which a
+                    # full sync deletes, come back; access stays fail-closed.
+                    record, permissions = stub, []
                 record.is_placeholder = True
                 backfills.append((record, permissions))
-                walked.append(record)
 
-            if backfills:
-                # Also writes the next level's parent stubs via _handle_parent_record.
-                await self.data_entities_processor.on_new_records(backfills)
+            # Also writes the next level's parent stubs via _handle_parent_record.
+            await self.data_entities_processor.on_new_records(backfills)
 
             next_frontier: list[Record] = []
-            for record in walked:
+            for record, _ in backfills:
                 parent_ext_id = record.parent_external_record_id
                 if not parent_ext_id or not record.parent_record_type or parent_ext_id in visited:
                     continue
@@ -615,7 +610,11 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 return None
             async with semaphore:
                 try:
-                    return await self._check_and_fetch_updated_record(org_id, stub)
+                    # Fetched with no revision, as the docstring above requires: a stub filled in by an earlier
+                    # sweep carries its page's version, and the unchanged answer (None) would have it written again
+                    # with no permissions, replacing its grants with none on a full sync.
+                    unrevised = stub.model_copy(update={"external_revision_id": None})
+                    return await self._check_and_fetch_updated_record(org_id, unrevised)
                 except Exception as e:
                     self.logger.warning(
                         f"Placeholder sweep: failed to fetch {stub.external_record_id} "
