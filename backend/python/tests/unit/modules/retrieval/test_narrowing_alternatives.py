@@ -159,3 +159,14 @@ async def test_alternatives_that_find_nothing_give_the_answer_of_a_search_that_f
     out = await _search(service)
     assert len(runs) == 2, "no final search when nothing was found"
     assert out["status"] == Status.EMPTY_RESPONSE.value and out["searchResults"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_narrowing_whose_first_alternative_names_nothing_never_searches_without_a_condition(service) -> None:
+    plan = dataclasses.replace(_either(VectorNarrowing(key="connectorIds", values=[]), RECORDS), incomplete=True)
+    with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)):
+        out = await _search(service)
+    calls = service.vector_db_service.filter_collection.await_args_list
+    assert len(calls) == 1, "the empty first alternative runs no query; the second still runs"
+    assert calls[0].kwargs["must"]["virtualRecordId"] == ["v1", "v2"]
+    assert out.get("narrowingIncomplete") is True

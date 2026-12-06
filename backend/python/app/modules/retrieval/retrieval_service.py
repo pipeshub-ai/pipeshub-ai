@@ -1198,6 +1198,7 @@ class RetrievalService:
                 )
 
             narrowing: VectorNarrowing | None = None
+            whole_incomplete = False
             if scope_request:
                 from app import edition_services
 
@@ -1208,12 +1209,11 @@ class RetrievalService:
                     if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
                         if _chunk_sink is not None:
                             _chunk_sink["narrowing"] = narrowing
-                        narrowing = (
-                            # the first alternative carries the whole narrowing's flag: every answer's flag reaches the merged one
-                            dataclasses.replace(narrowing.alternatives[0], incomplete=narrowing.alternatives[0].incomplete or narrowing.incomplete)
-                            if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
-                        )
-                plan.narrowing_incomplete = bool(narrowing is not None and narrowing.incomplete)
+                        # The whole narrowing's flag marks the first answer (every answer's flag reaches the merged one); it is not folded into the first
+                        # alternative, whose own condition must stay as it is: an incomplete condition that names nothing is not applied at all.
+                        whole_incomplete = narrowing.incomplete
+                        narrowing = narrowing.alternatives[0] if narrowing.alternatives else dataclasses.replace(narrowing, values=narrowing.chunks[0], chunks=[])
+                plan.narrowing_incomplete = bool(narrowing is not None and (narrowing.incomplete or whole_incomplete))
                 if narrowing is not None and not narrowing.incomplete and not narrowing.values:
                     # What the edition narrows to names nothing: no vector query, and the answer of a search that matched nothing.
                     return empty(
