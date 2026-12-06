@@ -1,6 +1,7 @@
 'use client';
 
-import { indexingReasonFor } from '../utils/indexing-reason';
+import { indexingReasonFor, type IndexingReasonReader } from '../utils/indexing-reason';
+import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
 import React, { useState, useRef, useEffect, type ReactNode } from 'react';
 import { Flex, Box, Text, Checkbox, Button, DropdownMenu, IconButton, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -83,14 +84,21 @@ function embedProgressOf(item: KnowledgeHubNode): { done: number; total: number 
   return { done: Math.min(Math.floor(embedDone), Math.floor(embedTotal)), total: Math.floor(embedTotal) };
 }
 
-/** Indexing status in words, with the reason when it explains something (failures, pauses). Empty when there is none to show. */
-export function getKbItemStatusLabel(item: TableItem, t: TFunction, withReason = true): string {
+/**
+ * Indexing status in words, with the reason when it explains something (failures, pauses). Empty when there is none to
+ * show. `reader` says who reads a reason written for the uploader; without it, the reason reads for anyone.
+ */
+export function getKbItemStatusLabel(
+  item: TableItem,
+  t: TFunction,
+  withReason = true,
+  reader?: IndexingReasonReader,
+): string {
   if (shouldHideIndexingStatusForHubRecord(item)) {
     return '';
   }
-  // List rows don't say who uploaded a file, so a reason written for the uploader reads for anyone.
   const appendReason = (base: string, reason?: string | null, showReason = true): string =>
-    withReason && showReason && reason?.trim() ? `${base} - ${indexingReasonFor(reason, t).trim()}` : base;
+    withReason && showReason && reason?.trim() ? `${base} - ${indexingReasonFor(reason, t, reader).trim()}` : base;
 
   if (isKnowledgeHubNode(item)) {
     // No status from API — do not imply "Queued"
@@ -459,6 +467,9 @@ function TableRow({
   revealIndex = 0,
 }: TableRowProps) {
   const { t } = useTranslation();
+  const hubItem = isKnowledgeHubNode(item) ? item : null;
+  const reasonReader = useIndexingReasonReader(hubItem?.uploadedBy, hubItem?.reason);
+  const reader = hubItem ? reasonReader : undefined;
   const canHover = useCanHover();
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
@@ -577,7 +588,7 @@ function TableRow({
   // Phones show the status and source as text under the name instead of in their own columns.
   const mobileSubtitle = isMobile
     ? [
-        getKbItemStatusLabel(item, t),
+        getKbItemStatusLabel(item, t, true, reader),
         showSourceColumn && isAllRecordDisplayRow(item) ? item.sourceName : '',
       ]
         .filter(Boolean)
@@ -768,7 +779,7 @@ function TableRow({
             );
           }
           const statusIcon = getKbItemStatusIcon(item, isFolder);
-          const statusLabel = getKbItemStatusLabel(item, t);
+          const statusLabel = getKbItemStatusLabel(item, t, true, reader);
           if (!statusIcon) {
             return <Box style={{ display: 'inline-flex', minHeight: '20px' }} />;
           }

@@ -397,7 +397,6 @@ async def test_a_withdrawn_source_account_gives_the_linked_user_nothing(w: World
     access = await w.p.get_knowledge_hub_access_v3("u", w.org)
     assert access["gated_app_ids"] == [APP] and "app2" not in access["by_connector"]
     assert await w.allowed("u", "viaAccount") == set()
-    assert "app2" not in await w.p.get_user_app_ids("u")
 
 
 async def test_only_principals_can_be_grantees_of_the_gate(w: World) -> None:

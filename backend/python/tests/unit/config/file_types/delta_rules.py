@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from app.modules.parsers.code_parser.routing import name_skip
+
 ALLOWED_DELTAS_FILE = Path(__file__).with_name("allowed_deltas.json")
 
 REASONS: dict[str, str] = {
@@ -54,6 +56,9 @@ REASONS: dict[str, str] = {
                                  "capped plain text, not as a table (listed cell by cell below)",
     "sheets-reconciled": "csv, tsv, xlsx and xls are reconciled block by block: an update keeps the record's copy and "
                          "diffs it, so it no longer replaces the whole record (clears_embeddings_first is false)",
+    "refused-before-dedup": "a CODE_FILE the code route refuses by its name (a .lock file) is refused where the twin would be "
+                            "chosen, with the same status and reason the processor writes: the dispatch no longer hands it to "
+                            "the code reader (legacy '-' for 'process_code_document'; the gate already refused it)",
 }
 
 # The lists a reason changes; each list test checks the change is only that.
@@ -235,6 +240,9 @@ def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> s
     """The reason a row's *column* may now read *new*, or None when no reviewed reason covers it."""
     if column == "clears_embeddings_first" and new is False and (row[0] in _SHEET_EXTENSIONS or row[1] in _SHEET_MIMES):
         return "sheets-reconciled"
+    if column == "legacy" and new == "-" and row[3] == "CODE_FILE" and row[5] == "process_code_document" \
+            and name_skip(row[2]) is not None:
+        return "refused-before-dedup"
     decided, expected = oracle.reader_value(row, column)
     if decided:
         # Binding: no other reason may accept a tier or kind the labels' reader does not have.

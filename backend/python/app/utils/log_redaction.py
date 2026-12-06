@@ -24,7 +24,7 @@ from app.utils.url_redaction import (
     is_ambiguous_url,
     redact_sensitive_query_params,
     redact_url,
-    url_end,
+    url_spans,
 )
 
 REDACTED = "[REDACTED]"
@@ -160,8 +160,6 @@ _QUOTED = re.compile(r"(b?)(['\"])")
 # any past this much URL text in one line, loses its whole query instead.
 _MAX_URL_LENGTH = 1024
 _URL_BUDGET = 4096
-_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
-_MAX_SCHEME_LENGTH = 32
 
 
 def _redact_private_keys(text: str) -> str:
@@ -267,34 +265,12 @@ def _redact_pairs_in(text: str, *, literals_only: bool = False) -> str:
     return "".join(out)
 
 
-def _url_stop(word: str, start: int) -> int:
-    """Where the URL that starts at *start* in *word* ends: trailing quotes, sentence punctuation and
-    closers that no opener in the URL balances are cut, but the ``]`` that closes an IPv6 authority is
-    kept. Only the URL's own text is counted, so a ``(`` before the scheme balances nothing."""
-    end = len(word) - start
-    url = word[start:]
-    while True:
-        cut = url_end(url[:end].rstrip("'\""))
-        if cut == end:
-            return start + end
-        end = cut
-
-
 def _redact_urls(text: str) -> str:
     budget = _URL_BUDGET
-    words = re.split(r"(\s+)", text)
-    changed = False
-    for i, word in enumerate(words):
-        sep = word.find("://")
-        if sep < 0:
-            continue
-        start = sep
-        while start > sep - _MAX_SCHEME_LENGTH and start and word[start - 1] in _SCHEME_CHARS:
-            start -= 1
-        end = _url_stop(word, start)
-        if end <= sep:
-            continue
-        url = word[start:end]
+    out: list[str] = []
+    last = 0
+    for start, end in url_spans(text):
+        url = text[start:end]
         if is_ambiguous_url(url):
             # The parsers disagree about where its host is (a `/`, `?`, `#` or port in the user
             # info), so the query pass cannot tell what is a password: show nothing of it.
@@ -305,9 +281,13 @@ def _redact_urls(text: str) -> str:
         else:
             redacted = redact_url(url)
         if redacted != url:
-            words[i] = f"{word[:start]}{redacted}{word[end:]}"
-            changed = True
-    return "".join(words) if changed else text
+            out.append(text[last:start])
+            out.append(redacted)
+            last = end
+    if not out:
+        return text
+    out.append(text[last:])
+    return "".join(out)
 
 
 def redact_secrets_in_text(text: str) -> str:

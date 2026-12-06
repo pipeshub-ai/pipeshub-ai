@@ -369,8 +369,11 @@ class TaxonomyMixin(PgBase):
                               FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id > $2::text ORDER BY r.id LIMIT $3),      -- the key's order: a range of the primary key
                 -- one primary-key lookup per record: joined on the key (or on its status too), the planner read every completed state of the
                 -- org per page under row-level security, or without statistics, and a large org ran past the statement timeout
+                -- the collection from k (OFFSET 0 keeps it a subquery), as in lookups.STATS_KB: a literal 'stageStates' let the planner pick, without
+                -- statistics, nodes_stage_page bounded by the org alone (the id is its last column), a read of the org's stage states per record
                 kept AS (SELECT p.id, CASE WHEN pg_input_is_valid(s.doc->>'output', 'jsonb') THEN (s.doc->>'output')::jsonb END AS out FROM page p
-                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = p.skey LIMIT 1) s
+                         CROSS JOIN (SELECT 'stageStates'::text AS st OFFSET 0) k
+                         CROSS JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = k.st AND x.id = p.skey LIMIT 1) s
                          -- a keyed count per record too: as NOT EXISTS (or a LIMIT 1 probe), without statistics the planner read every
                          -- department edge the run had written, once per record; a count of a record's few edges is costed as the key range
                          CROSS JOIN LATERAL (SELECT count(*) AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsToDepartment'
@@ -412,7 +415,8 @@ class TaxonomyMixin(PgBase):
                                      AND ((s.doc->>'output')::jsonb->'departments') ? m.name, false) THEN 'release' ELSE 'drop' END
                             WHEN s.doc->>'status' = 'IN_PROGRESS' THEN 'wait'
                             ELSE 'release' END AS v
-                          FROM mine m LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'stageStates' AND x.id = m.skey LIMIT 1) s ON true)
+                          FROM mine m CROSS JOIN (SELECT 'stageStates'::text AS st OFFSET 0) k      -- as in the page's statement
+                          LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = k.st AND x.id = m.skey LIMIT 1) s ON true)
                         SELECT v.from_id, v.to_id, v.v FROM verdict v""", current_org_id(), ids), None)
                     pending += sum(1 for r in verdicts if r["v"] == "wait")
                     # Each write names the marker again: an edge a writer replaced since the read has lost it, and stays. Read by the

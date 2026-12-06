@@ -49,6 +49,14 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
+      - 'backend/python/app/utils/graph_call_metrics.py'
+      - 'backend/python/app/utils/indexing_timing.py'
+      - 'backend/python/app/utils/loop_bridge.py'
+      - 'backend/python/app/utils/db_query_log.py'
+      # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/app/core/org_jobs.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
@@ -265,6 +273,7 @@ on:
       - 'deployment/docker-compose/integration/docker-compose.integration.graph-db.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.kv.yml'
       - 'scripts/pr_changes.py'
+      - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/backend-matrix.yml'
   schedule:
