@@ -202,7 +202,6 @@ def stubbed_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(harness_main.MessagingUtils, "create_consumer_config", consumer_config)
     monkeypatch.setattr(harness_main.MessagingFactory, "create_consumer", lambda **_: _Consumer())
     monkeypatch.setattr(harness_main, "RevocationRefresher", lambda *_a, **_k: _Closable())
-    monkeypatch.setattr(harness_main, "MetricsPusher", lambda *_a, **_k: _Closable())
     monkeypatch.setattr(harness_main, "freeze_startup_heap", lambda _log: None)
     monkeypatch.setattr("app.harness.repositories.publish_cache_status", _none)
     monkeypatch.setattr(harness_main, "references_job", lambda *_a: None)

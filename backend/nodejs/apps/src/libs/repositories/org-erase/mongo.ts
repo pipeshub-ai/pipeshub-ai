@@ -305,14 +305,14 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     note(
       'outbox',
       await deleteBatched(
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without telemetry needs it
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without the optional plug-ins needs it
         OutboxEvent as unknown as AnyModel,
         outboxFilter(orgId),
       ),
     );
     note(
       'oauthAgentRegistrationClaimed',
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without telemetry needs it
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without the optional plug-ins needs it
       await deleteBatched(OAuthAgentRegistration as unknown as AnyModel, {
         claimedOrgId: orgId,
       }),

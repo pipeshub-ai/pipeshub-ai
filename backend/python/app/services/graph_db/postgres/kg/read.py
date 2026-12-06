@@ -21,10 +21,10 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import drainer, flush, net
 from app.services.graph_db.postgres.kg.listing import held_elsewhere
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -40,11 +40,6 @@ CHUNK = 10_000
 # about 210,000). An answer past the cap is read, not kept.
 LITERAL_CACHE_MAX = 300_000
 
-LITERAL_CACHE = METRICS_BACKEND.counter("pipeshub_kg_literal_cache_total", "Literals a class verdict needed, by where their answer came from (hit: kept for the epoch; miss: read), "
-                                         "and answers read but not kept because the cache is full (full)", ["result"])
-LITERAL_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_literal_cache_entries", "Literals this process keeps, every org", [])
-ANSWERS = METRICS_BACKEND.counter("pipeshub_kg_read_nodes_total", "Nodes an access check decided, by who answered", ["answer"])
-FALLBACKS = METRICS_BACKEND.counter("pipeshub_kg_read_fallback_total", "Nodes (or whole calls) that kg handed to the walk, by reason", ["reason"])
 
 # Every lookup by key below is a seek: the first row at or after the key in the key's unique index (``k >= q.k ORDER BY k LIMIT 1``), kept only when it is the key. Of the org's
 # indexes only that one returns its rows in key order, and PROFILE turns sorts off, so the plan is that index whatever the statistics say. With ``k = q.k`` any index on the org
@@ -123,7 +118,7 @@ class _Literals:
             return False
         kept.update(answers)
         self.by_org[org] = (epoch, kept)
-        LITERAL_CACHE_SIZE.set(value=self.size())
+        platform_events.emit("knowledge_graph.literal_cache.counted", count=self.size())
         return True
 
 
@@ -136,8 +131,8 @@ async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bo
     kept = LITERALS_KEPT.at(org, epoch)
     out = {sk: kept[sk] for sk in lits if sk in kept}
     need = [sk for sk in lits if sk not in kept]
-    LITERAL_CACHE.inc("hit", value=len(out))
-    LITERAL_CACHE.inc("miss", value=len(need))
+    platform_events.emit("knowledge_graph.literal_cache.looked_up", result="hit", count=len(out))
+    platform_events.emit("knowledge_graph.literal_cache.looked_up", result="miss", count=len(need))
     for k in range(0, len(need), CHUNK):
         part = need[k:k + CHUNK]
         r = await tx.fetchrow(LITERALS, org, part)
@@ -146,7 +141,7 @@ async def literals(tx: Tx, org: str, lits: list[Any]) -> dict[int, tuple[str, bo
         out.update(got)
         # read at the epoch it is kept under: a unit that reads each statement at a new commit may have seen a later one
         if r["epoch"] == epoch and not LITERALS_KEPT.keep(org, epoch, got):
-            LITERAL_CACHE.inc("full", value=len(got))
+            platform_events.emit("knowledge_graph.literal_cache.looked_up", result="full", count=len(got))
     return out
 
 
@@ -219,7 +214,7 @@ async def decide(tx: Tx, org: str, ids: list[str], access: dict[str, Any]) -> De
     served: dict[str, bool] = {}
 
     def to_walk(i: str, reason: str) -> None:
-        FALLBACKS.inc(reason)
+        platform_events.emit("knowledge_graph.access.fell_back", reason=reason)
         d.walk.append(i)
 
     verdict: dict[str, bool] = {}                                      # id -> admitted, for the nodes kg decides
@@ -306,14 +301,14 @@ async def accessible_rows(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaita
         d, shaped = await run(lambda tx: _read(tx, org, ids, access))
     except Exception:
         logger.warning("kg access check failed; the walk answers", exc_info=True)
-        FALLBACKS.inc("error")
+        platform_events.emit("knowledge_graph.access.fell_back", reason="error")
         return await walk(ids, vrids, access)
     rows = {r["id"]: r for r in shaped}
     if d.walk or vrids:
         for r in await walk(d.walk, vrids, access):
             rows.setdefault(r["id"], r)
-    ANSWERS.inc("kg", value=len(d.admit) + d.denied)
-    ANSWERS.inc("walk", value=len(d.walk))
+    platform_events.emit("knowledge_graph.access.decided", answer="kg", count=len(d.admit) + d.denied)
+    platform_events.emit("knowledge_graph.access.decided", answer="walk", count=len(d.walk))
     if db is not None and (d.admit or d.denied):
         net.maybe_sample(sample_run or run, db, org, d.admit | d.deny, access)
     return list(rows.values())

@@ -16,11 +16,11 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames, DeleteSource
 from app.connectors.core.constants import ConnectorStateKeys
 from app.services.graph_db.conditions import NULL_OR_LE, Cond, holds
 from app.services.janitor.switches import FULL_SYNC_DELETE, load_switches
-from app.telemetry.modules.sync_cleanup_metrics import record_full_sync_delete
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -179,7 +179,9 @@ async def delete_what_full_sync_missed(
     the valve, dry-run) returns True and leaves the nodes to the unlink."""
     connector_type = _connector_type(connector)
     if getattr(connector, "full_sync_deletes_unseen", False) is not True:
-        record_full_sync_delete(connector_type, "not_opted_in", 0)
+        platform_events.emit(
+            "connector.full_sync_delete.decided", connector=connector_type, outcome="not_opted_in", count=0
+        )
         return True
     processor = getattr(connector, "data_entities_processor", None)
     config_service = getattr(connector, "config_service", None) or getattr(processor, "config_service", None)
@@ -187,7 +189,9 @@ async def delete_what_full_sync_missed(
         return True
     settings = FullSyncDeleteSettings.from_switches(await load_switches(config_service, FULL_SYNC_DELETE, logger))
     if not settings.enabled:
-        record_full_sync_delete(connector_type, "disabled", 0)
+        platform_events.emit(
+            "connector.full_sync_delete.decided", connector=connector_type, outcome="disabled", count=0
+        )
         return True
     started_ms = get_epoch_timestamp_in_ms()
     try:
@@ -200,7 +204,9 @@ async def delete_what_full_sync_missed(
         scope_changed = await _scope_changed(graph_provider, connector_id)
     except Exception as e:
         logger.warning("full_sync_delete connector=%s outcome=plan_failed: %s", connector_id, e)
-        record_full_sync_delete(connector_type, "plan_failed", 0)
+        platform_events.emit(
+            "connector.full_sync_delete.decided", connector=connector_type, outcome="plan_failed", count=0
+        )
         return True
     seen_counts = {collection: len(ids) for collection, ids in seen.by_collection.items()}
     decision = decide(plan, kept, settings, scope_changed=scope_changed, seen_counts=seen_counts)
@@ -214,7 +220,9 @@ async def delete_what_full_sync_missed(
         "; raise dataRetention.fullSyncDelete.maxDeleteFraction or change the filter to allow it"
         if decision.reason == "valve" else "",
     )
-    record_full_sync_delete(connector_type, decision.reason, len(decision.records))
+    platform_events.emit(
+        "connector.full_sync_delete.decided", connector=connector_type, outcome=decision.reason, count=len(decision.records)
+    )
     if not decision.delete:
         # A tripped valve keeps the relaxation: nothing was decided about the new scope yet.
         if scope_changed and decision.reason in ("nothing", "dry_run"):

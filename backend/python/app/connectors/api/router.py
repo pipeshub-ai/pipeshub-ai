@@ -34,6 +34,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 
+from app import platform_events
 from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
@@ -286,7 +287,6 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
-from app.telemetry.modules.soft_delete_metrics import record_soft_deleted
 from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
 from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
@@ -322,6 +322,8 @@ from app.utils.oauth_config import (
     oauth_app_usable_by,
     pin_oauth_urls,
 )
+from app.utils.credential_refresh_log import token_endpoint_error_class
+from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
@@ -341,6 +343,7 @@ from app.utils.user_lookup import (
     raise_if_unavailable,
     read_or_503,
 )
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.user_messages import (
     DATABASE_UNREACHABLE,
     EPUB_PREVIEW_UNAVAILABLE,
@@ -2983,7 +2986,7 @@ async def delete_record(
                         f"its vectors stay until the purge: {str(e)}"
                     )
                     failed_ids.extend(event["payload"]["virtualRecordIds"])
-            record_soft_deleted(DeleteSource.USER.value, len(result.get("softDeletedRecords") or []))
+            platform_events.emit("record.soft_deleted", source=DeleteSource.USER.value, count=len(result.get("softDeletedRecords") or []))
             await _publish_title_deletes(
                 kafka_service,
                 org_id=result.get("orgId") or org_id,
@@ -8327,7 +8330,7 @@ async def _fetch_filter_options_from_api(
             headers["Authorization"] = f"Bearer {token_or_credentials['token']}"
 
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("connector_source")) as session:
             async with session.get(endpoint, headers=headers) as response:
                 if response.status == HttpStatusCode.SUCCESS.value:
                     data = await response.json()

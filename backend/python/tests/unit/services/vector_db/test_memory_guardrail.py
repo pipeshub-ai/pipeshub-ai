@@ -17,6 +17,7 @@ from app.services.vector_db.qdrant.memory_sizing import (
     STATUS_UNKNOWN,
 )
 from app.utils.logger import log_record_fields
+from tests.support.platform_event_capture import event_calls
 
 LOGGER = logging.getLogger("tests.memory_guardrail")
 
@@ -102,17 +103,35 @@ def test_a_failing_report_warns_on_the_first_failure_in_a_row_only(guard, caplog
     assert levels == [logging.WARNING, logging.DEBUG, logging.WARNING]
 
 
-def test_the_gauges_follow_the_report(guard) -> None:
-    with patch.object(mg, "VECTOR_DB_MEMORY_INSUFFICIENT") as insufficient, \
-            patch.object(mg, "VECTOR_DB_MEMORY_AVAILABLE") as available, \
-            patch.object(mg, "VECTOR_DB_MEMORY_NEEDED") as needed:
+def test_each_report_is_announced_with_its_figures(guard) -> None:
+    with event_calls("vector_db.memory.reported") as reported:
         guard.observe(_report(STATUS_INSUFFICIENT))
+        kwargs = reported.call_args.kwargs
+        assert kwargs["store"] == "qdrant"
+        assert kwargs["insufficient"] is True
+        assert kwargs["available_bytes"] == 6 * GIB
+        assert kwargs["available_source"] == "configured"
+        assert kwargs["needed_bytes"] == 11 * GIB
+
+        guard.observe(_report(STATUS_UNKNOWN, available_gib=None, source=None))
+        kwargs = reported.call_args.kwargs
+        assert kwargs["insufficient"] is False
+        assert kwargs["available_bytes"] is None
+
+
+def test_the_plugin_gauges_follow_the_report() -> None:
+    from app.plugins.telemetry.modules import vector_memory_metrics as metrics
+
+    with patch.object(metrics, "VECTOR_DB_MEMORY_INSUFFICIENT") as insufficient, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_AVAILABLE") as available, \
+            patch.object(metrics, "VECTOR_DB_MEMORY_NEEDED") as needed:
+        metrics.export_report("qdrant", float(11 * GIB), 0.0, 0.0, True, float(6 * GIB), "configured")
         insufficient.set.assert_called_with("qdrant", value=1.0)
         available.set.assert_called_with("qdrant", "configured", value=float(6 * GIB))
         needed.set.assert_called_with("qdrant", value=float(11 * GIB))
 
         available.reset_mock()
-        guard.observe(_report(STATUS_UNKNOWN, available_gib=None, source=None))
+        metrics.export_report("qdrant", float(11 * GIB), 0.0, 0.0, False, None, None)
         available.clear.assert_called_once()
         available.set.assert_not_called()
         insufficient.set.assert_called_with("qdrant", value=0.0)

@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
+from app import platform_events
 from app.api.middlewares.auth import is_request_admin, require_scopes
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
@@ -85,7 +86,6 @@ from app.core.org_context import OrgContext, bind, current_org_id, spawn_detache
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider  # noqa: TC001 - FastAPI reads the annotation at runtime
 from app.services.janitor.switches import PER_USER_DISCONNECT_DELETE, load_switches
-from app.telemetry.modules.sync_cleanup_metrics import record_per_user_disconnect_delete
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     await_or_503,
@@ -624,7 +624,9 @@ async def _held_records(graph_provider: IGraphDBProvider, connector_id: str, use
         return [str(r["id"]) for r in await graph_provider.get_user_granted_records(connector_id, user_key) if r.get("id")]
     except Exception:
         logger.warning("per_user_disconnect_delete connector=%s outcome=read_failed", connector_id, exc_info=True)
-        record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "read_failed", 0)
+        platform_events.emit(
+            "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome="read_failed", count=0
+        )
         return []
 
 
@@ -646,10 +648,14 @@ async def _delete_records_only_they_held(
             )
             outcome = "dry_run" if switches["dryRun"] else "deleted"
             logger.info("per_user_disconnect_delete connector=%s records=%d outcome=%s", connector_id, len(gone), outcome)
-            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, outcome, len(gone))
+            platform_events.emit(
+                "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome=outcome, count=len(gone)
+            )
         except Exception:
             logger.warning("per_user_disconnect_delete connector=%s outcome=failed", connector_id, exc_info=True)
-            record_per_user_disconnect_delete(NOTION_CONNECTOR_TYPE, "failed", 0)
+            platform_events.emit(
+                "connector.disconnect_delete.finished", connector=NOTION_CONNECTOR_TYPE, outcome="failed", count=0
+            )
 
 
 # ==================== Roster and invites (admin) ====================

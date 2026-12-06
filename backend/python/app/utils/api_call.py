@@ -20,6 +20,7 @@ from app.connectors.core.base.error.stream_errors import (
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
+from app.utils import http_client_events
 from app.utils.request_context import inject_request_headers
 from app.utils.spool import BodySink, SpoolBodyTooLarge, SpoolFull, SpoolHandle
 
@@ -31,6 +32,8 @@ from app.utils.spool import BodySink, SpoolBodyTooLarge, SpoolFull, SpoolHandle
 _RETRYABLE_4XX_STATUSES = {408, HttpStatusCode.TOO_MANY_REQUESTS.value}
 
 _MAX_ATTEMPTS = 3
+# Who these calls go to, as ``http.client.request.completed`` names it: a service of this product, by a signed route.
+_UPSTREAM = "internal_api"
 _MAX_RETRY_WAIT_SECONDS = 15
 
 
@@ -219,51 +222,53 @@ async def _call_once(
             })
 
             # Make the request
-            async with session.get(url, headers=headers) as response:
-                # Check status code FIRST - before reading content
-                if response.status != HttpStatusCode.SUCCESS.value:
-                    if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
-                        # The connectors service refused a capped type before relaying it.
-                        raise ResponseTooLargeError(max_bytes)
-                    error_text = await response.text()
-                    raise ApiCallError(
-                        f"API call to {url} failed with status {response.status}: {error_text}",
-                        status_code=response.status,
-                        retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
-                        source_reason=_source_reason(response.headers, error_text),
-                        connector_paused=_connector_paused(response.headers),
-                    )
+            with http_client_events.request(_UPSTREAM, "GET", library="aiohttp") as call:
+                async with session.get(url, headers=headers) as response:
+                    call.status = response.status
+                    # Check status code FIRST - before reading content
+                    if response.status != HttpStatusCode.SUCCESS.value:
+                        if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
+                            # The connectors service refused a capped type before relaying it.
+                            raise ResponseTooLargeError(max_bytes)
+                        error_text = await response.text()
+                        raise ApiCallError(
+                            f"API call to {url} failed with status {response.status}: {error_text}",
+                            status_code=response.status,
+                            retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
+                            source_reason=_source_reason(response.headers, error_text),
+                            connector_paused=_connector_paused(response.headers),
+                        )
 
-                content_type = response.headers.get("Content-Type", "").lower()
-                is_json = "application/json" in content_type and not raw_body
+                    content_type = response.headers.get("Content-Type", "").lower()
+                    is_json = "application/json" in content_type and not raw_body
 
-                if spool_body and not is_json:
-                    data = await _read_spooled(response, max_bytes, size_hint)
-                    if isinstance(data, SpoolHandle):
-                        held.append(data)
-                    return {"is_json": False, "data": data}
+                    if spool_body and not is_json:
+                        data = await _read_spooled(response, max_bytes, size_hint)
+                        if isinstance(data, SpoolHandle):
+                            held.append(data)
+                        return {"is_json": False, "data": data}
 
-                if max_bytes is not None:
-                    # Held to a size: the body is read in chunks and refused once it passes it.
-                    body = await read_limited(response, max_bytes)
-                    if is_json:
+                    if max_bytes is not None:
+                        # Held to a size: the body is read in chunks and refused once it passes it.
+                        body = await read_limited(response, max_bytes)
+                        if is_json:
+                            try:
+                                return {"is_json": True, "data": json.loads(body)}
+                            except ValueError:
+                                pass
+                        return {"is_json": False, "data": body}
+
+                    if response.status == HttpStatusCode.SUCCESS.value and is_json:
                         try:
-                            return {"is_json": True, "data": json.loads(body)}
+                            data = await response.json()
+                            return {"is_json": True, "data": data}
                         except ValueError:
-                            pass
-                    return {"is_json": False, "data": body}
-
-                if response.status == HttpStatusCode.SUCCESS.value and is_json:
-                    try:
-                        data = await response.json()
-                        return {"is_json": True, "data": data}
-                    except ValueError:
-                        # A file served as JSON is not always JSON: Kafka's protocol schemas and
-                        # tsconfig.json carry // comments. Hand over its bytes as for any file.
-                        return {"is_json": False, "data": await response.read()}
-                else:
-                    data = await response.read()
-                    return {"is_json": False, "data": data}
+                            # A file served as JSON is not always JSON: Kafka's protocol schemas and
+                            # tsconfig.json carry // comments. Hand over its bytes as for any file.
+                            return {"is_json": False, "data": await response.read()}
+                    else:
+                        data = await response.read()
+                        return {"is_json": False, "data": data}
     except aiohttp.ClientPayloadError:
         # Server committed to 200/chunked and then died mid-stream. Don't
         # retry — surface the real cause unchanged so the upstream handler
@@ -309,7 +314,8 @@ async def relay_stored_file(
     session = aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(
             total=None, connect=_RELAY_CONNECT_S, sock_connect=_RELAY_SOCK_CONNECT_S, sock_read=_RELAY_SOCK_READ_S,
-        )
+        ),
+        **http_client_events.aiohttp_tracing(_UPSTREAM),
     )
     response: aiohttp.ClientResponse | None = None
     try:

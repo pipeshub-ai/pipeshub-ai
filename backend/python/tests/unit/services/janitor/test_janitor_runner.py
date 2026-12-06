@@ -16,6 +16,7 @@ from app.services.janitor.lease import NullLock
 from app.services.janitor.runner import JanitorRunner, Outcome
 from app.services.janitor.state import state_key
 from app.services.janitor.task import BatchResult, JanitorContext
+from tests.support.platform_event_capture import replace_event_listener
 
 NOW_S = 1_800_000_000.0
 
@@ -91,9 +92,12 @@ class _Clock:
 @pytest.fixture
 def metrics(monkeypatch) -> dict[str, list]:
     seen: dict[str, list] = {"runs": [], "items": []}
-    monkeypatch.setattr(runner_module, "record_janitor_run", lambda task, outcome: seen["runs"].append((task, outcome)))
-    monkeypatch.setattr(
-        runner_module, "record_janitor_items", lambda task, result, n, dry_run: seen["items"].append((task, result, n, dry_run)),
+    replace_event_listener(
+        monkeypatch, "janitor.task.ran", lambda task, outcome: seen["runs"].append((task, outcome)), "task", "outcome",
+    )
+    replace_event_listener(
+        monkeypatch, "janitor.items.processed", lambda task, result, n, dry_run: seen["items"].append((task, result, n, dry_run)),
+        "task", "result", "count", "dry_run",
     )
     return seen
 

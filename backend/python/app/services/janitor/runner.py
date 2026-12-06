@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app import platform_events
 from app.core.org_context import system
 from app.services.janitor.lease import NullLock, janitor_lock
 from app.services.janitor.settings import (
@@ -18,12 +19,6 @@ from app.services.janitor.settings import (
 )
 from app.services.janitor.state import AttemptLedger, TaskState, load_state, save_state
 from app.services.janitor.task import BatchResult, JanitorContext
-from app.telemetry.modules.janitor_metrics import (
-    observe_janitor_batch,
-    record_janitor_items,
-    record_janitor_run,
-    set_janitor_backlog,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -144,17 +139,17 @@ class JanitorRunner:
             lock = await self._lock(task)
         except Exception as exc:
             self.logger.warning("Janitor %s skipped this tick; its lease is not available: %s", task.name, exc)
-            record_janitor_run(task.name, Outcome.NOT_LEADER)
+            platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.NOT_LEADER)
             return Outcome.NOT_LEADER
         if not await lock.try_acquire():
             self.logger.debug("Janitor %s: not leader", task.name)
-            record_janitor_run(task.name, Outcome.NOT_LEADER)
+            platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.NOT_LEADER)
             return Outcome.NOT_LEADER
         try:
             outcome = await self._run(task, lock, interval_ms)
         finally:
             await lock.release()
-        record_janitor_run(task.name, outcome)
+        platform_events.emit("janitor.task.ran", task=task.name, outcome=outcome)
         return outcome
 
     async def _run(self, task: JanitorTask, lock: LeaderLock, interval_ms: float) -> str:
@@ -219,7 +214,7 @@ class JanitorRunner:
                     raise
                 except Exception as exc:
                     return await self._failed(task, state, counts, interval_ms, exc)
-                observe_janitor_batch(task.name, max(0.0, self.clock() - started))
+                platform_events.emit("janitor.batch.finished", task=task.name, duration_seconds=max(0.0, self.clock() - started))
                 batches += 1
                 self._apply(task, state, counts, result, dry_run=switches.dry_run)
                 outcome = None
@@ -247,12 +242,14 @@ class JanitorRunner:
             counts[key] += max(0, int(getattr(result, key)))
         state.last_counts = dict(counts)
         for key in ("deleted", "skipped", "failed"):
-            record_janitor_items(task.name, key, int(getattr(result, key)), dry_run=dry_run)
+            platform_events.emit(
+                "janitor.items.processed", task=task.name, result=key, count=int(getattr(result, key)), dry_run=dry_run
+            )
         if result.cursor is not None:
             state.cursor = result.cursor
         if result.backlog is not None:
             state.backlog = result.backlog
-            set_janitor_backlog(task.name, result.backlog)
+            platform_events.emit("janitor.backlog.measured", task=task.name, pending=result.backlog)
         if dry_run and result.deleted:
             self.logger.info(
                 "janitor %s dry-run: would delete %d (%s)", task.name, result.deleted,
@@ -294,7 +291,7 @@ class JanitorRunner:
                         raise
                     except Exception:
                         self.logger.exception("Janitor %s tick failed", task.name)
-                        record_janitor_run(task.name, Outcome.FAILED)
+                        platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.FAILED)
                 await self.sleep(tick_seconds)
         finally:
             for lock in self._locks.values():
