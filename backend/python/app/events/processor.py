@@ -2362,7 +2362,8 @@ class Processor:
                 raise RecordDeletedError(recordId)
             repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
             # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
-            as_lines = is_repository_connector(record.get("connectorName")) and not is_document_name(recordName)
+            repository_connector = is_repository_connector(record.get("connectorName"))
+            as_lines = repository_connector and not is_document_name(recordName)
             record = convert_record_dict_to_record(record)
 
             # Preserve the repo-relative path so block metadata remains unique
@@ -2372,7 +2373,8 @@ class Processor:
             file_path = file_path or recordName
 
             plan = plan_code_file(
-                recordName, file_path, extension, code_binary, repository_file=repository_file
+                recordName, file_path, extension, code_binary, repository_file=repository_file,
+                repository_connector=repository_connector,
             )
 
             if plan.route is CodeFileRoute.SKIP:

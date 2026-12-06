@@ -1,4 +1,4 @@
-"""The user's app ids and the entity access context take an app the orgId backfill has not reached when it is linked to the request's
+"""The entity access context takes an app the orgId backfill has not reached when it is linked to the request's
 organisation alone, in the direct, source-account and team branches; nothing else (both graph engines).
 
 Users: UA reaches the apps through the team TA, UD through direct relations, UL by authenticating them as a source account (all of org A).
@@ -24,9 +24,8 @@ from .unstamped_support import (
     OA,
     OB,
     SRC,
-    UA,
+    TA,
     UA_M,
-    UB,
     UB_M,
     P,
     world,
@@ -39,15 +38,19 @@ pytestmark = pytest.mark.integration
 
 UD, UD_M = f"{P}ud", f"{P}ud-m"
 UL, UL_M = f"{P}ul", f"{P}ul-m"
-APPS = (APP_A, APP_U_A, APP_E_A, APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A)
-OF_ORG_A = {APP_A, APP_U_A, APP_E_A}                 # stamped with A, or unstamped and linked to A alone
+APP_U_AA = f"{P}app-u-aa"                         # unstamped, linked to org A by two edges: still org A's alone (distinct orgs, not edges, count)
+APPS = (APP_A, APP_U_A, APP_E_A, APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A, APP_U_AA)
+OF_ORG_A = {APP_A, APP_U_A, APP_E_A, APP_U_AA}       # stamped with A, or unstamped and linked to A alone
 
 
 def _world() -> tuple[list[dict], list[dict]]:
     nodes, edges = world()
     nodes += [_node("User", UD, orgId=OA, userId=UD_M, email="ud@example.com", fullName="Ud", isActive=True),
-              _node("User", UL, orgId=OA, userId=UL_M, email="ul@example.com", fullName="Ul", isActive=True)]
-    edges += [user_app(UD, a) for a in APPS] + [authenticated_as(UL, SRC, a) for a in APPS]
+              _node("User", UL, orgId=OA, userId=UL_M, email="ul@example.com", fullName="Ul", isActive=True),
+              _node("App", APP_U_AA, with_org=False, name=APP_U_AA, type="ONEDRIVE", appGroup="OneDrive", scope="team", isActive=True, createdAtTimestamp=1)]
+    edges += [user_app(UD, a) for a in APPS] + [authenticated_as(UL, SRC, a) for a in APPS] + [user_app(TA, APP_U_AA)]
+    # two links from org A (distinct timestamps, so neither store folds them into one)
+    edges += [{"type": "ORG_APP_RELATION", "from": OA, "to": APP_U_AA, "props": {"createdAtTimestamp": ts}} for ts in (1_700_000_000_000, 1_700_000_000_001)]
     return nodes, edges
 
 
@@ -59,27 +62,6 @@ async def be(request, neo4j_provider, neo4j_settings, arango_provider, arango_se
     await store.load(*_world())
     yield store
     await store.drop()
-
-
-@pytest.mark.parametrize("user", [UA, UD, UL], ids=["team", "direct", "source_account"])
-async def test_the_user_app_ids_hold_the_apps_of_the_org_stamped_or_linked_to_it_alone(be, user: str) -> None:
-    got = set(await be.provider.get_user_app_ids(user, org_id=OA))
-    assert got == OF_ORG_A                                     # org B, no org, both orgs, and the org-B-stamped one linked to A: refused
-
-
-@pytest.mark.parametrize("user", [UA, UD, UL], ids=["team", "direct", "source_account"])
-async def test_the_user_app_ids_hold_no_unstamped_app_of_another_org_none_or_both(be, user: str) -> None:
-    got = set(await be.provider.get_user_app_ids(user, org_id=OA))
-    assert not got & {APP_U_B, APP_U_NONE, APP_U_AB, APP_B, APP_B_L_A}
-
-
-@pytest.mark.parametrize("org", [None, ""])
-async def test_the_user_app_ids_with_no_org_are_empty(be, org) -> None:
-    assert await be.provider.get_user_app_ids(UD, org_id=org) == []
-
-
-async def test_a_user_of_another_org_keeps_the_org_a_apps_out_of_the_user_app_ids(be) -> None:
-    assert await be.provider.get_user_app_ids(UB, org_id=OA) == []
 
 
 @pytest.mark.parametrize("user_m", [UA_M, UD_M, UL_M], ids=["team", "direct", "source_account"])

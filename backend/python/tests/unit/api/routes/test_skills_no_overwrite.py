@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import json
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.routes.skills import (
     DeprecateRequest,
     FinalizeImportRequest,
@@ -224,6 +226,13 @@ class TestAdminListing:
             with pytest.raises(HTTPException) as exc:
                 await list_org_skills(_request("user-b", "org-1", graph))
         assert exc.value.status_code == 403
+
+    async def test_no_answer_from_node_about_the_role_is_the_sign_in_503(self, graph) -> None:
+        await _first_author(graph)
+        unknown = AsyncMock(return_value=CallerRole(CallerRoleStatus.UNKNOWN))
+        with patch("app.api.routes.skills.fetch_caller_role", new=unknown), pytest.raises(HTTPException) as exc:
+            await list_org_skills(_request("user-c", "org-1", graph))
+        assert exc.value.status_code == 503
 
     async def test_an_admin_sees_only_their_own_org(self, graph) -> None:
         await _first_author(graph)

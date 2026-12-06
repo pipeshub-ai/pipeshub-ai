@@ -7,6 +7,7 @@ from types import ModuleType
 import pytest
 
 from app.modules.parsers.pdf import table_detector as td
+from tests.support.fresh_module import fresh_copy
 
 
 @pytest.fixture
@@ -49,6 +50,13 @@ def test_gate_loads_the_bundled_model_unless_turned_off(monkeypatch: pytest.Monk
     monkeypatch.setenv("PDF_TABLE_GATE_MODEL", "off")
     mod = fresh_td()
     assert mod._session("gate") is None
+
+
+def test_model_threads_do_not_spin_between_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("onnxruntime")
+    monkeypatch.delenv("PDF_TABLE_GATE_MODEL", raising=False)
+    opts = fresh_copy(td)._session("gate").get_session_options()
+    assert opts.get_session_config_entry("session.intra_op.allow_spinning") == "0"
 
 
 @pytest.mark.parametrize(

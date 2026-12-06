@@ -13,7 +13,11 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.common.org_scope import aql_app_in_org, cypher_app_in_org
+from app.services.graph_db.common.org_scope import (
+    aql_app_in_org,
+    cypher_app_in_org,
+    cypher_user_in_org,
+)
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support.neo4j_walk_fake import WalkClient
 
@@ -34,39 +38,6 @@ def _neo4j() -> Neo4jProvider:
     provider.client = AsyncMock()
     provider.get_user_by_user_id = AsyncMock(return_value={"id": CREATOR_KEY, "userId": CREATOR_ID})
     return provider
-
-
-# ---------------------------------------------------------------------------
-# App lists — linked connectors are listed by the query itself
-# ---------------------------------------------------------------------------
-
-
-class TestAppListsIncludeLinkedConnectors:
-
-    async def test_arango_lists_linked_connectors_in_the_same_query(self) -> None:
-        provider = _arango()
-        provider.execute_query = AsyncMock(return_value=["own-1", "jira-1"])
-
-        assert await provider.get_user_app_ids(CREATOR_KEY, org_id="org-1") == ["own-1", "jira-1"]
-
-        provider.execute_query.assert_awaited_once()
-        query = provider.execute_query.await_args.args[0]
-        assert "FOR link IN authenticatedAs" in query
-        assert "FILTER link._from == @user_from" in query
-        assert 'DOCUMENT("apps", link.connectorId)' in query
-        assert "UNION_DISTINCT(direct, via_team, linked)" in query
-
-    async def test_neo4j_lists_linked_connectors_in_the_same_query(self) -> None:
-        provider = _neo4j()
-        provider.client.execute_query = AsyncMock(return_value=[{"app_id": "own-1"}, {"app_id": "jira-1"}])
-
-        assert await provider.get_user_app_ids(CREATOR_KEY, org_id="org-1") == ["own-1", "jira-1"]
-
-        provider.client.execute_query.assert_awaited_once()
-        query = provider.client.execute_query.await_args.args[0]
-        assert "OPTIONAL MATCH (u)-[linked:AUTHENTICATED_AS]->(:User)" in query
-        assert "OPTIONAL MATCH (app3:App {id: linked.connectorId})" in query
-
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +73,7 @@ class TestRetrievalCountsTheLinkedAccount:
         query = walk.queries[0]  # the statement that finds the seeds reads the principals
         assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User)" in query
         assert "UNWIND [caller] + source_accounts AS userDoc" in query
-        assert query.count("{userId: $userId, orgId: $orgId}") == 1
+        assert query.count("{userId: $userId}") == 1 and f"WHERE {cypher_user_in_org('u', '$orgId')} WITH u LIMIT 1" in query
 
     async def test_the_bulk_gate_runs_one_task_per_connector(self) -> None:
         provider = _arango()

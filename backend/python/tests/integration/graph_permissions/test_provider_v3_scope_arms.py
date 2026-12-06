@@ -848,10 +848,12 @@ async def test_a_hidden_nested_group_hides_its_contents(
 # takes minutes to plan without a cached plan, and milliseconds to run once one is. These are the sizes of today's
 # statements; a change that grows one past its budget has to show that it still plans in time, then raise the budget.
 _PAGE_STATEMENT_BUDGET = {
-    # page: (request, (bytes, EXISTS subqueries)); measured 17,802/19, 42,515/80 and 57,698/103 on this fixture
+    # page: (request, (bytes, EXISTS subqueries)); the two browse pages measure 48,684 / 84 and 66,072 / 109 on this fixture, against 43,176 and 58,427 bytes (84 and 103 EXISTS)
+    # before the browse tested whether a parent lies below a seed; the folder page is read with its grants tested from the node, where the seed test is written
+    # out (its hops read inheritance by EXISTS): limits are the measured values + 5 %
     "app-flatten": ({"flatten": True}, (18_700, 20)),
-    "app-browse": ({"flatten": False}, (44_700, 84)),
-    "folder-browse": ({"start_id": "v3-dec-folder", "start_type": "record", "flatten": False}, (60_600, 108)),
+    "app-browse": ({"flatten": False}, (51_200, 88)),
+    "folder-browse": ({"start_id": "v3-dec-folder", "start_type": "record", "flatten": False}, (69_400, 115)),
 }
 
 

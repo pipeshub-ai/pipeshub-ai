@@ -58,10 +58,11 @@ _HOT_SQL = {
 _HOT_PAGE = 1000
 
 # The conditions of a statement are rows c(f, op, v) (``_conds``), each read as ``conditions.holds`` reads it: an absent or null field passes
-# the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number. Every statement here spells the same CASE, literally (a
+# the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number, ``contains_text`` only a stored string. Every statement here spells the same CASE, literally (a
 # statement is never formatted); ``test_pg_condition_case_is_one_text`` keeps the copies equal.
 def _conds(conditions: Sequence[Cond]) -> str:
-    return _j([{"f": c.field, "op": c.op, "v": c.value} for c in conditions])
+    # A document's `_key` is stored as `id`.
+    return _j([{"f": "id" if c.field == "_key" else c.field, "op": c.op, "v": c.value} for c in conditions])
 
 
 # Edge specs are rows s(c, d, o, r) (``_specs``): the edge collections, the direction seen from the node, the other end's collection and the
@@ -79,6 +80,11 @@ async def _hot_rows(tx: Tx, hot: tuple[str, tuple[str, ...]], keys: list[str], v
 
 class CoreMixin(PgBase):
     """Generic documents and edges (collection-addressed), as the other modules use them."""
+
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        org = current_org_id()
+        if keys:
+            await self._q(lambda tx: _sync_code_file_scope(tx, org, keys), transaction, write=True)
 
     # ---- generic documents -------------------------------------------------------------------------------------
     async def get_document(self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
@@ -121,15 +127,19 @@ class CoreMixin(PgBase):
         if key_sort and hot and 0 < skip + limit <= _HOT_PAGE and len(after_key or "") <= 200:      # served by the vetted read; the skipped rows are dropped here
             rows = (await self._q(lambda tx: _hot_rows(tx, hot, keys, vals, after_key or "", skip + limit, null_absent=False), transaction))[skip:]
         elif key_sort:      # the primary-key order: the limit stops the scan
+            # So the plan walks the primary key and stops, never sorting the org's documents (a sort spilled to disk under OFFSET paging): coll is
+            # an InitPlan value, which proves no partial index (WHERE coll = '...', smaller and in no id order) usable; and the filters are a scalar
+            # subquery, not a NOT EXISTS, whose anti-join the planner guessed kept 1 % of the rows, so it expected no limit to stop the scan.
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_documents_paginated */ SELECT n.doc FROM graph.nodes n
-                WHERE n.org_id = $1 AND n.coll = $2 AND ($3::text IS NULL OR n.id > $3)
-                  AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
+                WHERE n.org_id = $1 AND n.coll = (SELECT $2::text) AND ($3::text IS NULL OR n.id > $3)
+                  AND NOT coalesce((SELECT bool_or(n.doc->f.k IS DISTINCT FROM f.v::jsonb) FROM unnest($6::text[], $7::text[]) f(k, v)), false)
                   AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -141,11 +151,12 @@ class CoreMixin(PgBase):
                 WHERE n.org_id = $1 AND n.coll = $2
                   AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
                   AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -439,11 +450,12 @@ class CoreMixin(PgBase):
             return await tx.fetchval("""/* pipeshub:graph.update_node_fields_if */ WITH u AS (UPDATE graph.nodes n
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each((n.doc || $4::jsonb) - $6::text[]) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -503,11 +515,12 @@ class CoreMixin(PgBase):
             gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_nodes_if */ DELETE FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[])
                 AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
@@ -546,11 +559,12 @@ class CoreMixin(PgBase):
                 SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || u.upd) AS _nv WHERE _nv.value <> 'null'::jsonb)
                 FROM jsonb_each($3::jsonb) AS u(id, upd)
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.id = u.id AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
                 WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
                 WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
                 WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
                 WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb

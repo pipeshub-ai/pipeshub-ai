@@ -419,7 +419,7 @@ FILE_TYPES: tuple[FileType, ...] = (
                   "application/x-ppt", "zz-application/zz-winassoc-ppt"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="docling_docx",
            mime_kind="docling_docx", route=Route.PPT, libreoffice_from="ppt", docling_name_ext=".pptx",
-           legacy_parser=True, file_mime_map=True, upload=True),
+           legacy_parser=True, file_mime_map=True, upload=True, chat_max_bytes=25 * _MIB),
     _offer(key="xlsx", format="xlsx", extensions=("xlsx",), mimes=(_XLSX, f"{_XLSX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
            mime_kind="excel_load", route=Route.XLSX, reconcile=True, ooxml_container=True, legacy_parser=True,
@@ -1586,6 +1586,19 @@ NODE_GENERATED_PATH: Final = (
 )
 
 
+def node_chat_tables() -> dict[str, dict[str, object]]:
+    """Node's chat-attachment tables: each mime spelling to its type's canonical mime, each extension to it, and each
+    canonical mime to its byte cap."""
+    types = chat_attachment_types()
+    return {
+        "CHAT_ATTACHMENT_MIME_TO_CANONICAL": {
+            mime.lower(): ft.mimes[0] for ft in types for mime in ft.mimes
+        },
+        "CHAT_ATTACHMENT_EXTENSION_TO_MIME": {ext: ft.mimes[0] for ft in types for ext in ft.extensions},
+        "CHAT_ATTACHMENT_MAX_BYTES": {ft.mimes[0]: ft.chat_max_bytes for ft in types},
+    }
+
+
 def node_tables() -> dict[str, object]:
     return _node_tables(node_upload_table(), node_indexable_extensions())
 
@@ -1595,6 +1608,7 @@ def _node_tables(upload: dict[str, str], indexable: tuple[str, ...]) -> dict[str
         "REGISTRY_VERSION": REGISTRY_VERSION,
         "UPLOAD_EXTENSION_TO_MIME": upload,
         "INDEXABLE_EXTENSIONS": list(indexable),
+        **node_chat_tables(),
     }
 
 
@@ -1607,12 +1621,13 @@ def _ts_key(key: str) -> str:
     return key if re.fullmatch(r"[A-Za-z_$][\w$]*", key) else f"'{key}'"
 
 
-def _ts_property(key: str, value: str) -> str:
+def _ts_property(key: str, value: str | int) -> str:
     """One property as prettier (printWidth 80) lays it out: a long one breaks after a key of 5+."""
-    line = f"  {key}: '{value}',"
-    if len(line) <= 80 or len(key) < 5:
+    literal = str(value) if isinstance(value, int) else f"'{value}'"
+    line = f"  {key}: {literal},"
+    if len(line) <= 80 or len(key) < 5 or isinstance(value, int):
         return line
-    return f"  {key}:\n    '{value}',"
+    return f"  {key}:\n    {literal},"
 
 
 def render_node() -> str:
@@ -1632,11 +1647,32 @@ def render_node() -> str:
         *(f"  '{ext}'," for ext in indexable),
         "];",
         "",
+        *_ts_chat_tables(),
         "export const CONTENT_SHA256 =",
         f"  '{content_sha256(tables)}';",
         "",
     ]
     return "\n".join(lines)
+
+
+def _ts_chat_tables() -> list[str]:
+    chat = node_chat_tables()
+    lines = ["// Chat attachments: the types a chat message takes through this registry (`chat_max_bytes`)."]
+    for name, value_type in (
+        ("CHAT_ATTACHMENT_MIME_TO_CANONICAL", "string"),
+        ("CHAT_ATTACHMENT_EXTENSION_TO_MIME", "string"),
+        ("CHAT_ATTACHMENT_MAX_BYTES", "number"),
+    ):
+        declaration = f"export const {name}: Readonly<Record<string, {value_type}>> = {{"
+        if len(declaration) > 80:
+            declaration = f"export const {name}: Readonly<\n  Record<string, {value_type}>\n> = {{"
+        lines += [
+            declaration,
+            *(_ts_property(_ts_key(key), value) for key, value in chat[name].items()),  # type: ignore[arg-type]
+            "};",
+            "",
+        ]
+    return lines
 
 
 def _main(argv: list[str]) -> int:

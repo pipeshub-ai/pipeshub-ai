@@ -1660,6 +1660,9 @@
       "uploadFailedNamedRetry": "{{name}} संलग्न नहीं हो सका। कृपया पुनः प्रयास करें।",
       "unsupportedType": "असमर्थित फ़ाइल प्रकार: {{names}}. समर्थित प्रकार: {{types}}.",
       "fileTooLarge": "फ़ाइल बहुत बड़ी है: {{names}}. अधिकतम आकार प्रति फ़ाइल {{maxMb}} MB है।",
+      "filesTooLarge": "फ़ाइलें बहुत बड़ी हैं: {{groups}}।",
+      "filesTooLargeGroup": "{{names}} (अधिकतम {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "प्रति संदेश अधिकतम {{max}} अटैचमेंट।",
       "pasteTruncated": "\n\n[सामग्री छोटी कर दी गई: चिपकाया गया टेक्स्ट अधिकतम अटैचमेंट आकार से बड़ा था।]",
       "uploading": "अपलोड हो रहा है…",
@@ -1946,6 +1949,8 @@
       "kindAction": "कार्य",
       "showMore": "{{count}} और दिखाएँ",
       "askAdmin": "इसे कनेक्ट करने के लिए किसी एडमिन से कहें",
+      "askOwner": "व्यक्तिगत कार्य। एजेंट के स्वामी से इसे बदलने को कहें।",
+      "ownerUnchecked": "यह जाँचा नहीं जा सका कि इसे कौन कनेक्ट कर सकता है। थोड़ी देर में फिर से कोशिश करें।",
       "serviceAccount": "यह एजेंट अपने कनेक्शन का उपयोग करता है। Agent Builder में {{tools}} कनेक्ट करने के लिए किसी एडमिन से कहें।",
       "toolsetUnavailable": "यहाँ साइन-इन शुरू नहीं हो सका। इसे Workspace → Actions में कनेक्ट करें।",
       "connectedAskAgain": "कनेक्ट हो गया। इसका उपयोग करने के लिए फिर से पूछें।",
@@ -2097,6 +2102,12 @@
         "done": "पूरा हुआ",
         "error": "विफल"
       }
+    },
+    "webSearchOff": {
+      "title": "वेब खोज बंद है",
+      "adminBody": "एक एडमिन ने आपके संगठन के लिए वेब खोज बंद कर दी है। इसे फिर से उपयोग करने के लिए Workspace → वेब खोज में चालू करें।",
+      "memberBody": "आपके संगठन के लिए वेब खोज बंद है, इसलिए उत्तर वेब का उपयोग नहीं कर सकते।",
+      "openSettings": "वेब खोज सेटिंग खोलें"
     },
     "webSearchSetup": {
       "title": "वेब सर्च अभी सेट अप नहीं है",
@@ -3729,11 +3740,18 @@
       "fileUploadLimit": "File upload limit",
       "fileUploadLimitLabel": "File upload limit",
       "fileUploadLimitDescription": "Maximum file size for uploads",
+      "responseLanguage": {
+        "title": "उत्तर की भाषा",
+        "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
+        "default": "प्रश्न की भाषा के अनुसार (डिफ़ॉल्ट)"
+      },
       "fileUploadLimitPlaceholder": "max. 1000",
       "callout": "Changes apply immediately to all file uploads including Knowledge Hub and other backend-enforced uploads",
       "toasts": {
         "saveSuccess": "File upload limit saved",
         "saveSuccessDescription": "You can change the limit in the future",
+        "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
+        "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "Discarded edits",
         "discardSuccessDescription": "Your changes have been reverted"
@@ -3992,7 +4010,11 @@
         "confirm": "कनेक्टर हटाएं",
         "alreadyRemovingTitle": "पहले से हटाया जा रहा है",
         "alreadyRemovingDescription": "यह कनेक्टर पहले से हटाया जा रहा है।",
-        "successTitle": "कनेक्टर हटाया गया",
+        "startedTitle": "{{name}} हटाया जा रहा है",
+        "startedDescription": "इसके रिकॉर्ड हटाए जा रहे हैं। बड़े कनेक्टर में कुछ मिनट लग सकते हैं।",
+        "removedTitle": "{{name}} हटाया गया",
+        "revertedTitle": "{{name}} हटाया नहीं जा सका",
+        "revertedDescription": "इसे पहले जैसा वापस रख दिया गया। फिर से हटाने का प्रयास करें।",
         "errorTitle": "कनेक्टर हटाने में विफल",
         "errorDescription": "कृपया पुनः प्रयास करें; यदि यह बार-बार हो, तो अपने वर्कस्पेस व्यवस्थापक से संपर्क करें।"
       },
@@ -4200,6 +4222,10 @@
         "lastSynced": "अंतिम सिंक",
         "syncEnabled": "सिंक सक्षम",
         "removing": "यह कनेक्टर हटाया जा रहा है।",
+        "removalStarted": "{{time}} शुरू हुआ",
+        "removalProgress": "शेष रिकॉर्ड: {{records}} · {{time}} शुरू हुआ",
+        "removalRetrying": "सामान्य से अधिक समय लग रहा है। {{time}} पर अपने आप फिर से प्रयास होगा।",
+        "removalRetryingSoon": "सामान्य से अधिक समय लग रहा है। अपने आप फिर से प्रयास होगा।",
         "configureFirst": "सिंक सक्षम करने से पहले कॉन्फ़िगरेशन पूरा करें।",
         "authenticateFirst": "सिंक सक्षम करने से पहले इस कनेक्टर को प्रमाणित करें।",
         "selected": "{{field}} चयनित",
@@ -4231,7 +4257,9 @@
           "queuedTooltip": "खाली सिंक स्लॉट की प्रतीक्षा कर रहा है। स्लॉट खाली होते ही यह अपने आप शुरू हो जाएगा।",
           "removing": "हटाया जा रहा है",
           "removingTooltip": "यह इंस्टेंस हटाई जा रही है।"
-        }
+        },
+        "limited": "सीमित",
+        "limitedTooltip": "इस कनेक्टर तक पहुँच सीमित है। केवल वही लोग इसे देख सकते हैं या इसकी सामग्री खोल सकते हैं जिन्हें इसकी सीमा अनुमति देती है। एडमिन के रूप में आप इसे यहाँ देखते हैं ताकि आप इसे प्रबंधित कर सकें।"
       },
       "localFsDesktop": {
         "offlineToast": "सिंक करने के लिए उस मशीन पर PipesHub डेस्कटॉप ऐप खोलें जिसका यह फ़ोल्डर है।",
@@ -5342,6 +5370,8 @@
       "verifyingConnection": "Verifying connection...",
       "sendImages": "Send images to LLM",
       "sendImagesDescription": "Control whether images are sent to the LLM during web search",
+      "enabledTitle": "वेब खोज सक्षम करें",
+      "enabledDescription": "कॉन्फ़िगर किए गए प्रदाताओं को हटाए बिना वेब खोज बंद करें। उनका उपयोग करने के लिए इसे फिर चालू करें।",
       "imageSettingsTitle": "चित्र",
       "imageSettingsDescription": "सहायक जिन वेब पेजों को पढ़ता है, उनके चित्रों में से वह क्या देखता है",
       "maxImages": "प्रति पेज अधिकतम चित्र",
@@ -5357,6 +5387,8 @@
         "saveSuccessDescription": "Your changes have been applied successfully.",
         "saveError": "Failed to save web search settings",
         "imagesEnabled": "Images will be sent to LLM",
+        "enabled": "वेब खोज सक्षम की गई",
+        "disabled": "वेब खोज अक्षम की गई",
         "imagesDisabled": "Images will not be sent to LLM",
         "maxImagesUpdated": "प्रति पेज अधिकतम {{count}} चित्र भेजे जाएँगे",
         "updateError": "Failed to update setting",
@@ -5395,6 +5427,10 @@
         "deleteConfiguration": "कॉन्फ़िगरेशन हटाएँ"
       },
       "duckduckgoWarning": "साझा सर्वर पर यह ब्लॉक या रेट-लिमिट हो सकती है। टीमों के लिए अनुशंसित नहीं।",
+      "disabledNotice": {
+        "title": "वेब खोज बंद है।",
+        "description": "आपके प्रदाता सहेजे हुए हैं लेकिन उपयोग में नहीं हैं। उन्हें फिर से उपयोग करने के लिए वेब खोज सक्षम करें चालू करें।"
+      },
       "notSetUp": {
         "title": "वेब खोज अभी सेट अप नहीं है।",
         "description": "इसे चालू करने के लिए नीचे से कोई प्रदाता चुनें। तब तक आपके संगठन में कोई भी चैट में वेब पर खोज नहीं कर सकता।"

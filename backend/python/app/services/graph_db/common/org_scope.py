@@ -37,9 +37,11 @@ def cypher_has_org(org: str) -> str:
 
 def cypher_app_org(app: str) -> str:
     """The organisation of the app ``app``: its ``orgId``, or, for an app the backfill left unstamped (null or ""), the one
-    organisation linked to it by ``ORG_APP_RELATION``. Null when it is unstamped and linked to none or to several."""
+    organisation linked to it by ``ORG_APP_RELATION``. Null when it is unstamped and linked to none or to several. Organisations
+    are counted by id, so two links from one organisation still name it."""
     return (f"CASE WHEN coalesce({app}.orgId, '') <> '' THEN {app}.orgId "
-            f"WHEN COUNT {{ MATCH (:Organization)-[:ORG_APP_RELATION]->({app}) }} = 1 "
+            f"WHEN EXISTS {{ MATCH (:Organization)-[:ORG_APP_RELATION]->({app}) }} AND NOT EXISTS {{ "
+            f"MATCH (kh_a1:Organization)-[:ORG_APP_RELATION]->({app})<-[:ORG_APP_RELATION]-(kh_a2:Organization) WHERE kh_a1.id <> kh_a2.id }} "
             f"THEN head([(kh_ao:Organization)-[:ORG_APP_RELATION]->({app}) | kh_ao.id]) ELSE null END")
 
 
@@ -81,10 +83,10 @@ def aql_has_org(org: str) -> str:
 
 def aql_app_org(app: str) -> str:
     """The organisation of the app document ``app`` (a variable bound by ``LET`` or ``FOR``): its ``orgId``, or, when that is null or
-    "", the one organisation linked to it by ``orgAppRelation``. Null when unstamped and linked to none or to several."""
-    return (f'(NOT_NULL({app}.orgId, "") != "" ? {app}.orgId : '
-            f'(LENGTH(FOR kh_oe IN orgAppRelation FILTER kh_oe._to == {app}._id RETURN 1) == 1 ? '
-            f'FIRST(FOR kh_oe IN orgAppRelation FILTER kh_oe._to == {app}._id RETURN PARSE_IDENTIFIER(kh_oe._from).key) : null))')
+    "", the one organisation linked to it by ``orgAppRelation``. Null when unstamped and linked to none or to several,
+    counted by organisation id, so two links from one organisation still name it."""
+    linked = f"UNIQUE(FOR kh_oe IN orgAppRelation FILTER kh_oe._to == {app}._id RETURN PARSE_IDENTIFIER(kh_oe._from).key)"
+    return f'(NOT_NULL({app}.orgId, "") != "" ? {app}.orgId : (LENGTH({linked}) == 1 ? FIRST({linked}) : null))'
 
 
 def aql_app_in_org(app: str, org: str) -> str:

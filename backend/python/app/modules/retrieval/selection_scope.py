@@ -155,6 +155,11 @@ class VectorNarrowing:
     incomplete: bool = False
     #: Set when the values do not fit one query: the search runs once per chunk (``values`` is the first) and the results are merged. Empty: one query.
     chunks: list[list[str]] = field(default_factory=list)
+    #: Set when a hit may match any of several conditions, each on its own key: the search runs once per alternative (the first is the first search), and the
+    #: records they found are ranked together by one more search over their virtual records. So an alternative's key must be a field every point of a virtual
+    #: record carries alike (``virtualRecordId``, or membership such as ``connectorIds``, written per virtual record). An alternative is a plain narrowing (no
+    #: chunks, no alternatives of its own); its own flag and the whole narrowing's both mark the answer. Empty: one condition.
+    alternatives: list[VectorNarrowing] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -598,7 +603,7 @@ _NAMED_FIELDS = {
     ],
     CollectionNames.RECORDS.value: [
         "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
-        "indexingStatus", "sizeInBytes", "extension", *_DATES,
+        "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }
 
