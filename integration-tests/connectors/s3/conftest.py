@@ -14,6 +14,11 @@ from helper.graph_provider import GraphProviderProtocol
 from helper.source_credentials import source_unavailable
 
 from connectors.s3.s3_storage_helper import S3StorageHelper
+from connectors.s3.sim_world import (  # noqa: F401 - fixtures of the s3_sim suite
+    s3_sim,
+    s3_sim_people,
+    s3_world,
+)
 
 
 def s3_connector_config() -> dict[str, Any]:
