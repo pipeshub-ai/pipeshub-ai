@@ -9,7 +9,7 @@ degree through an added grant, and back through its revocation, between two asks
 viewers with no grant, users of another org or none, deleted, limited and other-org Apps, Apps with no orgId of their own (their org is
 the one linking them), knowledge bases reached with and without a knowledge-base role, user-app relations, linked source accounts, and
 grantees holding many grants on records. Every world also holds a user above the switch with a role-less grant on a knowledge base
-and a team membership whose team holds an App. Needs the throwaway stores of ``tests/integration/graph_permissions/docker-compose.yml``.
+and a team membership whose team holds an App, and a user whose only membership edge has no type. Needs the throwaway stores of ``tests/integration/graph_permissions/docker-compose.yml``.
 """
 
 from __future__ import annotations
@@ -163,6 +163,14 @@ class GateWorld:
         self.edge("PERMISSION", team, team_app, type="USER", role="READER")
         for _ in range(SWITCH + 1):
             self.edge("PERMISSION", heavy, rng.choice(self.records), type="USER", role="READER")
+        # In every world: a user whose only membership edge has no type, to a group of the org that holds an App. It makes no member.
+        untyped = self.node("User", "untyped", orgId=org, userId=self._id("untyped"), email="untyped@x.example", fullName="untyped")
+        self.users.append(untyped)
+        self.edge("BELONGS_TO", untyped, org, entityType="ORGANIZATION")
+        untyped_group = self.node("Group", "g-untyped", orgId=org, name="g-untyped")
+        self.edge("PERMISSION", untyped, untyped_group, role="READER")
+        self.memberships.append((untyped, untyped_group))
+        self.edge("PERMISSION", untyped_group, team_app, type="USER", role="READER")
         if rng.random() < 0.6:
             src = self.node("User", "src", orgId=org, userId=self._id("src"), email="src@x.example", fullName="src")
             self.edge("AUTHENTICATED_AS", users[0], src, connectorId=rng.choice(apps), orgId=org)

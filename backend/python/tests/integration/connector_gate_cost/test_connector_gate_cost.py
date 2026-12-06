@@ -56,7 +56,7 @@ def _world(ns: Namespace, grants: int, apps: int) -> dict:
         edge("PERMISSION", gid, app_ids[g % apps], type="GROUP", role="READER")
     for k in range(min(apps, 3)):
         edge("PERMISSION", viewer, app_ids[-1 - k], type="USER", role="READER")
-    for r in range(max(grants, 1)):
+    for r in range(max(grants, 50)):  # the 50 records the check asks about exist at every size; only the first `grants` are held
         rid = ns.id(f"r{r}")
         nodes.append({"kind": "Record", "id": rid, "props": {
             "id": rid, "orgId": org, "recordName": f"r{r}", "externalRecordId": f"ext-r{r}", "recordType": "FILE", "origin": "CONNECTOR",
@@ -135,11 +135,11 @@ async def test_no_caller_of_the_gate_gets_slower(graph_layers, neo4j_settings, m
         ns = Namespace(f"gcost{layer.name[:2]}{grants}a{apps}")
         world = _world(ns, grants, apps)
         graph = layer.shape({"nodes": world["nodes"], "edges": world["edges"]})
-        if layer.name == "neo4j":
-            await _load_neo4j(neo4j_settings, graph["nodes"], graph["edges"])
-        else:
-            await layer._load(graph["nodes"], graph["edges"])
-        try:
+        try:  # a partial load is unloaded too
+            if layer.name == "neo4j":
+                await _load_neo4j(neo4j_settings, graph["nodes"], graph["edges"])
+            else:
+                await layer._load(graph["nodes"], graph["edges"])
             with world_org(ns):
                 for name, call in _callers(layer._provider, world["viewer"], ns.org, world["connector"], world["records"]).items():
                     use_gate(monkeypatch, before=True)
