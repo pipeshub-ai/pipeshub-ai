@@ -49,6 +49,18 @@ run "starts without a stanza" 0 ROOT/data
 if [[ "$out" == *archive_* ]]; then echo "FAIL archiving is off without a stanza: $out"; fail=1; else echo "ok   archiving is off without a stanza"; fi
 EXTRA_ENV='PGBACKREST_STANZA=pipeshub' run "starts with a stanza" 0 ROOT/data
 if [[ "$out" == *"$archive"* ]]; then echo "ok   a stanza turns archiving on"; else echo "FAIL a stanza turns archiving on: $out"; fail=1; fi
+# effective_cache_size: 3/4 of the container's memory limit (cgroup v2, then v1), PG_EFFECTIVE_CACHE_SIZE overrides, no limit keeps
+# PostgreSQL's default
+mkdir -p "$work/cg2" "$work/cg1/memory" "$work/cgmax" "$work/cg1none/memory" "$work/cgnone"
+echo 4294967296 > "$work/cg2/memory.max"; echo 17179869184 > "$work/cg1/memory/memory.limit_in_bytes"; echo max > "$work/cgmax/memory.max"
+echo 9223372036854771712 > "$work/cg1none/memory/memory.limit_in_bytes"
+for c in "cg2|effective_cache_size=3145728kB" "cg1|effective_cache_size=12582912kB" "cgmax|" "cg1none|" "cgnone|"; do
+  EXTRA_ENV="PG_CGROUP_DIR=$work/${c%%|*}" run "starts with cgroup ${c%%|*}" 0 ROOT/data
+  got="$(grep -o 'effective_cache_size=[^ ]*' <<<"$out" || true)"
+  if [ "$got" = "${c#*|}" ]; then echo "ok   cgroup ${c%%|*} gives '${c#*|}'"; else echo "FAIL cgroup ${c%%|*}: got '$got', wanted '${c#*|}'"; fail=1; fi
+done
+EXTRA_ENV="PG_CGROUP_DIR=$work/cg2 PG_EFFECTIVE_CACHE_SIZE=12GB" run "starts with PG_EFFECTIVE_CACHE_SIZE" 0 ROOT/data
+if [[ "$(grep -o "effective_cache_size=[^ ]*" <<<"$out")" == effective_cache_size=12GB ]]; then echo "ok   PG_EFFECTIVE_CACHE_SIZE overrides the limit"; else echo "FAIL PG_EFFECTIVE_CACHE_SIZE overrides the limit: $out"; fail=1; fi
 # Role setup writes, so after a point-in-time restore it waits for the end of recovery (the server answers on TCP while it replays WAL,
 # read-only), and only so long. Stand-ins: the server answers at once, is in recovery for its first three queries, the role script logs.
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/pg_isready"
