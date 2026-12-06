@@ -977,9 +977,10 @@ class RetrievalService:
                 break
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
-        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition (a record found under it can
-        # have a same-content copy outside it). Alternatives are fused only when every one of them is record-level, for the same reason.
-        if candidates is None or any(n.key != "virtualRecordId" for n in (plan.alternatives or [plan])) or merged.get("status") != Status.SUCCESS.value:
+        # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
+        # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
+        # found all meet the alternative that found them.
+        if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
             return merged
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).

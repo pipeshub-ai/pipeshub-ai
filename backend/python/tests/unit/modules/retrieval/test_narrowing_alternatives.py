@@ -105,29 +105,16 @@ def _run_by_key(service: mod.RetrievalService, plan: VectorNarrowing, by_key: di
 
 
 @pytest.mark.asyncio
-async def test_alternatives_on_different_keys_are_merged_without_a_search_that_would_drop_their_conditions(service) -> None:
-    # A record found under connector c1 can have a same-content copy elsewhere: one search over the records found would bring that copy back.
+async def test_the_records_the_alternatives_found_are_ranked_together_by_one_final_search(service) -> None:
+    # Every point of a virtual record carries the same membership, so the final search over the records found keeps each alternative's condition.
     by_key = {
-        ("connectorIds", ("c1",)): _answer([_hit("p1", 0.9, "r1"), _hit("p2", 0.5, "r2")]),
+        ("connectorIds", ("c1",)): _answer([_hit("p1", 0.9, "r1"), _hit("p2", 0.8, "r2")]),
         ("virtualRecordId", ("v1", "v2")): _answer([_hit("p3", 0.7, "r3")]),
+        ("virtualRecordId", ("v-r1", "v-r2", "v-r3")): _answer([_hit("pf3", 0.03, "r3"), _hit("pf1", 0.02, "r1")], marker="final"),
     }
     runs = _run_by_key(service, _either(APPS, RECORDS), by_key)
     out = await _search(service)
-    assert [(r.key, r.values) for r in runs] == [("connectorIds", ["c1"]), ("virtualRecordId", ["v1", "v2"])], "no third, record-level search"
-    assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["p1", "p3", "p2"]
-
-
-@pytest.mark.asyncio
-async def test_record_level_alternatives_are_ranked_together_by_one_final_search(service) -> None:
-    other = VectorNarrowing(key="virtualRecordId", values=["v9"])
-    by_key = {
-        ("virtualRecordId", ("v1", "v2")): _answer([_hit("p1", 0.9, "r1"), _hit("p2", 0.8, "r2")]),
-        ("virtualRecordId", ("v9",)): _answer([_hit("p3", 0.7, "r3")]),
-        ("virtualRecordId", ("v-r1", "v-r2", "v-r3")): _answer([_hit("pf3", 0.03, "r3"), _hit("pf1", 0.02, "r1")], marker="final"),
-    }
-    runs = _run_by_key(service, _either(RECORDS, other), by_key)
-    out = await _search(service)
-    assert [(r.key, r.values) for r in runs][-1] == ("virtualRecordId", ["v-r1", "v-r2", "v-r3"])
+    assert [(r.key, r.values) for r in runs] == [("connectorIds", ["c1"]), ("virtualRecordId", ["v1", "v2"]), ("virtualRecordId", ["v-r1", "v-r2", "v-r3"])]
     assert runs[-1].alternatives == [] and runs[-1].chunks == []
     assert out["marker"] == "final"
     assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["pf3", "pf1"], "the final search's own order"
