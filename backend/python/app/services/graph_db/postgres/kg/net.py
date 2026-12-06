@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.core.db import notify
-from app.core.db.errors import DbTimeout, LockTimeout
+from app.core.db.errors import DbTimeout, LockTimeout, PoolTimeout
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import (
@@ -45,6 +45,7 @@ from app.services.graph_db.postgres.kg.verify import (
 )
 from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.telemetry.backend import METRICS_BACKEND
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -327,11 +328,13 @@ def maybe_compare(run: Callable[[Callable[[Tx], Awaitable[Any]]], Awaitable[Any]
         try:
             diff = await run(differs)
         except Exception as e:
-            if isinstance(e, DbTimeout) and not isinstance(e, LockTimeout):
-                # the walk cannot be read in time at this size (a trash walk at 10M records): each try held a connection and read millions of buffers for nothing
+            if isinstance(e, DbTimeout) and not isinstance(e, (LockTimeout, PoolTimeout)):
+                # a statement past its limit (no connection in time is no reason to pause): the walk cannot be read in time at this size (a trash walk
+                # at 10M records), and each try held a connection and read millions of buffers for nothing
                 _SLOW[(org, source)] = time.monotonic() + SLOW_PAUSE_S
                 NET.inc(source, "slow")
-                logger.info("kg %s against the walk ran past its limit; not compared again for %.0f s", source, SLOW_PAUSE_S)
+                error_class.log_failure(logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op=source, step="sample_walk",
+                                        pause_s=SLOW_PAUSE_S)
                 return
             NET.inc(source, "error")
             logger.warning("kg %s against the walk failed; nothing changes", source, exc_info=True)
