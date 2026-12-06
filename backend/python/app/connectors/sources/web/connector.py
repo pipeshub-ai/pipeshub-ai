@@ -141,11 +141,11 @@ async def _bytes_async_gen(data: bytes) -> AsyncGenerator[bytes, None]:
     yield data
 
 
-@dataclass
-
 class _ConfigUnreadable(ValueError):
     """The settings store did not answer, as opposed to a connector with no settings saved."""
 
+
+@dataclass
 class RecordUpdate:
     """Track updates to a record"""
     record: Optional[FileRecord]
