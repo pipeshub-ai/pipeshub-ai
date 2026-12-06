@@ -15,6 +15,7 @@ Hub listing. Users are named by key, as Data Center names them.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,7 @@ from app.ee.permission_sync.jira_issue_security import (
     SchemeKnowledge,
 )
 from app.connectors.sources.atlassian.jira_data_center.connector import (
+    PEOPLE_REREAD_KEY,
     JiraDataCenterConnector,
     dc_rest_profile,
 )
@@ -798,7 +800,16 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
     processor, connector = world["processor"], world["connector"]
     org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
     await _add_dave_twin(world)
-    assert not await _mismatches(world, _browse_readers(), by_key)
+    world["user_ids"]["dave-twin"] = f"user-{run}-dave-twin"
+    ids = list(by_key.values())
+
+    async def reads() -> dict[str, set[str]]:
+        # dave's reporter grants go to whichever of the two users the address resolves to: compare with what was.
+        return {name: set(await world["graph"].filter_accessible_record_ids(ids, uid, org_id))
+                for name, uid in world["user_ids"].items()}
+
+    as_main = await reads()
+    assert any(by_key["PROJ-21"] in as_main[name] for name in ("dave", "dave-twin"))
 
     before = {u.id for u in await processor.get_all_app_users(connector_id)}
     twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="dave-twin-key", org_id=org_id,
@@ -816,4 +827,33 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
         assert connector._stored_app_users == stored
         assert before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
     assert removed == []
-    assert not await _mismatches(world, _browse_readers(), by_key)
+    assert await reads() == as_main
+
+
+async def test_a_user_already_linked_elsewhere_that_takes_an_address_reads_its_issues_there_once_reread(
+    world: dict[str, Any],
+) -> None:
+    """dave's user is deactivated and carol's user, linked at carol's address, now shows dave's address. carol's user is
+    not newly listed, yet an unchanged issue naming it (as assignee) granted carol's address: it is queued for reread
+    before dave's grants go, and once reread the user at dave's address reads it."""
+    by_key = await _sync_browse_project(world, [{"type": "assignee"}])
+    processor, connector = world["processor"], world["connector"]
+    org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
+    issue = BROWSE_ISSUES["PROJ-21"][0]
+    task = {**issue, "fields": {**issue["fields"], "updated": "2024-06-16T10:00:00.000+0000",
+                                "assignee": {"key": PEOPLE["carol"], "name": "carol"}}}
+    await _write(world, [task])
+
+    moved = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id=PEOPLE["carol"], org_id=org_id,
+                    email=_email("dave", run), full_name="carol", is_active=True)
+    listed = [*(u for u in _users(world) if u.source_user_id not in {PEOPLE["dave"], PEOPLE["carol"]}), moved]
+    connector._stored_app_users = await processor.get_all_app_users(connector_id)
+    await connector._link_app_users(listed)
+    assert PEOPLE["carol"] in connector._newly_listed_user_keys
+    saved = await connector.issues_sync_point.read_sync_point(PEOPLE_REREAD_KEY)
+    assert PEOPLE["carol"] in json.loads(saved["accounts"])
+
+    dave = world["user_ids"]["dave"]
+    assert not await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
+    await _write(world, [task], again=True, users=listed)  # the reread of the unchanged issue naming carol's user
+    assert by_key["PROJ-21"] in await world["graph"].filter_accessible_record_ids([by_key["PROJ-21"]], dave, org_id)
