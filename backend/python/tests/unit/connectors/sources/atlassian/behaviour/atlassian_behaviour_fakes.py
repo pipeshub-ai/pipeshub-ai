@@ -374,7 +374,9 @@ class FakeRecordsDb:
             record.to_kafka_record()
         self.reindexed.extend(records)
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Optional[Record]:
         if external_record_id in self.fail_lookup_for:
             raise RuntimeError(f"database unavailable for {external_record_id}")
         return self.records.get(external_record_id)

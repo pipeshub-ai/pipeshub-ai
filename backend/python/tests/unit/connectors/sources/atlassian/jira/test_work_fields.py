@@ -161,6 +161,54 @@ class TestWorkFields:
         assert "iterations" not in with_stored_work_fields(work_fields_of({}, None), stored)
 
 
+def _stored_ticket() -> TicketRecord:
+    return TicketRecord(
+        org_id="o", record_name="r", record_type=RecordType.TICKET, external_record_id="1", version=0,
+        origin="CONNECTOR", connector_name="JIRA", connector_id="c", mime_type="text/plain",
+        iterations=["Sprint 5"], iteration_ids=["jira-sprint-10000-5"], story_points=3.0,
+    )
+
+
+class TestWorkFieldsTheAnswerLeftOut:
+    """A field configuration can hide a custom field from an issue: Jira leaves it out of the answer."""
+
+    IDS = WorkFieldIds(sprint=("customfield_10020",), story_points=("customfield_10016",))
+
+    def test_a_sprint_field_left_out_keeps_the_stored_sprints_and_reads_the_points(self) -> None:
+        work = work_fields_of({"status": status("new"), "customfield_10016": 5}, self.IDS)
+
+        kept = with_stored_work_fields(work, _stored_ticket())
+
+        assert (kept["iterations"], kept["iteration_ids"], kept["story_points"]) == (
+            ["Sprint 5"], ["jira-sprint-10000-5"], 5.0,
+        )
+
+    def test_a_story_point_field_left_out_keeps_the_stored_points_and_reads_the_sprints(self) -> None:
+        work = work_fields_of({"status": status("new"), "customfield_10020": None}, self.IDS)
+
+        kept = with_stored_work_fields(work, _stored_ticket())
+
+        assert (kept["iterations"], kept["iteration_ids"], kept["story_points"]) == ([], [], 3.0)
+
+    def test_fields_answered_empty_clear_the_stored_values(self) -> None:
+        work = work_fields_of(
+            {"status": status("new"), "customfield_10020": None, "customfield_10016": None}, self.IDS,
+        )
+
+        assert with_stored_work_fields(work, _stored_ticket()) == work
+        assert (work["iterations"], work["iteration_ids"], work["story_points"]) == ([], [], None)
+
+    def test_a_site_without_the_field_reads_it_as_empty(self) -> None:
+        work = work_fields_of({"status": status("new")}, WorkFieldIds())
+
+        assert (work["iterations"], work["iteration_ids"], work["story_points"]) == ([], [], None)
+
+    def test_one_of_two_point_fields_answered_is_read(self) -> None:
+        ids = WorkFieldIds(sprint=(), story_points=("customfield_10016", "customfield_10026"))
+
+        assert work_fields_of({"customfield_10026": 8}, ids)["story_points"] == 8.0
+
+
 class TestSprintIds:
     """Each work item names its sprints' ITERATION records by id, so two sprints of one name stay two."""
 

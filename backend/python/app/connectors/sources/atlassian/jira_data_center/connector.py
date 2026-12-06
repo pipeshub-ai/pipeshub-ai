@@ -5878,8 +5878,9 @@ class JiraDataCenterConnector(BaseConnector):
 
                 stored_ticket = existing_record
                 if existing_record is not None and work_fields_unread(issue_data["work_fields"]):
+                    # Raises rather than answering None: a failed read taken for "nothing stored" would clear the stored sprints and story points.
                     stored_ticket = await self.data_entities_processor.get_typed_record_by_external_id(
-                        self.connector_id, issue_id
+                        self.connector_id, issue_id, raise_on_error=True,
                     )
 
                 # Every ticket is a root node

@@ -190,33 +190,46 @@ def story_points_of(fields: dict[str, Any], field_ids: tuple[str, ...]) -> float
 
 
 def work_fields_of(fields: dict[str, Any], ids: WorkFieldIds | None) -> dict[str, Any]:
-    """TicketRecord keyword arguments. Without ``ids`` (the field list could not be read)
-    sprints and story points are left out, for ``with_stored_work_fields`` to keep."""
+    """TicketRecord keyword arguments. Sprints and story points are left out, for
+    ``with_stored_work_fields`` to keep, when they were not read: without ``ids`` (the
+    field list could not be read), or when the issue's answer has none of their fields
+    (a field configuration can hide one from an issue). A field answered empty (null) is
+    read: it clears the stored value."""
     work: dict[str, Any] = {
         "state_category": jira_state_category(fields.get("status"), fields.get("resolution")),
         "labels": _names(fields.get("labels")),
         "components": _names(fields.get("components")),
         "fix_versions": _names(fields.get("fixVersions")),
     }
-    if ids is not None:
+    if ids is None:
+        return work
+    # A site with no such field has none to read: that is read too, as empty.
+    sprint_fields = [field_id for field_id in ids.sprint if field_id in fields]
+    if sprint_fields or not ids.sprint:
         work["iterations"] = list(dict.fromkeys(
-            name for field_id in ids.sprint for name in sprint_names(fields.get(field_id))
+            name for field_id in sprint_fields for name in sprint_names(fields.get(field_id))
         ))
         project_id = str((fields.get("project") or {}).get("id") or "")
         work["iteration_ids"] = list(dict.fromkeys(
-            record_id for field_id in ids.sprint for record_id in sprint_record_ids(fields.get(field_id), project_id)
+            record_id for field_id in sprint_fields
+            for record_id in sprint_record_ids(fields.get(field_id), project_id)
         ))
-        work["story_points"] = story_points_of(fields, ids.story_points)
+    point_fields = tuple(field_id for field_id in ids.story_points if field_id in fields)
+    if point_fields or not ids.story_points:
+        work["story_points"] = story_points_of(fields, point_fields)
     return work
 
 
+_STORED_WORK_FIELDS = ("iterations", "iteration_ids", "story_points")
+
+
 def work_fields_unread(work: dict[str, Any]) -> bool:
-    """Whether ``work`` lacks sprints and story points, so the stored ticket must supply them.
+    """Whether ``work`` lacks sprints or story points, so the stored ticket must supply them.
 
     The external-id lookup returns a base Record; the caller then reads the ticket
-    itself, which happens only while the field list is unreadable.
+    itself, which happens only when a work field was not read.
     """
-    return "iterations" not in work
+    return any(key not in work for key in _STORED_WORK_FIELDS)
 
 
 def with_stored_work_fields(work: dict[str, Any], stored: Record | None) -> dict[str, Any]:
@@ -225,9 +238,9 @@ def with_stored_work_fields(work: dict[str, Any], stored: Record | None) -> dict
         return work
     kept = dict(work)
     if isinstance(stored, TicketRecord):
-        kept["iterations"] = list(stored.iterations or [])
-        kept["iteration_ids"] = list(stored.iteration_ids or [])
-        kept["story_points"] = stored.story_points
+        kept.setdefault("iterations", list(stored.iterations or []))
+        kept.setdefault("iteration_ids", list(stored.iteration_ids or []))
+        kept.setdefault("story_points", stored.story_points)
     return kept
 
 
