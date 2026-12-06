@@ -38,9 +38,8 @@ PINNED = {
     10: "7d343b9badd63aad4db5825c66a0cf482137ae08d8d14527e2e49e68fe136ad3",  # + purgeLastFailedAt
     # A record-index build before main took 10 stamped 10 for its own rule (+ sourceAttributes); 11 is above it.
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
-    12: "02953de361203b0e10d95777f35ad0e412c04276adc6dd0aa18ff7747eb132af",  # an earlier build of this change (same rule as the waitingMarker build): the marker is a flag, not a copy of the queue time (an earlier build of 11 held waitingSince, so its databases need the widening)
-    13: "f6e24a87e021c59d3c1a2ade836c6a311c97f93d6000b1a0cfb35c23a1d2315e",  # a build of this change: 10 and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish), before sourceAttributes of 11
-    14: "3efb6c1e25f962d46a5473d43ec9c20429105c51191db3a6caf2e77204874bdc",  # 13 and sourceAttributes (main's 11)
+    12: "3efb6c1e25f962d46a5473d43ec9c20429105c51191db3a6caf2e77204874bdc",  # 11 and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish)
+    13: "3efb6c1e25f962d46a5473d43ec9c20429105c51191db3a6caf2e77204874bdc",  # the rule of 12, no change: what a build of the listing change stamped, above every build of the sweep change
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
