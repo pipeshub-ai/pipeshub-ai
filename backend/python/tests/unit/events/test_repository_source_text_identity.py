@@ -318,7 +318,9 @@ def test_the_label_is_source_text_exactly_when_the_lines_reader_runs(connector: 
     route = dispatch.route if dispatch else None
     lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n", record_type) and name_skip(name) is None
     label = pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector)
-    assert (label == "source_text@1") is lines_reader_runs, (route, label)
+    assert pi.is_source_text_key(label) is lines_reader_runs, (route, label)
+    if lines_reader_runs:
+        assert label == pi.source_text_key(name), (route, label)  # packed JSON, YAML and CSS carry their own label
 
 
 @pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])
