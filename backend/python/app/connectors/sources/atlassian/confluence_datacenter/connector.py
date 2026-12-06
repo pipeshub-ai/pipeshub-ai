@@ -625,8 +625,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
     ) -> list[tuple[Record, list[Permission]] | None]:
         """Fetch one frontier level from source, aligned with ``frontier``; None when gone.
 
-        Placeholders carry no external_revision_id, so ``_check_and_fetch_updated_record``
-        always treats them as changed.
+        ``_check_and_fetch_updated_page`` reads a placeholder in full whatever its stored revision.
         """
         semaphore = asyncio.Semaphore(self._PLACEHOLDER_SWEEP_CONCURRENCY)
 
@@ -3604,8 +3603,13 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 self.logger.warning(f"Page {page_id} has no version number")
                 return None
 
-            # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            # Compare versions. A placeholder is always read again (the sweep): answered unchanged, it would be
+            # written with no permissions, replacing the grants an earlier sweep read with none on a full sync.
+            if (
+                not record.is_placeholder
+                and record.external_revision_id
+                and str(current_version) == record.external_revision_id
+            ):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -3634,6 +3638,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 else AccessRule.STRICT
             )
             webpage_record.rewrite_permissions = True
+            # A filtered ancestor stays a stub until its real record syncs, whoever reads it (sweep or reindex).
+            webpage_record.is_placeholder = record.is_placeholder
 
             return (webpage_record, permissions)
 
