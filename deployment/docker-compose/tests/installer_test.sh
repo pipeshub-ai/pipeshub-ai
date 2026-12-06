@@ -1616,7 +1616,7 @@ STUB
     mkdir -p "$work/sudobin"
     cat >"$work/sudobin/docker" <<STUB
 #!/usr/bin/env bash
-# `info` is answered here, so the re-run happens once whoever runs the tests: refused before sudo, fine after it.
+# "info" is answered here, so the re-run happens once whoever runs the tests: refused before sudo, fine after it.
 if [[ "\${1:-}" == info ]]; then [[ -n "\${SUDO_USER:-}" ]]; exit; fi
 exec "$real_docker" "\$@"
 STUB
