@@ -125,8 +125,9 @@ class TestRoleBuildersCountTheLinkedAccount:
         for name in ("arango record", "arango recordGroup"):
             query = _role_queries()[name]
             # a linked account counts only on a target of the link's connector (elsewhere the path reads the user alone), in the four
-            # paths of its own and its groups', roles' and teams' grants
-            assert query.count("._from IN (target_id IN kh_in_connector ? principal_ids : [u._id])") == 4, name
+            # paths of its own and its groups', roles' and teams' grants (the target is the grant's own, so no loop over the targets
+            # sits beside the grants loop)
+            assert query.count(" IN kh_in_connector ? principal_ids : [u._id])") == 4, name
             assert "PARSE_IDENTIFIER(kh_t).key : DOCUMENT(kh_t).connectorId) == " in query, name
             # the single-user anchors: the link lookup, and the organisation step, which reads the viewer's organisation only
             assert query.count("._from == u._id") == 2, name

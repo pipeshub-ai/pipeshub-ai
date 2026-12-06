@@ -18,7 +18,7 @@ Environment variables used:
   OPENSEARCH_HOST       (required for OpenSearch)
   OPENSEARCH_PORT       (default: 9299)
   QDRANT_HOST           (required for Qdrant)
-  QDRANT_PORT           (default: 6334)
+  QDRANT_PORT           (default: 6333, the REST port; gRPC is QDRANT_GRPC_PORT, default 6334)
   QDRANT_PREFER_GRPC    (default: true; false talks REST to QDRANT_PORT only)
 """
 
@@ -122,7 +122,7 @@ async def qdrant_service():
     from app.services.vector_db.qdrant.qdrant import QdrantService
 
     host = it_backends.endpoint("QDRANT_HOST")
-    port = int(os.environ.get("QDRANT_PORT", "6334"))
+    port = int(os.environ.get("QDRANT_PORT", "6333"))  # REST; gRPC is QDRANT_GRPC_PORT
     # "false" keeps a test container on other ports off whatever else listens on 6334.
     prefer_grpc = os.environ.get("QDRANT_PREFER_GRPC", "true").strip().lower() not in {"0", "false", "no"}
     config = QdrantConfig.from_dict({"host": host, "port": port, "prefer_grpc": prefer_grpc,
