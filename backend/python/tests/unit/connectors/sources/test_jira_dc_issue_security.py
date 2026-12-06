@@ -435,6 +435,7 @@ class TestWithdrawnAccounts:
         c._stored_app_users = [_user("gone", "g@x.com"), _user("kept", "k@x.com"), _user("moved", "m@x.com")]
         c._listed_user_keys = {"kept", "moved-new"}
         c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+        c.data_entities_processor.remove_user_access_to_connector = AsyncMock(return_value=0)
         c.hold = {}
         c.issues_sync_point = MagicMock()
         c.issues_sync_point.read_sync_point = AsyncMock(side_effect=lambda k: c.hold.get(k))
@@ -475,6 +476,68 @@ class TestWithdrawnAccounts:
         await c._withdraw_ineligible_app_users(stored[1:])
         c.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("c", [stored[0]], drop_grants=True)
         assert c._stored_app_users == stored[1:], "the withdrawn no longer count as linked this sync"
+
+    @pytest.mark.parametrize("path", ["no_product_access", "shown_deactivated", "missing"])
+    async def test_an_address_given_to_a_new_account_takes_none_of_the_old_accounts_grants(self, path: str) -> None:
+        """"moved" handed m@x.com to a new account, "moved-new". The user stays linked (the new account's link is
+        written this sync), but the old account's own grants go, once; unrelated users keep theirs."""
+        c = _connector()
+        stored = self._stored(c)
+        listed = [_user("kept", "k@x.com"), _user("moved-new", "m@x.com")]
+        if path == "no_product_access":
+            c._licensed_keys = {"gone", "kept", "moved-new"}
+            await c._withdraw_ineligible_app_users(listed)
+        else:
+            c._seen_user_keys = {"gone", "kept", "moved-new"} | ({"moved"} if path == "shown_deactivated" else set())
+            await c._withdraw_unlisted_app_users(listed)
+        c.data_entities_processor.remove_user_access_to_connector.assert_awaited_once_with("c", "m@x.com")
+        withdrawn = [u for call in c.data_entities_processor.withdraw_app_user_access.await_args_list for u in call.args[1]]
+        assert stored[2] not in withdrawn, "the user stays linked through the new account"
+
+    async def test_unrelated_and_shared_addresses_keep_their_grants(self) -> None:
+        """Two licensed, listed accounts sharing an email (Jira does not keep emails unique) withdraw nothing, and an
+        address that only looks like a kept one is withdrawn as usual, never treated as handed over."""
+        c = _connector()
+        a, b, near = _user("a-key", "s@x.com"), _user("b-key", "S@x.com"), _user("near", "s@x.com.au")
+        self._stored(c)
+        c._stored_app_users = [a, near]
+        c._listed_user_keys = c._seen_user_keys = {"a-key", "b-key"}
+        c._licensed_keys = {"a-key", "b-key"}
+        await c._withdraw_ineligible_app_users([a, b])
+        await c._withdraw_unlisted_app_users([a, b])
+        c.data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
+        c.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("c", [near], drop_grants=True)
+
+    async def test_a_new_account_with_a_missing_old_one_takes_its_grants_while_many_missing_are_held(self) -> None:
+        """Many accounts missing from a complete list are held, but the one whose address a listed account took is
+        not: its link goes to the new account this sync, so no later sync would see the old one."""
+        c = _connector()
+        store: dict = {}
+        c.issues_sync_point = MagicMock()
+        c.issues_sync_point.read_sync_point = AsyncMock(side_effect=lambda k: store.get(k))
+        c.issues_sync_point.update_sync_point = AsyncMock(side_effect=lambda k, v: store.__setitem__(k, v))
+        c.notify = AsyncMock()
+        c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+        c.data_entities_processor.remove_user_access_to_connector = AsyncMock(return_value=0)
+        c._stored_app_users = [_user(f"k{i}", f"u{i}@x.com") for i in range(40)]
+        c._listed_user_keys = c._seen_user_keys = {f"k{i}" for i in range(12, 40)} | {"k0-new"}
+        await c._withdraw_unlisted_app_users([_user("k0-new", "u0@x.com")])
+        c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
+        c.data_entities_processor.remove_user_access_to_connector.assert_awaited_once_with("c", "u0@x.com")
+
+    async def test_a_later_sync_takes_nothing_once_the_link_names_the_new_account(self) -> None:
+        """The stored link now names "moved-new": a later sync, with Jira still showing the old account deactivated,
+        removes nothing."""
+        c = _connector()
+        self._stored(c)
+        c._stored_app_users = [_user("kept", "k@x.com"), _user("moved-new", "m@x.com")]
+        listed = list(c._stored_app_users)
+        c._seen_user_keys = {"kept", "moved-new", "moved"}
+        c._licensed_keys = {"kept", "moved-new"}
+        await c._withdraw_ineligible_app_users(listed)
+        await c._withdraw_unlisted_app_users(listed)
+        c.data_entities_processor.remove_user_access_to_connector.assert_not_awaited()
+        c.data_entities_processor.withdraw_app_user_access.assert_not_awaited()
 
     async def test_an_account_with_a_hidden_email_and_no_product_access_is_withdrawn_and_never_admitted(self) -> None:
         """frank and gina both have a hidden email; only gina has product access. The empty email they share keeps
