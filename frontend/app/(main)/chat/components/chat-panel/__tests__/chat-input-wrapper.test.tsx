@@ -31,6 +31,7 @@ vi.mock('@/chat/api', () => ({ ChatApi: { search: (...args: unknown[]) => search
 
 import { ChatInputWrapper } from '../chat-input-wrapper';
 import { useChatStore } from '@/chat/store';
+import { useToastStore } from '@/lib/store/toast-store';
 import { ErrorType } from '@/lib/api/api-error';
 
 beforeEach(() => {
@@ -66,6 +67,25 @@ describe('ChatInputWrapper search', () => {
     search.mockReset();
     useChatStore.getState().reset();
     useChatStore.getState().setMode('search');
+  });
+
+  it('searches as before and says the attached files were not used', async () => {
+    search.mockResolvedValue({ searchId: 's1', searchResponse: { searchResults: [] } });
+    useToastStore.setState({ toasts: [] });
+    render(<ChatInputWrapper />);
+    const sendFiles = captured.props?.onSend as (m: string, a?: unknown[]) => Promise<void | boolean>;
+    const files = [{ recordId: 'rec-1' }];
+
+    await expect(sendFiles('alpha', files)).resolves.toBeUndefined();
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(useToastStore.getState().toasts.map((x) => x.title)).toContain(
+      "Search doesn't use attachments, so your files weren't included.",
+    );
+
+    useToastStore.setState({ toasts: [] });
+    await expect(sendFiles('beta')).resolves.toBeUndefined();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(useToastStore.getState().toasts).toEqual([]);
   });
 
   it('drops a search that was closed while it ran', async () => {

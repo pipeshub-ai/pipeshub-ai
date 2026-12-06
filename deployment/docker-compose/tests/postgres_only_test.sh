@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # docker-compose.postgres-only.yml starts PipesHub on PostgreSQL alone: with every profile switched on (COMPOSE_PROFILES='*'), no
 # MongoDB, Qdrant, Redis, Neo4j, ArangoDB, etcd, Zookeeper or Kafka service renders or runs; the app selects PostgreSQL for the
-# document store, graph, vectors, key-value store, broker and scheduler; postgres, pgbouncer, the migration job and the placement
-# and fold workers start without their profiles (with every profile on, and with none), and each worker does its job. The app is stood in for by a sleeping container of the postgres image (building
+# document store, graph, vectors, key-value store, broker and scheduler; postgres, pgbouncer, the migration job and the placement,
+# fold and upkeep workers start without their profiles (with every profile on, and with none), and each worker does its job. The app is stood in for by a sleeping container of the postgres image (building
 # the application image is out of scope here); its dependencies and environment are the overlay's own. The optional helpers that are no
-# store (sandbox, web search, page reading and the opt-in PostgreSQL metrics exporters) are left out of the run so that their images are not pulled.
+# store (sandbox, web search, page reading and the PostgreSQL metrics exporters) are left out of the run so that their images are not pulled.
 # Test-only environment: PROJECT_PREFIX names the compose project; EXTRA_COMPOSE_FILE adds one compose file. Both change nothing when
 # unset. Needs docker; runs on PostgreSQL 17 and 18 (PG_MAJORS to choose); PG_IMAGE_<major> names the built postgres images (default
 # pmcompose/postgres:<major>-pmc) and MIGRATE_IMAGE the migrate image (default: built here from backend/db/Dockerfile as pmcompose/migrate:pmc).
@@ -43,7 +43,7 @@ echo "PostgreSQL $major"
 check "no other store renders" "$(echo "$services" | grep -cE "$stores" || true)" 0
 # With no profile on at all (the documented start), the PostgreSQL stack renders too; '*' alone cannot show that.
 bare="$(COMPOSE_PROFILES= dc config --services)"
-for s in postgres pgbouncer pipeshub-migrate pipeshub-placement pipeshub-fold pipeshub-ai; do
+for s in postgres pgbouncer pipeshub-migrate pipeshub-placement pipeshub-fold pipeshub-upkeep pipeshub-ai; do
   check "$s renders with every profile on" "$(echo "$services" | grep -cx "$s")" 1
   check "$s renders with no profile on" "$(echo "$bare" | grep -cx "$s")" 1
 done
@@ -63,10 +63,11 @@ check "the migration job exits 0" "$($DOCKER inspect -f '{{.State.ExitCode}}' "$
 until_log() { for _ in $(seq 60); do [ "$(dc logs "$1" 2>&1 | grep -c "$2")" -ge 1 ] && break; sleep 2; done; dc logs "$1" 2>&1 | grep -c "$2"; }
 check "the placement worker is watching" "$(until_log pipeshub-placement 'placement worker running')" 1
 check "the fold worker is watching" "$(until_log pipeshub-fold 'fold worker running')" 1
+check "the upkeep worker is watching" "$(until_log pipeshub-upkeep 'upkeep worker running')" 1
 running="$($DOCKER ps --filter "label=com.docker.compose.project=$proj" --format '{{.Label "com.docker.compose.service"}}' | sort | tr '\n' ' ')"
-check "exactly the PostgreSQL stack runs" "$running" "pgbouncer pipeshub-ai pipeshub-fold pipeshub-placement postgres "
+check "exactly the PostgreSQL stack runs" "$running" "pgbouncer pipeshub-ai pipeshub-fold pipeshub-placement pipeshub-upkeep postgres "
 check "no container of another store exists" "$($DOCKER ps -a --filter "label=com.docker.compose.project=$proj" --format '{{.Label "com.docker.compose.service"}}' | grep -cE "$stores" || true)" 0
-for w in placement fold; do
+for w in placement fold upkeep; do
   check "the $w worker has not restarted" "$($DOCKER inspect -f '{{.RestartCount}}' "$proj-pipeshub-$w-1")" 0
 done
 # A banner is printed before any database work, and both loops outlive a failed pass: check what each worker did.

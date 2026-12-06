@@ -87,11 +87,17 @@ from app.connectors.api.connector_resolvers import (
     strip_redacted_fields,
 )
 vector_store_rebuild_available = True
+# Extension hook for domain packs (app.modules.record_index.packs): None, a callable returning packs, or a
+# "module:attr" path to one, imported on first use so this module never imports a pack.
+domain_packs = None
 # Low-level service classes (token refresh, OAuth registry, EventService):
 
 from app.edition_services import TokenRefreshService, ToolsetTokenRefreshService
 from app.edition_services import get_data_entities_processor_cls
 
+
+# Who may use the data explorer (app/api/routes/data_explorer.py) once signed in with its scope: an admin of the request's org.
+check_data_explorer_access = check_user_is_admin
 
 # Routers served by one service each. They are read on attribute access, so a service
 # that never mounts one does not load its module (the connector service would otherwise

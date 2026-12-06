@@ -58,7 +58,7 @@ export function JobsList() {
   const now = useNow(rows.some((r) => r.status === 'working'), 1000);
 
   if (jobs.loading) return <JobsMessage text={t('jobsPage.loading')} busy />;
-  if (jobs.failed) return <JobsMessage text={t('jobsPage.loadFailed')} action={{ label: t('jobsPage.retry'), onClick: jobs.retry }} />;
+  if (jobs.failed) return <JobsMessage text={[t('jobsPage.loadFailed'), jobs.failedReason].filter(Boolean).join(' ')} action={{ label: t('jobsPage.retry'), onClick: jobs.retry }} />;
   if (rows.length === 0) return <JobsMessage text={t('jobsPage.empty')} />;
 
   const finished = rows.filter((r) => !isLive(r.status) && !cleared.includes(r.runId)).map((r) => r.runId);

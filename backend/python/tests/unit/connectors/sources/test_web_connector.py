@@ -172,15 +172,18 @@ class TestWebConnectorConfig:
 
     @pytest.mark.asyncio
     async def test_init_missing_url(self):
+        # Raised, not False, so turning the connector on names the missing URL instead of "check your credentials".
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"sync": {"type": "single"}})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_missing_sync_block(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"other": "data"})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_fetch_and_parse_config_max_pages_clamp_high(self):
@@ -1953,7 +1956,7 @@ class TestFetchAndParseConfigEdgeCases:
     async def test_missing_config_raises(self):
         c = _make_connector_cov()
         c.config_service.get_config = AsyncMock(return_value={"other": {}})
-        with pytest.raises(ValueError):
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
             await c._fetch_and_parse_config()
 
 

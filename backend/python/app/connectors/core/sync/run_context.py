@@ -12,6 +12,8 @@ line reads.
 """
 
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -29,6 +31,36 @@ def get_run_sync_id() -> str | None:
 
 def reset_run_sync_id(token: Token) -> None:
     _run_sync_id.reset(token)
+
+
+# The connectors whose permission writes the current scope (a sync run, or a reindex batch) has skipped. Each scope
+# has its own set, shared by the tasks it creates and dropped with it, so overlapping scopes never touch each other.
+_held_permission_skips: ContextVar[set[str] | None] = ContextVar("held_permission_skips", default=None)
+
+
+def open_permission_skip_scope() -> Token:
+    """Start a scope that reads the source and then writes what it read: a permission write skipped in it keeps it
+    skipping to its end (``skips_permission_writes``). Close it with ``close_permission_skip_scope``."""
+    return _held_permission_skips.set(set())
+
+
+def close_permission_skip_scope(token: Token) -> None:
+    _held_permission_skips.reset(token)
+
+
+@contextmanager
+def permission_skip_scope() -> Iterator[None]:
+    """``open_permission_skip_scope`` around a block, such as one reindex batch."""
+    token = open_permission_skip_scope()
+    try:
+        yield
+    finally:
+        close_permission_skip_scope(token)
+
+
+def held_permission_skips() -> set[str] | None:
+    """The current scope's skipped connectors, or None outside a scope (a webhook's write, for instance)."""
+    return _held_permission_skips.get()
 
 
 class RecordOutcome(StrEnum):

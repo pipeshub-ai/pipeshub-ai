@@ -96,6 +96,7 @@ from app.sources.client.gcs.gcs import GCSClient
 from app.sources.external.gcs.gcs import GCSDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -434,6 +435,8 @@ class GCSConnector(BaseConnector):
         # Initialize filter collections
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A sync that skipped a bucket, a listing or a bucket group after an error, or failed to
@@ -1409,6 +1412,8 @@ class GCSConnector(BaseConnector):
                 self.logger.error(f"GCS connection test failed: {response.error}")
                 return False
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"GCS connection test failed: {e}", exc_info=True)
             return False
 
@@ -1516,78 +1521,60 @@ class GCSConnector(BaseConnector):
         search: str | None
     ) -> FilterOptionsResponse:
         """Get list of available buckets."""
-        try:
-            if not self.data_source:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="GCS connector is not initialized"
-                )
-
-            response = await self.data_source.list_buckets()
-            if not response.success:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message=f"Failed to list buckets: {response.error}"
-                )
-
-            buckets_data = response.data
-            if not buckets_data or "Buckets" not in buckets_data:
-                return FilterOptionsResponse(
-                    success=True,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False
-                )
-
-            all_buckets = [
-                bucket.get("name") for bucket in buckets_data["Buckets"]
-                if bucket.get("name")
-            ]
-
-            if search:
-                search_lower = search.lower()
-                all_buckets = [
-                    bucket for bucket in all_buckets
-                    if search_lower in bucket.lower()
-                ]
-
-            start_idx = (page - 1) * limit
-            end_idx = start_idx + limit
-            paginated_buckets = all_buckets[start_idx:end_idx]
-            has_more = end_idx < len(all_buckets)
-
-            options = [
-                FilterOption(id=bucket, label=bucket)
-                for bucket in paginated_buckets
-            ]
-
-            return FilterOptionsResponse(
-                success=True,
-                options=options,
-                page=page,
-                limit=limit,
-                has_more=has_more
-            )
-
-        except Exception as e:
-            self.logger.error(f"Error getting bucket options: {e}", exc_info=True)
+        if not self.data_source:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error: {str(e)}"
+                message="GCS connector is not initialized"
             )
+
+        response = await self.data_source.list_buckets()
+        if not response.success:
+            # The route answers it without the text: the data source's error carries Google's request URL and project id.
+            raise RuntimeError(f"Failed to list buckets: {response.error}")
+
+        buckets_data = response.data
+        if not buckets_data or "Buckets" not in buckets_data:
+            return FilterOptionsResponse(
+                success=True,
+                options=[],
+                page=page,
+                limit=limit,
+                has_more=False
+            )
+
+        all_buckets = [
+            bucket.get("name") for bucket in buckets_data["Buckets"]
+            if bucket.get("name")
+        ]
+
+        if search:
+            search_lower = search.lower()
+            all_buckets = [
+                bucket for bucket in all_buckets
+                if search_lower in bucket.lower()
+            ]
+
+        start_idx = (page - 1) * limit
+        end_idx = start_idx + limit
+        paginated_buckets = all_buckets[start_idx:end_idx]
+        has_more = end_idx < len(all_buckets)
+
+        options = [
+            FilterOption(id=bucket, label=bucket)
+            for bucket in paginated_buckets
+        ]
+
+        return FilterOptionsResponse(
+            success=True,
+            options=options,
+            page=page,
+            limit=limit,
+            has_more=has_more
+        )
 
     def handle_webhook_notification(self, notification: dict) -> None:
         """Handle webhook notifications from the source."""

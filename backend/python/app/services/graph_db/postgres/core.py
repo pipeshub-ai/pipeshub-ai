@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import parse_node_id
 from app.core.org_context import current_or_system, current_org_id
-from app.services.graph_db.conditions import check_conditions
+from app.services.graph_db.conditions import EdgeSpec, check_conditions
 from app.utils import error_class
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Collection, Sequence
+    from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 
     from app.core.db import Tx
     from app.services.graph_db.conditions import Cond
@@ -33,6 +33,8 @@ from app.services.graph_db.postgres.base import (
     _sync_code_file_scope,
     _target_columns,
 )
+from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
+from app.services.graph_db.postgres.trash import _sweep_edges
 
 
 def _system_apps(collection: str) -> bool:
@@ -55,6 +57,20 @@ _HOT_SQL = {
 }
 _HOT_PAGE = 1000
 
+# The conditions of a statement are rows c(f, op, v) (``_conds``), each read as ``conditions.holds`` reads it: an absent or null field passes
+# the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number, ``contains_text`` only a stored string. Every statement here spells the same CASE, literally (a
+# statement is never formatted); ``test_pg_condition_case_is_one_text`` keeps the copies equal.
+def _conds(conditions: Sequence[Cond]) -> str:
+    # A document's `_key` is stored as `id`.
+    return _j([{"f": "id" if c.field == "_key" else c.field, "op": c.op, "v": c.value} for c in conditions])
+
+
+# Edge specs are rows s(c, d, o, r) (``_specs``): the edge collections, the direction seen from the node, the other end's collection and the
+# relationship types (null for any). ``keys_with_edges`` and ``delete_nodes_if`` spell the same EXISTS, literally.
+def _specs(specs: Sequence[EdgeSpec]) -> str:
+    return _j([{"c": [s.collection] if s.collection else list(_EDGE_COLLS), "d": s.direction, "o": s.other_collection,
+                "r": list(s.relationship_types) or None} for s in specs])
+
 
 async def _hot_rows(tx: Tx, hot: tuple[str, tuple[str, ...]], keys: list[str], vals: list[str], after: str, limit: int, *, null_absent: bool) -> list:
     """One page of the vetted read: ``limit`` documents (at most ``_HOT_PAGE``) ascending by id after ``after``."""
@@ -64,6 +80,11 @@ async def _hot_rows(tx: Tx, hot: tuple[str, tuple[str, ...]], keys: list[str], v
 
 class CoreMixin(PgBase):
     """Generic documents and edges (collection-addressed), as the other modules use them."""
+
+    async def _stamp_record_group_keys(self, keys: list[str], group_ids: list[str], transaction: str | None) -> None:
+        org = current_org_id()
+        if keys:
+            await self._q(lambda tx: _sync_code_file_scope(tx, org, keys), transaction, write=True)
 
     # ---- generic documents -------------------------------------------------------------------------------------
     async def get_document(self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
@@ -89,28 +110,59 @@ class CoreMixin(PgBase):
 
     async def get_documents_paginated(self, collection: str, skip: int = 0, limit: int = 50, filters: dict[str, Any] | None = None,
                                       sort_field: str | None = None, transaction: str | None = None, *, raise_on_error: bool = False,
-                                      after_key: str | None = None, return_fields: list[str] | None = None) -> list[dict]:
+                                      after_key: str | None = None, return_fields: list[str] | None = None,
+                                      conditions: Sequence[Cond] = ()) -> list[dict]:
         """A keyset or offset page; ``return_fields`` projects, and a lookup by an indexed key goes through the vetted read of ``_hot``."""
         key_sort = sort_field in (None, "_key", "id")
         if after_key is not None and not key_sort:
             raise ValueError("after_key continues an order by key; with another sort_field use skip and limit")
         if _system_apps(collection):
+            if conditions:
+                raise ValueError("a cross-org read of connector instances takes no conditions")
             return await self._system_apps_page(skip, limit, filters, after_key, return_fields)
         org = current_org_id()          # before the unit opens: a system scope reads no other collection
         keys, vals = [_field(k) for k in (filters or {})], [_j(v) for v in (filters or {}).values()]
-        hot = _hot(collection, filters)
+        conds = _conds(conditions)
+        hot = None if conditions else _hot(collection, filters)
         if key_sort and hot and 0 < skip + limit <= _HOT_PAGE and len(after_key or "") <= 200:      # served by the vetted read; the skipped rows are dropped here
             rows = (await self._q(lambda tx: _hot_rows(tx, hot, keys, vals, after_key or "", skip + limit, null_absent=False), transaction))[skip:]
         elif key_sort:      # the primary-key order: the limit stops the scan
+            # So the plan walks the primary key and stops, never sorting the org's documents (a sort spilled to disk under OFFSET paging): coll is
+            # an InitPlan value, which proves no partial index (WHERE coll = '...', smaller and in no id order) usable; and the filters are a scalar
+            # subquery, not a NOT EXISTS, whose anti-join the planner guessed kept 1 % of the rows, so it expected no limit to stop the scan.
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_documents_paginated */ SELECT n.doc FROM graph.nodes n
-                WHERE n.org_id = $1 AND n.coll = $2 AND ($3::text IS NULL OR n.id > $3)
-                  AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
-                ORDER BY n.id OFFSET $4 LIMIT $5""", org, collection, after_key, skip, limit, keys, vals), transaction)
+                WHERE n.org_id = $1 AND n.coll = (SELECT $2::text) AND ($3::text IS NULL OR n.id > $3)
+                  AND NOT coalesce((SELECT bool_or(n.doc->f.k IS DISTINCT FROM f.v::jsonb) FROM unnest($6::text[], $7::text[]) f(k, v)), false)
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
+                WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
+                WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
+                WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
+                WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
+                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
+                WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
+                WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
+                WHEN c.op = 'not_null' THEN true
+                ELSE false END)
+                ORDER BY n.id OFFSET $4 LIMIT $5""", org, collection, after_key, skip, limit, keys, vals, conds), transaction)
         else:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_documents_paginated_by_field */ SELECT n.doc FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = $2
                   AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
-                ORDER BY n.doc->>$3, n.id OFFSET $4 LIMIT $5""", org, collection, sort_field, skip, limit, keys, vals), transaction)
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($8::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
+                WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
+                WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
+                WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
+                WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
+                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
+                WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
+                WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
+                WHEN c.op = 'not_null' THEN true
+                ELSE false END)
+                ORDER BY n.doc->>$3, n.id OFFSET $4 LIMIT $5""", org, collection, sort_field, skip, limit, keys, vals, conds), transaction)
         docs = [_arango(_doc(r["doc"]), collection) for r in rows]
         return [{f: d.get(f) for f in return_fields} for d in docs] if return_fields else docs
 
@@ -384,13 +436,12 @@ class CoreMixin(PgBase):
 
     async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: Sequence[Cond], transaction: str | None = None, *,
                                     unset: Sequence[str] = ()) -> bool:
-        """``update_node_fields_if_match`` with the operators of ``Cond``, each as ``conditions.holds`` reads it: an absent or null field passes
-        every operator but ``eq``; ``null_or_le`` passes only a stored number (a boolean or a string is never "not newer")."""
+        """``update_node_fields_if_match`` with the operators of ``Cond``, each as ``conditions.holds`` reads it (see ``_conds``)."""
         check_conditions(conditions)
         org = current_org_id()
         upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}
         _VALIDATOR.validate_node_update(collection, upd)
-        conds = _j([{"f": c.field, "op": c.op, "v": c.value} for c in conditions])
+        conds = _conds(conditions)
 
         async def go(tx: Tx) -> int:
             # The row lock first, in a statement of its own: the NOT EXISTS below is planned as an anti-join, which a writer that waited for the lock
@@ -399,12 +450,137 @@ class CoreMixin(PgBase):
             return await tx.fetchval("""/* pipeshub:graph.update_node_fields_if */ WITH u AS (UPDATE graph.nodes n
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each((n.doc || $4::jsonb) - $6::text[]) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of')
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
                 WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
                 WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
                 WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
-                ELSE false END) RETURNING 1) SELECT count(*) FROM u""", org, collection, key, _j(upd), conds, list(unset))
+                WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
+                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
+                WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
+                WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
+                WHEN c.op = 'not_null' THEN true
+                ELSE false END) RETURNING 1) SELECT count(*) FROM u""",
+                                     org, collection, key, _j(upd), conds, list(unset))
         return bool(await self._q(go, transaction, write=True))
+
+    # ---- generic cleanup primitives (see the interface) ----------------------------------------------------------------
+    async def keys_with_edges(self, collection: str, keys: list[str], *, match: Sequence[EdgeSpec] = (EdgeSpec(),), ignore: Sequence[EdgeSpec] = (),
+                              transaction: str | None = None) -> set[str]:
+        org = current_org_id()
+        if not keys or not match:
+            return set()
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.keys_with_edges */ SELECT k FROM unnest($3::text[]) AS k
+            WHERE EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS s(c text[], d text, o text, r text[]) CROSS JOIN LATERAL (
+          SELECT e.coll, 'out' AS d, e.to_coll AS oc, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) AS rt FROM graph.edges e
+            WHERE s.d <> 'in' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.from_id = k AND e.from_coll = $2 AND (s.o IS NULL OR e.to_coll = s.o)
+          UNION ALL
+          SELECT e.coll, 'in', e.from_coll, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) FROM graph.edges e
+            WHERE s.d <> 'out' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.to_id = k AND e.to_coll = $2 AND (s.o IS NULL OR e.from_coll = s.o)) x
+        WHERE (s.r IS NULL OR x.rt = ANY(s.r))
+          AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS i(c text[], d text, o text, r text[])
+            WHERE x.coll = ANY(i.c) AND i.d IN ('any', x.d) AND (i.o IS NULL OR i.o = x.oc) AND (i.r IS NULL OR x.rt = ANY(i.r))))""",
+                                                 org, collection, list(dict.fromkeys(keys)), _specs(match), _specs(ignore)), transaction)
+        return {r["k"] for r in rows}
+
+    async def edge_neighbors(self, collection: str, keys: list[str], *, match: EdgeSpec, transaction: str | None = None) -> dict[str, list[str]]:
+        org = current_org_id()
+        if not keys:
+            return {}
+        colls = [match.collection] if match.collection else list(_EDGE_COLLS)
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.edge_neighbors */ SELECT x.k, x.oc, x.oid FROM (
+              SELECT e.from_id AS k, e.to_coll AS oc, e.to_id AS oid, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) AS rt FROM graph.edges e
+                WHERE $6::bool AND e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_id = ANY($4::text[]) AND e.from_coll = $2 AND ($5::text IS NULL OR e.to_coll = $5)
+              UNION ALL
+              SELECT e.to_id, e.from_coll, e.from_id, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) FROM graph.edges e
+                WHERE $7::bool AND e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.to_id = ANY($4::text[]) AND e.to_coll = $2 AND ($5::text IS NULL OR e.from_coll = $5)) x
+            WHERE $8::text[] IS NULL OR x.rt = ANY($8::text[])""", org, collection, colls, list(dict.fromkeys(keys)), match.other_collection,
+                                                  match.direction != "in", match.direction != "out", list(match.relationship_types) or None), transaction)
+        out: dict[str, list[str]] = {}
+        for r in rows:
+            out.setdefault(r["k"], []).append(f"{r['oc']}/{r['oid']}")
+        return out
+
+    async def delete_nodes_if(self, collection: str, keys: list[str], *, conditions: Sequence[Cond] = (), unless_edges: Sequence[EdgeSpec] = (),
+                              ignore_edges: Sequence[EdgeSpec] = ()) -> list[str]:
+        """The rows are locked first; the conditions and the edge check are made in the statement that deletes, and the edges of the deleted nodes go
+        in the same unit (``graph.edges`` has no foreign key)."""
+        org = current_org_id()
+        if not keys:
+            return []
+        keys = sorted(set(keys))
+        async def go(tx: Tx) -> list[str]:
+            await tx.execute("/* pipeshub:graph.delete_nodes_if_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) ORDER BY id FOR UPDATE",
+                             org, collection, keys)
+            gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_nodes_if */ DELETE FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[])
+                AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
+                WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
+                WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
+                WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
+                WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
+                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
+                WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
+                WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
+                WHEN c.op = 'not_null' THEN true
+                ELSE false END)
+                AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS s(c text[], d text, o text, r text[]) CROSS JOIN LATERAL (
+          SELECT e.coll, 'out' AS d, e.to_coll AS oc, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) AS rt FROM graph.edges e
+            WHERE s.d <> 'in' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.from_id = n.id AND e.from_coll = $2 AND (s.o IS NULL OR e.to_coll = s.o)
+          UNION ALL
+          SELECT e.coll, 'in', e.from_coll, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) FROM graph.edges e
+            WHERE s.d <> 'out' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.to_id = n.id AND e.to_coll = $2 AND (s.o IS NULL OR e.from_coll = s.o)) x
+        WHERE (s.r IS NULL OR x.rt = ANY(s.r))
+          AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($6::jsonb) AS i(c text[], d text, o text, r text[])
+            WHERE x.coll = ANY(i.c) AND i.d IN ('any', x.d) AND (i.o IS NULL OR i.o = x.oc) AND (i.r IS NULL OR x.rt = ANY(i.r)))) RETURNING n.id""",
+                                                    org, collection, keys, _conds(conditions), _specs(unless_edges), _specs(ignore_edges))]
+            await _sweep_edges(tx, org, list(_EDGE_COLLS), [f"{collection}/{k}" for k in gone])
+            return gone
+        return await self._q(go, None, write=True)
+
+    async def update_nodes_if(self, collection: str, updates_by_key: Mapping[str, Mapping[str, Any]], conditions: Sequence[Cond]) -> list[str]:
+        """The rows are locked first, in a statement of their own, as in ``update_node_fields_if``."""
+        check_conditions(conditions)
+        org = current_org_id()
+        if not updates_by_key:
+            return []
+        rows_in: dict[str, dict] = {}
+        for key, updates in updates_by_key.items():
+            upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}
+            _VALIDATOR.validate_node_update(collection, upd)
+            rows_in[str(key)] = upd
+        keys = sorted(rows_in)
+        async def go(tx: Tx) -> list[str]:
+            await tx.execute("/* pipeshub:graph.update_nodes_if_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) ORDER BY id FOR UPDATE",
+                             org, collection, keys)
+            return [r["id"] for r in await tx.fetch("""/* pipeshub:graph.update_nodes_if */ UPDATE graph.nodes n
+                SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || u.upd) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                FROM jsonb_each($3::jsonb) AS u(id, upd)
+                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = u.id AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
+                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
+                WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
+                WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
+                WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
+                WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
+                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
+                WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
+                WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
+                WHEN c.op = 'not_null' THEN true
+                ELSE false END) RETURNING n.id""",
+                                                    org, collection, _j(rows_in), _conds(conditions))]
+        return await self._q(go, None, write=True)
+
+    async def list_node_collections(self) -> list[str]:
+        """The collections the bound org's partition holds nodes in, one index probe each."""
+        org = current_org_id()
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_node_collections */ WITH RECURSIVE c(coll) AS (
+              SELECT min(coll) FROM graph.nodes WHERE org_id = $1
+              UNION ALL SELECT (SELECT min(n.coll) FROM graph.nodes n WHERE n.org_id = $1 AND n.coll > c.coll) FROM c WHERE c.coll IS NOT NULL)
+            SELECT coll FROM c WHERE coll IS NOT NULL""", org), None)
+        return [r["coll"] for r in rows]
 
     async def set_record_properties(self, key: str, *, values: dict[str, Any], previous_names: Collection[str], controls: dict[str, Any],
                                     conditions: Sequence[Cond], transaction: str | None = None) -> bool:
