@@ -79,6 +79,7 @@ TABLE_DETECTOR_ALLOWED = {
     "_threads", "assign:_THREADS_EXPLICIT",  # new; _THREADS and its parsing are untouched
     # The gate's picture-size rule and batched heron runs, unrelated to the lanes; pinned by test_table_detector.
     "_gate_passes", "_gate", "assign:_GATE_PICTURE_MIN_AREA", "detect_layout_boxes", "detect_layout_boxes_batch",
+    "import:from app.utils.error_class import log_failure",  # the batch's failure lines, without the model's error text
 }
 
 

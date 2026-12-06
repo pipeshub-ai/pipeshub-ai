@@ -2938,7 +2938,14 @@ def _batched_model_boxes(page_number: int, raster_cache: DocumentRasterCache) ->
     batch = _MODEL_BOXES.setdefault(raster_cache, {})
     if page_number not in batch:
         numbers = range(page_number, min(page_number + MODEL_BATCH_PAGES - 1, raster_cache._num_pages) + 1)
-        imgs = [raster_cache.get(n)[0] for n in numbers]
+        imgs: list[Any] = []
+        for n in numbers:
+            try:
+                imgs.append(raster_cache.get(n)[0])
+            except Exception:
+                if n == page_number:
+                    raise
+                break  # a look-ahead page that fails to render ends the batch; it retries as its own page
         batch.clear()
         batch.update(zip(numbers, detect_layout_boxes_batch(imgs)))
     return batch[page_number]
@@ -2990,14 +2997,14 @@ def _prefer_model_tables(
 def _gate_pictures_outside(
     boxes: list[Any], images: list[LayoutRegion], page_w: float, page_h: float,
 ) -> list[Any]:
-    """The gate's small picture boxes that do not lie inside a rule-found image.
+    """The gate's small picture boxes that do not overlap a rule-found image.
 
     On a page heron skipped, an icon box inside a larger figure would replace the
     figure in ``_prefer_model_pictures``; heron, which drew the whole figure, did
     not run there."""
     def inside(f: tuple[float, float, float, float]) -> bool:
         bbox = (f[0] * page_w, f[1] * page_h, f[2] * page_w, f[3] * page_h)
-        return any(_overlap_ratio(bbox, r.bbox) >= 0.9 for r in images)
+        return any(_boxes_overlap(bbox, r.bbox) for r in images)  # the test that removes r in _prefer_model_pictures
     return [b for b in boxes if not inside(b[0])]
 
 

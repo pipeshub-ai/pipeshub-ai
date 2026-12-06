@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Optional
 import cv2
 import numpy as np
 
+from app.utils.error_class import log_failure
+
 if TYPE_CHECKING:
     from onnxruntime import InferenceSession
 
@@ -149,7 +151,7 @@ def detect_layout_boxes_batch(
         try:
             go, small = (True, []) if gate is None else _gate(gate, img)
         except Exception as e:
-            logger.warning("Table model failed on a page, using rule-based tables: %s", e)
+            log_failure(logger, "table_model.page_failed", e, level=logging.WARNING, include_error_text=False)
             out.append(None)
             continue
         # gate_only: the pictures are the gate's small boxes, not heron's.
@@ -169,7 +171,7 @@ def detect_layout_boxes_batch(
         })
     except Exception as e:
         # Only the pages sent to heron fall back; the gate's results for the others stand.
-        logger.warning("Table model failed on a page, using rule-based tables: %s", e)
+        log_failure(logger, "table_model.batch_failed", e, level=logging.WARNING, include_error_text=False, pages=len(todo))
         for i in todo:
             out[i] = None
         return out
