@@ -1574,6 +1574,39 @@ class TestFetchUsersPhases:
         assert calls.link.await_count == 3
 
     @pytest.mark.asyncio
+    async def test_a_new_holder_already_linked_elsewhere_is_queued_for_reread_before_the_strip(self) -> None:
+        """B, linked at another address, now holds A's address: B is not newly listed, yet issues naming B granted the
+        old address. B is queued for reread, and saved before any grant is removed."""
+        a = AppUser(id="node-x", app_name=Connectors.JIRA, connector_id="c", source_user_id="A", email="x@x.com", full_name="a")
+        b_before = AppUser(id="node-y", app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="y@x.com", full_name="b")
+        b_now = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="x@x.com", full_name="b")
+        connector, calls = self._linking_connector([a, b_before])
+        calls.attach_mock(AsyncMock(return_value={"accounts": json.dumps(["N"]), "generation": 4, "base": 0}), "read")
+        calls.attach_mock(AsyncMock(), "save")
+        connector.issues_sync_point.read_sync_point = calls.read
+        connector.issues_sync_point.update_sync_point = calls.save
+
+        await connector._link_app_users([b_now])
+
+        names = [c[0] for c in calls.mock_calls]
+        assert names.index("save") < names.index("remove") < names.index("link")
+        calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B", "N"]), "generation": 5, "base": 0})
+        assert connector._newly_listed_account_ids == ["B", "N"]  # the queue already pending is kept
+        calls.remove.assert_awaited_once_with("conn-jira-cov", "node-x")
+
+    @pytest.mark.asyncio
+    async def test_a_new_account_is_not_queued_twice(self) -> None:
+        """A new holder that was never linked is queued by ``_note_newly_listed`` already: no second admission."""
+        a = AppUser(id="node-x", app_name=Connectors.JIRA, connector_id="c", source_user_id="A", email="x@x.com", full_name="a")
+        new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="B", email="x@x.com", full_name="b")
+        connector, calls = self._linking_connector([a])
+
+        await connector._link_app_users([new])
+
+        connector.issues_sync_point.update_sync_point.assert_not_awaited()
+        calls.remove.assert_awaited_once_with("conn-jira-cov", "node-x")
+
+    @pytest.mark.asyncio
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
         old = AppUser(id="node-d", app_name=Connectors.JIRA, connector_id="c", source_user_id="old", email="d@x.com", full_name="d")
         new = AppUser(app_name=Connectors.JIRA, connector_id="c", source_user_id="new", email="d@x.com", full_name="d")
