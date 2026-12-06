@@ -5311,6 +5311,123 @@ class TestSweepPlaceholderRecords:
         conn.data_entities_processor.note_kept_records.assert_called_once_with(conn.connector_id, ["rec-b"])
         assert stub.is_placeholder is True
 
+    @staticmethod
+    def _stub(external_record_id: str, group: str | None = None) -> MagicMock:
+        stub = _make_existing_record(
+            record_id=f"rec-{external_record_id}", external_record_id=external_record_id,
+            external_record_group_id=group, parent_external_record_id=None,
+        )
+        stub.is_placeholder = True
+        stub.parent_record_type = None
+        return stub
+
+    @staticmethod
+    async def _sweep_as(conn: MagicMock, user: str, drive: str, ds: AsyncMock, synced: set | None = None) -> None:
+        await conn._sweep_placeholder_records(
+            user_id=user, user_email=f"{user}@example.com", drive_data_source=ds,
+            personal_drive_id=drive, synced_drive_ids=synced or {drive},
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_groupless_stub_drive_could_not_find_is_not_read_again_by_later_users(self) -> None:
+        """Every user used to re-read every unreadable group-less stub on every sync: users x stubs failed reads."""
+        conn = _make_connector()
+        stub = self._stub("elsewhere")
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        first, second, third = (AsyncMock() for _ in range(3))
+        for ds in (first, second, third):
+            ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await self._sweep_as(conn, "u1", "drive-1", first)
+        await self._sweep_as(conn, "u2", "drive-2", second)
+        await self._sweep_as(conn, "u3", "drive-3", third)
+
+        assert first.files_get.await_count == 1
+        second.files_get.assert_not_called()
+        third.files_get.assert_not_called()
+        assert self._kept(conn) == ["rec-elsewhere"], "kept by the first sweep, so the cleanup leaves it"
+
+    @pytest.mark.asyncio
+    async def test_the_owner_still_reads_its_own_root_after_other_users_could_not(self) -> None:
+        conn = _make_connector()
+        root = self._stub("drive-2")
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[root])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        other, owner = AsyncMock(), AsyncMock()
+        other.files_get = AsyncMock(side_effect=_make_http_error(404))
+        owner.files_get = AsyncMock(return_value={
+            "id": "drive-2", "name": "My Drive", "mimeType": MimeTypes.GOOGLE_DRIVE_FOLDER.value,
+        })
+
+        await self._sweep_as(conn, "u1", "drive-1", other)
+        await self._sweep_as(conn, "u2", "drive-2", owner)
+
+        owner.files_get.assert_awaited_once()
+        assert owner.files_get.await_args.kwargs["fileId"] == "drive-2"
+
+    @pytest.mark.asyncio
+    async def test_a_groupless_stub_whose_read_failed_otherwise_is_tried_by_the_next_user(self) -> None:
+        conn = _make_connector()
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[self._stub("elsewhere")])
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        first, second = AsyncMock(), AsyncMock()
+        first.files_get = AsyncMock(side_effect=_make_http_error(500))
+        second.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await self._sweep_as(conn, "u1", "drive-1", first)
+        await self._sweep_as(conn, "u2", "drive-2", second)
+
+        second.files_get.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_stub_in_a_shared_drive_is_still_tried_by_every_member(self) -> None:
+        """Only group-less stubs are skipped: a limited folder in a shared drive can be readable by one member only."""
+        conn = _make_connector()
+        conn.data_entities_processor.get_placeholder_records = AsyncMock(
+            return_value=[self._stub("limited", "shared-1")]
+        )
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        first, second = AsyncMock(), AsyncMock()
+        first.files_get = AsyncMock(side_effect=_make_http_error(404))
+        second.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await self._sweep_as(conn, "u1", "drive-1", first, {"drive-1", "shared-1"})
+        await self._sweep_as(conn, "u2", "drive-2", second, {"drive-2", "shared-1"})
+
+        second.files_get.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_walk_does_not_climb_into_a_groupless_stub_already_found_missing(self) -> None:
+        conn = _make_connector()
+        child = self._stub("child", "drive-2")
+        child.parent_external_record_id = "elsewhere"
+        parent = self._stub("elsewhere")
+        conn.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, ext_id: parent if ext_id == "elsewhere" else None
+        )
+        ds = AsyncMock()
+        ds.files_get = AsyncMock(side_effect=_make_http_error(404))
+
+        await conn._sweep_placeholders_for_drive(
+            user_id="u2", user_email="u2@example.com", drive_data_source=ds, drive_id="drive-2",
+            is_shared_drive=False, seeds=[child], skip_groupless_ids={"elsewhere"},
+        )
+
+        assert [c.kwargs["fileId"] for c in ds.files_get.await_args_list] == ["child"]
+
+    @pytest.mark.asyncio
+    async def test_a_new_run_tries_the_groupless_stubs_again(self) -> None:
+        """Found missing for one run only: a later sync may have a reader for it."""
+        conn = _make_connector()
+        conn._groupless_stubs_not_found = {"elsewhere"}
+        conn._run_sync_steps = AsyncMock(side_effect=RuntimeError("stop"))
+
+        with pytest.raises(RuntimeError, match="stop"):
+            await conn.run_sync()
+
+        assert conn._groupless_stubs_not_found == set()
+
 
 class TestExternalCollaborators:
     """Phase 3 -- identifying collaborators outside the Workspace domain and giving them

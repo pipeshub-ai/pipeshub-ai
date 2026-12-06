@@ -610,6 +610,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         # Batch processing configuration
         self.batch_size = 100
         self._sync_ledger = FullSyncLedger()
+        # Stubs with no record group that Drive answered 404 for in this run's sweep (see _sweep_placeholder_records).
+        self._groupless_stubs_not_found: set[str] = set()
         # Guards the read-modify-write of the undecided lists' key index across concurrent user tasks.
         self._undecided_keys_lock = asyncio.Lock()
         # The undecided lists this run checked again; the rest are checked after every user's run.
@@ -901,6 +903,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         the connector's owners in words they can act on (DriveRunReport).
         """
         self._sync_ledger = FullSyncLedger()
+        self._groupless_stubs_not_found = set()
         self._run_report = self._new_run_report()
         try:
             await self._run_sync_steps()
@@ -6044,6 +6047,10 @@ class GoogleDriveTeamConnector(BaseConnector):
         On a full sync under the folder filter, ancestors an earlier sweep already made
         real are walked too: the listing skips them, so unless they are rewritten here
         the stale-record cleanup deletes them and the selected folders lose their path.
+
+        A stub with no record group is tried by every user. Once Drive answers 404 for
+        it, later users of the run skip it, except the users whose own drive it is the
+        root of: otherwise every user re-reads every unreadable stub on every sync.
         """
         if not synced_drive_ids:
             return
@@ -6069,8 +6076,11 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         # get_placeholder_records scopes by the internal record group key, but a
         # connector only knows external Drive ids, hence the client-side narrowing.
+        skip_ids = self._groupless_stubs_not_found - synced_drive_ids
         seeds_by_drive: Dict[str, List[Record]] = {}
         for seed in seeds:
+            if not seed.external_record_group_id and seed.external_record_id in skip_ids:
+                continue
             # A stub above a shared-with-me item has no record group; it is reached, if at
             # all, through this user's own view, and _process_drive_item files it correctly.
             group_id = seed.external_record_group_id or personal_drive_id
@@ -6086,6 +6096,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 is_shared_drive=group_id != personal_drive_id,
                 seeds=group_seeds,
                 rewrite_real_ancestors=rewrite_real_ancestors,
+                skip_groupless_ids=skip_ids,
             )
 
     async def _relink_seeds_with_new_parents(
@@ -6151,6 +6162,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         *,
         is_shared_drive: bool,
         rewrite_real_ancestors: bool = False,
+        skip_groupless_ids: frozenset[str] | set[str] = frozenset(),
     ) -> None:
         """Walk one record group's stubs up to their real ancestors.
 
@@ -6166,9 +6178,12 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         Reconciliation is keyed by external id and idempotent, so an interrupted sweep
         is completed by the next sync's sweep. With ``rewrite_real_ancestors``, real
-        ancestors this run has not listed are walked as well.
+        ancestors this run has not listed are walked as well. Group-less stubs in
+        ``skip_groupless_ids`` are not walked: an earlier user of the run kept them.
         """
         def needs_backfill(record: Record) -> bool:
+            if not record.external_record_group_id and record.external_record_id in skip_groupless_ids:
+                return False
             if record.is_placeholder:
                 return True
             return rewrite_real_ancestors and record.external_record_id not in self._sync_ledger.seen
@@ -6185,12 +6200,18 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.info(
                 f"📁 Placeholder sweep: backfilling {len(frontier)} ancestor(s) in drive {drive_id}"
             )
+            not_found: set[str] = set()
             metadata_by_id = await fetch_ancestor_metadata(
                 frontier,
                 static_data_source_provider(drive_data_source),
                 self.logger,
                 fields=DRIVE_WORKSPACE_SYNC_FILE_RESOURCE_FIELDS,
                 concurrency=ANCESTOR_FETCH_CONCURRENCY,
+                not_found=not_found,
+            )
+            self._groupless_stubs_not_found.update(
+                record.external_record_id for record in frontier
+                if record.external_record_id in not_found and not record.external_record_group_id
             )
 
             backfills: List[Tuple[Record, List[Permission]]] = []
