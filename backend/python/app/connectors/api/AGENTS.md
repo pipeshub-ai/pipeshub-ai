@@ -75,7 +75,7 @@ Sections are marked with `# ====` banner comments; `grep -n '^@router\.' router.
 
 ### Adding a route
 
-- Put it in the matching section of `router.py`, or in its own router file for a separate feature (as `user_access_router.py` is), mounted in `connectors_main.py`. A new router file also goes in `_ROUTERS` in `tests/unit/api/test_route_auth_policy.py`.
+- Put it in the matching section of `router.py`, or in its own router file for a separate feature (as `user_access_router.py` is), mounted in `connectors_main.py`. A new router file also goes in `_ROUTERS` in `tests/unit/api/test_route_auth_policy.py` (the test fails if it does not).
 - Declare its auth dependency, and `require_connector_not_locked` for a connector write.
 - Read the stores so an outage raises and answers 503 (`get_*_or_503` in `app/utils/user_lookup.py` for graph reads).
 - Write every 4xx `detail` for the user.

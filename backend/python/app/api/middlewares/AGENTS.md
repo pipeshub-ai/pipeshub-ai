@@ -54,7 +54,7 @@ flowchart LR
 
 **Every auth refusal is an `AuthRejected` with a `reason`.** The client gets the same status, detail and headers as from an `HTTPException`; `reason` is never sent and goes on the line. A refusal is INFO; `_REASON_LEVEL` makes `org_mismatch` WARNING. A new reason goes in the list in docs/logging.md "HTTP requests (Python)" and gets a case in `test_auth_reasons.py`. The `detail` reaches the user through Node (root guide), so it is fixed wording. An exception the gate did not expect is the 500 `auth_error` (`_check_failed`, no `WWW-Authenticate`), never a 401: the check did not finish, so the token was never judged, and a 401 tells the client to drop a token that is fine. Its catch-all logs it once with `error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)`, never with its text. What a client sends must not reach a catch-all: a non-ASCII `Authorization` header is the 401 `bad_scheme`, and `fetch_caller_role` drops a forwarded header value outside ASCII. A secret read that fails for a reason other than an outage is stamped `mark_error(e, hide_text=True)` before it becomes the 500 `auth_config`, so that line has no store text. Tested in `test_auth_catchall_log_once.py`.
 
-**Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a mounted route without one, and when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES`. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
+**Every route declares which tokens it admits.** `require_scopes`, `require_service_token` and `deny_service_tokens` tag the dependency with `AUTH_POLICY_ATTR`. `test_route_auth_policy.py` fails on a route without one, unless it is in `_TOKEN_FREE_ROUTES` or `_TOKEN_FREE_APP_ROUTES`: the routes the main's skip list (`EXCLUDE_PATHS`, or `OPEN_PATHS` in the Knowledge Hub read main) leaves to check their own credential, exactly those. It also fails when the routes a service token reaches differ from `_SERVICE_TOKEN_ROUTES` (a route declared on an app is keyed by its main), when the query, connectors or Knowledge Hub read main imports a router missing from `_ROUTERS` or serves a route that is neither from a router in `_ROUTERS` nor declared in the main with a token policy, and when one of those tables names a route that does not exist. A service token is accepted at all only when its `scopes` claim holds one of `ACCEPTED_SERVICE_SCOPES`, because the same secret signs Node's single-purpose tokens.
 
 **A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30), and only while Node's `_replay` state under the session-end prefix reads `done` (missing, `running` or unparsable: remembered answers are bypassed, and concurrent requests for the same token can still share one lookup; unreadable: 503 `unconfirmed` at once, without asking Node); a failed read of the session-end store drops every remembered answer. Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
 
@@ -75,7 +75,7 @@ flowchart LR
 
 ### Adding a router or route
 
-- [ ] Its auth dependency is `require_scopes(...)`, `require_service_token(...)` or `deny_service_tokens`; a new router is added to `_ROUTERS` in `test_route_auth_policy.py`, and a route that admits a service token to `_SERVICE_TOKEN_ROUTES`.
+- [ ] Its auth dependency is `require_scopes(...)`, `require_service_token(...)` or `deny_service_tokens`; a new router is added to `_ROUTERS` in `test_route_auth_policy.py`, and a route that admits a service token to `_SERVICE_TOKEN_ROUTES`. A route the main's skip list leaves unauthenticated goes in `_TOKEN_FREE_ROUTES` (or `_TOKEN_FREE_APP_ROUTES` when declared on the app) with its own credential named.
 - [ ] Path params that are ids are bound with `dependencies=[Depends(path_log_fields(param="field_id"))]`, under a name in `LOG_FIELD_NAMES`.
 - [ ] A failure it answers itself is marked with `mark_request_failure`.
 
@@ -117,7 +117,7 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | `test_body_limit.py` | 413 by declared length and by streamed size |
 | `test_websocket_auth.py` | A websocket connection gets the same credential check as HTTP; a refusal closes it before it is accepted |
 | `test_auth_outage_http.py` | An outage during sign-in is a 503 on the real connectors, Knowledge Hub read and query apps |
-| `tests/unit/api/test_route_auth_policy.py` | Every route's token policy; which routes take a service token |
+| `tests/unit/api/test_route_auth_policy.py` | Every served route's token policy; `_ROUTERS` covers what the mains mount; which routes take a service token |
 
 ## Keeping this file true
 

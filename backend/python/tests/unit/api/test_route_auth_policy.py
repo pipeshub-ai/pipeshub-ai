@@ -3,12 +3,16 @@
 The auth middleware accepts service tokens for a small set of internal flows; a
 route only admits one when its dependency opts in. These tests fail when a route
 has no token policy at all, or when the set of routes reachable with a service
-token changes without this file being reviewed.
+token changes without this file being reviewed. They also fail when a service
+main that authenticates bearer tokens (query, connectors, Knowledge Hub read)
+imports a router missing from ``_ROUTERS``, serves a route no test here checks, or
+when a reviewed table names a route that does not exist.
 """
 
 import importlib
 
 import pytest
+from fastapi import APIRouter
 from fastapi.routing import APIRoute
 
 # The service mains load the edition seams before any router; app.edition_config and
@@ -17,8 +21,9 @@ import app.edition_config  # noqa: F401
 from app.api.middlewares.auth import AUTH_POLICY_ATTR, AuthPolicy
 from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 
-# Routers mounted by query_main and connectors_main. EE routers are None in CE;
-# the EE build must run these tests against its own routers too.
+# Every router the mains in _SKIPS_TOKEN_AUTH import, mounted or behind a switch;
+# test_every_router_a_service_imports_is_listed keeps this complete. EE routers are
+# None in CE; the EE build must run these tests against its own routers too.
 _ROUTERS = {
     "search": ("app.api.routes.search", "router"),
     "chatbot": ("app.api.routes.chatbot", "router"),
@@ -46,9 +51,54 @@ _ROUTERS = {
     "artifacts": ("app.connectors.api.artifacts_router", "artifacts_router"),
     "parsing": ("app.api.routes.parsing", "router"),
     "extraction": ("app.api.routes.extraction", "router"),
+    "records": ("app.api.routes.records", "router"),
+    "data_explorer": ("app.api.routes.data_explorer", "router"),
+    "harness": ("app.api.routes.harness", "router"),
+    "knowledge_publications": ("app.api.routes.knowledge_publications", "router"),
+    "openai_models": ("app.api.routes.openai_models", "router"),
+    "demo_data": ("app.modules.demo_data.router", "demo_data_router"),
+    "local_repos": ("app.api.routes.local_repos", "router"),
+    "kb_push": ("app.connectors.sources.localKB.api.kb_router", "kb_push_router"),
+    "permission_explain": (
+        "app.connectors.api.permission_explain_router",
+        "permission_explain_router",
+    ),
+    "user_access": ("app.connectors.api.user_access_router", "user_access_router"),
 }
 
-# Every route that admits a service token, with the scopes it admits.
+# Router routes the middleware never authenticates (the main's EXCLUDE_PATHS), so a
+# token policy there would answer 401. Each checks its own credential.
+_TOKEN_FREE_ROUTES = {
+    # The emailed connect link: its hashed, expiring link token.
+    ("user_access", "POST", "/api/v1/connectors/user-access/link/info"),
+    ("user_access", "POST", "/api/v1/connectors/user-access/link/authorize"),
+    ("user_access", "POST", "/api/v1/connectors/user-access/link/complete"),
+    ("user_access", "POST", "/api/v1/connectors/user-access/link/opt-out"),
+    # The harness worker: require_worker_credential on the router.
+    ("harness", "POST", "/runs/{run_id}/claim"),
+}
+
+# Routes declared on the app itself that the middleware never authenticates.
+_TOKEN_FREE_APP_ROUTES = {
+    # Liveness and store-connectivity probes, for monitoring and Node's health route.
+    ("app.query_main", "GET", "/health"),
+    ("app.connectors_main", "GET", "/health"),
+    ("app.connectors_main", "GET", "/health/graph-db"),
+    ("app.connectors_main", "GET", "/health/vector-db"),
+    ("app.kh_read_main", "GET", "/health"),
+}
+
+# Each main that authenticates bearer tokens, with its rule for skipping that:
+# AuthenticateRequests (query, prefix match) and install_service_auth (connectors and
+# Knowledge Hub read, exact match).
+_SKIPS_TOKEN_AUTH = {
+    "app.query_main": lambda module, path: module._is_open(path),
+    "app.connectors_main": lambda module, path: path in module.EXCLUDE_PATHS,
+    "app.kh_read_main": lambda module, path: path in module.OPEN_PATHS,
+}
+
+# Every route that admits a service token, with the scopes it admits. A route declared
+# on an app itself is keyed by its main, e.g. ("app.connectors_main", "GET", path).
 _SERVICE_TOKEN_ROUTES = {
     # Node's agent-erasure sweeper (H5): an agent's tombstone, before it erases the agent's memories.
     ("agent", "GET", "/{agent_id}/internal/deletion"): {"agent:erase"},
@@ -139,6 +189,14 @@ def _methods(route: APIRoute) -> list[str]:
     return sorted(route.methods or ())
 
 
+def _listed(owner: str, route: APIRoute, table: set[tuple[str, str, str]]) -> bool:
+    return any((owner, method, route.path) in table for method in _methods(route))
+
+
+def _service_scopes(route: APIRoute) -> set[str]:
+    return set().union(*(policy.service_scopes for policy in _policies(route)))
+
+
 _ROUTES = _mounted_routes()
 
 
@@ -147,7 +205,10 @@ _ROUTES = _mounted_routes()
     _ROUTES,
     ids=[f"{name}:{'/'.join(_methods(route))}:{route.path}" for name, route in _ROUTES],
 )
-def test_every_route_declares_a_token_policy(router_name, route):
+def test_every_route_declares_a_token_policy(router_name: str, route: APIRoute) -> None:
+    if _listed(router_name, route, _TOKEN_FREE_ROUTES):
+        assert not _policies(route), f"{route.path} is listed as token-free but has a token policy"
+        return
     assert _policies(route), (
         f"{router_name} {_methods(route)} {route.path} has no require_scopes, "
         "require_service_token or deny_service_tokens dependency"
@@ -167,11 +228,12 @@ def test_inventoried_routers_hold_a_flat_list_of_routes():
 def test_service_token_routes_match_the_reviewed_list():
     admitted = {}
     for name, route in _ROUTES:
-        scopes = set().union(*(policy.service_scopes for policy in _policies(route)))
+        scopes = _service_scopes(route)
         if scopes:
             for method in _methods(route):
                 admitted[(name, method, route.path)] = scopes
-    assert admitted == _SERVICE_TOKEN_ROUTES
+    # Routes declared on an app are compared in test_every_route_a_service_serves_is_checked.
+    assert admitted == {key: scopes for key, scopes in _SERVICE_TOKEN_ROUTES.items() if key[0] in _ROUTERS}
 
 
 def test_internal_service_routes_reject_user_tokens():
@@ -186,3 +248,83 @@ def test_internal_service_routes_reject_user_tokens():
         for method in _methods(route):
             if (name, method, route.path) in service_only:
                 assert any(policy.kind == "service" for policy in _policies(route)), route.path
+
+
+# The mains are imported inside these tests, so collecting this file stays light.
+@pytest.mark.parametrize("main", sorted(_SKIPS_TOKEN_AUTH))
+def test_every_router_a_service_imports_is_listed(main: str) -> None:
+    module = importlib.import_module(main)
+    listed = {id(getattr(importlib.import_module(m), a)) for m, a in _ROUTERS.values()}
+    missing = sorted(
+        name
+        for name, value in vars(module).items()
+        if isinstance(value, APIRouter) and id(value) not in listed
+    )
+    assert not missing, f"{main} imports routers missing from _ROUTERS: {missing}"
+
+
+@pytest.mark.parametrize("main", sorted(_SKIPS_TOKEN_AUTH))
+def test_every_route_a_service_serves_is_checked(main: str) -> None:
+    """A served route is skipped by the middleware exactly when it is reviewed token-free;
+    every other one is walked through _ROUTERS, or declared in the main with a policy (and,
+    if that policy admits a service token, listed in _SERVICE_TOKEN_ROUTES)."""
+    module = importlib.import_module(main)
+    app = module.app
+    docs = {app.openapi_url, app.docs_url, app.swagger_ui_oauth2_redirect_url, app.redoc_url}
+    # include_router copies a route but keeps its endpoint function.
+    walked = {route.endpoint for _, route in _ROUTES}
+    token_free = {
+        route.endpoint for name, route in _ROUTES if _listed(name, route, _TOKEN_FREE_ROUTES)
+    }
+    problems = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            if getattr(route, "path", None) not in docs:
+                problems.append(
+                    f"not an APIRoute, so no test checks it; serve it from a router in _ROUTERS: {route!r}"
+                )
+            continue
+        where = f"{_methods(route)} {route.path} ({route.endpoint.__module__})"
+        skipped = _SKIPS_TOKEN_AUTH[main](module, route.path)
+        free = route.endpoint in token_free or _listed(main, route, _TOKEN_FREE_APP_ROUTES)
+        if skipped and not free:
+            problems.append(
+                "the middleware skips it but it is not in _TOKEN_FREE_ROUTES (router route) "
+                f"or _TOKEN_FREE_APP_ROUTES (app route): {where}"
+            )
+        elif free and not skipped:
+            problems.append(
+                "listed in _TOKEN_FREE_ROUTES or _TOKEN_FREE_APP_ROUTES but the middleware "
+                f"authenticates it; drop the entry or add the path to the main's skip list: {where}"
+            )
+        elif skipped or route.endpoint in walked:
+            continue
+        elif route.endpoint.__module__ != main or not _policies(route):
+            problems.append(
+                "no test checks its token policy; add its router to _ROUTERS, "
+                f"or give the app route a token policy: {where}"
+            )
+        elif any(policy.kind == "service" or policy.service_scopes for policy in _policies(route)) and any(
+            _SERVICE_TOKEN_ROUTES.get((main, method, route.path)) != _service_scopes(route)
+            for method in _methods(route)
+        ):
+            problems.append(
+                f"admits a service token but is not in _SERVICE_TOKEN_ROUTES as ({main!r}, method, path) "
+                f"with scopes {sorted(_service_scopes(route))}: {where}"
+            )
+    assert not problems, f"{main}: {problems}"
+
+
+def test_every_reviewed_entry_names_a_route() -> None:
+    """A stale entry would pre-approve whatever route later lands at its path."""
+    known = {(name, method, route.path) for name, route in _ROUTES for method in _methods(route)}
+    for main in _SKIPS_TOKEN_AUTH:
+        app = importlib.import_module(main).app
+        known |= {
+            (main, method, route.path)
+            for route in app.routes
+            if isinstance(route, APIRoute)
+            for method in _methods(route)
+        }
+    stale = sorted((_TOKEN_FREE_ROUTES | _TOKEN_FREE_APP_ROUTES | set(_SERVICE_TOKEN_ROUTES)) - known)
+    assert not stale, f"_TOKEN_FREE_ROUTES, _TOKEN_FREE_APP_ROUTES or _SERVICE_TOKEN_ROUTES name no route: {stale}"
