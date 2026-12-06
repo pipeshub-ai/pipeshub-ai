@@ -138,7 +138,10 @@ class Mark:
         self.name = later.name or self.name
         self.moved = self.moved or later.moved
         self.regroup = self.regroup or later.regroup
-        self.revocations = self.revocations + [r for r in later.revocations if r not in self.revocations]
+        # A later grant to a user ends the removal still owed for them: retried, it would take access Box now gives.
+        # A group's is kept: a mark does not say whether a later group event granted or named only (fails closed).
+        kept = [r for r in self.revocations if not (r[0] == 'USER' and r[1] in later.shared_with)]
+        self.revocations = kept + [r for r in later.revocations if r not in kept]
         # A newer event is read again however often the older one failed.
         self.attempts = 0
 

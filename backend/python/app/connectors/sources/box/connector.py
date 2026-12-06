@@ -2030,7 +2030,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             user, readers, stored=unreached, sweep=sweep, owner_reads=(user.email or "").lower() in readers,
         )
         await self._apply_sweep(sweep)
-        self._unvouched |= (sweep.failed | sweep.held) - {u.record.external_record_id for u in sweep.writes}
+        self._unvouched |= (sweep.failed | (sweep.held - sweep.shown)) - {u.record.external_record_id for u in sweep.writes}
 
     async def _pipeshub_emails(self, *, everyone: bool = False) -> set[str]:
         """The emails of the active PipesHub users, lowercased; with ``everyone``, of every user of the org, active or not.
@@ -2347,8 +2347,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def _grant_holders(self, item_id: str, *, held: set[str] | None = None) -> set[str] | None:
         """The linked accounts holding a grant on a stored record or on a folder of its drive above it: users with one of
         their own, and the members of groups with one (by this run's group lists). None when the graph could not be
-        read. With ``held``, also None when a group holds a grant and, unlicensed, no group's members were read; the
-        item then goes into ``held``."""
+        read. With ``held``: when a group holds a grant and, unlicensed, no group's members were read, the item goes into
+        ``held`` (kept unless someone shows it), and the user grantees are still answered."""
         processor = self.data_entities_processor
         try:
             record = await processor.get_record_by_external_id(self.connector_id, item_id)
@@ -2378,7 +2378,6 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             return None
         if held is not None and groups and await self._copies_no_source_access():
             held.add(item_id)
-            return None
         by_login = {(u.email or "").lower(): box_id for box_id, u in self._linked_users.items() if u.email}
         found = {by_login[e] for u in users if (e := (getattr(u, "email", None) or "").lower()) in by_login}
         for group_id in groups:
@@ -2443,7 +2442,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 grantees_asked = True
                 grantees = await self._grantees_of(item_id, held=sweep.held)
                 if grantees is None:
-                    failed = item_id not in sweep.held
+                    failed = True
                     break
                 order += [g for g in grantees if g not in order]
                 continue
@@ -2838,18 +2837,19 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         await self._apply_sweep(sweep)
         await self._delete_trashed_after_a_gap(sweep)
         spare = sweep.failed - {u.record.external_record_id for u in sweep.writes}
-        self._asks_answered |= set(sweep.kinds) - spare - sweep.held
+        held = sweep.held - sweep.shown
+        self._asks_answered |= set(sweep.kinds) - spare - held
         if spare:
             self._unvouched |= spare
             kept = await self._record_ids(await self._spared_by_count(spare))
             self._keep_records(sorted(kept.values()))
-        if sweep.held:
-            self._unvouched |= sweep.held
-            self._keep_records(sorted((await self._record_ids(sweep.held)).values()))
+        if held:
+            self._unvouched |= held
+            self._keep_records(sorted((await self._record_ids(held)).values()))
         swept = self._read_complete and not self._sign_in_refused
         self._read_complete = run_complete and swept
         self.logger.info("box.sweep.done", extra={
-            "records_read": len(sweep.kinds), "records_shown": len(sweep.shown), "records_kept": len(spare | sweep.held),
+            "records_read": len(sweep.kinds), "records_shown": len(sweep.shown), "records_kept": len(spare | held),
         })
         return swept
 

@@ -1748,14 +1748,20 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 ]
 
                 results = await asyncio.gather(*sync_tasks, return_exceptions=True)
+                gate_failure: LicenceGateUnreadable | None = None
                 for user, result in zip(batch, results):
                     if not isinstance(result, BaseException):
                         continue
+                    if isinstance(result, LicenceGateUnreadable):
+                        gate_failure = result
                     drive_id = self._user_drive_ids.get(user.source_user_id)
                     if drive_id:
                         await self._keep_stored_drive(drive_id)
                     else:
                         self._unsynced_drive_owners.add(user.source_user_id)
+                if gate_failure is not None:
+                    # Its drives kept above; the run fails rather than report a sync whose access limit is unknown.
+                    raise gate_failure
                 await asyncio.sleep(1)
 
             self.logger.info("Completed processing all user batches")

@@ -414,7 +414,7 @@ class TestWhoTheSweepAsks:
 
     async def test_unlicensed_a_group_held_record_is_held_not_taken_as_unseen(self, box_api, db, checkpoints) -> None:
         """Unlicensed, no group's members are read, so who holds f.txt through g-team is unknown: the sweep's lookup
-        answers None and puts it in ``held`` (kept by the full sync, uncounted), rather than asking only bob."""
+        puts it in ``held`` (kept by the full sync, uncounted, unless someone shows it) and still names bob to ask."""
         box_api.resolves_groups = True
         grantee_world(box_api, db)
         add(box_api, db, "u-dee")
@@ -423,9 +423,10 @@ class TestWhoTheSweepAsks:
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+        connector._group_members = {}  # as the unlicensed group refresh leaves it
 
         held: set[str] = set()
-        assert await connector._grantees_of("file-f", held=held) is None and held == {"file-f"}
+        assert await connector._grantees_of("file-f", held=held) == ["u-bob"] and held == {"file-f"}
         assert await connector._grantees_of("file-f") is not None, "walks and events keep their answer"
 
     async def test_the_sweep_writes_what_a_pipeshub_user_inactive_in_pipeshub_reads(self, box_api, db, checkpoints) -> None:

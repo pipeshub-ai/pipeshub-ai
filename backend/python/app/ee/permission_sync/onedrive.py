@@ -345,6 +345,8 @@ class OneDrivePermissionsMixin:
                 if child.folder is not None:
                     await self._update_folder_children_permissions(drive_id=drive_id, folder_id=child.id, walk=walk)
 
+            except LicenceGateUnreadable:
+                raise  # not one unread child: the item's handler holds the page, or stops the run
             except Exception as child_ex:
                 self.logger.error(f"Error updating child {child.id}: {child_ex}", exc_info=True)
                 if child.id not in walk.unread_items:

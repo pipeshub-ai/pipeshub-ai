@@ -13,6 +13,7 @@ import pytest
 from app.connectors.sources.microsoft.onedrive.connector import (
     DrivePageIncompleteError,
     OneDriveConnector,
+    OneDriveUserStatus,
 )
 from app.ee.permission_sync.onedrive import (
     LicenceGateUnreadable,
@@ -134,6 +135,34 @@ async def test_an_unreadable_access_limit_does_not_drop_the_item(hold: bool, rai
     # Neither returned as nothing (the page would be saved past it) nor swallowed.
     with pytest.raises(raised):
         await connector._process_delta_item(item, hold_page_on_incomplete_walk=hold)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_access_limit_in_a_folder_walk_is_not_taken_as_one_unread_child() -> None:
+    connector = _connector(gated=False)
+    child = _item()
+    child.id, child.folder = "child-1", None
+    connector.msgraph_client.list_folder_children = AsyncMock(return_value=[child])
+    connector._inherits_parent_access = AsyncMock(side_effect=LicenceGateUnreadable("limit not set"))
+
+    with pytest.raises(LicenceGateUnreadable):
+        await connector._update_folder_children_permissions("drive-1", "folder-1")
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_access_limit_fails_the_run_and_keeps_the_drive() -> None:
+    connector = _connector(gated=False)
+    user = MagicMock(email="a@x.test", source_user_id="user-1")
+    connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[user])
+    connector._user_has_onedrive = AsyncMock(return_value=OneDriveUserStatus.AVAILABLE)
+    connector._notify_onedrive_user_failures = AsyncMock()
+    connector._run_sync_with_yield = AsyncMock(side_effect=LicenceGateUnreadable("limit not set"))
+    connector._user_drive_ids = {"user-1": "drive-1"}
+    connector._keep_stored_drive = AsyncMock()
+
+    with pytest.raises(LicenceGateUnreadable):
+        await connector._process_users_in_batches([user])
+    connector._keep_stored_drive.assert_awaited_once_with("drive-1")
 
 
 @pytest.mark.asyncio
