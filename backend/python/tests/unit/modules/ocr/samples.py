@@ -266,3 +266,44 @@ def annotation_images_pdf(count: int, width: int, height: int, *, nested: bool =
     if nested:
         objects.append(_stream(draw, appearance))
     return _pdf(objects)
+
+
+def font_file(name: str = "DejaVuSans.ttf") -> str | None:
+    """A system font with Latin, Greek and Cyrillic glyphs (Pillow's own default font has Latin only)."""
+    import glob
+
+    found = sorted(glob.glob(f"/usr/share/fonts/**/{name}", recursive=True))
+    return found[0] if found else None
+
+
+def degraded_scan_pdf(
+    lines: list[str], font: str, *, dpi: int = 200, pt: float = 11.0, degrade: dict[str, float] | None = None,
+    seed: int = 0,
+) -> bytes:
+    """One page of ``lines`` in ``font``, optionally degraded as a poor scanner would: rotated, blurred, speckled and
+    saved as a low-quality JPEG (``degrade``: rot, blur, noise share of pixels, JPEG q)."""
+    from PIL import ImageFilter
+
+    rnd = random.Random(seed)
+    width, height = int(8.27 * dpi), int(11.69 * dpi)
+    background = 232 if degrade else 255
+    image = Image.new("L", (width, height), background)
+    draw = ImageDraw.Draw(image)
+    face = ImageFont.truetype(font, int(pt / 72 * dpi))
+    y = dpi
+    for line in lines:
+        draw.text((int(dpi * 0.8), y), line, fill=20 if degrade else 0, font=face)
+        y += int(pt / 72 * dpi * 1.8)
+    quality = 75
+    if degrade:
+        image = image.rotate(degrade.get("rot", 0.0), fillcolor=background, expand=False)
+        image = image.filter(ImageFilter.GaussianBlur(degrade.get("blur", 0.0)))
+        pixels = image.load()
+        for _ in range(int(width * height * degrade.get("noise", 0.0))):
+            pixels[rnd.randrange(width), rnd.randrange(height)] = rnd.choice((0, 255))
+        quality = int(degrade.get("q", 40))
+    jpeg = io.BytesIO()
+    image.convert("RGB").save(jpeg, "JPEG", quality=quality)
+    out = io.BytesIO()
+    Image.open(io.BytesIO(jpeg.getvalue())).save(out, "PDF", resolution=dpi)
+    return out.getvalue()

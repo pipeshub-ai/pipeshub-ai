@@ -8,7 +8,9 @@ import pytest
 
 from app.modules.ocr.cpu_chain import (
     CpuOcrProvider,
+    looks_alike,
     mean_confidence,
+    merge_page,
     merged,
     pages_in_other_scripts,
 )
@@ -254,15 +256,21 @@ CYRILLIC_LINE = [("XKypHan", 0.967), ("o6cnyxuBaHMa", 0.339), ("HacocHOi", 0.571
 GREEK_LINE_REREAD = [("ε", 0.566), ("λι", 0.98), ("τ", 0.977), ("σ", 0.999), ("ατλιτασι", 0.765)]
 
 
-@pytest.mark.parametrize("latin", [CYRILLIC_WORD, CYRILLIC_TWO_WORDS], ids=["one-word", "two-words"])
-async def test_a_short_cyrillic_page_read_as_confident_look_alikes_is_not_indexed(latin) -> None:
+@pytest.mark.parametrize(
+    ("latin", "reason"),
+    [(CYRILLIC_WORD, "low_confidence"), (CYRILLIC_TWO_WORDS, "unsupported_script")],
+    ids=["one-word", "two-words"],
+)
+async def test_a_short_cyrillic_page_read_as_confident_look_alikes_is_not_indexed(latin, reason: str) -> None:
+    """On a one-word page a re-read that found nothing says nothing of the script; with more, OnnxTR saw text the
+    re-read could not find: another script."""
     engines = Engines(latin={1: _lines_page(1, latin)}, other={1: OcrPage(1, ())})
 
     result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
 
     assert engines.calls == [("onnxtr", [1]), ("rapidocr", [1])]
     assert result.pages == () and result.failed_pages == (1,)
-    assert dict(result.unread) == {1: "low_confidence"}
+    assert dict(result.unread) == {1: reason}
 
 
 async def test_a_one_word_japanese_page_the_reread_finds_nothing_on_is_not_called_an_unsupported_script() -> None:
@@ -331,3 +339,131 @@ def test_a_reread_keeps_the_reason_of_a_page_the_first_engine_could_not_read() -
     out = merged(base, OcrResult(OTHER_ID, (_page(2, 0.95),)), LATIN_ID)
 
     assert (out.failed_pages, out.unread) == ((3,), ((3, "out_of_memory"),))
+
+
+
+# Mixed-case Latin: brand names, product lines and code identifiers. None of them is another script.
+LATIN_MIXED_CASE = [
+    "JavaScript", "PowerPoint", "YouTube", "iPhone", "McDonald", "LinkedIn", "PayPal", "GitHub", "WordPress",
+    "SharePoint", "OneDrive", "PostgreSQL", "eBay", "getUserById", "setTimeout", "innerHTML", "TypeScript", "camelCase",
+    "MongoDB", "DynamoDB", "OpenSearch", "MySQL", "WiFi", "eSIM", "iOS", "macOS", "iPad", "MacBook", "iCloud", "DeVries",
+    "MacArthur", "XMLHttpRequest", "JSONDecodeError", "IOError", "OAuth",
+]
+LATIN_MIXED_CASE_LINES = [
+    "eBay PayPal YouTube LinkedIn GitHub",
+    "getUserById setTimeout innerHTML",
+    "PostgreSQL MySQL MongoDB DynamoDB OpenSearch",
+    "WiFi eSIM iOS macOS",
+    "The iPhone and iPad sync with the MacBook through iCloud",
+    "Call getUserById before setTimeout in the JavaScript client",
+    "Signed by McDonald, DeVries, MacArthur and O'Neill",
+]
+# OnnxTR's reads of Cyrillic lines, measured on real scans. (Some read as plain words, "NlerpoBa TpeTbe Mapra": those
+# come with a low confidence, which routes them.)
+CYRILLIC_READS = [
+    "XKypHan", "XKypHan CTaHLMM", "XKypHan 06cnyKHBaHHR HacoCHOi CTaHLMM",
+    "KnanaH 3aMeHËH nochie nageHMA AaBneHMa",
+    "XKypHan o6cnyxuBaHMa HacocHOi CTaHLMM",
+]
+
+
+def _words(text: str, confidence: float = 0.98) -> list[OcrWord]:
+    return [OcrWord(w, (0.05 * i, 0.1, 0.05 * i + 0.04, 0.12), confidence) for i, w in enumerate(text.split())]
+
+
+@pytest.mark.parametrize("word", LATIN_MIXED_CASE)
+def test_a_mixed_case_latin_word_is_never_another_script(word: str) -> None:
+    assert not looks_alike(_words(word))
+
+
+@pytest.mark.parametrize("line", LATIN_MIXED_CASE_LINES)
+def test_a_line_of_names_and_identifiers_is_never_another_script(line: str) -> None:
+    assert not looks_alike(_words(line))
+
+
+@pytest.mark.parametrize("line", CYRILLIC_READS)
+def test_onnxtr_reads_of_cyrillic_are_look_alikes(line: str) -> None:
+    assert looks_alike(_words(line))
+
+
+def _plain_lines(n: int) -> list[list[tuple[str, float]]]:
+    words = "approval account server agenda meeting action schedule storage backup payment delivery term".split()
+    return [[(words[(row * 5 + i) % len(words)], 0.99) for i in range(6)] for row in range(n)]
+
+
+@pytest.mark.parametrize("heading", LATIN_MIXED_CASE[:12])
+async def test_a_latin_page_under_a_mixed_case_heading_stays_with_onnxtr(heading: str) -> None:
+    engines = Engines(latin={1: _lines_page(1, [[(heading, 0.99)], *_plain_lines(6)])})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert engines.calls == [("onnxtr", [1])]
+    assert result.pages[0].text.split("\n")[0] == heading and result.unread == ()
+
+
+def test_a_reread_never_takes_words_from_a_confident_latin_line() -> None:
+    """The second engine read the degraded page worse ("da meeting", "hipment"): every confident line of OnnxTR's is
+    kept word for word, and nothing is lost."""
+    first = _lines_page(1, [[("GitHub", 0.99)], *_plain_lines(3)])
+    worse = _lines_page(1, [[("GitHub", 0.99)], [("da", 0.99), ("meeting", 0.99)], [("hipment", 0.99)], []][:3])
+
+    page, lost = merge_page(first, worse, 0.85)
+
+    assert page.text == first.text and lost is None
+
+
+def test_a_low_confidence_line_takes_the_reread_only_when_it_is_better_and_no_shorter() -> None:
+    first = _lines_page(1, [[("Maintenance", 0.99), ("log", 0.99)], [("Inspectcr", 0.5), ("Ilse", 0.5), ("Varga", 0.6)]])
+    better = _lines_page(1, [[("Maintenance", 0.99), ("log", 0.99)], [("Inspector", 0.97), ("Ilse", 0.97), ("Varga", 0.97)]])
+    shorter = _lines_page(1, [[("Maintenance", 0.99), ("log", 0.99)], [("Varga", 0.99)]])
+
+    assert merge_page(first, better, 0.85)[0].text == "Maintenance log\nInspector Ilse Varga"
+    assert merge_page(first, shorter, 0.85)[0].text == "Maintenance log\nInspectcr Ilse Varga"
+
+
+def test_a_look_alike_line_the_reread_found_nothing_for_is_lost_and_said_so() -> None:
+    first = _lines_page(1, [LATIN_LINE, CYRILLIC_LINE])
+
+    page, lost = merge_page(first, _lines_page(1, [LATIN_LINE]), 0.85)
+
+    assert page.text == "Pump station 14 maintenance" and lost == "unsupported_script"
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [([("blurred", 0.4)], "low_confidence"), ([("OTYeT", 0.5), ("O", 0.6), ("nposepke", 0.4)], "unsupported_script")],
+    ids=["one-word", "several-words"],
+)
+def test_a_low_confidence_line_the_reread_found_nothing_for_is_lost_and_said_so(line, reason: str) -> None:
+    first = _lines_page(1, [LATIN_LINE, line])
+
+    page, lost = merge_page(first, _lines_page(1, [LATIN_LINE]), 0.85)
+
+    assert page.text == "Pump station 14 maintenance" and lost == reason
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        [("Mpotokon", 0.7), ("3aceAaHMA", 0.5), ("KoMMccMM", 0.6)],  # "Протокол заседания комиссии"
+        [("#9=", 0.345), ("IEAE", 0.392), ("2", 0.413), ("02", 0.529)],  # "회의록 프로젝트 진행 상황", measured
+    ],
+    ids=["russian-three-words", "korean-line"],
+)
+async def test_a_one_line_page_in_a_script_no_engine_reads_says_so(line) -> None:
+    """A line of several words the re-read found nothing on: another script, as before."""
+    engines = Engines(latin={1: _lines_page(1, [line])}, other={1: OcrPage(1, ())})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert dict(result.unread) == {1: "unsupported_script"}
+
+
+def test_a_reread_mostly_in_cjk_replaces_the_page() -> None:
+    """OnnxTR's stray marks on a Japanese page ("C") never join RapidOCR's read of it."""
+    first = _lines_page(1, [[("RTECI", 0.5), ("7i", 0.4)], [("C", 0.99)], [("LLEETET", 0.5)]])
+    reread = _lines_page(1, [[(c, 0.99) for c in "契約書第三条"], [(c, 0.99) for c in "納品は末日まで"]])
+
+    page, lost = merge_page(first, reread, 0.85)
+
+    assert (page, lost) == (reread, None)

@@ -67,12 +67,37 @@ def _letters(page: OcrPage | None) -> int:
     return sum(c.isalpha() for c in page.text) if page is not None else 0
 
 
+def _odd_word(text: str) -> bool:
+    """Whether ``text`` reads like OnnxTR's Latin look-alikes of a Cyrillic word: a lower-case letter followed by an
+    upper-case one, together with a lone capital that starts no word part ("XKypHan": X, "CTaHLMM": C, "KnanaH": H)
+    or a digit right before a lower-case letter ("06cnyKHBaHHR"). Brand names and code identifiers split into parts of
+    two letters or more, or end in an acronym (GitHub, iPhone, PostgreSQL, getUserById, XMLHttpRequest), so they
+    never count."""
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < 2 or not any(a.islower() and b.isupper() for a, b in itertools.pairwise(text)):
+        return False
+    if any(a.isdigit() and b.isalpha() and b.islower() for a, b in itertools.pairwise(text)):
+        return True
+    index = 0
+    while index < len(text):
+        if not text[index].isupper():
+            index += 1
+            continue
+        run = index
+        while run < len(text) and text[run].isupper():
+            run += 1
+        # A run of capitals before a lower-case letter: its last capital starts the next part.
+        acronym = run - index - (1 if run < len(text) and text[run].islower() else 0)
+        if acronym == 1:
+            return True
+        index = run
+    return False
+
+
 def looks_alike(words: Sequence[OcrWord]) -> bool:
-    """Most of the words carry an upper-case letter right after a lower-case one ("XKypHan", "CTaHLMM"): how OnnxTR's
-    Latin recognizer reads Cyrillic, with high confidence. Latin text has that only in a few names (iPhone)."""
+    """Most of the words read like OnnxTR's Latin look-alikes of Cyrillic (``_odd_word``)."""
     texts = [w.text for w in words if sum(c.isalpha() for c in w.text) >= 2]
-    odd = sum(any(a.islower() and b.isupper() for a, b in itertools.pairwise(t)) for t in texts)
-    return 2 * odd > len(texts)
+    return 2 * sum(_odd_word(t) for t in texts) > len(texts)
 
 
 def _unsupported_line(line: OcrLine) -> bool:
@@ -80,15 +105,66 @@ def _unsupported_line(line: OcrLine) -> bool:
     return script is not None and script not in SUPPORTED_SCRIPTS
 
 
-def _foreign_latin_line(line: OcrLine, threshold: float) -> bool:
-    """A line of OnnxTR's read that is likely in another script: look-alike words, or a low mean confidence."""
-    return looks_alike(line.words) or (line.confidence is not None and line.confidence < threshold)
+def _overlap(a: OcrLine, b: OcrLine) -> float:
+    return max(0.0, min(a.bbox[3], b.bbox[3]) - max(a.bbox[1], b.bbox[1]))
 
 
-def _covered(line: OcrLine, lines: Sequence[OcrLine]) -> bool:
-    """Whether a line of ``lines`` overlaps ``line`` vertically: the re-read found text where it is."""
-    top, bottom = line.bbox[1], line.bbox[3]
-    return any(min(bottom, other.bbox[3]) > max(top, other.bbox[1]) for other in lines)
+def _confidence(lines: Sequence[OcrLine]) -> float:
+    known = [w.confidence for line in lines for w in line.words if w.confidence is not None]
+    return sum(known) / len(known) if known else 0.0
+
+
+def merge_page(first: OcrPage, reread: OcrPage, threshold: float) -> tuple[OcrPage, str | None]:
+    """OnnxTR's read of a page with RapidOCR's re-read merged in line by line, and why text was lost, if it was.
+
+    A line of OnnxTR's that is neither look-alikes nor under ``threshold`` is kept as it is: a Latin line never loses
+    words to the second engine. Each other line is matched with the re-read's lines that overlap it (by height):
+    - none (or under ``MIN_LINE_LETTERS`` letters): the re-read found nothing there; the line is dropped
+      (``unsupported_script`` for look-alikes or a line of several words, ``low_confidence`` for one word);
+    - in a script no engine reads: dropped, ``unsupported_script``;
+    - CJK: the re-read's lines replace it;
+    - otherwise (Latin): the re-read's lines replace it only when more confident and with no fewer words.
+    A re-read line that overlaps none of OnnxTR's is added when it is CJK or Latin above ``threshold``. A re-read
+    mostly in CJK replaces the page: OnnxTR reads no CJK, so its lines there are noise.
+    """
+    if dominant_script(reread.text, MIN_LINE_LETTERS) == CJK:
+        return reread, None
+    matched: dict[int, list[OcrLine]] = {}
+    extra: list[OcrLine] = []
+    for line in reread.lines:
+        overlaps = [_overlap(line, own) for own in first.lines]
+        best = max(range(len(overlaps)), key=overlaps.__getitem__, default=None)
+        if best is None or overlaps[best] <= 0:
+            extra.append(line)
+        else:
+            matched.setdefault(best, []).append(line)
+    lines: list[OcrLine] = []
+    lost: str | None = None
+    for index, own in enumerate(first.lines):
+        alike = looks_alike(own.words)
+        if not alike and (own.confidence is None or own.confidence >= threshold):
+            lines.append(own)
+            continue
+        cover = sorted(matched.get(index, []), key=lambda line: line.bbox[0])
+        text = " ".join(line.text for line in cover)
+        script = dominant_script(text, MIN_LINE_LETTERS)
+        if sum(c.isalpha() for c in text) < MIN_LINE_LETTERS:
+            cover = []  # a stray mark or two is not a read of the line
+        if not cover or (script is not None and script not in SUPPORTED_SCRIPTS):
+            # Words OnnxTR saw where the re-read, which reads Latin and CJK, saw none: another script.
+            lost = lost or ("unsupported_script" if alike or cover or len(own.words) >= 2 else "low_confidence")
+        elif script == CJK or (
+            _confidence(cover) > _confidence([own]) and sum(len(c.words) for c in cover) >= len(own.words)
+        ):
+            lines.extend(cover)
+        else:
+            lines.append(own)
+    for line in extra:
+        script = dominant_script(line.text, MIN_LINE_LETTERS)
+        if script == CJK or (script == LATIN and _confidence([line]) >= threshold):
+            lines.append(line)
+    lines.sort(key=lambda line: (line.bbox[1], line.bbox[0]))
+    return OcrPage(first.page_number, tuple(lines), first.box_source, first.language), lost
 
 
 def why_unread(page: OcrPage, first: OcrPage | None, threshold: float) -> str | None:
@@ -97,8 +173,8 @@ def why_unread(page: OcrPage, first: OcrPage | None, threshold: float) -> str | 
     script = dominant_script(page.text)
     if script is not None and script not in SUPPORTED_SCRIPTS:
         return "unsupported_script"
-    if first is not None and not page.words:
-        # The re-read found no text at all: its script is unknown (a one-word page in any script reads so).
+    if first is not None and not page.words and len(first.words) < 2:
+        # Nothing read on a one-word page: its script is unknown (a one-word Japanese page reads so).
         return "low_confidence"
     if first is not None and _letters(page) < MIN_LETTER_SHARE * _letters(first):
         return "unsupported_script"
@@ -121,27 +197,24 @@ def trusted(
     result: OcrResult, threshold: float, first: OcrResult | None = None, *, latin_read: bool = False
 ) -> OcrResult:
     """``result`` without the pages ``why_unread`` refuses (listed as failed, with their reason) and without the lines
-    in another script (the page kept, listed with the reason: partial). ``latin_read``: ``result`` is OnnxTR's own."""
+    in another script (the page kept, listed with the reason: partial). ``first``: OnnxTR's read, when ``result`` is
+    the merge of a re-read into it. ``latin_read``: ``result`` is OnnxTR's own. A page already listed in
+    ``result.unread`` but kept (read in part by the merge) stays listed."""
     unread = dict(result.unread)
     pages: list[OcrPage] = []
     for page in result.pages:
-        before = first.page(page.page_number) if first is not None else None
-        reason = why_unread(page, before, threshold)
+        reason = why_unread(page, first.page(page.page_number) if first is not None else None, threshold)
         kept = _lines_kept(page, latin_read=latin_read) if reason is None else ()
         if reason is None and not kept:
             reason = "unsupported_script"
         if reason is not None:
             unread[page.page_number] = reason
             continue
-        lost = before is not None and any(
-            _foreign_latin_line(line, threshold) and not _covered(line, kept) for line in before.lines
-        )
-        if len(kept) < len(page.lines) or lost:
+        if len(kept) < len(page.lines):
             unread[page.page_number] = "unsupported_script"
         pages.append(OcrPage(page.page_number, kept, page.box_source, page.language) if kept != page.lines else page)
-    if len(unread) == len(result.unread):
-        return result
-    logger.info("ocr.pages_unread", extra={"pages": len(unread), "reasons": ",".join(sorted(set(unread.values())))})
+    if unread != dict(result.unread):
+        logger.info("ocr.pages_unread", extra={"pages": len(unread), "reasons": ",".join(sorted(set(unread.values())))})
     kept_numbers = {p.page_number for p in pages}
     failed = tuple(sorted({*result.failed_pages, *(n for n in unread if n not in kept_numbers)}))
     return OcrResult(result.identity, tuple(pages), failed, tuple(sorted(unread.items())))
@@ -149,23 +222,33 @@ def trusted(
 
 def pages_in_other_scripts(result: OcrResult, threshold: float) -> list[int]:
     """The pages of a Latin read likely in another script, in whole or in part: a mean word confidence under
-    ``threshold``, or a line of look-alike words."""
+    ``threshold``, or a line of look-alike words. A re-read of them is merged line by line (``merge_page``)."""
     out = []
     for page in result.pages:
         confidence = mean_confidence(page)
         if (confidence is not None and confidence < threshold) or any(looks_alike(line.words) for line in page.lines):
             out.append(page.page_number)
     return out
-
-
-def merged(base: OcrResult, replacement: OcrResult, identity: OcrIdentity) -> OcrResult:
-    """``base`` with the pages ``replacement`` read put in their place."""
+def merged(base: OcrResult, replacement: OcrResult, identity: OcrIdentity, threshold: float | None = None) -> OcrResult:
+    """``base`` with the pages ``replacement`` read merged in: line by line (``merge_page``) when ``threshold`` is
+    given and ``base`` read the page, else the re-read page in its place. A page that lost text is listed in
+    ``unread`` with the reason, and kept."""
+    own = {p.page_number: p for p in base.pages}
     replaced = {p.page_number: p for p in replacement.pages}
-    pages = [replaced.pop(p.page_number, p) for p in base.pages]
-    pages.extend(replaced.values())
-    failed = [n for n in base.failed_pages if n not in {p.page_number for p in pages}]
-    reasons = tuple((n, reason) for n, reason in base.unread if n in failed)
-    return OcrResult(identity, tuple(sorted(pages, key=lambda p: p.page_number)), tuple(sorted(set(failed))), reasons)
+    reasons = dict(base.unread)
+    pages: list[OcrPage] = []
+    for number in sorted({*own, *replaced}):
+        if number in replaced and number in own and threshold is not None:
+            page, lost = merge_page(own[number], replaced[number], threshold)
+            if lost is not None:
+                reasons[number] = lost
+        else:
+            page = replaced.get(number) or own[number]
+        pages.append(page)
+    read = {p.page_number for p in pages}
+    failed = tuple(sorted({n for n in base.failed_pages if n not in read}))
+    unread = tuple(sorted((n, r) for n, r in reasons.items() if n in failed or n in read))
+    return OcrResult(identity, tuple(pages), failed, unread)
 
 
 class CpuOcrProvider:
@@ -227,4 +310,4 @@ class CpuOcrProvider:
             logger.warning("ocr.engine.unavailable", extra={"ocr_engine": "rapidocr", "pages": len(other)})
             return trusted(latin, threshold, latin_read=True)
         logger.info("ocr.script_route", extra={"pages": len(other), "ocr_engine": "rapidocr"})
-        return trusted(merged(latin, reread, self.identity), threshold, latin)
+        return trusted(merged(latin, reread, self.identity, threshold), threshold, latin)
