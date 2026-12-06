@@ -313,12 +313,12 @@ CONNECTOR_SHARDS = {
         "sharepoint",
     ),
     "connectors-2": (
-        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
-        "zammad_sim",
+        "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual",
+        "servicenow", "zammad_sim",
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
-    "connectors-5": ("google_drive_workspace", "s3"),
+    "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -426,7 +426,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
             "zoom",
@@ -436,14 +436,16 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "azure_blob": ("azure_blob",),
     "azure_files": ("azure_files",),
     "bookstack": ("bookstack", "bookstack_sim"),
+    # box_sim runs on dispatch only, so a Box code change runs core alone.
+    "box": (),
     "cifs": ("smb",),
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
     "dropbox": ("bookstack", "bookstack_sim"),
     "gcs": ("gcs",),
     "google_cloud_storage": ("gcs",),
-    "github": ("github", "github_teams"),
-    "github_teams": ("github", "github_teams"),
+    "github": ("github", "github_teams", "github_teams_sim"),
+    "github_teams": ("github", "github_teams", "github_teams_sim"),
     "gitlab": ("gitlab",),
     "gitlab_personal": ("gitlab",),
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
@@ -464,8 +466,12 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
+    # Marked box_sim, which no shard selects: it runs on dispatch only.
+    "box": (),
+    "jira": ("jira",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "github_teams": ("github_teams", "github_teams_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
@@ -474,18 +480,21 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
     "snowflake": (),
+    # Marked slack_sim, which no shard selects: it runs on dispatch only.
+    "slack": (),
 }
 # Shards whose suites import a connector test folder's helpers, beyond the
 # folder's own: MinIO's tests build on S3's, the personal GitHub suite on GitHub
 # Teams' (which, like GitLab's, uses Jira's block parser), Gmail and the individual
 # Google Drive suite on the workspace Drive suite's helpers, Salesforce on Gmail's
 # user helper, and the cleanup tests on core create MinIO, Postgres and S3 connectors.
+# jira_sim and google_drive_workspace_sim run on dispatch only, which the rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
     "github_teams": ("connectors-1",),
     "gmail": ("connectors-3",),
-    "google_drive_workspace": ("connectors-2", "connectors-4"),
-    "jira": ("connectors-1", "connectors-4"),
+    "google_drive_workspace": ("connectors-2", "connectors-4", "core"),
+    "jira": ("connectors-1", "connectors-4", "core"),
     "minio": ("core",),
     "postgres": ("core",),
     "s3": ("connectors-1", "core"),
