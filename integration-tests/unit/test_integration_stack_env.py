@@ -21,6 +21,7 @@ _TEMPLATE = _INTEGRATION / "env.template"
 # Set per run by the workflow or script that layers the file, not by a developer's env file.
 _PER_RUN = {"BOX_SIM_TLS_DIR", "GITHUB_SIM_TLS_DIR", "GOOGLE_SIM_TLS_DIR", "SHAREPOINT_SIM_TLS_DIR",
             "SLACK_SIM_TLS_DIR"}
+_PER_RUN = {"AZURE_FILES_SIM_TLS_DIR", "SHAREPOINT_SIM_TLS_DIR"}
 _STACKS = sorted(p for p in _INTEGRATION.glob("docker-compose.integration.*.yml"))
 
 

@@ -59,3 +59,7 @@ async def gcs_connector(
     state["bucket_name"] = state["resource_name"]
     yield state
     await destructor(gcs_storage, pipeshub_client, graph_provider, state, connector_type="GCS")
+
+
+# The fixtures of the simulator suite (*_sim_test.py).
+from connectors.object_storage_sim.world import object_storage_people, storage_world  # noqa: E402,F401

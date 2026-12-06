@@ -1,0 +1,63 @@
+# Azure Files simulator for the azure_files_sim suite (integration-tests/connectors/azure_files/
+# azure_files_sim_test.py). An override, used after the stack's own file:
+#
+#   deployment/docker-compose/integration/azure-files-sim/make-certs.sh "$AZURE_FILES_SIM_TLS_DIR"
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.azure-files-sim.yml up -d
+#
+# The connector refuses a file endpoint that is not https at a public address, whatever the stack allows elsewhere.
+# So azure-files-tls answers https://azurefiles-sim.test with a certificate from a CA made for the run (pipeshub-ai
+# trusts it through SSL_CERT_FILE), and takes that name only on a network of its own whose addresses count as
+# public. Nothing leaves the host: it is a local bridge network, and while it exists the host cannot reach the real
+# addresses of that /24. The test process uses the simulator's published port over plain http
+# (integration-tests/connectors/azure_files_sim.env). The account starts empty; each test makes its own shares.
+services:
+  azurefiles-sim:
+    image: ${AZURE_FILES_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["azurefiles"]
+    environment:
+      CONNSIM_SOURCES: azurefiles
+      CONNSIM_PRESET: small
+      # Shares, folders and file bytes live in one process's memory.
+      CONNSIM_WORKERS: "1"
+      CONNSIM_AZUREFILES_SHARES: ""
+      CONNSIM_AZUREFILES_SHARE_COUNT: "0"
+    # 8125 is the simulator's own port.
+    ports:
+      - "127.0.0.1:8125:80"
+    mem_limit: 1g
+
+  azure-files-tls:
+    image: nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    restart: always
+    depends_on:
+      azurefiles-sim:
+        condition: service_healthy
+    volumes:
+      - ./azure-files-sim/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${AZURE_FILES_SIM_TLS_DIR:?run azure-files-sim/make-certs.sh and set AZURE_FILES_SIM_TLS_DIR}/tls.pem:/etc/nginx/tls/tls.pem:ro
+      - ${AZURE_FILES_SIM_TLS_DIR}/tls.key:/etc/nginx/tls/tls.key:ro
+    networks:
+      default:
+      azure_files_public:
+        aliases:
+          - azurefiles-sim.test
+    mem_limit: 128m
+
+  pipeshub-ai:
+    environment:
+      - SSL_CERT_FILE=/etc/pipeshub-it/azure-files-ca-bundle.pem
+    volumes:
+      - ${AZURE_FILES_SIM_TLS_DIR}/ca-bundle.pem:/etc/pipeshub-it/azure-files-ca-bundle.pem:ro
+    networks:
+      default:
+      azure_files_public:
+    depends_on:
+      azure-files-tls:
+        condition: service_started
+
+networks:
+  azure_files_public:
+    ipam:
+      config:
+        - subnet: ${AZURE_FILES_SIM_SUBNET:-11.123.45.0/24}

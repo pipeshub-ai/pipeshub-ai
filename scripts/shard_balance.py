@@ -52,6 +52,9 @@ HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "zoom_sim"})
 # does not hold, so both stay out of nightly shards and core. s3_sim fits no
 # shard and runs on dispatch only.
 HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "s3_sim"})
+# does not hold, so both stay out of nightly shards and core. The object storage
+# simulator suites fit no shard and run on dispatch only.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "gcs_sim", "azure_blob_sim", "azure_files_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
@@ -177,6 +180,13 @@ def _conjuncts(tree: _Marker) -> list[_Marker]:
     return [tree]
 
 
+def _has_conjunct_not(tree: _Marker, name: str) -> bool:
+    """True when ``not name`` is one of the terms ``and``-ed at the top of the expression."""
+    if tree == ("not", ("id", name)):
+        return True
+    return tree[0] == "and" and (_has_conjunct_not(tree[1], name) or _has_conjunct_not(tree[2], name))
+
+
 def _always_excludes(expression: str, name: str) -> bool:
     """True when no marker assignment that includes ``name`` can match."""
     try:
@@ -185,6 +195,8 @@ def _always_excludes(expression: str, name: str) -> bool:
         return False
     # `... and not name and ...` excludes it whatever the rest says; core lines are such chains.
     if ("not", ("id", name)) in _conjuncts(tree):
+        return True
+    if _has_conjunct_not(tree, name):
         return True
     others = sorted(_marker_names(tree) - {name})
     # Anything else is checked by trying every assignment, so past a handful of markers, fail closed.
