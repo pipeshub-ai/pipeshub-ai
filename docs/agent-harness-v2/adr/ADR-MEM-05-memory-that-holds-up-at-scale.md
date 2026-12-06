@@ -206,7 +206,8 @@ Invariants:
 
 - After an edit the old wording is never current and cannot be relearned.
 - The edited fact never depends on a memory the person would not be served. It is merged into an existing copy only
-  if that copy is accepted, current, not suppressed and readable by them; otherwise the correction is stored.
+  if that copy is a different memory from the one being edited, and is accepted, current, not suppressed and
+  readable by them; otherwise the correction is stored. An edit is never merged into its own target.
 - An edit leaves one current copy of the fact (D3), and withdraws only the person's own duplicate proposals.
 - A correction is never itself settled as a duplicate, including when its text normalises to the target's own key
   (a change of case or punctuation). The target, and any proposal of the person's that holds the same fact, leave
