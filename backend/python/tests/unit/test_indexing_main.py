@@ -2424,9 +2424,12 @@ class TestMainLoopLagMonitor:
     ) -> None:
         """Registered for the running loop (so a vector call it held is excused), stopped however the lifespan exits."""
         from app.indexing_main import lifespan
+        from app.modules.parsers import parse_pool
         from app.utils import loop_lag_monitor
 
         monkeypatch.delenv("INDEXING_LOOP_LAG_WARN_SECONDS", raising=False)
+        # An exceptional exit skips the lifespan's shutdown, which is what clears the parse pool's governor.
+        monkeypatch.setattr(parse_pool._State, "governor", parse_pool._State.governor)
         mock_container = _make_container()
         mock_container._graph_provider = _make_graph_provider()
         mock_app = MagicMock()
