@@ -1063,6 +1063,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await register_scope_generation(app_container.config_service(), logger)
 
+    # What the container and its stores built (~76k objects) lives as long as the imports: frozen too, still before the
+    # first task starts. Measured in the service: a gen-2 pass takes 0.14-0.15 s without it, 0.09-0.10 s with it.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
+
     try:
         await telemetry.bind(app_container.config_service(), logger).start()
     except Exception as e:
