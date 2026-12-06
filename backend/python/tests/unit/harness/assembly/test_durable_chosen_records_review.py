@@ -152,6 +152,7 @@ def _gate(world: World, tool_state: dict[str, Any]) -> GroundingGate:
         setup=SimpleNamespace(query_info={"filters": {"apps": ["app-1"], "kb": []}}, blob_store=MagicMock()),
         retrieval_service=SimpleNamespace(search_with_filters=world.search_with_filters),
         graph_provider=AsyncMock(),
+        policy=SimpleNamespace(has_knowledge=True),
     )
     context = SimpleNamespace(org_id="o1", user_id="u1", user_info={}, tool_state=tool_state)
     return GroundingGate(
@@ -212,3 +213,45 @@ async def test_what_the_probes_review_notes_does_not_reach_the_runs_state(monkey
     await _probe(_world(), state)
     assert "review_disclosed" not in state
 
+
+
+@pytest.mark.asyncio
+async def test_a_probe_whose_strict_review_failed_is_a_failed_search_and_the_run_carries_the_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dropped results are not an absence: the run must not ask "couldn't find anything", and its answer carries
+    the notice a failed review owes, as the model's own search would have it."""
+    async def failing(context: Any, call_id: str, results: Any) -> Any:  # noqa: ANN401
+        raise RuntimeError("review is down")
+
+    monkeypatch.setattr(edition_services, "review_budget", lambda context: 0.0)
+    monkeypatch.setattr(edition_services, "review_retrieved", stamped(failing))
+    state: dict[str, Any] = {"org_id": "o1", "review_strict": True, "chosen_record_ids": ("r-old1",)}
+    with Rendering(), patch(f"{BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", new=AsyncMock()):
+        hits, searches, failed = await _gate(_world(), state)._knowledge("the subject", None, probe=True)  # pyright: ignore[reportPrivateUsage]
+    assert (hits, searches, failed) == ([], 1, True)
+    assert state.get("review_notice_due") is True
+
+
+@pytest.mark.asyncio
+async def test_the_agent_search_probe_keeps_the_notice_its_failed_review_owes_and_counts_as_failed() -> None:
+    """The probe through the agent's own search tool puts the run's state back after it; a failed review's notice is
+    not part of what is put back, and the dropped results are no absence."""
+
+    class _Search:
+        async def execute(self, **_: Any) -> Any:  # noqa: ANN401
+            state["review_notice_due"] = True  # what a strict review that failed notes on the request
+            state["final_results"] = []
+            return SimpleNamespace(success=True)
+
+    registry = SimpleNamespace(has=lambda name: True, resolve_by_name=lambda name: _Search())
+    state: dict[str, Any] = {"org_id": "o1", "review_strict": True}
+    context = SimpleNamespace(org_id="o1", user_id="u1", user_info={}, tool_state=state)
+    gate = GroundingGate(
+        SimpleNamespace(), context, None, SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None),  # type: ignore[arg-type]
+        registry=registry, offered=["knowledgegraph__search"],  # type: ignore[arg-type]
+    )
+    hits, searches, failed = await gate._knowledge("the subject", None, probe=True)  # pyright: ignore[reportPrivateUsage]
+    assert (hits, searches, failed) == ([], 1, True)
+    assert state.get("review_notice_due") is True
+    assert "final_results" not in state
