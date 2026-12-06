@@ -213,13 +213,26 @@ jobs:
               tests/integration/graph_db/postgres/test_kg_hierarchy.py::test_generated_worlds_read_from_kg_equal_the_walk
               tests/integration/graph_db/postgres/test_kg_trash.py::test_after_every_mutation_the_trash_from_kg_equals_the_walk
               tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_generated_worlds_list_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
-          # from shard 5, by test, as shard 7: the corpus and generated worlds of test_kg_read.py (8-10 min) and the mutation
+          # from shard 5, by test, as shard 7: the corpus and generated worlds of test_kg_read.py (8-10 min), its cases that read no
+          # planner statistics (each finds its own case in the generated worlds, about 16 s; shard 5 reached its 45 min limit with
+          # them; its plan gates, the blocked read and the read profile stay there), and the mutation
           # worlds of test_kg_kb_root.py (3 min), with test_conformance.py from shard 4 (7 min)
           - shard: 8
             graph_tests: >-
               tests/integration/graph_db/postgres/test_conformance.py
               tests/integration/graph_db/postgres/test_kg_read.py::test_the_corpus_answered_from_kg_equals_the_walk_and_the_oracle
               tests/integration/graph_db/postgres/test_kg_read.py::test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle
+              tests/integration/graph_db/postgres/test_kg_read.py::test_the_read_is_on_by_default_and_with_one
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_node_that_is_hidden_unstamped_or_refused_takes_the_walk_and_the_rest_does_not
+              tests/integration/graph_db/postgres/test_kg_read.py::test_the_literals_are_read_once_per_epoch_and_again_after_any_write_to_the_records_or_the_links
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_write_committed_between_the_epoch_and_the_literals_is_never_kept_under_the_older_epoch
+              tests/integration/graph_db/postgres/test_kg_read.py::test_with_the_switch_at_zero_nothing_reads_kg
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_connector_that_is_not_enforced_or_not_current_takes_the_walk
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_connector_with_a_change_waiting_takes_the_walk_until_it_is_drained
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_literal_kg_cannot_vouch_for_never_admits_and_the_node_takes_the_walk
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_class_row_that_is_missing_takes_the_walk
+              tests/integration/graph_db/postgres/test_kg_read.py::test_an_explicit_transaction_the_system_role_and_a_failing_read_take_the_walk
+              tests/integration/graph_db/postgres/test_kg_read.py::test_a_read_never_returns_another_orgs_rows
               tests/integration/graph_db/postgres/test_kg_kb_root.py::test_after_every_mutation_the_root_from_kg_equals_the_walk
           - shard: 5
             graph_tests: >-
@@ -241,6 +254,17 @@ jobs:
               --deselect=tests/integration/graph_db/postgres/test_kg_trash.py::test_after_every_mutation_the_trash_from_kg_equals_the_walk
               --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_the_corpus_answered_from_kg_equals_the_walk_and_the_oracle
               --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_the_read_is_on_by_default_and_with_one
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_node_that_is_hidden_unstamped_or_refused_takes_the_walk_and_the_rest_does_not
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_the_literals_are_read_once_per_epoch_and_again_after_any_write_to_the_records_or_the_links
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_write_committed_between_the_epoch_and_the_literals_is_never_kept_under_the_older_epoch
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_with_the_switch_at_zero_nothing_reads_kg
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_connector_that_is_not_enforced_or_not_current_takes_the_walk
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_connector_with_a_change_waiting_takes_the_walk_until_it_is_drained
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_literal_kg_cannot_vouch_for_never_admits_and_the_node_takes_the_walk
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_class_row_that_is_missing_takes_the_walk
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_an_explicit_transaction_the_system_role_and_a_failing_read_take_the_walk
+              --deselect=tests/integration/graph_db/postgres/test_kg_read.py::test_a_read_never_returns_another_orgs_rows
               --deselect=tests/integration/graph_db/postgres/test_kg_kb_root.py::test_after_every_mutation_the_root_from_kg_equals_the_walk
               --deselect=tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_the_corpus_lists_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
               --deselect=tests/integration/graph_db/postgres/test_kh_all_records_grants.py::test_generated_worlds_list_in_all_records_what_the_oracle_admits_and_what_the_read_by_id_lists
