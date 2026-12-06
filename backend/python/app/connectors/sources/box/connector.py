@@ -187,6 +187,7 @@ from app.sources.client.box.box import (
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
+from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -195,7 +196,8 @@ BULK_CAP_ITEM = "box_bulk_cap"
 # An index fetch at the cap is answered 429 with this Retry-After; indexing's deferral waits it out.
 BULK_CAP_RETRY_AFTER = 3600
 REINDEX_CHUNK = 50
-# Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``).
+# Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``), and chosen folders a look for
+# their owner did not find (``_save_unfound``).
 _MAX_OWNER_HINTS = 500
 REQUEUE_PAGE = 500
 # The words indexing writes into the reason of a record it stopped asking for after a day of 429s (``rate_limited_gave_up``
@@ -3210,7 +3212,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         leaves owners out, a folder still not found is read as each of them: its owner's content is never walked. It is
         also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
         sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
-        listing in the folder browser leaves no owner hint."""
+        listing in the folder browser leaves no owner hint. A folder that look found as none of them, each answering
+        Box's plain 404, is not looked for that way again until the folder filter changes (``_read_unfound``)."""
         scope = self._scope
         if not scope.folders.missing:
             return scope
@@ -3219,14 +3222,25 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         }
         left_out = [str(u.get('id')) for u in self._listed_users
                     if u.get('id') and scope.owner_check(u) is ScopeOutcome.SKIP] if not scope.owners.missing else []
-        unwalked = [u for u in await self._unwalked_box_users() if u not in left_out]
+        unwalked = ([u for u in await self._unwalked_box_users() if u not in left_out]
+                    if self.data_source is not None else [])
+        key = scope.folders.key()
+        kept = await self._read_unfound(key) if unwalked else frozenset()
+        unfound: set[str] = set()
         for folder_id in sorted(scope.folders.missing):
             place = await self._chosen_folder_place(folder_id, scope, also=left_out)
-            if place is None and self.data_source is not None and (
-                owner := await self._owner_named_to(folder_id, unwalked)
-            ):
-                place = await self._chosen_folder_place(folder_id, scope, also=[owner])
+            if place is None and unwalked:
+                if folder_id in (kept or ()):
+                    unfound.add(folder_id)
+                else:
+                    owner, settled = await self._owner_named_to(folder_id, unwalked)
+                    if owner:
+                        place = await self._chosen_folder_place(folder_id, scope, also=[owner])
+                    elif settled:
+                        unfound.add(folder_id)
             found[folder_id] = place
+        if unwalked and unfound != kept:
+            await self._save_unfound(key, unfound)
         located = scope.locate_folders(found)
         await self._save_chosen_owner_hints(scope.folders.folder_ids)
         return located
@@ -3353,19 +3367,60 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             and str(entry.get('login') or '').strip().lower() not in active
         ]
 
-    async def _owner_named_to(self, folder_id: str, readers: Sequence[str]) -> str | None:
+    async def _owner_named_to(self, folder_id: str, readers: Sequence[str]) -> tuple[str | None, bool]:
         """The owner Box names to the first of ``readers`` who sees this folder, read ``_READS_AT_ONCE`` at a time as
-        the folder picker reads Box, so no batch is read after the one that sees it. None when none of them sees it."""
+        the folder picker reads Box, so no batch is read after the one that sees it. With no owner: whether every reader
+        got Box's plain 404, a settled answer. A trashed folder (404 "trashed") may be restored, and an error, 429 or
+        5xx may pass, so none of them settles it."""
+        settled = True
         for start in range(0, len(readers), _READS_AT_ONCE):
             batch = readers[start:start + _READS_AT_ONCE]
             answers = await asyncio.gather(*(
                 self.data_source.for_user(r).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS) for r in batch
             ))
             for response in answers:
-                owned_by = self._to_dict(response.data).get('owned_by') if response.success else None
-                if owner := str((owned_by or {}).get('id') or ''):
-                    return owner
-        return None
+                if response.success:
+                    if owner := str((self._to_dict(response.data).get('owned_by') or {}).get('id') or ''):
+                        return owner, False
+                    settled = False
+                elif response.status == 404:
+                    settled = settled and response.code != 'trashed'
+                else:
+                    settled = False
+                    self.logger.warning("box.scope.owner_probe_unread", extra={
+                        "operation": "folders_get_folder_by_id", "item_id": folder_id, "status": response.status,
+                        "code": response.code,
+                        "reason": redact_error_for_log(response.message or response.error or "", max_len=200),
+                    })
+        return None, settled
+
+    def _unfound_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/box/folder_filter_unfound"
+
+    async def _read_unfound(self, key: str) -> frozenset[str] | None:
+        """The chosen folders a finished look among the users no walk reads found as none of them, under the folder
+        filter ``key``; None when they were kept for another filter, empty when none are kept or they cannot be read."""
+        try:
+            state = await self.config_service.get_config(
+                self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
+            )
+        except Exception as e:  # each folder is then looked for again this run
+            error_class.log_failure(self.logger, "box.scope.unfound_unread", e, include_error_text=False)
+            return frozenset()
+        if not isinstance(state, dict) or not state:
+            return frozenset()
+        # shortcut: a filter changed and changed back with no full sync missing a folder in between keeps its old
+        # answer; forget it in ``_locate_chosen_folders`` if that matters.
+        if state.get("filter") != key:
+            return None
+        return frozenset(str(f) for f in state.get("ids") or [])
+
+    async def _save_unfound(self, key: str, folder_ids: set[str]) -> None:
+        try:
+            kept = {"filter": key, "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS]}
+            await self.config_service.set_config(self._unfound_path(), kept, keep_in_cache=False)
+        except Exception as e:  # looked for again next full sync
+            error_class.log_failure(self.logger, "box.scope.unfound_unsaved", e, include_error_text=False)
 
     async def _pending_owner_folders(self, scope: BoxScope) -> dict[str, str] | None:
         """The chosen folders found whose owner has no active PipesHub account yet, folder ID to the owner's login. Such

@@ -9,7 +9,6 @@ the shared removal helper (``folder_id_scope``), whose deletes ``FakeBoxRecordsD
 from __future__ import annotations
 
 import threading
-import time
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -583,6 +582,7 @@ class TestIncludeByFolderHeld:
 
 EVE, PROJ, README = "20", "400", "401"
 OWNER_HINTS = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_owners"
+UNFOUND = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_unfound"
 
 
 def pending_notices(connector: BoxConnector) -> list[Any]:
@@ -696,6 +696,8 @@ class TestIncludeByFolderPendingOwner:
         assert "entry 1 of the folder filter were not found" in notice
         assert SCOPE_HELD_ITEM in item_codes(connector) and pending_notices(connector) == []
         assert set(db.records) == EVERYTHING and db.deleted_records == []
+        # A trashed folder may be restored: Box's "trashed" answer is not kept as one no user finds.
+        assert UNFOUND not in checkpoints.kv
 
     async def test_what_was_told_stands_while_the_pipeshub_users_cannot_be_read(self, box_api, db, checkpoints) -> None:
         """An incremental run that cannot read the active PipesHub users neither clears the note nor tells it again."""
@@ -734,25 +736,73 @@ class TestIncludeByFolderPendingOwner:
         """In [Proj, 999 (no such folder)] with nine Box users not signed in to PipesHub: 999 is read as them a few at a
         time, as the folder picker reads Box, not one after another."""
         others = [str(n) for n in range(30, 38)]
-        lock, reading, most = threading.Lock(), [0], [0]
+        lock, state, two_at_once = threading.Lock(), {"in": 0, "first": True}, threading.Event()
 
-        def slow_read() -> None:
+        def read() -> None:
             with lock:
-                reading[0] += 1
-                most[0] = max(most[0], reading[0])
-            time.sleep(0.2)
+                state["in"] += 1
+                first, state["first"] = state["first"], False
+                if state["in"] >= 2:
+                    two_at_once.set()
+            if first:
+                # Bounded: read one at a time, no second read reaches Box while the first waits.
+                two_at_once.wait(timeout=5)
             with lock:
-                reading[0] -= 1
+                state["in"] -= 1
 
         for user_id in others:
             box_api.add_user(user_id, f"u{user_id}@acme.test", f"U{user_id}")
         for user_id in [EVE, *others]:
-            box_api.flip("/2.0/folders/999", user_id, slow_read)
+            box_api.flip("/2.0/folders/999", user_id, read)
 
         await eve_picked(box_api, db, checkpoints, "999")
 
         assert {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")} >= {EVE, *others}
-        assert most[0] > 1
+        assert two_at_once.is_set()
+
+    async def test_a_folder_none_of_them_finds_is_not_looked_for_again_under_the_same_filter(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Proj, 999 (no such folder)]: every user no walk reads answers 404 for 999. The next full sync under the
+        same filter reads it as none of them, and 999 is still told as not found."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert before > 0 and len(box_api.calls("GET", "/2.0/folders/999")) == before
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+        assert checkpoints.kv[UNFOUND] == {"filter": '{"exclude": false, "folders": ["400", "999"]}', "ids": ["999"]}
+
+    async def test_a_changed_filter_looks_again(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        set_filters(connector, folder_ids=listed("in", PROJ, "999", DOCS))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+        assert checkpoints.kv[UNFOUND]["filter"] == '{"exclude": false, "folders": ["101", "400", "999"]}'
+
+    async def test_a_look_with_a_server_error_is_not_kept(self, box_api, db, checkpoints, caplog) -> None:
+        """A 503 that outlasts the retries leaves the look unfinished: it is logged, nothing is kept, and the next full
+        sync looks again."""
+        box_api.fail("GET", "/2.0/folders/999", 503, times=50, as_user=EVE)
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        assert UNFOUND not in checkpoints.kv
+        [unread] = [r for r in caplog.records if r.getMessage() == "box.scope.owner_probe_unread"]
+        assert (unread.item_id, unread.status, unread.operation) == ("999", 503, "folders_get_folder_by_id")
+        box_api.faults.clear()
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+        assert checkpoints.kv[UNFOUND]["ids"] == ["999"]
 
     async def test_pipeshub_users_read_as_none_find_nothing_by_users_no_walk_reads(
         self, box_api, db, checkpoints,
