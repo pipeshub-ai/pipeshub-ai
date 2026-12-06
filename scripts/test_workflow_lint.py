@@ -225,6 +225,59 @@ class TestTestPaths(LintCase):
         self.assertEqual(self.findings(), [])
 
 
+    def matrix_job(self, script: str, tests: str, wd: str = "") -> None:
+        wd_line = f"        working-directory: {wd}\n" if wd else ""
+        self.workflow(textwrap.dedent("""\
+            name: CI
+            on: [pull_request]
+            permissions:
+              contents: read
+            jobs:
+              t:
+                runs-on: ubuntu-latest
+                strategy:
+                  matrix:
+                    include:
+                      - name: a
+                        tests: "%s"
+                steps:
+                  - env:
+                      TESTS: ${{ matrix.tests }}
+                    run: |
+""" % tests) + textwrap.indent(textwrap.dedent(script), " " * 10) + wd_line)
+
+    def test_sec_d_12_matrix_paths_reached_through_env_are_checked(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.matrix_job("cd backend/python\npytest $TESTS\n", "tests/unit/test_a.py tests/unit/test_gone.py")
+        found = self.assertOnly("WF-TESTPATH")
+        self.assertEqual(len(found), 1)
+        self.assertIn("test_gone.py", str(found[0]))
+
+    def test_sec_d_12_matrix_paths_that_exist_pass(self) -> None:
+        self.write("backend/python/tests/unit/test_gone.py", "")
+        self.matrix_job('cd backend/python\npytest "${TESTS}"\n', "tests/unit/test_gone.py")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_matrix_paths_are_checked_from_the_working_directory(self) -> None:
+        self.write("tests/unit/test_gone.py", "")
+        self.matrix_job("pytest $TESTS\n", "tests/unit/test_gone.py", wd="backend/python")
+        self.assertOnly("WF-TESTPATH")
+
+    def test_sec_d_12_a_matrix_reference_in_the_script_and_a_literal_env_value_are_checked(self) -> None:
+        self.workflow(GOOD + "      - env:\n          T: tests/unit/test_gone.py\n        run: pytest $T\n"
+                      "      - run: pytest ${{ matrix.x }}\n")
+        self.assertOnly("WF-TESTPATH")
+
+    def test_sec_d_12_consecutive_cds_compose(self) -> None:
+        self.write("backend/python/tests/unit/test_a.py", "")
+        self.run_step("cd backend && cd python && pytest tests/unit/test_a.py\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_cd_into_a_variable_directory_is_not_checked(self) -> None:
+        self.run_step('cd "$GITHUB_WORKSPACE/backend/python"\npytest tests/unit/test_a.py\n')
+        self.assertEqual(self.findings(), [])
+
+
 class TestTriggersAndOwners(LintCase):
     def test_sec_d_12_a_trigger_that_runs_secrets_on_outsider_input_fails(self) -> None:
         for trigger in wl.UNSAFE_TRIGGERS:

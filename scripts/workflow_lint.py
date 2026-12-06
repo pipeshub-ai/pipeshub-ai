@@ -196,18 +196,33 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
 
 
 _TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.-]+/)*tests?/[\w./-]*?\.py)\b")
-_CD = re.compile(r"^\s*cd\s+['\"]?([\w./-]+)['\"]?\s*(?:&&|;|$)")
+_CD = re.compile(r"(?:^|&&|;|\|\|)\s*cd\s+([^\s&;|]+)")
+_LITERAL_DIR = re.compile(r"""^['"]?([\w./-]+)['"]?$""")
+_MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+_ENV_REF = re.compile(r"\$\{?([A-Za-z_]\w*)")
 
 
 def _join(base: str, rel: str) -> str:
-    return os.path.normpath(os.path.join(base, rel)) if not rel.startswith("/") else rel
+    return os.path.normpath(os.path.join(base, rel))
+
+
+def _matrix_values(job: dict[str, Any], key: str) -> list[str]:
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict):
+        return []
+    values: list[Any] = list(matrix.get(key) or []) if isinstance(matrix.get(key), list) else []
+    for row in matrix.get("include") or []:
+        if isinstance(row, dict) and key in row:
+            values.append(row[key])
+    return [v for v in values if isinstance(v, str)]
 
 
 def check_test_paths(repo: Path, path: Path) -> list[Finding]:
     """Every `tests/**/x.py` a `run:` script names must exist from the directory the script is in there.
 
-    That directory starts at the step's (or job's) `working-directory` and follows each literal `cd` line.
-    A path that cannot be resolved literally (a variable, a `cd` into one) is not checked."""
+    That directory starts at the step's (or job's) `working-directory` and follows each literal `cd`; a `cd` into
+    anything else makes it unknown and later references are not checked. The names a script reaches through an env
+    value or `${{ matrix.* }}` (the job's matrix values and `include` rows) are checked at the line that uses them."""
     data = _load(path)
     findings: list[Finding] = []
     run_defaults = (data.get("defaults") or {}).get("run") or {}
@@ -219,12 +234,27 @@ def check_test_paths(repo: Path, path: Path) -> list[Finding]:
             script = step.get("run")
             if not isinstance(script, str):
                 continue
-            cwd = _join("", str(step.get("working-directory") or job_wd))
+            env = {**(job.get("env") or {}), **(step.get("env") or {})}
+            cwd: str | None = _join("", str(step.get("working-directory") or job_wd))
+
+            def expand(text: str) -> list[str]:
+                texts = [text]
+                for key in _MATRIX_REF.findall(text):
+                    texts += _matrix_values(job, key)
+                return texts
+
             for line in script.splitlines():
-                cd = _CD.match(line)
-                if cd:
-                    cwd = _join(cwd, cd.group(1))
-                for named in _TEST_PATH.findall(line):
+                for cd in _CD.findall(line):
+                    literal = _LITERAL_DIR.match(cd)
+                    cwd = _join(cwd, literal.group(1)) if cwd is not None and literal and not cd.startswith("/") \
+                        else None
+                if cwd is None:
+                    continue
+                texts = expand(line)
+                for var in _ENV_REF.findall(line):
+                    if isinstance(env.get(var), str):
+                        texts += expand(env[var])
+                for named in dict.fromkeys(n for t in texts for n in _TEST_PATH.findall(t)):
                     rel = _join(cwd, named)
                     if not (repo / rel).is_file():
                         findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index}", f"{named} does "
