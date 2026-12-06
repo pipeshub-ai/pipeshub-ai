@@ -30961,7 +30961,7 @@ components:
               type: object
               additionalProperties:
                 type: integer
-              description: Files left out altogether, by reason (the client's counts and the files a generator's header proved to be generated output).
+              description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated` and `gitattributes`, the last for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`).
         codeGraph:
           type: string
           description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)

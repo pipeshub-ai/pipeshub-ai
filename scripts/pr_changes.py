@@ -430,6 +430,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "zammad": ("zammad", "zammad_sim"),
     "dropbox": ("dropbox_sim",),
     "github_teams": ("github_teams", "github_teams_sim"),
+    # Marked drupal_wiki_sim, which no shard selects (it runs on dispatch); core still collects the files.
+    "drupal_wiki": (),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),

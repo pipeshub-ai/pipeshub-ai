@@ -43,6 +43,9 @@ HELD_OUT_CONNECTORS = frozenset({
     "cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim",
     "linear_sim", "zendesk_sim", "onedrive_sim", "outlook_sim", "confluence_dc_sim", "notion_sim",
 })
+# does not hold, so both stay out of nightly shards and core. drupal_wiki_sim
+# runs on dispatch only: it takes about 40 min a leg, more than a shard has left.
+HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "drupal_wiki_sim"})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job

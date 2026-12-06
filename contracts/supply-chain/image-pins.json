@@ -87,6 +87,7 @@
         "deployment/docker-compose/integration/docker-compose.integration.box-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.github-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.google-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.drupalwiki-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.servicenow-sim.yml",
