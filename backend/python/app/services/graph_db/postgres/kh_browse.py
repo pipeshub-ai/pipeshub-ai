@@ -103,6 +103,7 @@ class KhBrowseMixin(PgBase):
         access, held = gs.access, gs
         tops: list[int] = []
         reach: dict[str, Any] | None = None      # where the root's chain-top walk stopped (None: it decided every grant past the page's boundary)
+        partial = False      # the root's chain-top walk left grants out (before the boundary, or past ``reach``): its total counts only those it decided
         top = await self._kh_top_grants(org, aid, user_key, gs, transaction) if gs else None
         if top is not None and (at_app or (start is not None and start["kind"] == 2)):
             # The viewer's chain-tops placed here (granted rows whose hierarchy parents they may not open), by the rule every store shares: read beside the node's linked children.
@@ -115,7 +116,7 @@ class KhBrowseMixin(PgBase):
             else:
                 mine = await top.ids(groups)
                 if at_app and direction == "next" and mine:
-                    tops, reach = await self._kh_root_tops_walked(org, org_id, aid, mine, access, transaction, sort_field, order, after, limit)
+                    tops, reach, partial = await self._kh_root_tops_walked(org, org_id, aid, mine, access, transaction, sort_field, order, after, limit)
                 else:
                     by_groups = await self._kh_v3_chain_top_groups(aid, org, mine, None if at_app else start_id, transaction) if mine else []
                     placed = await self._kh_v3_chain_tops(aid, org, access, transaction, only_group=None if at_app else start_id, by_groups=by_groups) if by_groups else {}
@@ -301,9 +302,9 @@ class KhBrowseMixin(PgBase):
             page, resume = await self._kh_browse_wide(p, where, links, limit, sort_field, order, after, direction, walk, first=first)
             total, counts, capped = (await self._kh_browse_total(p, where, links, sets, gset, walk, pre=pre)) if include_total else (0, dict(NO_COUNTS), False)
         capped = capped or bool(shown)      # a record listed with its arrow undecided: the total is no more exact than the arrow
-        if reach is not None:      # the chain-tops past ``reach`` are undecided: the page ends there, and the total counts only those decided
+        if reach is not None:      # the chain-tops past ``reach`` are undecided: the page ends there
             page, out, resume = self._kh_cut(page, out, reach, resume, sort_field, order, limit)
-            capped = True
+        capped = capped or partial
         # A sidebar's records were settled by ``keep``: their arrows are reused, not sampled again; what the rows still read counts against the request's bound
         known = {c["sk"]: bool(on.get(c["sk"])) for c in page if side and record(c) and settled(c)}
         fresh = [c for c in page if c["sk"] not in known]
@@ -398,10 +399,11 @@ class KhBrowseMixin(PgBase):
         return [page[i] for i in keep], None if out is None else [out[i] for i in keep], resume
 
     async def _kh_root_tops_walked(self, org: str, org_id: str, app_id: str, granted_ids: list[str], access: dict[str, Any], transaction: str | None, sort_field: str,
-                                   order: str, after: dict[str, Any] | None, limit: int) -> tuple[list[int], dict[str, Any] | None]:
+                                   order: str, after: dict[str, Any] | None, limit: int) -> tuple[list[int], dict[str, Any] | None, bool]:
         """The chain-tops a browse of the App lists from its boundary on, by the walk (``_kh_v3_chain_tops``, which decides each grant on its own), and where it stopped. The
         grants are decided in the page's order a window at a time, until more than a page of chain-tops is found or BUDGET_S has passed: then the position of the last grant
-        decided is handed back (None when every grant past the boundary is decided). The first window is always decided, so a request moves on."""
+        decided is handed back (None when every grant past the boundary is decided), and whether any grant was left out (before the boundary or past that position), when
+        the page's total counts only the chain-tops it decided. The first window is always decided, so a request moves on."""
         rows = list(await self._kq(lambda tx: tx.fetch(kgl.CHAIN_ORDER, org, sorted(set(granted_ids)), app_id), transaction))
         ordered = self._kh_order(rows, sort_field, order, after, "next")
         found: list[int] = []
@@ -413,9 +415,9 @@ class KhBrowseMixin(PgBase):
             placed = await self._kh_v3_chain_tops(app_id, org_id, access, transaction, by_groups=by_groups) if by_groups else {}
             found += [c["sk"] for c in placed.get(app_id, [])]
             if at < len(ordered) and (len(found) > limit or time.monotonic() - t0 > BUDGET_S):
-                return list(dict.fromkeys(found)), _edge(part[-1], sort_field)
+                return list(dict.fromkeys(found)), _edge(part[-1], sort_field), True
             window = min(WINDOW_MAX, window * 8)
-        return list(dict.fromkeys(found)), None
+        return list(dict.fromkeys(found)), None, len(ordered) < len(rows)
 
     async def _kh_held_page(self, rows: list[Any], limit: int, sort_field: str, order: str, after: dict[str, Any] | None, direction: str, walk: tuple) -> tuple[list[Any], dict[str, Any] | None]:
         """The page of children held whole that the check has to be asked about: in the page's order, a window at a time, as the flat listing reads a connector kg does not serve."""

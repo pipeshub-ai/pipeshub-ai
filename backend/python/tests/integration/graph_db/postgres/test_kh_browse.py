@@ -1711,6 +1711,9 @@ async def test_a_browse_of_the_app_kg_does_not_serve_decides_its_chain_tops_a_wi
     whole = await browse_app(p, org, "app1", granted, limit=500, sort_field=sort_field)
     expected = [r["id"] for r in whole["rows"]]
     assert len(expected) == 161 and not whole["hasMore"], expected
+    edge = {k: whole["rows"][10][k] for k in ("nullRank", "sortKey", "id")}
+    later = await browse_app(p, org, "app1", granted, limit=500, after=edge, sort_field=sort_field)      # every grant past the boundary decided, those before it left out
+    assert [r["id"] for r in later["rows"]] == expected[11:] and (later.get("totalCapped") is True or later["total"] == 161), (later["total"], later.get("totalCapped"))
     asked: list[int] = []
     real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
 
