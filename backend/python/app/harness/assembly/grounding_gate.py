@@ -313,8 +313,12 @@ class GroundingGate:
     async def _probe(self, subject: str) -> PrefetchResult | None:
         """One search for the subject alone, within the turn's own knowledge filters. Its results are read here and
         not added to the run's citation state: the model never saw them."""
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            ids_by_turn_people,
+        )
         from app.agents.chat_modes.prefetch import prefetch_retrieval
         from app.harness.knowledge.caller import caller_user_id_of
+        from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 
         chat = self._chat
         assert chat is not None
@@ -335,6 +339,10 @@ class GroundingGate:
                 force=True,
                 caller_user_id=caller_user_id_of(self._context.user_info),
                 can_fetch=False,
+                time_range=query_info.get(TURN_TIME_RANGE_KEY),
+                admit_ids=lambda ids: ids_by_turn_people(
+                    self._context.tool_state, chat.graph_provider, self._context.org_id, ids,
+                ),
             )
         except Exception as exc:
             self._log.warning("grounding.probe_failed", error=type(exc).__name__)

@@ -15,6 +15,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import ids_outside_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
@@ -221,6 +222,7 @@ def _not_read_note(
 
 async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> list[str]:
     state = context.tool_state or {}
+    # The turn's sources and its people both hold here (``ids_outside_scope``); a chat attachment is exempt from both.
     outside = await ids_outside_scope(state, context.graph_provider, context.user_id, context.org_id, record_ids)
     if not outside:
         return outside
@@ -232,6 +234,11 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
     if not user_key:
         return outside
     published = await published_within_scope(state, context.graph_provider, user_key, context.org_id, outside)
+    if published:
+        # A publication lifts the place scope only: the turn's people still hold.
+        held = await ids_by_turn_people(state, context.graph_provider, context.org_id, sorted(published))
+        if held is not None:
+            published &= held
     return [record_id for record_id in outside if record_id not in published]
 
 
@@ -371,6 +378,10 @@ async def execute_fetch_record(
         user_id=context.user_id,
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
         connection_sources=connection_sources_of((context.tool_state or {}).get("filters")),
+        # The turn's people: the links named beside a record keep to them.
+        admit_ids=lambda ids: ids_by_turn_people(
+            context.tool_state, context.graph_provider, context.org_id, ids,
+        ),
         # A continuation reads what the first page left stored; it never starts a parse.
         parse_now=(
             ParseNow(config_service, logger, redis_provider=await optional_redis(config_service, logger))
@@ -378,8 +389,8 @@ async def execute_fetch_record(
         ),
     )
     try:
-        # A record outside what the turn is limited to is answered like one
-        # that does not exist.
+        # A record outside what the turn is limited to (its sources or its
+        # people) is answered like one that does not exist.
         outside = await _ids_outside_scope(context, record_ids)
         readable = [record_id for record_id in record_ids if record_id not in outside]
         result = (

@@ -1,6 +1,7 @@
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const BUCKETS = SELECTION_KEYS;
 
@@ -99,4 +100,31 @@ export function appliedFiltersFromNodes(nodes: AppliedFilterNode[]): AppliedFilt
   >;
   for (const node of nodes) applied[bucketFor(node.nodeType)].push(node);
   return applied;
+}
+
+/**
+ * Put a loaded conversation's "Answer only from" filters back in its composer: from its latest
+ * question, as it was sent. A question with none means the person had removed them. A slot the
+ * person already changed in this session is left as it is.
+ */
+export function replayComposerFilters(
+  slotId: string,
+  messages: ReadonlyArray<{ _id?: string; messageType?: string; appliedFilters?: AppliedFilters | null }>,
+): void {
+  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query');
+  // The question's id lets a refetch (invalidateConversation) replay a newer question asked elsewhere.
+  useComposerFiltersStore.getState().replay(slotId, last?.appliedFilters ?? null, last?._id ?? (last ? '' : undefined));
+}
+
+/**
+ * The latest question in `messages` was asked from this device (its answer just landed): mark it replayed, so a
+ * refetch of the same question does not put back a filter the person removed since. Only a newer question, asked
+ * elsewhere, replays.
+ */
+export function noteQuestionsSentHere(
+  slotId: string,
+  messages: ReadonlyArray<{ _id?: string; messageType?: string }>,
+): void {
+  const last = [...messages].reverse().find((msg) => msg.messageType === 'user_query');
+  if (last?._id) useComposerFiltersStore.getState().markReplayed(slotId, last._id);
 }

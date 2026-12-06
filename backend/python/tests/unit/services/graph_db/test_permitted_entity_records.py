@@ -109,6 +109,27 @@ class TestArangoQuery:
         offsets = [c.kwargs["bind_vars"]["offset"] for c in p.execute_query.await_args_list]
         assert offsets == [20, 120]
 
+    async def test_every_chunk_is_planned_once(self) -> None:
+        """Comparing alternative plans of the role check took most of each chunk's time (half a second to
+        milliseconds of execution), which a person with many unreadable records multiplied past the lookup's
+        deadline: every chunk asks the server for its first plan only."""
+        p = _arango([])
+        p.execute_query = AsyncMock(side_effect=[
+            [{"id": "t1", "hits": [], "window_size": 100, "capped": False}],
+            [{"id": "t1", "hits": [], "window_size": 30, "capped": False}],
+        ])
+        await p.get_permitted_entity_records([TOPIC_REF], "org1", "ukey", **{**KWARGS, "window": 400})
+        assert [c.kwargs["options"] for c in p.execute_query.await_args_list] == [{"maxNumberOfPlans": 1}] * 2
+
+    async def test_execute_query_hands_its_options_to_the_cursor(self) -> None:
+        p = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+        p.http_client = AsyncMock()
+        p.http_client.execute_aql = AsyncMock(return_value=[])
+        await p.execute_query("RETURN 1", {}, timeout_seconds=2.0, options={"maxNumberOfPlans": 1})
+        assert p.http_client.execute_aql.await_args.kwargs == {"txn_id": None, "max_runtime": 2.0, "options": {"maxNumberOfPlans": 1}}
+        await p.execute_query("RETURN 1", {})
+        assert p.http_client.execute_aql.await_args.kwargs == {"txn_id": None}
+
     async def test_short_chunk_ends_the_walk_with_the_true_window_size(self) -> None:
         p = _arango([])
         p.execute_query = AsyncMock(side_effect=[
@@ -316,3 +337,39 @@ class TestNeo4jEntityTypesRunConcurrently:
         p.client.execute_query = AsyncMock(side_effect=_query)
         with pytest.raises(RuntimeError):
             await p.get_permitted_entity_records([TOPIC_REF, RECORD_REF], "org1", "ukey", **KWARGS)
+
+
+PERSON_REF = {"id": "users:u1", "type": "person", "connectorIds": ["c1"], "userIds": ["u1"], "personIds": [],
+              "outTypes": ["AUTHORED_BY"], "inTypes": []}
+
+
+async def test_listed_records_only_in_a_person_existence_window() -> None:
+    """``listed`` (the Knowledge listing's records, indexed or not) is read for person refs in an any-order
+    window only: anywhere else it raises before any query."""
+    from app.services.graph_db.common.utils import check_window_mode
+
+    check_window_mode([PERSON_REF], offset=0, any_order=True, listed=True)
+    with pytest.raises(ValueError):
+        check_window_mode([PERSON_REF], offset=0, any_order=False, listed=True)
+    with pytest.raises(ValueError):
+        check_window_mode([TOPIC_REF], offset=0, any_order=True, listed=True)
+    for provider in (_neo4j([]), _arango([])):
+        with pytest.raises(ValueError):
+            await provider.get_permitted_entity_records([TOPIC_REF], "org", "u", app_level_connector_ids=[],
+                                                        any_order=True, listed=True)
+
+
+async def test_listed_window_reads_no_indexing_gate_and_skips_placeholders() -> None:
+    """The listed window's query keeps the listing's rule (no placeholder, no internal record) in place of the
+    indexing gate; Arango is then given no ``completed`` bind, which it would reject as unused."""
+    neo = _neo4j([])
+    await neo.get_permitted_entity_records([PERSON_REF], "org", "u", app_level_connector_ids=[], window=5,
+                                           any_order=True, listed=True)
+    cypher = neo.client.execute_query.await_args.args[0]
+    assert "isPlaceholder" in cypher and "isInternal" in cypher and "$completed" not in cypher
+    arango = _arango([])
+    await arango.get_permitted_entity_records([PERSON_REF], "org", "u", app_level_connector_ids=[], window=5,
+                                              any_order=True, listed=True)
+    call = arango.execute_query.await_args
+    aql, binds = call.args[0], call.kwargs["bind_vars"]
+    assert "isPlaceholder" in aql and "isInternal" in aql and "@completed" not in aql and "completed" not in binds

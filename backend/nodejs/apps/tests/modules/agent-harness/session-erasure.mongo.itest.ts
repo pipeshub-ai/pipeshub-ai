@@ -258,6 +258,7 @@ describe('E7 session erasure on a MongoDB replica set', function () {
     const backend = w.harness.backend;
     const children = new ChildRunService({
       runs: backend.executionStore,
+      inputs: backend.inputs,
       children: backend.childRuns!,
       journals: new JournalService(backend.payloads, testCipher()),
     });

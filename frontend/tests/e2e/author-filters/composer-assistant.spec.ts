@@ -1,0 +1,125 @@
+/**
+ * J-C1 (TS-UIC-02, TS-UIC-05, TS-FAIL-04, TS-A11Y-02): "Answer only from" in the assistant composer.
+ * Every API is served by the spec (support/composer-world.ts), so it needs only the built app:
+ *   npx playwright test tests/e2e/author-filters --project=served-ui
+ */
+import { expect, test, type Page } from '@playwright/test';
+import { ARJUN, CONV_ID, ask, closeFilters, pickAuthor, serveComposerWorld } from './support/composer-world';
+import { shoot } from './support/shots';
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+const filtersPanel = (page: Page) => page.getByTestId('composer-filters-panel');
+
+async function openFilters(page: Page) {
+  await page.getByTestId('composer-filters-button').click();
+  await expect(filtersPanel(page)).toBeVisible();
+}
+
+test.describe('Composer filters in the assistant @smoke', () => {
+  test('J-C1: filters go with every question until removed', async ({ page }) => {
+    const world = await serveComposerWorld(page);
+    await page.goto('/chat');
+    await openFilters(page);
+    await expect(filtersPanel(page).getByText('Answer only from')).toBeVisible();
+    await expect(filtersPanel(page).getByText('Applies to your next question and stays until you remove it.')).toBeVisible();
+
+    await pickAuthor(page, 'ar', ARJUN.name);
+    expect(world.lookups.some((l) => l.q === 'ar' && !('agentKey' in l))).toBe(true);
+    // Author only in this release: no Type or date control.
+    await expect(filtersPanel(page).getByRole('button', { name: /^(Type|Date created|Last updated)/ })).toHaveCount(0);
+    await shoot(page, 'assistant-popover');
+    await closeFilters(page);
+
+    const row = page.getByTestId('composer-filters-row');
+    await expect(row.getByRole('button', { name: `Author is ${ARJUN.name}` })).toBeVisible();
+    await shoot(page, 'assistant-chips');
+
+    // Keyboard and names (TS-A11Y-02; axe is not used): the button says how many are set and opens by keyboard.
+    const filtersButton = page.getByRole('button', { name: 'Filters, 1 set' });
+    await expect(filtersButton).toBeVisible();
+    await expect(row).toHaveAttribute('aria-label', 'Answer only from');
+    await filtersButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(filtersPanel(page)).toBeVisible();
+    await closeFilters(page);
+    await expect(filtersButton).toBeFocused();
+
+    await ask(page, 'What changed in pricing?');
+    await expect.poll(() => world.sent.length).toBe(1);
+    const first = world.sent[0];
+    expect((first.filters as Record<string, unknown>).people).toEqual([{ roles: ['author'], ids: [ARJUN.id] }]);
+    expect(first.filters).not.toHaveProperty('types');
+    for (const key of ['createdAfter', 'createdBefore', 'modifiedAfter', 'modifiedBefore', 'strictDates']) {
+      expect(first).not.toHaveProperty(key);
+    }
+    expect((first.appliedFilters as Record<string, unknown>).people).toEqual([
+      { roles: ['author'], ids: [ARJUN.id], labels: [ARJUN.name] },
+    ]);
+    // The sent question shows what it was limited to.
+    await expect(page.getByTestId('sent-composer-filter').first()).toBeVisible();
+
+    // D5: the chips stay for the next question.
+    await expect(row.getByRole('button', { name: `Author is ${ARJUN.name}` })).toBeVisible();
+    await ask(page, 'And for enterprise?');
+    await expect.poll(() => world.sent.length).toBe(2);
+    expect((world.sent[1].filters as Record<string, unknown>).people).toEqual([{ roles: ['author'], ids: [ARJUN.id] }]);
+
+    // Removing the last chip removes it from the next question (TS-A11Y-02).
+    await row.getByRole('button', { name: 'Clear Author filter' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('composer-filters-row')).toHaveCount(0);
+    await ask(page, 'Anything else?');
+    await expect.poll(() => world.sent.length).toBe(3);
+    expect((world.sent[2].filters as Record<string, unknown> | undefined)?.people).toBeUndefined();
+  });
+
+  test('TS-FAIL-04: a failed answer shows the error and keeps the chips', async ({ page }) => {
+    const world = await serveComposerWorld(page);
+    await page.goto('/chat');
+    await openFilters(page);
+    await pickAuthor(page, 'ar', ARJUN.name);
+    await closeFilters(page);
+    world.failNextStream(503);
+    await ask(page, 'pricing');
+    await expect.poll(() => world.sent.length).toBe(1);
+    const row = page.getByTestId('composer-filters-row');
+    await expect(row.getByRole('button', { name: `Author is ${ARJUN.name}` })).toBeVisible();
+    await ask(page, 'pricing again');
+    await expect.poll(() => world.sent.length).toBe(2);
+    expect((world.sent[1].filters as Record<string, unknown>).people).toEqual([{ roles: ['author'], ids: [ARJUN.id] }]);
+  });
+
+  test('TS-UIC-05: reopening a conversation replays its last question as chips', async ({ page }) => {
+    const world = await serveComposerWorld(page, {
+      savedMessages: savedTurns({
+        people: [{ roles: ['author'], ids: [ARJUN.id], labels: [ARJUN.name] }],
+      }),
+    });
+    await page.goto(`/chat?conversationId=${CONV_ID}`);
+    const row = page.getByTestId('composer-filters-row');
+    await expect(row.getByRole('button', { name: `Author is ${ARJUN.name}` })).toBeVisible();
+    await shoot(page, 'assistant-replay');
+    await ask(page, 'follow-up');
+    await expect.poll(() => world.sent.length).toBe(1);
+    expect((world.sent[0].filters as Record<string, unknown>).people).toEqual([{ roles: ['author'], ids: [ARJUN.id] }]);
+  });
+
+  test("TS-UIC-05: another person's turn in a shared chat replays no people", async ({ page }) => {
+    // The server removes `people` for anyone but the sender; the page shows what it gets and nothing more.
+    await serveComposerWorld(page, { savedMessages: savedTurns({}) });
+    await page.goto(`/chat?conversationId=${CONV_ID}`);
+    await expect(page.getByRole('textbox').first()).toBeVisible();
+    await expect(page.getByTestId('composer-filters-row')).toHaveCount(0);
+    await expect(page.getByTestId('sent-composer-filter').filter({ hasText: 'Author' })).toHaveCount(0);
+  });
+});
+
+function savedTurns(applied: Record<string, unknown>): Array<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const base = { contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], referenceData: [], createdAt: now, updatedAt: now, feedback: [] };
+  return [
+    { ...base, _id: 'msg-u1', messageType: 'user_query', content: 'pricing', appliedFilters: { apps: [], kb: [], ...applied } },
+    { ...base, _id: 'msg-b1', messageType: 'bot_response', content: 'Pricing is set per seat.', status: 'complete' },
+  ];
+}

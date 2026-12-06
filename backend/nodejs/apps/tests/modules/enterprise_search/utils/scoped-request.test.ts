@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import mongoose from 'mongoose'
 import * as scopedRequest from '../../../../src/modules/enterprise_search/utils/scoped-request'
+import { connectionLimitOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import {
   SLACK_LINK_REQUIRED_MESSAGE,
   STAND_IN_TOKEN_TTL_SECONDS,
@@ -61,6 +62,20 @@ describe('hydrateScopedRequestAsUser', () => {
     // Node honours it like a session, so it must not outlive the request.
     expect((claims.exp as number) - (claims.iat as number)).to.equal(STAND_IN_TOKEN_TTL_SECONDS)
     expect(STAND_IN_TOKEN_TTL_SECONDS).to.be.at.most(60)
+  })
+
+  it('acts as the linked person with no connected-app limit, so chat sources get their full provenance', async () => {
+    // Deliberate: a Slack bot answers as the person who linked the account, and search treats that person as
+    // unlimited. The provenance a chat source shows follows the same reader, so it is asked for in full.
+    setSlackIdentityLinksForTests(links(PERSON))
+    const req: any = { headers: { authorization: 'Bearer slack-service-token' }, params: {}, tokenPayload: { ...SLACK } }
+
+    await hydrateScopedRequestAsUser(req, APP_CONFIG)
+
+    expect(req.user.userId).to.equal(PERSON)
+    expect(req.user).to.not.have.property('knowledgeLimit')
+    expect(req.user).to.not.have.property('oauthAppKnowledgeLimit')
+    expect(connectionLimitOf(req.user)).to.equal(null)
   })
 
   it('refuses a link that names a service account and mints nothing', async () => {

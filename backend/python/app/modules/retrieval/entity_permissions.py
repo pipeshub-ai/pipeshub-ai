@@ -409,13 +409,17 @@ async def _fetch_permitted(
     offset: int,
     window: int,
     deadline: float,
+    any_order: bool = False,
+    listed: bool = False,
 ) -> dict[tuple[str, str], PermittedEntityRows]:
     """The first ``limit_per_entity`` rows the access check admits in one
-    candidate window per ref. The query only pages: it is given every
+    candidate window per ref (``any_order``: the store's first ``window``
+    candidates, unsorted, from offset 0). The query only pages: it is given every
     connector of the refs, so each window comes back whole and in order, and
     one ``check_access`` decides all of its rows."""
     found = await _candidate_windows(
         graph_provider, context, refs, record_types=record_types, offset=offset, window=window, deadline=deadline,
+        any_order=any_order, listed=listed,
     )
     return await _admit_windows(graph_provider, context, found, limit_per_entity=limit_per_entity)
 
@@ -429,6 +433,8 @@ async def _candidate_windows(
     offset: int,
     window: int,
     deadline: float,
+    any_order: bool = False,
+    listed: bool = False,
 ) -> dict[tuple[str, str], PermittedEntityRows]:
     """One candidate window per ref, not yet access-checked."""
     timeout = max(0.0, deadline - time.monotonic()) + SERVER_TIMEOUT_GRACE_SECONDS
@@ -444,6 +450,8 @@ async def _candidate_windows(
             offset=offset,
             window=window,
             timeout_seconds=timeout,
+            **({"any_order": True} if any_order else {}),
+            **({"listed": True} if listed else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc
@@ -1375,7 +1383,7 @@ def _decode_cursor_json(raw: str) -> int | None:
     try:
         padded = raw + "=" * (-len(raw) % 4)
         candidates.append(base64.urlsafe_b64decode(padded.encode()).decode())
-    except Exception:  # noqa: BLE001 - any malformed input is simply not a cursor
+    except Exception:
         pass
     for candidate in candidates:
         try:
@@ -1552,6 +1560,35 @@ async def first_readable_offsets(
     must treat the two alike, since telling them apart says the ref has
     records the user cannot read.
     """
+    probe = await probe_first_readable(
+        graph_provider, context, refs, record_types=record_types, offset=offset, deadline_seconds=deadline_seconds,
+    )
+    return probe.found
+
+
+@dataclass(frozen=True)
+class ReadableProbe:
+    """What :func:`probe_first_readable` decided. ``found`` as :func:`first_readable_offsets` returns it.
+    ``complete`` is False when a ref was left undecided: the deadline or the round budget stopped it, or its candidates
+    ran past the provider's scan cap before a readable one. An incomplete probe says nothing about the refs it left out,
+    so a caller that must not let unreadable records decide an answer gives up on the whole answer instead."""
+
+    found: dict[tuple[str, str], int]
+    complete: bool
+
+
+async def probe_first_readable(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    refs: list[dict[str, Any]],
+    *,
+    record_types: list[str] | None = None,
+    offset: int = 0,
+    deadline_seconds: float | None = None,
+    max_rounds: int | None = None,
+) -> ReadableProbe:
+    """:func:`first_readable_offsets`, also saying whether every ref was decided (see :class:`ReadableProbe`).
+    ``max_rounds`` bounds the candidate queries and access checks beside the deadline."""
     budget = LISTING_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
     deadline = time.monotonic() + max(0.0, budget)
     pending: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1562,8 +1599,9 @@ async def first_readable_offsets(
     found: dict[tuple[str, str], int] = {}
     walked = max(0, offset)
     round_index = 0
+    complete = True
     while pending:
-        if round_index and time.monotonic() >= deadline:
+        if round_index and (time.monotonic() >= deadline or (max_rounds is not None and round_index >= max_rounds)):
             break
         planned_window = PROBE_WINDOWS[min(round_index, len(PROBE_WINDOWS) - 1)]
         window = max(1, min(planned_window, PROBE_ROUND_BUDGET // len(pending)))
@@ -1580,16 +1618,77 @@ async def first_readable_offsets(
                 found[key] = walked + rows.examined - 1
                 del pending[key]
             elif rows.window_size < window:
+                # Past the scan cap the candidates were a sample: none readable among them decides nothing.
+                complete = complete and not rows.capped
                 del pending[key]
         # Every ref still pending found nothing, so it walked the whole window.
         walked += window
         round_index += 1
     if pending:
+        complete = False
         logger.info(
-            "readable-record probe stopped at its deadline org=%s undecided=%d rounds=%d",
+            "readable-record probe stopped at its budget org=%s undecided=%d rounds=%d",
             context.org_id, len(pending), round_index,
         )
-    return found
+    return ReadableProbe(found=found, complete=complete)
+
+
+# Candidates the any-order round of ``probe_any_readable`` reads per entity at most.
+ANY_ORDER_WINDOW = 20
+
+
+async def probe_any_readable(
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    refs: list[dict[str, Any]],
+    *,
+    record_types: list[str] | None = None,
+    deadline_seconds: float,
+) -> ReadableProbe:
+    """Which refs link to a record the user can read: :func:`probe_first_readable`'s answer, without its newest-first
+    walk where it is not needed. First one round over each ref's first candidates in whatever order the store finds
+    them (``any_order``), so a ref with a readable record among them costs no more than that window however many
+    records it has. Every row that round finds is decided by the same access check, so a ref is found only through a
+    record the user can read, and a ref whose candidates all fit in the window (fewer came back) and none passed has
+    none. Every other ref goes to :func:`probe_first_readable`, which decides it as before. ``found`` holds offsets
+    only for the refs the ordered probe decided; callers use it as a set.
+
+    The first round's candidates are the records the Knowledge listing shows, indexed or not (``listed``): a person is
+    offered by the same records the listing's Author filter finds, never only by those search has indexed."""
+    deadline = time.monotonic() + max(0.0, deadline_seconds)
+    pending: dict[tuple[str, str], dict[str, Any]] = {}
+    for ref in refs:
+        connector_ids = context.connector_scope(ref["type"], ref["id"])
+        if connector_ids:
+            pending.setdefault((ref["type"], ref["id"]), {**ref, "connectorIds": connector_ids})
+    if not pending:
+        return ReadableProbe(found={}, complete=True)
+    # At least 2: a window of 1 is always full, so it could never show a person's only candidate is all they have.
+    window = max(2, min(ANY_ORDER_WINDOW, PROBE_ROUND_BUDGET // len(pending)))
+    found: dict[tuple[str, str], int] = {}
+    try:
+        by_entity = await _within(deadline, _fetch_permitted(
+            graph_provider, context, list(pending.values()), record_types=record_types,
+            limit_per_entity=1, offset=0, window=window, deadline=deadline, any_order=True, listed=True,
+        ))
+    except TimeoutError:
+        return ReadableProbe(found={}, complete=False)
+    rest: list[dict[str, Any]] = []
+    for key, ref in pending.items():
+        rows = _rows_for(by_entity, *key)
+        if rows:
+            found[key] = 0
+        elif rows.window_size >= window:
+            rest.append(ref)
+    if not rest:
+        return ReadableProbe(found=found, complete=True)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return ReadableProbe(found=found, complete=False)
+    ordered = await probe_first_readable(
+        graph_provider, context, rest, record_types=record_types, deadline_seconds=remaining, max_rounds=None,
+    )
+    return ReadableProbe(found={**ordered.found, **found}, complete=ordered.complete)
 
 
 async def readable_person_offsets(
@@ -1719,6 +1818,9 @@ __all__ = [
     "TAXONOMY_ENTITY_TYPES",
     "admitted_node_ids",
     "first_readable_offsets",
+    "probe_any_readable",
+    "probe_first_readable",
+    "ReadableProbe",
     "get_entity_access_context",
     "list_accessible_entity_records",
     "list_accessible_person_records",

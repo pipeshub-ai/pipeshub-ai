@@ -184,9 +184,10 @@ class TestWhenTheLookupRuns:
         {"timeline": "created", "createdAfter": "2026-01-01"},
         {"filters": {"entityFilters": {"people": ["p1"]}}},
         {"filters": {"topics": ["pricing"]}},
+        {"filters": {"people": [{"roles": ["author"], "self": True}]}},
     ])
     async def test_no_lookup_when_dates_or_entities_narrow_the_search(self, body: dict) -> None:
-        """Names are not dated or tagged, so a lookup would list records outside the search."""
+        """Names are not dated, tagged or held to people, so a lookup would list records outside the search."""
         _, response, lookup = await _search(_content(), [_match()], **body)
         lookup.assert_not_awaited()
         assert "unindexedMatches" not in response
@@ -202,6 +203,32 @@ class TestWhenTheLookupRuns:
                 retrieval_service=retrieval, graph_provider=MagicMock(),
             )
         lookup.assert_not_awaited()
+        assert "unindexedMatches" not in json.loads(response.body)
+
+
+class TestAFailedSearchStopsTheLookup:
+    @pytest.mark.asyncio
+    async def test_an_error_answer_cancels_the_title_lookup(self) -> None:
+        import asyncio
+
+        cancelled = asyncio.Event()
+
+        async def hanging(*_a: object, **_k: object) -> list[UnindexedMatch]:
+            await asyncio.sleep(60)
+            cancelled.set()  # reached only if the lookup ran to its end
+            return [_match()]
+
+        failed = {"searchResults": [], "records": [], "status": "error", "status_code": 500, "message": "down"}
+        retrieval = MagicMock()
+        retrieval.search_with_filters = AsyncMock(return_value=failed)
+        with patch(f"{ROUTE}._unindexed_matches", hanging):
+            response = await asyncio.wait_for(search(
+                request=_request(), body=SearchQuery(query="q", rewriteQuery=False),
+                retrieval_service=retrieval, graph_provider=MagicMock(),
+            ), timeout=5)
+        await asyncio.sleep(0)
+        # Answered at once: the 60 s lookup was stopped (cancelled before or while it ran), never awaited.
+        assert not cancelled.is_set()
         assert "unindexedMatches" not in json.loads(response.body)
 
 

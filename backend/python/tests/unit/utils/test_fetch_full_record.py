@@ -186,6 +186,45 @@ class TestEnrichSqlTableWithFkRelations:
         assert "reviews" not in said
 
     @pytest.mark.asyncio
+    async def test_a_related_table_outside_the_turns_people_is_not_named(self) -> None:
+        from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
+
+        admit = AsyncMock(side_effect=lambda ids: set(ids) & {"products"})
+        result = await _enrich_sql_table_with_fk_relations(
+            {"id": "orders", "record_name": "orders"}, _shop(), "user-1", "org-1", admit_ids=admit,
+        )
+
+        assert set(admit.await_args.args[0]) == {"customers", "products", "reviews"}
+        said = repr(result)
+        assert "products" in said
+        assert "customers" not in said
+        assert "reviews" not in said
+
+    @pytest.mark.asyncio
+    async def test_related_tables_are_unchanged_without_a_people_scope(self) -> None:
+        from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
+
+        plain = await _enrich_sql_table_with_fk_relations({"id": "orders"}, _shop(), "user-1", "org-1")
+        scoped = await _enrich_sql_table_with_fk_relations(
+            {"id": "orders"}, _shop(), "user-1", "org-1", admit_ids=AsyncMock(return_value=None),
+        )
+
+        assert scoped == plain
+        assert "customers" in repr(plain)
+
+    @pytest.mark.asyncio
+    async def test_no_related_table_is_named_when_the_people_scope_fails(self) -> None:
+        from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
+
+        result = await _enrich_sql_table_with_fk_relations(
+            {"id": "orders", "record_name": "orders"}, _shop(), "user-1", "org-1",
+            admit_ids=AsyncMock(side_effect=RuntimeError("scope down")),
+        )
+
+        said = repr(result)
+        assert "customers" not in said and "products" not in said and "reviews" not in said
+
+    @pytest.mark.asyncio
     async def test_checks_every_neighbour_in_one_live_lookup(self) -> None:
         from app.utils.fetch_full_record import _enrich_sql_table_with_fk_relations
 
@@ -511,11 +550,35 @@ class TestResolverPassesViewerToLiveTicketCheck:
         resolver._org_id = "org-9"
         resolver._user_id = "user-9"
         resolver._connection_sources = None
+        resolver._admit_ids = None
         record = {"id": "r", "record_type": "FILE"}
         with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", new=AsyncMock()) as apply:
             await resolver._enrich(record)
         assert apply.await_args.kwargs["org_id"] == "org-9"
         assert apply.await_args.kwargs["user_id"] == "user-9"
+
+    @pytest.mark.asyncio
+    async def test_resolver_enrich_hands_the_turns_people_to_the_ticket_and_the_table(self) -> None:
+        from app.utils.fetch_full_record import _RecordResolver
+
+        admit = AsyncMock(return_value=None)
+        resolver = _RecordResolver.__new__(_RecordResolver)
+        resolver._config_service = MagicMock()
+        resolver._graph_provider = AsyncMock()
+        resolver._frontend_url = "http://f"
+        resolver._org_id = "org-9"
+        resolver._user_id = "user-9"
+        resolver._connection_sources = None
+        resolver._admit_ids = admit
+        resolver._ensure_blob_store = MagicMock()
+        record = {"id": "r", "record_type": "SQL_TABLE"}
+        extension = MagicMock(enrich_sql_table=AsyncMock(return_value=record))
+        with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", new=AsyncMock()) as apply, \
+                patch("app.modules.agents.sql_extension.get_sql_extension", return_value=extension):
+            await resolver._enrich(record)
+
+        assert apply.await_args.kwargs["admit_ids"] is admit
+        assert extension.enrich_sql_table.await_args.kwargs["admit_ids"] is admit
 
 
 # ===========================================================================
@@ -544,6 +607,79 @@ class TestFetchMultipleRecordsImpl:
         result = await _fetch_multiple_records_impl(["r1", "r2"], records_map, gate=ALLOW)
         assert result["ok"] is True
         assert len(result["records"]) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("admit", [None, AsyncMock(return_value={"x"})])
+    async def test_the_turns_people_reach_the_links_named_beside_a_record(self, admit) -> None:
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        records_map = {"vr1": {"id": "r1", "record_name": "test1"}}
+        with patch("app.utils.fetch_full_record.enrich_read_records_with_address_links", new=AsyncMock()) as links, \
+                patch("app.utils.fetch_full_record.keep_record_text_inside_connection", new=AsyncMock()) as text:
+            result = await _fetch_multiple_records_impl(
+                ["r1"], records_map, graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit, gate=ALLOW,
+            )
+
+        assert result["ok"] is True
+        assert links.await_args.kwargs["admit_ids"] is admit
+        assert text.await_args.kwargs["admit_ids"] is admit
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("admit", "named"), [
+        (AsyncMock(side_effect=lambda ids: set(ids) & {"in-chip"}), False),
+        (AsyncMock(side_effect=RuntimeError("scope down")), False),
+        (AsyncMock(return_value=None), True),
+        (None, True),
+    ])
+    async def test_a_not_indexed_records_header_names_only_what_the_people_admit(self, admit, named) -> None:
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        class _Resolver:
+            def __init__(self, **_kwargs: object) -> None:
+                self.waiting = []
+                self.not_indexed = {"r1": {"status": "queued", "context": "Record ID: r1\n* Linked Record ID: out-chip"}}
+
+            async def decide(self, record_ids: list[str]) -> None:
+                return None
+
+            async def resolve(self, record_id: str) -> tuple[str, None, str]:
+                return record_id, None, "not indexed yet"
+
+        with patch("app.utils.fetch_full_record._RecordResolver", _Resolver):
+            result = await _fetch_multiple_records_impl(
+                ["r1"], {}, graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit,
+            )
+
+        assert ("out-chip" in result["not_indexed_records"]["r1"]["context"]) is named
+
+    @pytest.mark.asyncio
+    async def test_the_read_hands_the_turns_people_to_its_resolver(self) -> None:
+        from app.utils.fetch_full_record import (
+            _fetch_multiple_records_impl,
+            _RecordResolver,
+        )
+
+        admit = AsyncMock(return_value=None)
+        spy = MagicMock(wraps=_RecordResolver)
+        with patch("app.utils.fetch_full_record._RecordResolver", spy), \
+                patch("app.utils.fetch_full_record.enrich_read_records_with_address_links", new=AsyncMock()):
+            await _fetch_multiple_records_impl(
+                ["r1"], {"vr1": {"id": "r1", "record_name": "test1"}},
+                graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit,
+            )
+
+        assert spy.call_args.kwargs["admit_ids"] is admit
+
+    @pytest.mark.asyncio
+    async def test_the_fetch_tool_hands_the_turns_people_to_the_read(self) -> None:
+        from app.utils.fetch_full_record import create_fetch_full_record_tool
+
+        admit = AsyncMock(return_value=None)
+        tool = create_fetch_full_record_tool({}, org_id="org-1", graph_provider=AsyncMock(), user_id="u1", admit_ids=admit)
+        with patch("app.utils.fetch_full_record._fetch_multiple_records_impl", new=AsyncMock(return_value={"ok": True})) as read:
+            await tool.coroutine(record_ids=["r1"])
+
+        assert read.await_args.kwargs["admit_ids"] is admit
 
     @pytest.mark.asyncio
     async def test_map_hit_ticket_upgrades_live_context_metadata(self):

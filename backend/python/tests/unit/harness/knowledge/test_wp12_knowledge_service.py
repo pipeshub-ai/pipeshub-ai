@@ -115,7 +115,8 @@ async def test_c3_17_the_service_answers_as_the_loops_search_for_the_same_actor(
     assert served == loop
     assert "ALPHA7319" in served and "SLACK4410" in served and "BRAVO5581" not in served
     assert _refs(dict(call.session)) == _refs(loop_state)
-    strip = ("logger",)
+    # scope_flights: each search call shares its scope computations through flights of its own.
+    strip = ("logger", "scope_flights")
     assert [{k: v for k, v in c.items() if k not in strip} for c in service_retrieval.calls] == [
         {k: v for k, v in c.items() if k not in strip} for c in loop_retrieval.calls
     ]

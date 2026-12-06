@@ -221,6 +221,7 @@ export async function connectMongoWorld(uri: string, dbName: string): Promise<Mo
       }),
     childrenFor: (workspaces) => new ChildRunService({
       runs: executionStore,
+      inputs,
       children: childRuns,
       journals,
       workspaces,

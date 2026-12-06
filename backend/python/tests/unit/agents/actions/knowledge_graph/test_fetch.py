@@ -78,6 +78,26 @@ def _make_context(**overrides: Any) -> SimpleNamespace:  # noqa: ANN401
     return SimpleNamespace(**defaults)
 
 
+class TestThePeopleScopeReachesTheFetchTool:
+    @pytest.mark.asyncio
+    async def test_the_tool_is_built_with_a_check_over_the_turns_state(self) -> None:
+        fake_tool = MagicMock()
+        fake_tool.coroutine = AsyncMock(return_value={"ok": False, "not_available_ids": []})
+        ctx = _make_context(tool_state={"filters": {"people": [{"ids": ["u"]}]}})
+        gate = AsyncMock(return_value={"rec-1"})
+
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=fake_tool) as build, \
+             patch("app.agents.actions.knowledge_graph.ops.fetch.ids_by_turn_people", gate), \
+             patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None):
+            await execute_fetch_record(
+                context=ctx, virtual_records={}, citation_ref_mapper=MagicMock(), record_ids=["rec-1"],
+            )
+            admit = build.call_args.kwargs["admit_ids"]
+            assert await admit({"rec-1", "rec-2"}) == {"rec-1"}
+
+        gate.assert_awaited_with(ctx.tool_state, ctx.graph_provider, "org-1", {"rec-1", "rec-2"})
+
+
 class TestExecuteFetchRecord:
     @pytest.mark.asyncio
     async def test_happy_path_single_record(self) -> None:
