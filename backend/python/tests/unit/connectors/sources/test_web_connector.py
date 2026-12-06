@@ -172,10 +172,19 @@ class TestWebConnectorConfig:
             await connector.init()
 
     @pytest.mark.asyncio
-    async def test_init_config_that_is_not_a_dict_is_still_a_config_error(self):
+    async def test_init_config_that_is_not_a_dict_is_still_a_config_error(self) -> None:
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=["not", "a", "dict"])
         assert await connector.init() is False
+
+    @pytest.mark.asyncio
+    async def test_init_raises_the_store_error_when_settings_cannot_be_read(self) -> None:
+        # An outage must not read as "no URL configured".
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+        with pytest.raises(ConnectionError, match="kv down"):
+            await connector.init()
+        assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
 
     @pytest.mark.asyncio
     async def test_init_missing_url(self):

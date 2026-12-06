@@ -142,6 +142,10 @@ async def _bytes_async_gen(data: bytes) -> AsyncGenerator[bytes, None]:
 
 
 @dataclass
+
+class _ConfigUnreadable(ValueError):
+    """The settings store did not answer, as opposed to a connector with no settings saved."""
+
 class RecordUpdate:
     """Track updates to a record"""
     record: Optional[FileRecord]
@@ -734,6 +738,9 @@ class WebConnector(BaseConnector):
             return True
         except ConnectorInitError:
             raise
+        except _ConfigUnreadable as e:
+            # An outage, not a missing URL or bad settings: let the caller report the store's own error.
+            raise (e.__cause__ or e) from None
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize web connector: {e}", exc_info=True)
             return False
@@ -758,10 +765,14 @@ class WebConnector(BaseConnector):
             ValueError: If config is invalid or missing required fields
         """
         try:
-            config = await self.config_service.get_config(
-                f"/services/connectors/{self.connector_id}/config",
-                use_cache=use_cache
-            )
+            try:
+                config = await self.config_service.get_config(
+                    f"/services/connectors/{self.connector_id}/config",
+                    use_cache=use_cache,
+                    raise_on_error=True,
+                )
+            except Exception as e:
+                raise _ConfigUnreadable(str(e)) from e
 
             # No saved config at all is a connector nobody has given a URL yet.
             if config is not None and not isinstance(config, dict):
