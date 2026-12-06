@@ -161,7 +161,9 @@ import {
   resolvePreviewMimeAfterStream,
   streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
-import { KnowledgeBaseApi } from '@/knowledge-base/api';
+import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
+import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
+import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
 import { TextPreviewDialog } from '../text-preview-dialog';
 import { isPastedTextAttachment } from '../../utils/paste-attachment';
 import { useTranslation } from 'react-i18next';
@@ -169,6 +171,7 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -308,6 +311,9 @@ export interface ChatResponseProps {
   /** Row layout from the list body. */
   layout?: ChatResponseLayout;
 }
+
+/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
+let latestPreviewRequest = 0;
 
 export const ChatResponse = React.memo(function ChatResponse({
   question,
@@ -471,54 +477,67 @@ export const ChatResponse = React.memo(function ChatResponse({
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
+  /**
+   * Opens a file in the preview panel. Uploaded attachments show the preview only;
+   * collection and connector records (`withDetails`) also get the Details tab.
+   */
   const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef) => {
-      setPreviewFile({
-        id: att.recordId,
-        name: att.recordName,
-        url: '',
-        type: att.mimeType,
-        isLoading: true,
-        hideFileDetails: true,
-        showDownload: true,
-      });
-      setPreviewMode('sidebar');
+    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
+      const requestSeq = ++latestPreviewRequest;
+      // Stale when another file was opened since, or the preview was closed.
+      const isStale = () =>
+        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
+      const hideFileDetails = !options?.withDetails;
+      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
+      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
+      setPreviewMode('panel');
 
       try {
+        // Details first, as in All records, so a record that can't be previewed skips the stream.
+        const recordDetails = options?.withDetails
+          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
+          : undefined;
+        if (isStale()) return;
+        const record = recordDetails?.record;
+        const mimeType = record?.mimeType || att.mimeType;
+        const name = record?.recordName || att.recordName;
+        const details = {
+          recordDetails,
+          hideFileDetails: hideFileDetails || !recordDetails,
+          webUrl: record?.webUrl || undefined,
+          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
+        };
+        if (record?.previewRenderable === false) {
+          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
+          return;
+        }
         const { blob, asPdf } = await streamRecordForPreview(
-          (options) => KnowledgeBaseApi.streamRecord(att.recordId, options),
-          att.mimeType,
-          att.recordName,
+          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
+          mimeType,
+          name,
         );
-        const resolvedType = resolvePreviewMimeAfterStream(
-          att.mimeType,
-          att.recordName,
-          blob,
-          asPdf,
-        );
-        const isDocx = isDocxFile(att.mimeType, att.recordName, att.recordName, att.extension, att.extension);
+        if (isStale()) return;
+        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
+        const extension = record?.fileRecord?.extension ?? att.extension;
+        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
         const url = isDocx ? '' : URL.createObjectURL(blob);
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
+          ...details,
           url,
           blob: isDocx ? blob : undefined,
           type: resolvedType,
           isLoading: false,
           previewRenderable: true,
-          hideFileDetails: true,
-          showDownload: true,
         });
       } catch (error) {
+        if (isStale()) return;
         setPreviewFile({
-          id: att.recordId,
-          name: att.recordName,
+          ...base,
           url: '',
           type: att.mimeType,
-          error: error instanceof Error ? error.message : 'Failed to load file',
+          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
           isLoading: false,
-          hideFileDetails: true,
-          showDownload: true,
         });
       }
     },
@@ -526,6 +545,43 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
 
   const artifactActions = useArtifactActions(latestArtifactVersions);
+
+  /** Folder, collection or connector chip: its details panel (nothing to preview). */
+  const [containerDetails, setContainerDetails] = useState<KnowledgeHubApiResponse | null>(null);
+  // The container the user opened last: an earlier, slower response, or one after the sidebar closed, is dropped.
+  const containerRequestRef = useRef<string | null>(null);
+
+  /** A node mentioned in, or scoped to, the question: files preview with details, containers show details. */
+  const handleNodePreview = useCallback(
+    async (node: { id: string; name: string; nodeType?: string; mimeType?: string | null; extension?: string | null }) => {
+      if (!node.nodeType || node.nodeType === 'record') {
+        void handleAttachmentPreview(
+          {
+            recordId: node.id,
+            recordName: node.name,
+            mimeType: node.mimeType ?? '',
+            extension: node.extension ?? '',
+            virtualRecordId: '',
+          },
+          { withDetails: true },
+        );
+        return;
+      }
+      containerRequestRef.current = node.id;
+      try {
+        // Files count towards "Total items", as in the All records details panel.
+        const details = await KnowledgeHubApi.getNodeChildren(node.nodeType as NodeType, node.id, {
+          limit: 1,
+          onlyContainers: false,
+          include: 'counts,permissions,breadcrumbs',
+        });
+        if (containerRequestRef.current === node.id) setContainerDetails(details);
+      } catch {
+        // The API client already showed the error.
+      }
+    },
+    [handleAttachmentPreview],
+  );
 
   const pendingAskUserQuestion = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.pendingAskUserQuestion ?? null : null
@@ -565,6 +621,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   const paused = isStreaming && interactionWaiting?.paused === true;
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
+  // Its run acts for whoever asked its question: they connect what it needs (the server lets nobody else).
+  const runIsViewers = ext.askedByViewer ?? isOwner !== false;
 
   // If another message was expanded (or expansion was cleared), reset to 'answer'.
   // We only react when our localTab is non-answer — avoids unnecessary effects.
@@ -691,7 +749,10 @@ export const ChatResponse = React.memo(function ChatResponse({
 
   // A run stopped on this row's question waits on the person, not the model: no status line says it is still at work.
   // The saved row has none either, so the card under the trail stays where it is when that row takes over.
-  const streamingStatusToShow = questionPending
+  // Nor, for anyone but its asker, a run that waits on its asker's card: they see only that it waits (UXINT-5), never
+  // that it is at work. That includes the chat's owner watching a run someone the chat is shared with asked.
+  const waitsOnOwner = isStreaming && !runIsViewers && (interactionWaiting?.count ?? 0) > 0;
+  const streamingStatusToShow = questionPending || waitsOnOwner
     ? null
     : currentStatusMessage ?? (isStreaming && (!displayContent || textHeld) ? streamingFallbackStatus : null);
 
@@ -893,7 +954,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   const waitingLine =
     waitingCount === 1 && openConnects.length === 1 && openConnects[0].connect
-      ? connectWaitingLine(t, openConnects[0].connect, isOwner !== false)
+      ? connectWaitingLine(t, openConnects[0].connect, runIsViewers)
       : undefined;
   const waitingAnchors = useMemo(
     () => new Set(interactions.flatMap((item) => (item.open && item.anchor !== null ? [item.anchor] : []))),
@@ -1044,7 +1105,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           if (rowSlotId) void answerQuestionCard(rowSlotId, message, nextAnswers, ext.decorateResumeRequest);
         }}
       />
-      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code) => admissionRefusalText(code ?? 'FAILED')} />
+      <CardSendNotice sendKey={questionSendKeyOfRow} refusalText={(code, message) => admissionRefusalText(code ?? 'FAILED', null, message)} />
       </Flex>
     );
   };
@@ -1105,7 +1166,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             conversationChoice
             subAgent={item.group.items[0].childRunId !== undefined}
             paused={paused}
-            isOwner={isOwner !== false}
+            isOwner={runIsViewers}
           />
         )}
       </Box>
@@ -1117,8 +1178,9 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingInteractions.push(node);
     } else looseInteractions.push(node);
   }
-  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for.
-  if (isStreaming && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
+  // UXINT-5: someone the conversation is shared with sees that the run waits on its owner, never what for. Not the
+  // asker of the run: the cards it waits on are their own.
+  if (isStreaming && !runIsViewers && isOwner === false && waitingCount === 0 && (interactionWaiting?.count ?? 0) > 0) {
     looseInteractions.push(
       <Box key="waiting-owner" data-testid="interaction-waiting-owner">
         <InteractionReceipt tone="muted" status="waiting" text={t('interaction.waitingForOwner', { count: interactionWaiting?.count ?? 0 })} />
@@ -1292,8 +1354,9 @@ export const ChatResponse = React.memo(function ChatResponse({
               />
             )}
 
-            {/* No timeline to anchor on (a message saved before parts were kept): the interactions in order. */}
-            {!showTimeline && interactions.length > 0 ? (
+            {/* No timeline to anchor on (a message saved before parts were kept, or a shared viewer's run, whose steps
+                are the asker's): the interactions in order, and the line that the run waits on its owner. */}
+            {!showTimeline && (interactions.length > 0 || waitsOnOwner) ? (
               <Box mb="3">
                 {[...anchoredInteractions.entries()].flatMap(([anchor, nodes]) => (jobAnchors.has(anchor) ? [] : nodes)).concat(looseInteractions)}
               </Box>
@@ -1558,7 +1621,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Applied filter chips — shown when connector/KB filters were scoped on this query */}
       {appliedFilters && ext.showAppliedFilters !== false && filterChips && (
         <Box style={{ marginBottom: 'var(--space-3)' }}>
-          <AppliedFilters appliedFilters={appliedFilters} />
+          <AppliedFilters appliedFilters={appliedFilters} onOpenNode={handleNodePreview} />
         </Box>
       )}
 
@@ -1743,6 +1806,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           headline={ext.headline}
           mentions={appliedNodes}
           withheldSources={withheldSources}
+          onOpenNode={handleNodePreview}
         />
         {/* Under the question, when it was sent; an extension may draw its own line instead (a room's byline has it). */}
         {ext.questionMeta !== undefined ? (
@@ -1831,6 +1895,16 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && !answerHidden && !columnMode && !ext.approvalCardAnswered && !ext.hideActions && activeTab === 'answer' && !(status === 'stopped' && !isStreaming && !visibleAnswer.trim()) && renderActions()}
 
       {previewDialog}
+      <FolderDetailsSidebar
+        open={!!containerDetails}
+        onOpenChange={(open) => {
+          if (!open) {
+            containerRequestRef.current = null;
+            setContainerDetails(null);
+          }
+        }}
+        tableData={containerDetails}
+      />
     </Box>
   );
 

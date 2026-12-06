@@ -16,7 +16,12 @@ import pytest
 
 from app.core.db.uow import Tx
 from app.core.org_context import OrgContext, bind
-from app.services.graph_db.postgres.access import CHILDREN, CHILDREN_OPEN
+from app.services.graph_db.postgres.access import (
+    CHILDREN,
+    CHILDREN_OPEN,
+    NODE_INFO,
+    PARENTS,
+)
 from app.services.graph_db.postgres.kg.reader import seeks
 from tests.support import plan_gate
 
@@ -233,6 +238,17 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
                 assert not (bad := plan_gate.unkeyed(plan, "nodes", r"\bid = ")), (leaf, bad)
                 assert not (bad := plan_gate.unkeyed(plan, "edges", r"\bfrom_id\b")), (leaf, bad)
                 assert plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0) < 8 * kids, (leaf, plan.get("Shared Hit Blocks"))
+            # the walk up, as it runs (no seek settings): every child's parent edge with the parent's node, and every child's node, each node by its key
+            ids = [f"c{g}" for g in range(1, kids + 1)]
+            for sql, args in ((PARENTS, (ids, ["PARENT_CHILD", "ATTACHMENT"])), (NODE_INFO, (["records"] * kids, ids))):
+                async def explain_up(tx: Tx, sql: str = sql, args: tuple = args, o: str = o) -> tuple[object, int]:
+                    return await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, o, *args), len(await tx.fetch(sql, o, *args))
+                with in_org(o):
+                    ran, got = await pg_db.run(explain_up)
+                plan = plan_gate.root(ran)
+                assert got == kids, (o, got)
+                assert not (bad := plan_gate.unkeyed(plan, "nodes", r"\bid = ")), (o, bad)
+                assert plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0) < 8 * kids, (o, plan.get("Shared Hit Blocks"))
     finally:
         for o in orgs:
             await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", o)

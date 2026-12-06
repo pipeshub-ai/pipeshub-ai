@@ -120,6 +120,52 @@ export const ENTERPRISE_GLIMPSES = {
       ],
     },
   },
+  // Shaped like the agent activity log: token type and status filters, then one row per call with
+  // its person, token, request (and MCP tool) and status.
+  agentActivity: {
+    filters: { chips: ['All token types', 'All statuses'] },
+    table: {
+      columns: ['User', 'Token', 'Request', 'Status', 'Time'],
+      widths: ['1.2fr', '1.2fr', '1.6fr', '0.8fr', '1fr'],
+      rows: [
+        [
+          { person: 'Priya Sharma' },
+          { primary: 'Personal access token', secondary: 'Claude Desktop' },
+          { primary: 'POST /mcp', secondary: 'search_knowledge' },
+          { pill: '200', color: 'jade' },
+          'Nov 18, 02:32:07 PM',
+        ],
+        [
+          { person: 'Marco Rossi' },
+          { primary: 'OAuth app', secondary: 'Cursor' },
+          { primary: 'GET /api/v1/knowledgeBase', secondary: '12 calls' },
+          { pill: '200', color: 'jade' },
+          'Nov 18, 02:31:00 PM',
+        ],
+        [
+          { person: 'Support bot' },
+          { primary: 'Service token', secondary: 'support-triage' },
+          { primary: 'POST /api/v1/conversations', secondary: 'Missing scope' },
+          { pill: '403', color: 'amber' },
+          'Nov 18, 11:05:44 AM',
+        ],
+        [
+          { person: 'Aiko Tanaka' },
+          { primary: 'Personal access token', secondary: 'n8n' },
+          { primary: 'POST /mcp', secondary: 'fetch_record' },
+          { pill: '200', color: 'jade' },
+          'Nov 17, 05:48:12 PM',
+        ],
+        [
+          { person: 'Daniel Okafor' },
+          { primary: 'OAuth app', secondary: 'Zapier' },
+          'GET /api/v1/connectors',
+          { pill: '500', color: 'red' },
+          'Nov 17, 09:12:55 AM',
+        ],
+      ],
+    },
+  },
 } satisfies Record<string, Glimpse>;
 
 export type EnterpriseGlimpseKey = keyof typeof ENTERPRISE_GLIMPSES;

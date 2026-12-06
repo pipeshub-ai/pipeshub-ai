@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 
 const h = vi.hoisted(() => ({
   push: vi.fn(),
@@ -12,7 +13,7 @@ const h = vi.hoisted(() => ({
   updateSlot: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
-  slot: { convId: 'conv-1', threadAgentId: undefined as string | undefined, projectId: undefined as string | undefined, isOwner: true as boolean | null, forks: [] as Array<{ conversationId: string; title: string; fromMessageId: string }> },
+  slot: { convId: 'conv-1', threadAgentId: undefined as string | undefined, projectId: undefined as string | undefined, isOwner: true as boolean | null, isTemporaryChat: false, forks: [] as Array<{ conversationId: string; title: string; fromMessageId: string }> },
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: h.push }) }));
@@ -69,6 +70,7 @@ beforeEach(() => {
   h.slot.projectId = undefined;
   h.slot.isOwner = true;
   h.slot.forks = [];
+  h.slot.isTemporaryChat = false;
 });
 
 describe('fork button on a message', () => {
@@ -81,6 +83,19 @@ describe('fork button on a message', () => {
     h.slot.isOwner = false;
     renderActions('msg-2');
     expect(screen.queryByLabelText('chat.forkFromHere')).toBeNull();
+  });
+
+  it('is not offered on a temporary chat', () => {
+    h.slot.isTemporaryChat = true;
+    renderActions('msg-2');
+    expect(screen.queryByLabelText('chat.forkFromHere')).toBeNull();
+  });
+
+  it('still offers regenerate on a temporary chat, not fork', () => {
+    h.slot.isTemporaryChat = true;
+    renderActions('msg-2', true);
+    expect(screen.queryByLabelText('chat.fork')).toBeNull();
+    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
   });
 
   it('is still offered while ownership is not known yet', () => {
@@ -173,6 +188,22 @@ describe('fork button on a message', () => {
     expect(h.updateSlot).not.toHaveBeenCalled();
   });
 
+  it("says why a fork was refused, in the server's words", async () => {
+    h.forkConversation.mockRejectedValue(
+      serverRefusal(409, nodeError('HTTP_CONFLICT', 'Wait for the answer to finish before forking', 'req-fk-1')),
+    );
+    renderActions('msg-2');
+
+    fireEvent.click(screen.getByLabelText('chat.forkFromHere'));
+
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError', {
+        description: 'Wait for the answer to finish before forking. Reference: req-fk-1',
+        showCloseButton: true,
+      }),
+    );
+  });
+
   it('forks an agent chat through the agent route and stays on that agent', async () => {
     h.slot.threadAgentId = 'agent-7';
     h.forkAgentConversation.mockResolvedValue({ id: 'fork-3', title: 'Fork of A', forkedFrom: {}, messageCount: 4 });
@@ -216,7 +247,7 @@ describe('fork button on a message', () => {
 
     fireEvent.click(screen.getByLabelText('chat.forkFromHere'));
 
-    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError'));
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.toasts.forkError', expect.anything()));
     expect(h.push).not.toHaveBeenCalled();
     expect(h.insert).not.toHaveBeenCalled();
   });

@@ -15,6 +15,7 @@ from httpx import Response
 
 from app.api.middlewares.auth import authMiddleware
 from app.api.routes.extraction import router as extraction_router
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import SemanticMetadata
 from app.modules.transformers.document_extraction import (
     DocumentClassification,
@@ -23,7 +24,11 @@ from app.modules.transformers.document_extraction import (
     SubCategories,
     semantic_metadata_from_classification,
 )
-from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
+from app.utils.llm import (
+    AI_SETTINGS_UNREADABLE,
+    LLMNotConfiguredError,
+    LLMUnavailableError,
+)
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import MARK, SENTINELS, openai_error, with_cause
 
@@ -248,9 +253,10 @@ def test_classify_reports_no_language_for_a_record_in_code_and_formats_only() ->
 # ---------------------------------------------------------------------------
 
 
-def test_classify_llm_failure_returns_500() -> None:
+def test_classify_unexpected_failure_returns_500_without_the_exception_text() -> None:
+    """The exception text can quote document content, so the body carries a constant."""
     mock_extraction = MagicMock()
-    mock_extraction.classify = AsyncMock(side_effect=RuntimeError("LLM timeout"))
+    mock_extraction.classify = AsyncMock(side_effect=RuntimeError("LLM timeout quoting the document"))
 
     app = _build_app(mock_extraction)
     client = TestClient(app)
@@ -263,7 +269,8 @@ def test_classify_llm_failure_returns_500() -> None:
     assert response.status_code == 500
     body = response.json()
     assert body["success"] is False
-    assert "LLM timeout" in body["error"]
+    assert body["error"] == "Unexpected error during classification"
+    assert "quoting the document" not in response.text
 
 
 def test_classify_refusal_is_not_answered_as_retryable() -> None:
@@ -491,14 +498,15 @@ def test_entities_with_no_model_configured_look_only_for_deterministic_kinds(
     assert kinds and not semantic_kinds(kinds)
 
 
-def test_entities_failure_releases_the_slot(entities_app) -> None:
+def test_entities_failure_answers_a_constant_and_releases_the_slot(entities_app) -> None:
     app, _, extract = entities_app
     extract.side_effect = RuntimeError("extraction broke")
 
     response = _post_entities(app)
 
     assert response.status_code == 500
-    assert response.json()["error"] == "RuntimeError"
+    assert response.json()["error"] == "Unexpected error during entity extraction"
+    assert "RuntimeError" not in response.text and "extraction broke" not in response.text
     assert not app.state.entity_extraction_semaphore.locked()
 
 
@@ -626,6 +634,32 @@ def test_an_outage_before_the_circuit_opens_names_no_wait() -> None:
     )
     assert response.status_code == 424
     assert "Retry-After" not in response.headers
+
+
+def test_unreadable_ai_settings_are_a_424_that_sent_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    """No model was picked, so nothing was sent: the caller's job waits uncounted. Not a 500, which the client would
+    charge to its breaker and the stage count as a retry. Every wake of a paused job meets it, so the line is DEBUG."""
+    store_text = "Failed to get key: config store at 10.0.0.7:2379 did not answer"
+    error = AISettingsUnavailableError(AI_SETTINGS_UNREADABLE)
+    error.__cause__ = ConnectionError(store_text)
+    mock_extraction = MagicMock()
+    mock_extraction.classify = AsyncMock(side_effect=error)
+    caplog.set_level(logging.DEBUG, logger="app.api.routes.extraction")
+
+    response = TestClient(_build_app(mock_extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+
+    assert response.status_code == 424
+    assert "Retry-After" not in response.headers
+    body = response.json()
+    assert (body["error_code"], body["sent"], body["requests"]) == (LLMUnavailableError.code, False, 0)
+    assert body["error"] == AI_SETTINGS_UNREADABLE
+    route_lines = [r for r in caplog.records if r.name == "app.api.routes.extraction"]
+    assert [r.getMessage() for r in route_lines] == ["document_classify.deferred"]
+    fields = failure_line(caplog.records, "document_classify.deferred", "unavailable", logging.DEBUG, "10.0.0.7")
+    assert fields["org_id"] == "org-123"
+    assert_text_free(caplog.records, "10.0.0.7")
 
 
 def test_the_424_body_says_whether_a_request_reached_the_provider() -> None:

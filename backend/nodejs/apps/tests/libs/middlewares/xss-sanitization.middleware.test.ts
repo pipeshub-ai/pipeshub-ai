@@ -446,6 +446,15 @@ describe('XSS Sanitization Middleware', () => {
       expect(next.firstCall.args).to.have.length(0)
       expect(req.body).to.deep.equal(body)
 
+      // The router also reaches the install handler with a trailing slash or another letter case.
+      for (const path of ['/api/v1/license/', '/API/v1/License']) {
+        const same = createMockRequest({ path, method: 'POST', body: structuredClone(body) })
+        const nextSame = createMockNext()
+        xssSanitizationMiddleware(same, res, nextSame)
+        expect(nextSame.firstCall.args).to.have.length(0)
+        expect(same.body).to.deep.equal(body)
+      }
+
       // Anywhere else the same body is checked as usual: rewritten or refused, never passed through as sent.
       const elsewhere = createMockRequest({ path: '/api/v1/license/other', method: 'POST', body: structuredClone(body) })
       const nextElsewhere = createMockNext()
