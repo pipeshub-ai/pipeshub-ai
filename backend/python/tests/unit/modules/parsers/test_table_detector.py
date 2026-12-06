@@ -51,6 +51,13 @@ def test_gate_loads_the_bundled_model_unless_turned_off(monkeypatch: pytest.Monk
     assert mod._session("gate") is None
 
 
+def test_model_threads_do_not_spin_between_runs(monkeypatch: pytest.MonkeyPatch, fresh_td: Callable[[], ModuleType]) -> None:
+    pytest.importorskip("onnxruntime")
+    monkeypatch.delenv("PDF_TABLE_GATE_MODEL", raising=False)
+    opts = fresh_td()._session("gate").get_session_options()
+    assert opts.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+
+
 @pytest.mark.parametrize(
     ("explicit", "lane", "expected"),
     [(None, None, 4), (None, "1", 1), (None, "3", 3), (None, "0", 4), (None, "x", 4),
