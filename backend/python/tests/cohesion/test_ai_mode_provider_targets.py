@@ -39,14 +39,29 @@ def _table() -> dict[str, Any]:
     return json.loads(SOURCE.read_text(encoding="utf-8"))
 
 
-def _reads_endpoint(node: ast.AST) -> bool:
-    """Whether the code reads the ``endpoint`` configuration field (directly, or through the decision helper)."""
+def _reads_endpoint(node: ast.AST, endpoint_locals: frozenset[str] = frozenset()) -> bool:
+    """Whether the code reads the ``endpoint`` configuration field (directly, through the decision helper, or through
+    a local the function bound from it before its provider branches)."""
     for inner in ast.walk(node):
         if isinstance(inner, ast.Constant) and inner.value == "endpoint":
             return True
         if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) and inner.func.id == "_endpoint":
             return True
+        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and inner.id in endpoint_locals:
+            return True
     return False
+
+
+def _endpoint_locals(tree: ast.AST) -> frozenset[str]:
+    """Locals a builder binds from the ``endpoint`` field, e.g. the Fireworks embeddings base URL resolved once before
+    the provider branches and passed in its branch as ``base_url=fireworks_endpoint``."""
+    return frozenset(
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and _reads_endpoint(node.value)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    )
 
 
 # Names that mean a network client or an address. Builder code or a client class that names one is never "self".
@@ -100,11 +115,11 @@ def _in_process_class(module: ModuleType, name: str) -> bool:
     return _names(tree).isdisjoint(NETWORK_MARKERS) and _imports(tree) <= IN_PROCESS_IMPORTS
 
 
-def _target_of(code: ast.AST, module: ModuleType) -> str | None:
+def _target_of(code: ast.AST, module: ModuleType, endpoint_locals: frozenset[str] = frozenset()) -> str | None:
     """What the builder code sends requests to: ``endpoint``; ``self`` when every call it makes is PipesHub's own model
     server or a client class that runs in process, and it names no network client or address; otherwise None (a fixed
     vendor address, or code this derivation does not recognise)."""
-    if _reads_endpoint(code):
+    if _reads_endpoint(code, endpoint_locals):
         return "endpoint"
     if not _names(code).isdisjoint(NETWORK_MARKERS):
         return None
@@ -118,6 +133,7 @@ def _target_of(code: ast.AST, module: ModuleType) -> str | None:
 def _from_branches(function: Callable[..., Any]) -> dict[str, str | None]:
     """``if provider == XProvider.Y.value:`` branches of a builder function: provider id -> its target."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    endpoint_locals = _endpoint_locals(tree)
     found: dict[str, str | None] = {}
     for node in ast.walk(tree):
         if not (
@@ -131,7 +147,7 @@ def _from_branches(function: Callable[..., Any]) -> dict[str, str | None]:
         assert isinstance(member, ast.Attribute) and member.attr == "value", ast.dump(member)
         assert isinstance(member.value, ast.Attribute) and isinstance(member.value.value, ast.Name)
         provider_id = getattr(getattr(aimodels, member.value.value.id), member.value.attr).value
-        found[provider_id] = _target_of(ast.Module(body=node.body, type_ignores=[]), aimodels)
+        found[provider_id] = _target_of(ast.Module(body=node.body, type_ignores=[]), aimodels, endpoint_locals)
     return found
 
 
@@ -253,3 +269,19 @@ def test_gemini_speech_builders_pass_endpoint_to_their_adapters(builder: str) ->
     assert DERIVED[builder]()["gemini"] == "endpoint"
     assert _table()["targets"]["chat"]["gemini"] is None
     assert _table()["targets"]["embedding"]["gemini"] is None
+
+
+def test_a_local_bound_from_the_endpoint_counts_only_in_the_branch_that_passes_it() -> None:
+    # The Fireworks embeddings shape: the base URL is resolved from `endpoint` once, before the branches.
+    tree = ast.parse(textwrap.dedent('''
+        def build(provider, configuration):
+            hoisted = resolve(configuration.get("endpoint")) if provider == "a" else None
+            if provider == "a":
+                return Client(base_url=hoisted)
+            if provider == "b":
+                return Client(api_key=configuration["apiKey"])
+    '''))
+    hoisted = _endpoint_locals(tree)
+    branches = [node for node in ast.walk(tree) if isinstance(node, ast.If)]
+    assert hoisted == frozenset({"hoisted"})
+    assert [_reads_endpoint(ast.Module(body=b.body, type_ignores=[]), hoisted) for b in branches] == [True, False]

@@ -2209,6 +2209,7 @@ components:
       properties:
         stored:
           description: The stored mode, or null when none is stored (or one this version cannot read).
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/AiModeSetting'
@@ -2232,11 +2233,13 @@ components:
               type: boolean
               description: True while the effective mode is not the stored one as stored (see `unknown`).
             clampedFrom:
+              type: string
               nullable: true
               allOf:
                 - $ref: '#/components/schemas/AiModeName'
         deploymentFloor:
           description: The Private mode this deployment runs at least (`PIPESHUB_AI_MODE`), or null.
+          type: string
           nullable: true
           allOf:
             - $ref: '#/components/schemas/AiModeName'
@@ -2333,8 +2336,24 @@ components:
             required: [key, from, to, liveness]
             properties:
               key: { type: string, example: retrieval.rerankTopN }
-              from: { nullable: true }
-              to: { nullable: true }
+              from:
+                description: The value before the change; null when the setting had none.
+                oneOf:
+                  - { type: boolean }
+                  - { type: number }
+                  - { type: string }
+                  - { type: array, items: { type: string } }
+                  # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+                  - { type: boolean, nullable: true, enum: [null] }
+              to:
+                description: The value after the change; null when the setting has none.
+                oneOf:
+                  - { type: boolean }
+                  - { type: number }
+                  - { type: string }
+                  - { type: array, items: { type: string } }
+                  # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+                  - { type: boolean, nullable: true, enum: [null] }
               liveness:
                 type: string
                 description: |
