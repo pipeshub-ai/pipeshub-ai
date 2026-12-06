@@ -3921,8 +3921,8 @@ class TestCheckAndFetchUpdatedRecord:
 
         await connector._check_and_fetch_updated_record("org1", record)
         assert [c.kwargs for c in connector.data_source.files_get_metadata.call_args_list] == [
-            {"path": "ext:1", "team_member_id": "tm:1", "team_folder_id": "ns:1"},
-            {"path": "ext:1", "team_member_id": "tm:2", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:1", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:2", "team_folder_id": "ns:1"},
         ]
         assert connector._process_dropbox_entry.call_args.kwargs["user_id"] == "tm:2"
 
