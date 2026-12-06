@@ -1248,6 +1248,29 @@ async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_wha
     assert proofs == [] and hits and hits[0] is not None, (proofs, hits)
 
 
+async def test_the_proof_of_a_common_name_search_reads_no_more_rows_than_its_bound_deleted_ones_included(pg_db) -> None:
+    """The proof that a search matches more than the trigram read may hand on reads the connector's first rows by key up to its bound, live or not: 40 deleted
+    rows that match, ahead of the live ones, are read (and not counted), and the read stops at the bound instead of reading past them to find live rows."""
+    p, org = prov(pg_db), new_org()
+    await _seed_named(p, pg_db, org, {f"n{i:02d}": f"item {i} handle" for i in range(10)})
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort, deleted) SELECT $1, -1000 + i, 3, 'gone' || i, 3, k.sk, 'item gone', "
+                 "'item gone', decode('006900740065006d00200067006f006e0065', 'hex'), true FROM kg.node_keys k, generate_series(1, 40) i WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    q = kgl.Params([org, None, 10])
+    sql = kgl.name_proof_sql("item", q)
+
+    async def go(tx) -> tuple[int, dict]:
+        app_sk = await tx.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
+        await tx.fetchrow(kgl.PAGE_PROFILE)
+        got = await tx.fetchval(sql, org, app_sk, 10, *q.values[3:])
+        plan = await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, org, app_sk, 10, *q.values[3:])
+        return got, json.loads(plan) if isinstance(plan, str) else plan
+    with ctx(org):
+        hits, plan = await p._kq(go, None)
+    assert hits == 0                                                                              # the 10 rows read are deleted: no live match counted
+    reads = [n for n in _nodes(plan) if n.get("Relation Name") == "records"]
+    assert reads and all(n["Actual Rows"] <= 10 and not n.get("Rows Removed by Filter") for n in reads), reads
+
+
 async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:
     """A record renamed in the graph whose change the drain has not projected yet: kg still holds the old name, and the listing's search condition reads kg's.
     The walk lists it for the old name and not for the new one until the drain; the trigram lookup, which reads the graph's names, must list the same (the

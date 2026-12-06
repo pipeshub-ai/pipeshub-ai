@@ -57,8 +57,8 @@ WITHIN_MAX = 10_000
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
 NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
-NAME_PROOF_MAX = 50_000     # live rows (by key) a name search reads at most to prove it matches more than NAME_HITS_MAX (``_kh_name_hits``)
-NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) that size the proof: at least three quarters distinct rows, half of them matched
+NAME_PROOF_MAX = 50_000     # rows (by key, live or not) a name search reads at most to prove it matches more than NAME_HITS_MAX (``_kh_name_hits``)
+NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) that size the proof: at least three quarters distinct rows, half of them live and matched
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
 CLASS_MAX = 50_000          # classes of a connector a count evaluates
 # The classes one window of the flat listing asks about (``class_sets`` with ``only``) when the connector has more than CLASS_MAX: a window holds at most WINDOW_MAX rows, so
@@ -700,7 +700,8 @@ class KhListingMixin(PgBase):
         a row still listed under its old name is found by it, as the walk finds it. More than NAME_HITS_MAX of them, or a key that cannot be read, walks.
         A search the connector's own rows prove would match more than NAME_HITS_MAX walks before the index is read, as it would after it: the read costs the whole bitmap
         of the pattern whatever its limit. A sample of NAME_SAMPLE rows spread over the keys says how many rows the proof must read (none when at least a quarter of the
-        probes land on rows already seen, or fewer than half of the rows match), and the proof reads at most NAME_PROOF_MAX live rows by key and counts the matches.
+        probes land on rows already seen, or fewer than half of the rows are live and match), and the proof reads at most NAME_PROOF_MAX rows by key, live or not, and
+        counts the live matches.
         Either way the page lists the same rows."""
         pattern = kgl.name_pattern(filters.get("search_query"))
         if pattern is None or current_or_system().kind == "system" or not 0 < len(app_id) <= 200:      # the function's own argument check
