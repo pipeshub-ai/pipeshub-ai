@@ -41,6 +41,8 @@ export interface Toast {
   renderDescription?: () => ReactNode;
   icon?: string;                    // Custom icon (e.g., connector icon like 'chat')
   showCloseButton?: boolean;        // Default: every toast but a loading one; a caller may pass false
+  /** Default true. False where closing commits something (a decline sent once its Undo toast goes): a stray press must not. */
+  closeOnTextPress?: boolean;
   action?: ToastAction;             // Optional action button
   duration?: number | null;         // Auto-dismiss duration in ms (null = persist)
   /** Kept for callers; every toast now has the one width. */
@@ -58,6 +60,7 @@ export interface ToastOptions {
   renderDescription?: () => ReactNode;
   icon?: string;
   showCloseButton?: boolean;
+  closeOnTextPress?: boolean;
   action?: ToastAction;
   duration?: number | null;         // Override default duration
   contentLayout?: 'default' | 'expanded';

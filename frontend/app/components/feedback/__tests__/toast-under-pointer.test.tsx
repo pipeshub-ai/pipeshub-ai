@@ -164,6 +164,18 @@ describe('a press on a toast', () => {
     expect(shown()).toBe('Link copied');
   });
 
+  it('leaves a toast whose caller asked a press on its text not to close it; its close button still does', () => {
+    render(<ToastContainer />);
+    act(() => {
+      toast.info('Request declined', { description: 'They are not told.', closeOnTextPress: false });
+    });
+    fireEvent.click(screen.getByText('Request declined'));
+    fireEvent.click(screen.getByText('They are not told.'));
+    expect(shown()).toBe('Request declined');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(shown()).toBeUndefined();
+  });
+
   it('does not close it while its text is being selected', () => {
     render(<ToastContainer />);
     act(() => {
