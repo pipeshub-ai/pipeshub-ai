@@ -475,6 +475,9 @@ jobs:
       KAFKA_IT_BOOTSTRAP: localhost:29192
       ETCD_IT_URL: http://localhost:2389
       QDRANT_HOST: localhost
+      # The vector suite's names: REST is the host port mapped to 6333, gRPC the one mapped to 6334 (see the compose file).
+      QDRANT_PORT: '6343'
+      QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
 
