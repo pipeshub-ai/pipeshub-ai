@@ -582,3 +582,5 @@ PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY = suite_extensions.add_items(
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY, "PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY", _extensions)
 SWITCHED_OFF = suite_extensions.add_rows(
     SWITCHED_OFF, "SWITCHED_OFF", _extensions, key=lambda rule: rule.path_prefix)
+PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
+    PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))
