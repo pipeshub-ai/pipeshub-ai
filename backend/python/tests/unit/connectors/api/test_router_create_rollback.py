@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,7 +32,9 @@ from app.connectors.core.registry.connector_registry import (
 
 # Registers Drive's OAuth fields (clientId, secret clientSecret) under its type name.
 from app.connectors.sources.google.drive.individual import connector as _drive  # noqa: F401
-from app.utils.error_class import classify_error
+from app.utils.error_class import classify_error, retry_later
+from app.utils.user_messages import action_failed
+from tests.unit.api.test_catchall_outage_503 import _answer
 
 LOGGER = "app.test.create_rollback"
 LOG = logging.getLogger(LOGGER)
@@ -50,6 +53,7 @@ KEPT_APP = ("The connector's settings could not be saved, so it was not created.
 KEPT_APP_LATE = "The connector could not be created. Its OAuth app was saved: pick that app when you try again."
 MAYBE_KEPT_APP = ("The connector could not be created. "
                   "Its OAuth app may have been saved: check the app list before you try again.")
+SET_UP_FAILED = action_failed("set up this connector")
 FINISH_IT = "The connector was created, but its settings were not saved. Open it to finish setting it up, or delete it."
 StoreRule = Callable[[str, int], bool]
 
@@ -182,7 +186,7 @@ def _metadata() -> dict[str, Any]:
 
 @pytest.fixture
 async def kv(monkeypatch: pytest.MonkeyPatch) -> KV:
-    monkeypatch.setenv("SECRET_KEY", "router-create-rollback-test")
+    monkeypatch.setenv("SECRET_KEY", secrets.token_hex(32))  # a hardened install refuses a key under 32 characters
     store = KV()
     await store.create_key("/services/endpoints", {"frontend": {"publicEndpoint": "https://pipeshub.example"}})
     return store
@@ -203,6 +207,8 @@ def graph() -> Graph:
 def _registry(graph: Graph) -> ConnectorRegistry:
     container = MagicMock()
     container.logger = MagicMock(return_value=LOG)
+    # No licence key reads as licensed, so a personal create takes no cap lock.
+    container.config_service.return_value.get_config = AsyncMock(return_value=None)
     registry = ConnectorRegistry(container)
     registry._graph_provider = graph  # type: ignore[assignment]
     registry._connectors["Drive"] = {"appGroup": "Google Workspace", "supportedAuthTypes": ["OAUTH", "NONE"], "config": {}}
@@ -272,7 +278,9 @@ def _rollback_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]
 # ---- every failure after the instance write leaves no connector, and the retry works
 
 async def test_a_named_app_that_does_not_exist_leaves_no_connector(config: ConfigurationService, graph: Graph) -> None:
+    graph.delete_answer = {"success": False}  # a rollback would fail: there is none, the instance is never written
     _refused(await _create(config, graph, _body(LINK_ONLY, oauthConfigId="no-such-app")), 404)
+    assert graph.created == [] and graph.deleted == []
     assert graph.connectors() == [] and graph.edges == []
     await _retry_succeeds(config, graph, _body(LINK_ONLY))
 
@@ -299,7 +307,8 @@ async def test_an_app_list_read_that_fails_after_the_instance_leaves_no_connecto
 async def test_an_app_name_taken_after_the_check_answers_409_and_leaves_no_connector(
     kv: KV, config: ConfigurationService, graph: Graph,
 ) -> None:
-    other = {**SHARED_APP, "_id": "app-2", "oauthInstanceName": NAME}
+    # A personal connector's app is the caller's own, whose names clash only with the caller's other apps.
+    other = {**SHARED_APP, "_id": "app-2", "oauthInstanceName": NAME, "ownerUserId": USER}
 
     async def another_admin_saves_an_app(key: str, n: int) -> None:
         if key == APPS_PATH and n == 2:
@@ -325,8 +334,8 @@ async def test_a_config_save_that_fails_removes_the_connector_and_keeps_the_app_
     assert not [key for key in kv.store if _is_connector_config(key)]
     assert _rollback_lines(caplog) == []
     assert SECRET not in caplog.text
-    _refused(await _create(config, graph), 409)  # the same app name again, as the answer says
-    await _retry_succeeds(config, graph, _body(LINK_ONLY, oauthConfigId=app["_id"]))
+    await _retry_succeeds(config, graph)  # the same app name and client again: the kept app is reused
+    assert [a["_id"] for a in kv.saved(APPS_PATH)] == [app["_id"]]
 
 
 async def test_a_connector_that_links_the_new_app_before_the_rollback_keeps_a_working_link(
@@ -405,7 +414,7 @@ async def test_a_config_save_that_fails_leaves_an_app_it_updated_as_it_is(
     other_org = {**SHARED_APP, "orgId": "org-2", "config": {"clientId": "c3", "clientSecret": "s3"}}
     await kv.create_key(APPS_PATH, [other_org, same_org, SHARED_APP])
     kv.fail_write = _first_connector_config_write()
-    _refused(await _create(config, graph, _body(oauthConfigId="app-1")), 500, ROLLED_BACK)
+    _refused(await _create(config, graph, _body(oauthConfigId="app-1", scope="team")), 500, ROLLED_BACK)
     assert graph.connectors() == []
     theirs, ours, updated = kv.saved(APPS_PATH)
     assert (theirs, ours) == (other_org, same_org)
@@ -434,7 +443,8 @@ async def test_a_failed_update_of_a_named_app_removes_the_connector_and_writes_n
         kv.fail_write = lambda key, n: key == APPS_PATH and n == 2  # write 1 is the seed, write 2 the update
     else:
         kv.lost_reply = lambda key, n: key == APPS_PATH and n == 2
-    _refused(await _create(config, graph, _body(oauthConfigId="app-1")), 500, "Failed to create/update OAuth configuration")
+    answer = _refused(await _create(config, graph, _body(oauthConfigId="app-1", scope="team")), 500, SET_UP_FAILED)
+    assert retry_later(answer.__cause__)  # the store's outage: re-sending the same update is safe, so 503
     assert kv.writes[APPS_PATH] == 2
     assert (kv.saved(APPS_PATH) == [SHARED_APP]) is (update == "refused")  # an applied update stays, as on main
     assert graph.connectors() == []
@@ -450,7 +460,7 @@ async def test_a_new_app_whose_save_answered_failure_may_be_saved_and_the_answer
     else:
         kv.lost_reply = lambda key, n: key == APPS_PATH and n == 1
     answer = _refused(await _create(config, graph), 500, MAYBE_KEPT_APP)
-    assert isinstance(answer.__cause__, HTTPException) and answer.__cause__.detail == "Failed to create/update OAuth configuration"
+    assert retry_later(answer.__cause__)  # the store's outage, so the client is told to try again (503)
     assert graph.connectors() == []
     if save == "refused":
         assert kv.saved(APPS_PATH) is None
@@ -512,19 +522,14 @@ async def test_a_same_name_connector_that_passed_the_check_alongside_survives_th
 
 # ---- a rollback that cannot finish stops, logs once and keeps the instance with today's answer
 
-@pytest.mark.parametrize("first_failure", ["app-save", "named-app-missing"])
-async def test_any_failure_whose_rollback_stops_says_the_connector_is_left(
-    kv: KV, config: ConfigurationService, graph: Graph, caplog: pytest.LogCaptureFixture, first_failure: str,
+async def test_a_failure_whose_rollback_stops_says_the_connector_is_left(
+    kv: KV, config: ConfigurationService, graph: Graph, caplog: pytest.LogCaptureFixture,
 ) -> None:
     graph.delete_answer = {"success": False}
-    if first_failure == "app-save":
-        kv.fail_write = lambda key, n: key == APPS_PATH and n == 1
-        body, status_before = _body(), 500
-    else:
-        body, status_before = _body(LINK_ONLY, oauthConfigId="no-such-app"), 404
+    kv.fail_write = lambda key, n: key == APPS_PATH and n == 1
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
-        answer = _refused(await _create(config, graph, body), 500, FINISH_IT)  # not the bare 500 or 404 of the failure
-    assert isinstance(answer.__cause__, HTTPException) and answer.__cause__.status_code == status_before
+        answer = _refused(await _create(config, graph, _body()), 500, FINISH_IT)  # not the bare 500 of the failure
+    assert retry_later(answer.__cause__)
     assert [c["name"] for c in graph.connectors()] == [NAME]
     (line,) = _rollback_lines(caplog)
     assert line.step == "instance"
@@ -590,15 +595,60 @@ async def test_an_instance_the_graph_does_not_delete_stays_after_its_config_went
     assert "graph down" not in caplog.text and "not found" not in caplog.text
 
 
-async def test_an_instance_not_deleted_after_a_404_is_logged_as_the_graph_s_failure_not_the_404(
-    config: ConfigurationService, graph: Graph, caplog: pytest.LogCaptureFixture,
+# ---- through the request layer: a create that left its connector stays a 500 in an outage (a retry would answer
+# "name already used"); one taken back is a 503, and its retry works
+
+async def _client_gets(answer: object) -> tuple[int, dict[str, str], object]:
+    async def raise_it() -> object:
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    return await _answer(raise_it())
+
+
+async def test_a_create_whose_rollback_stops_in_an_outage_stays_500_and_logs_the_outage(
+    kv: KV, config: ConfigurationService, graph: Graph, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    graph.delete_answer = {"success": False, "error": "not found"}
-    with caplog.at_level(logging.DEBUG, logger=LOGGER):
-        _refused(await _create(config, graph, _body(LINK_ONLY, oauthConfigId="no-such-app")), 500, FINISH_IT)
-    (line,) = _rollback_lines(caplog)
-    assert (line.step, line.error_class) == ("instance", "unavailable")
+    kv.fail_write = _first_connector_config_write()
+    graph.delete_answer = ConnectionError("graph down")
+    answer = _refused(await _create(config, graph), 500, FINISH_IT)
+    assert retry_later(answer.__cause__)  # an outage caused it
+
+    with caplog.at_level(logging.DEBUG, logger="app.api.middlewares.request_log"):
+        status, headers, body = await _client_gets(answer)
+
+    assert (status, body) == (500, {"detail": FINISH_IT})
+    assert "retry-after" not in headers
     assert [c["name"] for c in graph.connectors()] == [NAME]
+    (line,) = [r for r in caplog.records if getattr(r, "event_name", None) == "http.request.end"]
+    assert (line.status, line.error_class, line.levelno) == (500, "unavailable", logging.WARNING)
+
+
+async def test_an_instance_the_graph_cannot_delete_in_an_outage_stays_500(config: ConfigurationService, graph: Graph) -> None:
+    graph.edge_writes_fail = True
+    graph.delete_answer = ConnectionError("graph down")
+    answer = _refused(await _create(config, graph, _body(LINK_ONLY)), 500, FINISH_IT)
+    assert retry_later(answer.__cause__)
+
+    status, headers, body = await _client_gets(answer)
+
+    assert (status, body) == (500, {"detail": FINISH_IT})
+    assert "retry-after" not in headers
+    assert [c["name"] for c in graph.connectors()] == [NAME]
+
+
+async def test_a_create_taken_back_in_an_outage_is_503_and_its_retry_works(
+    kv: KV, config: ConfigurationService, graph: Graph,
+) -> None:
+    kv.fail_write = _first_connector_config_write()
+    answer = _refused(await _create(config, graph, _body(LINK_ONLY)), 500, ROLLED_BACK)
+
+    status, headers, body = await _client_gets(answer)
+
+    assert (status, headers.get("retry-after"), body) == (503, "5", {"detail": ROLLED_BACK})
+    assert graph.connectors() == []
+    await _retry_succeeds(config, graph, _body(LINK_ONLY))
 
 
 # ---- controls
@@ -625,7 +675,7 @@ async def test_a_duplicate_name_refused_before_the_instance_write_deletes_nothin
 
 async def test_an_instance_whose_org_edge_was_not_written_is_removed(config: ConfigurationService, graph: Graph) -> None:
     graph.edge_writes_fail = True
-    _refused(await _create(config, graph, _body(LINK_ONLY)), 500, "Failed to create connector instance")
+    _refused(await _create(config, graph, _body(LINK_ONLY)), 500, SET_UP_FAILED)
     assert graph.connectors() == [] and graph.deleted == graph.created
     graph.edge_writes_fail = False
     await _retry_succeeds(config, graph, _body(LINK_ONLY))

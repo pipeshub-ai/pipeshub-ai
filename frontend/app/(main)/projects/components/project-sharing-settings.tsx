@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectChatSharing, ProjectDetail, ProjectVisibility } from '@/chat/project-types';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 
 interface ProjectSharingSettingsProps {
   project: ProjectDetail;
@@ -29,8 +30,8 @@ export function ProjectSharingSettings({ project, onUpdated }: ProjectSharingSet
       const updated = await ProjectApi.update(project._id, patch);
       onUpdated(updated);
       toast.success(t('chat.projects.sharingSettings.saved'));
-    } catch {
-      toast.error(t('chat.projects.sharingSettings.saveFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('chat.projects.sharingSettings.saveFailed'));
     } finally {
       setSaving(null);
     }
@@ -65,7 +66,7 @@ export function ProjectSharingSettings({ project, onUpdated }: ProjectSharingSet
             <Select.Item value="org">{t('chat.projects.sharingSettings.visibilityOrg')}</Select.Item>
           </Select.Content>
         </Select.Root>
-        <Text size="1" style={{ color: 'var(--slate-10)' }}>
+        <Text size="1" style={{ color: 'var(--slate-11)' }}>
           {project.visibility === 'org'
             ? t('chat.projects.sharingSettings.visibilityOrgHint')
             : t('chat.projects.sharingSettings.visibilityPrivateHint')}
@@ -89,7 +90,7 @@ export function ProjectSharingSettings({ project, onUpdated }: ProjectSharingSet
             <Select.Item value="members">{t('chat.projects.sharingSettings.chatSharingMembers')}</Select.Item>
           </Select.Content>
         </Select.Root>
-        <Text size="1" style={{ color: 'var(--slate-10)' }}>
+        <Text size="1" style={{ color: 'var(--slate-11)' }}>
           {project.chatSharing === 'members'
             ? t('chat.projects.sharingSettings.chatSharingMembersHint')
             : t('chat.projects.sharingSettings.chatSharingPrivateHint')}

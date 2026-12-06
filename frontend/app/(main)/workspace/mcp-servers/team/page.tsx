@@ -6,12 +6,13 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
   selectMcpEnabled,
+  selectFeatureFlagsKnown,
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
 import { EnterpriseFeatureNotice, isMcpInstanceReadOnly } from '@/config';
@@ -35,6 +36,8 @@ function TeamMcpServersPageContent() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  // A failed read's stand-in never redirects: only an answer that says it is off (UIADOPT1-FU-1).
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
   const store = useMcpTeamStore();
   const [isDeleting, setIsDeleting] = useState(false);
   const [busyInstanceId, setBusyInstanceId] = useState<string | null>(null);
@@ -42,10 +45,20 @@ function TeamMcpServersPageContent() {
 
   const serverId = searchParams.get('serverId');
   const justAdded = searchParams.get('added') === '1';
+  // A link to one server's admin section (the chat's "approve its tools"): `?serverId=<id>&tab=hub`.
+  const focusAdminSection = searchParams.get('tab') === 'hub';
+  // Links written before a server had its own page: `?instance=<id>` opens that page.
+  const legacyInstance = searchParams.get('instance');
   const selectedServer = useMemo(
     () => (serverId ? store.instances.find((i) => i._id === serverId) ?? null : null),
     [serverId, store.instances]
   );
+
+  useEffect(() => {
+    if (!legacyInstance || serverId) return;
+    const tab = focusAdminSection ? '&tab=hub' : '';
+    router.replace(`${LIST_PATH}?serverId=${encodeURIComponent(legacyInstance)}${tab}`);
+  }, [legacyInstance, serverId, focusAdminSection, router]);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) {
@@ -54,10 +67,10 @@ function TeamMcpServersPageContent() {
   }, [isProfileInitialized, isAdmin, router]);
 
   useEffect(() => {
-    if (flagsLoaded && !mcpEnabled) {
+    if (flagsKnown && !mcpEnabled) {
       router.replace('/workspace/general');
     }
-  }, [flagsLoaded, mcpEnabled, router]);
+  }, [flagsKnown, mcpEnabled, router]);
 
   // Loads overlap (a refresh during a delete) and can answer out of order: only the latest applies.
   const loadRequestIdRef = useRef(0);
@@ -76,9 +89,9 @@ function TeamMcpServersPageContent() {
       s.setCustomStdioAllowed(catalogRes.customStdioAllowed === true);
       // The admin's own personal servers live on their personal page, not in the org catalog.
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
-    } catch {
+    } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
-      toast.error(t('workspace.mcpServers.toasts.loadError'));
+      toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -112,8 +125,7 @@ function TeamMcpServersPageContent() {
       if (serverId === target._id) router.push(LIST_PATH);
       void loadData();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.deleteError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
     } finally {
       setIsDeleting(false);
     }
@@ -162,8 +174,7 @@ function TeamMcpServersPageContent() {
         toast.success(t('workspace.mcpServers.toasts.disconnected'));
         await loadData();
       } catch (error) {
-        const detail = isProcessedError(error) ? error.message : undefined;
-        toast.error(t('workspace.mcpServers.toasts.disconnectError'), detail ? { description: detail } : undefined);
+        toastApiFailure(error, t('workspace.mcpServers.toasts.disconnectError'));
       } finally {
         setBusyInstanceId(null);
       }
@@ -193,6 +204,7 @@ function TeamMcpServersPageContent() {
           justAdded={justAdded}
           onDismissAdded={() => router.replace(`${LIST_PATH}?serverId=${encodeURIComponent(selectedServer._id)}`)}
           onDelete={canEdit(selectedServer) ? () => store.openDeleteDialog(selectedServer) : undefined}
+          focusAdminSection={focusAdminSection}
         />
       ) : (
         <McpServersLayout

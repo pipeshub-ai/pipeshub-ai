@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createClient } from "./client.js";
+import { createSessionClient } from "./client.js";
 import {
   createdConversationId,
   expectFinishedRun,
@@ -10,12 +10,11 @@ import {
 const CHAT_MODE = "internal_search";
 
 test("Handwritten Conversation Streams", async () => {
-  const pipeshub = createClient();
+  const pipeshub = createSessionClient();
 
   const events = await readAll(
     await pipeshub.conversations.streamChat({
-      query: "Reply with the single word OK.",
-      chatMode: CHAT_MODE,
+      body: { query: "Reply with the single word OK.", chatMode: CHAT_MODE },
     }),
   );
   const conversationId = createdConversationId(events);

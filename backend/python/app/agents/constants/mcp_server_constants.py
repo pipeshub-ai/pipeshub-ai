@@ -18,7 +18,7 @@ would create under concurrent admin writes):
   /services/mcp/tool-catalogs/pointers/{instanceId}/{ownerKey}    -> which catalog a sign-in's discovery gave
   /services/mcp/tool-catalogs/blobs/{sha256}                      -> a tool catalog, stored once (`tool_cache`)
   /services/mcp/user-tool-rules/{userId}/{instanceId}             -> a person's own rules per tool (`tool_approvals`)
-  /services/mcp/tool-approvals/pending/{approvalId}               -> a call waiting for approval (answerable for 15 min)
+  /services/mcp/tool-approvals/pending/{approvalId}               -> a call waiting for approval (answerable for 60 min)
   /services/mcp/tool-approvals/claims/{approvalId}                -> single-use claim of an approval, and what came of it
 
 DCR clients used to be registered per-owner (one OAuth app per user per instance at the
@@ -69,6 +69,11 @@ def get_mcp_user_instance_path(org_id: str, user_id: str, instance_id: str) -> s
 def get_mcp_credentials_path(instance_id: str, user_id: str) -> str:
     """Per-user/admin auth record for an instance: /services/mcp/credentials/{instanceId}/{userId}"""
     return f"{MCP_ROOT}/credentials/{instance_id}/{user_id}"
+
+
+def get_mcp_credentials_prefix() -> str:
+    """Every instance's auth records: /services/mcp/credentials/"""
+    return f"{MCP_ROOT}/credentials/"
 
 
 def get_mcp_instance_credentials_prefix(instance_id: str) -> str:
@@ -166,6 +171,11 @@ def get_mcp_tool_catalog_blob_path(digest: str) -> str:
 
 def get_mcp_user_tool_rules_path(user_id: str, instance_id: str) -> str:
     return f"{MCP_ROOT}/user-tool-rules/{user_id}/{instance_id}"
+
+
+def get_mcp_user_tool_rules_prefix(user_id: str | None = None) -> str:
+    """Every user's tool rules, or `user_id`'s when given."""
+    return f"{MCP_ROOT}/user-tool-rules/{user_id}/" if user_id else f"{MCP_ROOT}/user-tool-rules/"
 
 
 def get_mcp_tool_approval_path(approval_id: str) -> str:

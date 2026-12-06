@@ -1,7 +1,8 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState } from 'react';
-import { Flex, Text, TextField, IconButton } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -99,22 +100,7 @@ const PasswordField = React.forwardRef<HTMLInputElement, PasswordFieldProps>(fun
         }}
       >
         <TextField.Slot side="right">
-          <IconButton
-            type="button"
-            className="touch-hit"
-            size="1"
-            variant="ghost"
-            color="gray"
-            onClick={() => setVisible((v) => !v)}
-            aria-label={visible ? t('auth.common.hidePassword') : t('auth.common.showPassword')}
-          >
-            <span
-              className="material-icons-outlined"
-              style={{ fontSize: '16px', color: 'var(--gray-10)' }}
-            >
-              {visible ? 'visibility_off' : 'visibility'}
-            </span>
-          </IconButton>
+          <PasswordRevealButton shown={visible} onToggle={() => setVisible((v) => !v)} />
         </TextField.Slot>
       </TextField.Root>
 
@@ -126,7 +112,7 @@ const PasswordField = React.forwardRef<HTMLInputElement, PasswordFieldProps>(fun
               {error}
             </Text>
           ) : hint ? (
-            <Text size="1" style={{ color: 'var(--gray-10)' }}>
+            <Text size="1" style={{ color: 'var(--gray-11)' }}>
               {hint}
             </Text>
           ) : (

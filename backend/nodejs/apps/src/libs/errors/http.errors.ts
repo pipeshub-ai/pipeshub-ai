@@ -12,6 +12,13 @@ export class HttpError extends BaseError {
   }
 }
 
+/**
+ * A 4xx that normal operation produces, such as the loser of a claim race. The
+ * domain has already logged the decision with its reason, so the error
+ * middleware records it at info instead of as an error with a stack.
+ */
+export class ExpectedRefusalError extends HttpError {}
+
 export class BadRequestError extends HttpError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('BAD_REQUEST', message, HTTP_STATUS.BAD_REQUEST, metadata);
@@ -26,7 +33,9 @@ export class UnauthorizedError extends HttpError {
 /**
  * A 401 for a credential the request submitted (a sign-in code, a password, a
  * CAPTCHA, an identity-provider token) that is wrong, expired or already used.
- * Answered like any 401; logged as bad_request, since no session expired.
+ * Answered like any 401; logged as bad_request, since no session expired. On a
+ * route the caller is already signed in to, refuse the field with a
+ * BadRequestError instead: a 401 there reads as the session ending.
  */
 export class WrongCredentialError extends UnauthorizedError {}
 export class GoneError extends HttpError {
@@ -77,6 +86,18 @@ export class DocumentRetiredError extends BaseError {
 export class ConflictError extends HttpError {
   constructor(message: string, metadata?: ErrorMetadata) {
     super('CONFLICT', message, HTTP_STATUS.CONFLICT, metadata);
+  }
+}
+
+/**
+ * A save that lost every compare-and-set attempt to another save. The caller's change was not applied and saving
+ * again applies it, so the answer is a 409; but real contention rarely wins every attempt, while a stuck store does,
+ * so the error middleware logs it at error to keep it alerting. `setting` (a config section such as `slack_bot`) and
+ * `attempts` go in the metadata, never a value.
+ */
+export class CompareAndSetExhaustedError extends ConflictError {
+  constructor(message: string, setting: string, attempts: number) {
+    super(message, { setting, attempts });
   }
 }
 

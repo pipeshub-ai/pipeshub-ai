@@ -1,15 +1,24 @@
 import { Request, Response, NextFunction } from 'express';
+import multer from 'multer';
 import { Logger } from '../services/logger.service';
-import { BaseError, ErrorMetadata } from '../errors/base.error';
-import { unansweredCallError } from '../errors/backend-error';
+import { BaseError, ErrorMetadata, withCause } from '../errors/base.error';
+import {
+  REASON_CODE_PATTERN,
+  unansweredCallError,
+} from '../errors/backend-error';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
+  ExpectedRefusalError,
   HttpError,
   LargePayloadError,
   UnsupportedMediaTypeError,
 } from '../errors/http.errors';
+import { DomainHttpError } from '../errors/domain-http.error';
+import { publicFieldErrors } from '../utils/field-errors';
 import { isClientSafeError, isReaderWritten } from '../errors/reader-friendly';
 import { jsonResponse } from '../utils/error.middleware.utils';
+import { DROPPED_KEYS } from '../utils/dropped-keys';
 import { classifyRequestError, levelFor } from '../utils/error-class';
 import {
   markRequestError,
@@ -17,6 +26,7 @@ import {
   routeTemplate,
 } from './access-log.middleware';
 import { INVALID_PATH_SEGMENT_MESSAGE } from './safe-path-params.middleware';
+import { isMultipartParseError, isUploadLimit } from '../utils/multer.utils';
 
 /**
  * What a reader is told when the failure is in PipesHub's own plumbing (a
@@ -85,6 +95,29 @@ function malformedPathError(error: Error): HttpError | null {
     : null;
 }
 
+const UPLOAD_TOO_LARGE_MESSAGE =
+  "The upload is too large: a file, or the number of files or fields, is over this route's limit.";
+const UPLOAD_UNREADABLE_MESSAGE =
+  'The upload could not be read. Send it as multipart/form-data with the expected file field.';
+
+/**
+ * Maps a multer or busboy refusal of a multipart body to 413 (past a size or
+ * count limit) or 400 (sent wrong). Their messages can quote a field name or
+ * the Content-Type header, so fixed sentences replace them.
+ */
+function multipartError(error: Error): HttpError | null {
+  if (error instanceof multer.MulterError) {
+    const refusal = isUploadLimit(error.code)
+      ? new LargePayloadError(UPLOAD_TOO_LARGE_MESSAGE)
+      : new BadRequestError(UPLOAD_UNREADABLE_MESSAGE);
+    // multer's code (a fixed enum, never client text) tells the log which limit; the cause is not sent.
+    return withCause(refusal, { code: error.code });
+  }
+  return isMultipartParseError(error)
+    ? new BadRequestError(UPLOAD_UNREADABLE_MESSAGE)
+    : null;
+}
+
 const omitAccessNotices = (
   metadata: ErrorMetadata | undefined,
 ): ErrorMetadata | undefined => {
@@ -92,6 +125,8 @@ const omitAccessNotices = (
   const { accessNotices: _sent, ...rest } = metadata;
   return rest;
 };
+
+const MAX_RELAYED_REASON_CHARS = 300;
 
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
@@ -118,7 +153,11 @@ export class ErrorMiddleware {
       const newObj: { [key: string]: any } = {};
       for (const key in obj) {
         if (Object.prototype.hasOwnProperty.call(obj, key)) {
-          if (key !== 'stack' && key !== 'stackTrace') {
+          if (
+            key !== 'stack' &&
+            key !== 'stackTrace' &&
+            !DROPPED_KEYS.has(key)
+          ) {
             newObj[key] = cloneAndSanitize(obj[key], seen);
           }
         }
@@ -132,6 +171,14 @@ export class ErrorMiddleware {
   static handleError() {
     return (error: Error, req: Request, res: Response, _next: NextFunction) => {
       try {
+        if (this.isClientAbort(error, req)) {
+          this.logger.info('Request aborted by the client', {
+            method: req.method,
+            path: req.path,
+            requestId: req.context?.requestId,
+          });
+          return;
+        }
         // A call to another PipesHub service that got no answer is a 503
         // (504 on a timeout) wherever it was thrown, not an unknown 500.
         // The parser's or router's own error is not kept as the cause: its
@@ -141,6 +188,7 @@ export class ErrorMiddleware {
             ? error
             : (bodyParserError(error) ??
               malformedPathError(error) ??
+              multipartError(error) ??
               unansweredCallError(error));
         // Logged even when the response has started (a stream that failed
         // midway): controllers no longer log what they pass on.
@@ -202,7 +250,15 @@ export class ErrorMiddleware {
         : 500;
     const errorClass = classifyRequestError(error, status);
     markRequestError(res, errorClass);
-    this.logger[levelFor(errorClass)]('http.request.error', {
+    // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
+    // lost every attempt is answered 409 but more likely a stuck store, so it alerts.
+    const level =
+      error instanceof ExpectedRefusalError
+        ? 'info'
+        : error instanceof CompareAndSetExhaustedError
+          ? 'error'
+          : levelFor(errorClass);
+    this.logger[level]('http.request.error', {
       method: req.method,
       route: routeTemplate(req),
       status,
@@ -246,6 +302,40 @@ export class ErrorMiddleware {
       error instanceof HttpError;
     const isInternalPlumbing = error.statusCode >= 500 && !isOurOwnWording;
     const requestId = req.context?.requestId;
+    // Another service's machine code for the refusal (backend-error), so a
+    // client can say which one without parsing the sentence.
+    const reasonCode: unknown = error.metadata?.reasonCode;
+    const relayedCode =
+      !isInternalPlumbing &&
+      typeof reasonCode === 'string' &&
+      REASON_CODE_PATTERN.test(reasonCode)
+        ? reasonCode
+        : undefined;
+    const fieldErrors = isInternalPlumbing
+      ? undefined
+      : publicFieldErrors(error);
+
+    // The reason another service gave in words (a model check's "budget exceeded: ..."): text written to be read, already
+    // masked where it was made, capped here. Never for a failure whose details describe our internals.
+    const reason: unknown = error.metadata?.reason;
+    const relayedReason =
+      !isInternalPlumbing && typeof reason === 'string' && reason.trim() !== ''
+        ? reason.slice(0, MAX_RELAYED_REASON_CHARS)
+        : undefined;
+
+    // A relayed 4xx refusal's other fields (backend-error's `relayedDetails`), so a client can act on them. A domain
+    // error's own `publicDetails` come first; a 5xx never carries a service's fields.
+    const relayed: unknown = error.metadata?.relayedDetails;
+    const details =
+      error instanceof DomainHttpError && error.publicDetails
+        ? error.publicDetails
+        : error.statusCode >= 400 &&
+            error.statusCode < 500 &&
+            typeof relayed === 'object' &&
+            relayed !== null &&
+            !Array.isArray(relayed)
+          ? relayed
+          : undefined;
 
     const errorResponse = {
       error: {
@@ -253,7 +343,13 @@ export class ErrorMiddleware {
         message: isInternalPlumbing
           ? INFRASTRUCTURE_FAILURE_MESSAGE
           : error.message,
+        ...(relayedCode && { reasonCode: relayedCode }),
+        ...(relayedReason && { reason: relayedReason }),
         ...(requestId && { requestId }),
+        // Which input each problem belongs to, so a form can mark the field
+        // instead of showing the sentence as a toast.
+        ...(fieldErrors && { fieldErrors }),
+        ...(details && !isInternalPlumbing && { details }),
         // Only include metadata in development, and never for a failure whose
         // details describe our internals.
         // The access notices are sent at the top level; left out here, the sanitizer would meet the same array twice and
@@ -308,5 +404,22 @@ export class ErrorMiddleware {
     // Ensure no stack traces are included (defense in depth)
     const sanitizedResponse = this.sanitizeErrorResponse(errorResponse);
     jsonResponse(res, 500, sanitizedResponse);
+  }
+
+  /**
+   * The client went away before its request was read (body-parser's
+   * `request.aborted`, or a reset on the request stream): nothing failed on
+   * our side and there is no one left to answer.
+   */
+  private static isClientAbort(error: Error, req: Request): boolean {
+    const { type, code } = error as Error & { type?: unknown; code?: unknown };
+    if (type === 'request.aborted') return true;
+    // `req.destroyed` alone is not the client leaving: a request whose body was read is destroyed once read, so a
+    // reset from a service this route called (an ECONNRESET of its own) would be taken for an abort and never answered.
+    return (
+      code === 'ECONNRESET' &&
+      (req.readableAborted ||
+        (req.socket as { destroyed?: boolean } | undefined)?.destroyed === true)
+    );
   }
 }

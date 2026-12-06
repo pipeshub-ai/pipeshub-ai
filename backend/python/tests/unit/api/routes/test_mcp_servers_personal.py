@@ -8,6 +8,7 @@ resolver/service lookups against one in-memory store.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -41,6 +42,7 @@ from app.api.routes.mcp_servers import (
 from app.config.configuration_service import ConfigurationService
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
 if TYPE_CHECKING:
@@ -380,7 +382,7 @@ class TestOwnerOnlyAccess:
 
     async def test_the_owner_authenticates_against_it(self) -> None:
         store = _store()
-        await authenticate_instance(_as(store, "u-alice"), "alice-own", AuthenticateRequest(apiToken="t"))
+        await authenticate_instance(_as(store, "u-alice"), "alice-own", AuthenticateRequest(apiToken="tok-1"))
         assert "/services/mcp/credentials/alice-own/u-alice" in store.data
 
     @pytest.mark.usefixtures("_no_refresh_service")
@@ -557,8 +559,9 @@ _REAL_CHECK_USER_IS_ADMIN = mcp_servers._check_user_is_admin
 
 
 class TestAnUnconfirmedRoleCreatesNothing:
-    """DATA-3: when Node can't say who the caller is, creating an org-capable server fails
-    rather than quietly making it personal (its scope can't change afterwards)."""
+    """DATA-3: when Node gives no answer, creating an org-capable server is the sign-in 503
+    rather than quietly making it personal (its scope can't change afterwards). A token Node
+    refuses is not an administrator's, so its server is personal, which needs no role."""
 
     @pytest.fixture(autouse=True)
     def _real_role_check(self) -> Iterator[None]:
@@ -574,13 +577,20 @@ class TestAnUnconfirmedRoleCreatesNothing:
             new=AsyncMock(return_value=CallerRole(CallerRoleStatus(status), role)),
         )
 
-    @pytest.mark.parametrize("status", ["unknown", "rejected"])
-    async def test_an_unconfirmed_role_is_an_error_not_a_personal_server(self, status: str) -> None:
+    async def test_no_answer_from_node_is_the_sign_in_503_not_a_personal_server(self) -> None:
         store = FakeConfigService()
-        with self._role(status):
-            assert await _status(create_instance(_as(store, "admin-1"), _payload())) == 503
+        with self._role("unknown"), pytest.raises(HTTPException) as caught:
+            await create_instance(_as(store, "admin-1"), _payload())
 
+        assert (caught.value.status_code, caught.value.headers) == (503, {"Retry-After": "5"})
         assert not store.data
+
+    async def test_a_token_node_refuses_creates_a_personal_server(self) -> None:
+        store = FakeConfigService()
+        with self._role("rejected", "admin"):
+            record = await create_instance(_as(store, "admin-1"), _payload())
+
+        assert record["scope"] == "personal"
 
     async def test_asking_for_a_personal_server_needs_no_role(self) -> None:
         store = FakeConfigService()
@@ -597,3 +607,9 @@ class TestAnUnconfirmedRoleCreatesNothing:
             record = await create_instance(_as(store, "u-alice"), _payload())
 
         assert record["scope"] == scope
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("org-1")

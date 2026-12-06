@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { overlayWidth } from '@/app/components/ui/responsive';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +11,6 @@ import {
   Button,
   Box,
   TextField,
-  IconButton,
   VisuallyHidden,
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -144,7 +144,7 @@ export function ChangePasswordDialog({
               <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
                 {t('workspace.profile.changePassword.newPassword')}
               </Text>
-              <Text size="1" style={{ color: 'var(--gray-10)', fontWeight: 300 }}>
+              <Text size="1" style={{ color: 'var(--gray-11)', fontWeight: 300 }}>
                 {t('validation.password.rules')}
               </Text>
               <TextField.Root
@@ -172,20 +172,7 @@ export function ChangePasswordDialog({
                 color={errors.newPassword ? 'red' : undefined}
               >
                 <TextField.Slot side="right">
-                  <IconButton
-                    variant="ghost"
-                    color="gray"
-                    size="1"
-                    type="button"
-                    onClick={() => setShowNewPassword((v) => !v)}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MaterialIcon
-                      name={showNewPassword ? 'visibility' : 'visibility_off'}
-                      size={16}
-                      color="var(--gray-9)"
-                    />
-                  </IconButton>
+                  <PasswordRevealButton shown={showNewPassword} onToggle={() => setShowNewPassword((v) => !v)} />
                 </TextField.Slot>
               </TextField.Root>
               {errors.newPassword && (
@@ -221,20 +208,7 @@ export function ChangePasswordDialog({
                 color={errors.confirmPassword ? 'red' : undefined}
               >
                 <TextField.Slot side="right">
-                  <IconButton
-                    variant="ghost"
-                    color="gray"
-                    size="1"
-                    type="button"
-                    onClick={() => setShowConfirmPassword((v) => !v)}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MaterialIcon
-                      name={showConfirmPassword ? 'visibility' : 'visibility_off'}
-                      size={16}
-                      color="var(--gray-9)"
-                    />
-                  </IconButton>
+                  <PasswordRevealButton shown={showConfirmPassword} onToggle={() => setShowConfirmPassword((v) => !v)} />
                 </TextField.Slot>
               </TextField.Root>
               {errors.confirmPassword && (
@@ -286,7 +260,7 @@ export function ChangePasswordDialog({
                 flexShrink: 0,
               }}
             >
-              <MaterialIcon name="error_outline" size={18} color="var(--red-9)" />
+              <MaterialIcon name="error_outline" size={18} color="var(--red-11)" />
             </Flex>
 
             <Flex direction="column" gap="2">
@@ -295,7 +269,7 @@ export function ChangePasswordDialog({
               </Text>
               <Text
                 size="2"
-                style={{ color: 'var(--gray-10)', lineHeight: '20px' }}
+                style={{ color: 'var(--gray-11)', lineHeight: '20px' }}
               >
                 {apiErrorMessage}
               </Text>

@@ -2,14 +2,17 @@
 import asyncio
 import base64
 import json
+import logging
 import random
 import re
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
 from html import escape as html_escape
 from logging import Logger
 from typing import (
+    TYPE_CHECKING,
     Any,
     NamedTuple,
     Optional,
@@ -17,7 +20,6 @@ from typing import (
 )
 from urllib.parse import quote
 from uuid import uuid4
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx  # type: ignore
 from fastapi import HTTPException
@@ -40,6 +42,18 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     IncompleteSyncError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    note_token_accepted,
+    notify_init_failed,
+    notify_reconnect,
+    renew_access_token,
+    switched_off_after_rejection,
+)
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -47,6 +61,7 @@ from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -105,6 +120,7 @@ from app.connectors.sources.atlassian.core.jira_issue_security import (
     apply_issue_access_settled,
     browse_issue_holders,
     classify_scheme_response,
+    close_kept_issues,
     closed_level_groups,
     collect_paged_values,
     custom_field_ids_from_members,
@@ -140,6 +156,11 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira.custom_attributes import (
+    catalog_definitions,
+    fetched_definitions,
+    issue_attributes,
+)
 from app.connectors.sources.atlassian.jira_cloud.comment_access import (
     COMMENT_RECORD_PREFIX,
     attachments_only_in_restricted_comments,
@@ -149,6 +170,7 @@ from app.connectors.sources.atlassian.jira_cloud.comment_access import (
 )
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.models import entities
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -177,6 +199,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.record_index.stores import ConfigCatalogStore
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
     NotificationOutcome,
@@ -189,9 +212,15 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
-from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
+from app.utils.time_conversion import (
+    datetime_to_epoch_ms,
+    get_epoch_timestamp_in_ms,
+    resolve_zone,
+)
 
 # API URLs
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -330,6 +359,9 @@ PARENT_LEVEL_FIELDS: list[str] = ["security", "project", "issuetype"]
 UNKNOWN_TIMEZONE_LOWER_MARGIN: timedelta = timedelta(hours=12)
 UNKNOWN_TIMEZONE_UPPER_MARGIN: timedelta = timedelta(hours=14)
 
+if TYPE_CHECKING:
+    from app.modules.record_index.catalog import AttributeDefinition
+
 # JQL query constants
 # ``comment`` is fetched so inline-image detection sees comment bodies at sync time. Without
 # it a comment-embedded image gets a FileRecord here AND is inlined into the comment block at
@@ -420,6 +452,13 @@ def _listed(members: list[AppUser], listed: dict[str, AppUser]) -> list[AppUser]
     .with_description("Sync issues from Jira Cloud")\
     .with_categories(["Storage"])\
     .with_scopes([ConnectorScope.TEAM.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0), as before.
+        rate_limit=10,
+        max_retries=0,
+    )\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH).oauth(
             connector_name="Jira",
@@ -620,6 +659,8 @@ class JiraConnector(BaseConnector):
         # are held back. A read refused from its first page is the account's lasting answer
         # and does not set this: the sync then fails closed.
         self._user_read_unfinished: bool = False
+        # This sync's user listing, for the authenticator's link; None until _fetch_users builds one.
+        self._user_listing: SourceUserListing | None = None
         # Members of the product groups this run, by account id; None when they could not be read.
         self._licensed_account_ids: set[str] | None = None
         # True when this sync kept stored groups, roles, a lead, a project or its issues after
@@ -693,6 +734,10 @@ class JiraConnector(BaseConnector):
         # Issue security, per project id for the current sync, and the member list of each
         # scheme (projects share schemes, so a scheme is read once per sync).
         self._issue_security: dict[str, IssueSecurityContext] = {}
+        # Custom fields kept as record attributes this sync, by Jira field id (`_load_attribute_fields`), and
+        # whether this sync read the site's field list at all.
+        self._attribute_fields: dict[str, AttributeDefinition] = {}
+        self._attribute_fields_read = False
         self._scheme_members: dict[str, tuple[bool, dict[str, list[dict[str, Any]]]]] = {}
         # Project key -> its Browse holders that name people per issue; absent when unread.
         self._browse_issue_holders: dict[str, list[dict[str, Any]]] = {}
@@ -704,6 +749,7 @@ class JiraConnector(BaseConnector):
         self._never_tightened_security: set[str] = set()
         self._skipped_holders_logged: set[tuple[str, str | None, str]] = set()
         self._issue_build_failures = 0  # issues skipped because they failed to build
+        self._issue_search_cut_short = False  # Jira may not have listed every issue of the project
         # issue external id -> the time of its read, stored once its comments and files are written (`_process_new_records`)
         self._settle_after_dependents: dict[str, int] = {}
         # Parents of stories, by issue id, as read this sync: an epic read with its project's
@@ -716,6 +762,10 @@ class JiraConnector(BaseConnector):
         # Ids of issues this sync could not write in full (a build that failed, or comments, their grants or files
         # not written); saved with the project checkpoint before the cursor passes them, and read first by the next sync.
         self._issues_to_retry: set[str] = set()
+        # Those of them whose build failed: a full sync closes them before it keeps them (``_keep_stored_records``).
+        self._issues_failed_to_build: set[str] = set()
+        # External ids of attachments whose record could not be built: a full sync closes them before it keeps them.
+        self._attachments_failed_to_build: set[str] = set()
         # The reindex requests this project's sync read (``_update_project_sync_checkpoint``): only those may leave the list.
         self._retry_read: dict[str, str] = {}
         # Sub-tasks among the issues just built, which have no children to read again.
@@ -748,15 +798,16 @@ class JiraConnector(BaseConnector):
 
         tz_name = data.get("timeZone")
         if tz_name:
-            try:
-                self._jql_timezone = ZoneInfo(tz_name)
+            zone = resolve_zone(tz_name)
+            if zone is not None:
+                self._jql_timezone = zone
                 self._jql_timezone_known = True
-            except (ZoneInfoNotFoundError, OSError) as e:
-                self.logger.warning(
-                    "Jira account timezone %r unavailable (%s); JQL datetimes fall back to UTC, "
-                    "which can skew date filters and incremental windows by the account's UTC "
-                    "offset. Ensure 'tzdata' is installed where the OS lacks a tz database.",
-                    tz_name, e,
+            else:
+                # Unknown zone: JQL datetimes fall back to UTC and are widened, since a cut can be off by the
+                # account's UTC offset. A slim image without the tz database is the usual cause: install 'tzdata'.
+                log_event(
+                    self.logger, "jira.account_time_zone_unavailable", level=logging.WARNING,
+                    value_type=type(tz_name).__name__,
                 )
 
     def _jql_datetime(self, epoch_ms: int, *, upper_bound: bool = False) -> str:
@@ -814,6 +865,7 @@ class JiraConnector(BaseConnector):
             if not rest_client.get_base_url().startswith("https://api.atlassian.com/"):
                 rest_client.base_url = atlassian_cloud_site_root(rest_client.get_base_url())
                 client.site_url = rest_client.base_url
+            self.pace_http_client(rest_client)
             self.external_client = client
             self.data_source = JiraDataSource(client)
             # Site already resolved in build_from_services (multi-site OAuth rejected there)
@@ -837,6 +889,53 @@ class JiraConnector(BaseConnector):
             # (return False only yields a generic "check credentials" message).
             raise ConnectorInitError(str(e)) from e
 
+    async def on_background_init_failed(self, error: Optional[Exception]) -> None:
+        if isinstance(getattr(error, "__cause__", None), AtlassianMultiSiteError):
+            return  # init already told them
+        await notify_init_failed(self, "Jira", error)
+
+    async def _notify_if_signed_out(self, error: Exception) -> bool:
+        """Whether ``error`` ended the run because Jira no longer accepts the sign-in, after telling its owner."""
+        if not isinstance(error, ReconnectRequiredError):
+            return False
+        if not await switched_off_after_rejection(self, error):
+            await notify_reconnect(self, str(error))
+        return True
+
+    async def _stop_if_signed_out(self) -> None:
+        """Raise when Jira no longer accepts the sign-in: a dead token reads as an anonymous
+        visitor, to whom projects and people look gone. An answer that does not say so is no reason to stop."""
+        why = await self._rejected_sign_in()
+        if why is None:
+            return
+        self.logger.error(
+            "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
+            "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
+            why,
+        )
+        raise ReconnectRequiredError(
+            f"Jira rejected this connector's sign-in ({why}). It may have been revoked or expired, or its app or "
+            "account may have been removed. Syncing stopped and nothing was removed. Reconnect it, or replace its "
+            "token, in the connector's settings."
+        )
+
+    async def _rejected_sign_in(self) -> str | None:
+        if not await self._account_read_is_unauthorized():
+            return None
+        why = await renew_access_token(self)
+        if why is not None:
+            return why
+        return "also after a token refresh" if await self._account_read_is_unauthorized() else None
+
+    async def _account_read_is_unauthorized(self) -> bool:
+        try:
+            response = await self._call_with_retry(lambda ds: ds.get_current_user(), ctx="checking the sign-in")
+            # A live token without the scope for this read also gets a 401.
+            return response.status == HttpStatusCode.UNAUTHORIZED.value and "scope" not in response.text().lower()
+        except Exception as e:
+            self.logger.debug("Could not check the Jira sign-in: %s", e)
+            return False
+
     async def _notify_multi_site_ambiguity(self, error: AtlassianMultiSiteError) -> None:
         """Notify admin: account-level app reaches multiple sites — needs a new
         Resource-restricted OAuth app (grants cannot be changed on an existing app)."""
@@ -855,6 +954,8 @@ class JiraConnector(BaseConnector):
     def _notification_title(self, event: str) -> str:
         """Title like '{instance or Jira} connector {event}' for multi-instance clarity."""
         return f"{self.connector_instance_name or 'Jira'} connector {event}"
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that kept stored groups, roles, a lead, a project or its issues after a
@@ -979,22 +1080,63 @@ class JiraConnector(BaseConnector):
             return
         self.data_entities_processor.note_kept_user_groups(self.connector_id, groups)
 
-    async def _keep_stored_records(self, project_id: str) -> None:
+    async def _keep_stored_records(
+        self, project_id: str, issue_ids: set[str] | None = None, close: AbstractSet[str] = frozenset(),
+        close_files: AbstractSet[str] = frozenset(),
+    ) -> None:
         """Note this project's stored records as seen by a full sync in progress: its issues
         could not be read, so they stay as stored and must survive the unlink after it. So does
         the project's record group, even with no grants of its own, for the records' links into it. Soft-deleted
-        records too: a restored issue must come back with its edges."""
+        records too: a restored issue must come back with its edges. With ``issue_ids``, only those issues, the
+        files and comments filed under them and the comments' files: their sub-tasks are written when still in Jira.
+        Those in ``close`` (whose build failed) are first stored closed, as their access was not read again
+        (``close_kept_issues``), on the whole-project keep too, and so are the attachments in ``close_files`` (whose
+        record could not be built, wherever filed); one that cannot be closed is not kept, nor is anything under it,
+        so the unlink takes their edges."""
         await self.data_entities_processor.note_kept_record_group(self.connector_id, project_id)
+        filed_under = close if issue_ids is None else issue_ids
         page_size = 1000
         after_key: Optional[str] = None
+        every_id: list[str] = []
+        stored: list[Record] = []
         while True:
             page = await self.data_entities_processor.get_records_in_record_group(
                 self.connector_id, project_id, page_size, after_key, visibility=RecordVisibility.ALL,
             )
-            self.data_entities_processor.note_kept_records(self.connector_id, [record.id for record in page])
+            if issue_ids is None:
+                every_id += [record.id for record in page]
+            stored += [
+                record for record in page
+                if record.external_record_id in filed_under or record.external_record_id in close_files
+                or (record.parent_external_record_id in filed_under
+                    and record.record_type in (RecordType.FILE, RecordType.COMMENT))
+            ]
             if len(page) < page_size:
-                return
+                break
             after_key = page[-1].id
+        unclosed = await close_kept_issues(
+            self.data_entities_processor, stored, (close & filed_under) | close_files, self.logger,
+        )
+        unkept = [record for record in stored
+                  if record.external_record_id in unclosed or record.parent_external_record_id in unclosed]
+        if issue_ids is None:
+            dropped = set(await self._with_their_files(
+                [record for record in unkept if record.record_type == RecordType.COMMENT], RecordVisibility.ALL,
+            )) | {record.id for record in unkept}
+            self.data_entities_processor.note_kept_records(
+                self.connector_id, [record_id for record_id in every_id if record_id not in dropped],
+            )
+            return
+        kept = [record for record in stored
+                if record.external_record_id not in unclosed and record.parent_external_record_id not in unclosed]
+        self.data_entities_processor.note_kept_records(self.connector_id, [record.id for record in kept])
+        comments = [record for record in kept if record.record_type == RecordType.COMMENT]
+        if comments:
+            unclosed_ids = {record.id for record in stored if record.external_record_id in unclosed}
+            self.data_entities_processor.note_kept_records(self.connector_id, [
+                record_id for record_id in await self._with_their_files(comments, RecordVisibility.ALL)
+                if record_id not in unclosed_ids
+            ])
 
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
@@ -1040,6 +1182,9 @@ class JiraConnector(BaseConnector):
     async def run_sync(self) -> None:
         """Main sync flow: users → groups → projects/roles → issues → deletions."""
         try:
+            # First, with no source call: it can raise outside its own try, and must not skip the removal pass.
+            self._user_listing = None
+            await self.drop_authenticator_link_if_listed()
             await self._expire_org_gate()
             # 1. Init is done by event_service / setup before run_sync is scheduled
             if not self.data_source:
@@ -1049,9 +1194,7 @@ class JiraConnector(BaseConnector):
                 init_error._notification_sent = True
                 raise init_error
 
-            await self.register_authenticated_source_user(
-                self._authenticated_jira_email, self._authenticated_jira_account_id
-            )
+            await self._stop_if_signed_out()
 
             # 2. Load latest sync/indexing filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -1095,6 +1238,10 @@ class JiraConnector(BaseConnector):
             await self._withdraw_ineligible_app_users(
                 jira_users, unlicensed_ids | (
                     self._deactivated_account_ids if self._directory_read_complete() else self._shown_inactive_ids)
+            )
+            await self.register_authenticated_source_user(
+                self._authenticated_jira_email, self._authenticated_jira_account_id,
+                listing=self._user_listing,
             )
             # Saving a group replaces its members, so on an unfinished user read a group whose
             # members are stored keeps them.
@@ -1142,6 +1289,7 @@ class JiraConnector(BaseConnector):
             )
 
             # 7. Sync issues (incremental via checkpoint), then deletions
+            await self._load_attribute_fields()
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
@@ -1193,6 +1341,7 @@ class JiraConnector(BaseConnector):
                     "⚠️ Jira sync: %s/%s project(s) failed to sync issues: %s",
                     len(failed_keys), len(projects), preview,
                 )
+                await self._stop_if_signed_out()
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -1222,7 +1371,9 @@ class JiraConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             # Skip if init/multi-site already notified for this failure
-            if not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
+            if await self._notify_if_signed_out(e):
+                pass
+            elif not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -1234,6 +1385,8 @@ class JiraConnector(BaseConnector):
                     ),
                 )
             raise
+        else:
+            note_token_accepted(self)
         finally:
             self._app_roles_mapping = None
             self._synced_project_keys = None
@@ -1585,8 +1738,9 @@ class JiraConnector(BaseConnector):
             )
 
             if not response or response.status != HttpStatusCode.OK.value:
-                raise RuntimeError(
-                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}"
+                raise ApiCallError(
+                    f"Failed to fetch projects: HTTP {response.status if response else 'No response'}",
+                    status_code=response.status if response else None,
                 )
 
             response_data = self._safe_json_parse(response, "project search")
@@ -1618,7 +1772,7 @@ class JiraConnector(BaseConnector):
             )
         except Exception as e:
             self.logger.error(f"❌ Error fetching projects: {e}")
-            raise RuntimeError(f"Failed to fetch project options: {str(e)}")
+            raise
 
     # ============================================================================
     # Sync Points & Checkpoints
@@ -2434,6 +2588,7 @@ class JiraConnector(BaseConnector):
             raise ValueError("DataSource not initialized")
 
         self._user_read_unfinished = False
+        self._user_listing = None
 
         # ====================================================================
         # Phase 1: DB reads (0 API calls)
@@ -2572,7 +2727,65 @@ class JiraConnector(BaseConnector):
                 "every group's members and project role, and the lead and access of projects that name "
                 "a missing user, are kept as stored this sync"
             )
+        self._user_listing = self._listing_of(raw_jira_users, resolved)
+        await self._settle_authenticator(self._user_listing)
         return list(resolved.values())
+
+    def _listing_of(self, raw_jira_users: list[dict[str, Any]], resolved: dict[str, AppUser]) -> SourceUserListing:
+        """The bulk read as a listing for the authenticator's link. /users/search lists inactive and deleted
+        accounts too, and service desk customers; an account whose email neither the read nor the reverse
+        lookup resolved is an unidentified row. A read that was refused or cut short proves no one absent."""
+        listing = SourceUserListing(includes_inactive=True)
+        for user in raw_jira_users:
+            account_type = user.get("accountType")
+            if account_type == "app":
+                continue
+            account_id = user.get("accountId")
+            if account_type not in ("atlassian", "customer"):
+                listing.row_failed(f"account {account_id} has the type {account_type}")
+                continue
+            email = user.get("emailAddress") if isinstance(user.get("emailAddress"), str) else None
+            if not (email and email.strip()) and account_id in resolved:
+                email = resolved[account_id].email
+            listing.add_row(email, account_id)
+        if self._user_read_unfinished:
+            listing.cut("the user list was not read to its end")
+        elif self._user_bulk_forbidden or self._user_bulk_refused:
+            listing.cut("the user list was refused")
+        else:
+            listing.finish()
+        return listing
+
+    async def _settle_authenticator(self, listing: SourceUserListing) -> None:
+        """When the read cannot tell, look the authenticator up by email: found, they are PRESENT. The user
+        search lists active users only, so not finding them shows nothing about a deactivated account and
+        leaves them UNKNOWN."""
+        email = (await self.authenticator_email() or "").strip().lower()
+        if not email or listing.presence(email) is not Presence.UNKNOWN:
+            return
+        rows = await self._find_atlassian_accounts(email)
+        if rows is not None and self._names_email(rows, email):
+            listing.settle(email, Presence.PRESENT)
+
+    async def _find_atlassian_accounts(self, email: str) -> list[dict] | None:
+        """The user accounts the user search returns for an email; None when it gives no answer."""
+        try:
+            response = await self._call_with_retry(
+                lambda ds: ds.find_users(query=email, maxResults=50), ctx="looking up the authenticator",
+            )
+            if response.status != HttpStatusCode.OK.value:
+                return None
+            rows = self._safe_json_parse(response, "authenticator lookup")
+        except Exception as e:
+            self.logger.warning("Could not look up the authenticator among the Jira users: %s", e)
+            return None
+        if not isinstance(rows, list):
+            return None
+        return [r for r in rows if isinstance(r, dict) and r.get("accountType", "atlassian") != "app"]
+
+    @staticmethod
+    def _names_email(rows: list[dict], email: str) -> bool:
+        return any((r.get("emailAddress") or "").strip().lower() == email for r in rows)
 
     async def _fetch_all_jira_users_bulk(self) -> list[dict[str, Any]]:
         """
@@ -4874,8 +5087,11 @@ class JiraConnector(BaseConnector):
         security.level_readers = self._level_readers(
             security, project_key, self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id}))
         self._issue_build_failures = 0
+        self._issue_search_cut_short = False
         self._parents_to_retry = set()
         self._issues_to_retry = set()
+        self._issues_failed_to_build = set()
+        self._attachments_failed_to_build = set()
         self._retry_read = {}
         readable = security.knowledge == SchemeKnowledge.PRESENT and security.members_readable
         if (reason := unreadable_reason(security)) is not None:
@@ -5096,6 +5312,19 @@ class JiraConnector(BaseConnector):
                 )
 
         saved_retry = await self._save_issues_to_retry(project_key, saved_retry)
+        if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+            if self._issue_search_cut_short:
+                # The issues Jira did not list are unknown, so the whole project stays as stored;
+                # those that failed to build are closed first.
+                await self._keep_stored_records(
+                    project_id, close=self._issues_failed_to_build, close_files=self._attachments_failed_to_build,
+                )
+            elif self._issues_to_retry:
+                # Scanned rather than looked up where the write failed: that lookup is often what failed.
+                await self._keep_stored_records(
+                    project_id, self._issues_to_retry, close=self._issues_failed_to_build,
+                    close_files=self._attachments_failed_to_build,
+                )
         if self._parents_to_retry:
             # Their children kept where they were filed; the next sync reads them first.
             self.logger.warning(
@@ -5637,7 +5866,7 @@ class JiraConnector(BaseConnector):
                         jql=jql,
                         next_page_token=next_page_token,
                         max_results=page_size,
-                        fields=ISSUE_SEARCH_FIELDS + self._issue_security_fields(project_id),
+                        fields=self._issue_search_fields(project_id),
                         expand=ISSUE_SEARCH_EXPAND,
                     )
                 except (httpx.ReadTimeout, httpx.PoolTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
@@ -5672,6 +5901,7 @@ class JiraConnector(BaseConnector):
                 # (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
                 self.logger.warning("Jira warned about the search for %s: %s", project_key, issues_batch_response["warnings"])
                 self._issue_build_failures += 1
+                self._issue_search_cut_short = True
 
             batch_issues = issues_batch_response.get("issues", [])
             new_page_token = issues_batch_response.get("nextPageToken")
@@ -5685,9 +5915,11 @@ class JiraConnector(BaseConnector):
                         continue
                     self.logger.warning("Jira repeated a page token for %s; the issue pass is repeated next sync", project_key)
                     self._issue_build_failures += 1
+                    self._issue_search_cut_short = True
                 elif issues_batch_response.get("isLast") is False:
                     self.logger.warning("Jira said %s has more issues but gave no page token; the pass is repeated next sync", project_key)
                     self._issue_build_failures += 1
+                    self._issue_search_cut_short = True
                 # No more issues - yield empty to signal completion
                 yield [], False, last_issue_updated
                 break
@@ -5734,6 +5966,7 @@ class JiraConnector(BaseConnector):
                 self.logger.warning("Jira gave no new page token for %s past a page that is not the last; the pass is "
                                     "repeated next sync", project_key)
                 self._issue_build_failures += 1
+                self._issue_search_cut_short = True
             if has_more:
                 seen_page_tokens.add(new_page_token)
 
@@ -5746,6 +5979,66 @@ class JiraConnector(BaseConnector):
 
             # Use token for next page (valid during this sync session)
             next_page_token = new_page_token
+
+    async def _load_attribute_fields(self) -> None:
+        """Read the site's custom fields and register them in the attribute catalog: one call and one store write
+        per sync. Once records store attribute values (``entities.SOURCE_ATTRIBUTES_WRITE``), every issue search
+        also asks for the first ``MAX_FETCHED_ATTRIBUTES`` of them; until then it asks for none, since each one is
+        a field in every issue of every page and nothing would keep it. A failure leaves the sync without
+        attributes for this run, never failed."""
+        self._attribute_fields = {}
+        self._attribute_fields_read = False
+        try:
+            response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
+            if response.status != HttpStatusCode.OK.value:
+                self.logger.warning("Jira custom fields not read (HTTP %s): issues sync without attributes", response.status)
+                return
+            payload = response.json()
+            if not isinstance(payload, list):
+                # Read as no fields, this would delete every attribute the catalog holds for the connector.
+                self.logger.warning("Jira custom fields not read (a %s, not a list): issues sync without attributes",
+                                    type(payload).__name__)
+                return
+            malformed = sum(1 for field in payload if not isinstance(field, Mapping))
+            if malformed:
+                # Skipped one by one, they would drop from the catalog fields Jira still has.
+                self.logger.warning("Jira custom fields not read (%d of %d items are not objects): issues sync "
+                                    "without attributes", malformed, len(payload))
+                return
+            definitions, left_out = catalog_definitions(
+                payload, connector_id=self.connector_id,
+                connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
+            )
+            await ConfigCatalogStore(self.config_service).save_scope(
+                self.data_entities_processor.org_id, self.connector_id, definitions,
+            )
+        except Exception as exc:
+            self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
+            return
+        if left_out:
+            self.logger.warning("Jira custom fields: %d registered, %d left out past the catalog's bound",
+                                len(definitions), left_out)
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            self.logger.debug("Jira custom fields: %d registered; values are not asked for yet", len(definitions))
+            return
+        fetched = fetched_definitions(definitions)
+        self._attribute_fields = {d.field_id: d for d in fetched}
+        self._attribute_fields_read = True
+        self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
+                         len(definitions), len(fetched))
+
+    def _issue_search_fields(self, project_id: str) -> list[str]:
+        """The fields an issue search asks for: the fixed ones, the ones issue security reads, and the catalog's."""
+        return list(dict.fromkeys(
+            [*ISSUE_SEARCH_FIELDS, *self._issue_security_fields(project_id), *sorted(self._attribute_fields)]))
+
+    def _source_attributes(self, issue_data: dict[str, Any], existing: Record | None) -> dict[str, Any] | None:
+        """The ticket's custom field values; empty clears what it holds. A sync that could not read the field list
+        asked Jira for none of them, so it keeps what the ticket holds instead of clearing it."""
+        if not self._attribute_fields_read:
+            stored = getattr(existing, "source_attributes", None)
+            return stored if isinstance(stored, dict) else None
+        return dict(issue_data.get("source_attributes") or {})
 
     def _issue_security_fields(self, project_id: str) -> list[str]:
         """Custom fields named by level holders (reporter-like fields), which the grants read."""
@@ -6190,6 +6483,7 @@ class JiraConnector(BaseConnector):
             "updated_at": updated_at,
             "resolved_at": resolved_at,
             "due_date": due_date,
+            "source_attributes": issue_attributes(fields, self._attribute_fields),
         }
 
     async def _build_issue_records(
@@ -6248,8 +6542,10 @@ class JiraConnector(BaseConnector):
                 self._issue_build_failures += 1
                 if str(issue.get("id") or "").isdigit():      # the cursor moves past it: the next sync reads it first
                     self._issues_to_retry.add(str(issue["id"]))
+                    self._issues_failed_to_build.add(str(issue["id"]))
                 continue
 
+            self._issues_failed_to_build.discard(str(issue.get("id") or ""))
             deferred_delete_ids.extend(issue_delete_ids)
             all_records.extend(issue_records)
             if skipped:
@@ -6374,6 +6670,7 @@ class JiraConnector(BaseConnector):
             source_status=issue_data.get("source_status"),
             resolved_at=issue_data.get("resolved_at"),
             due_date=issue_data.get("due_date"),
+            source_attributes=self._source_attributes(issue_data, existing_record),
             type=issue_type,
             creator_email=creator_email,
             creator_name=creator_name,
@@ -6511,9 +6808,13 @@ class JiraConnector(BaseConnector):
                 rendered_fields=rendered_fields,
                 failed=failed_attachments,
             )
+            if self._attachments_failed_to_build:  # built on a later read of the issue: no longer closed
+                self._attachments_failed_to_build.difference_update(r.external_record_id for r, _, _ in attachment_records)
             if failed_attachments:
-                # A file left out keeps its stored place (and access) until the issue is read again: it stays changed and is retried.
+                # A file left out keeps its stored place until the issue is read again: it stays changed and is retried.
+                # Its access was not read (a restricted comment may show it now), so a full sync closes it before it keeps it.
                 self._leave_changed(issue_record, existing_record, retry=True)
+                self._attachments_failed_to_build.update(f"attachment_{a}" for a in failed_attachments)
             for attachment_record, _, _ in attachment_records if owner_of else []:
                 owner = owner_of.get(attachment_record.external_record_id.removeprefix("attachment_"))
                 if owner is not None:
@@ -6608,13 +6909,15 @@ class JiraConnector(BaseConnector):
             self.connector_id, issue_id, RecordType.COMMENT.value,
         )
 
-    async def _with_their_files(self, comments: list[Record]) -> list[str]:
+    async def _with_their_files(
+        self, comments: list[Record], visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> list[str]:
         """Ids of these comment records and of the files filed under them, which go with them:
-        a file left behind would no longer be held to its comment's readers."""
+        a file left behind would no longer be held to its comment's readers. ``visibility``: which of the files."""
         ids: list[str] = []
         for comment in comments:
             files = await self.data_entities_processor.get_records_by_parent(
-                self.connector_id, comment.external_record_id, RecordType.FILE.value,
+                self.connector_id, comment.external_record_id, RecordType.FILE.value, visibility=visibility,
             )
             ids += [comment.id, *(f.id for f in files)]
         return ids
@@ -8098,12 +8401,11 @@ class JiraConnector(BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user()
             if response.status != HttpStatusCode.OK.value:
-                self.logger.error(
-                    "❌ Connection test failed: /myself returned %s", response.status
-                )
-                return False
+                raise ApiCallError(f"/myself returned {response.status}", status_code=response.status)
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Connection test failed: {e}")
             return False
 
@@ -8509,6 +8811,8 @@ class JiraConnector(BaseConnector):
                 source_status=issue_data.get("source_status"),
                 resolved_at=issue_data.get("resolved_at"),
                 due_date=issue_data.get("due_date"),
+                # A refresh asks Jira for fewer fields than a sync; what it did not read stays as stored.
+                source_attributes=issue_data.get("source_attributes") or getattr(record, "source_attributes", None),
                 type=issue_data.get("issue_type"),
                 creator_email=issue_data["creator_email"],
                 creator_name=issue_data["creator_name"],

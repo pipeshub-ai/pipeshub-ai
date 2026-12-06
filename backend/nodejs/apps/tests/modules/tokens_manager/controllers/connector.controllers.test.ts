@@ -593,7 +593,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   describe('deleteConnectorInstance', () => {
     /** Minimal scheduler mock — all methods are no-ops by default. */
-    const makeScheduler = (overrides: Partial<any> = {}) => ({
+    const makeScheduler = (overrides: Partial<any> = {}): any => ({
       removeJobsForConnector: sinon.stub().resolves(),
       ...overrides,
     })
@@ -637,6 +637,45 @@ describe('tokens_manager/controllers/connector.controllers', () => {
         'conn-sched',
         'bbbbbbbbbbbbbbbbbbbbbbbb',
       )).to.be.true
+    })
+
+    it('marks reconcile pending when schedule removal fails after delete', async () => {
+      const scheduler = makeScheduler({
+        removeJobsForConnector: sinon.stub().rejects(new Error('redis timed out')),
+        markReconcilePending: sinon.stub().resolves(),
+      })
+      const handler = deleteConnectorInstance(mockAppConfig, scheduler)
+      req.params = { connectorId: 'conn-sched' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 202,
+        data: { success: true, status: 'DELETING' },
+      })
+
+      await handler(req, res, next)
+      await flushSetImmediate()
+      await flushSetImmediate()
+
+      expect(res.status.calledWith(202)).to.be.true
+      expect(scheduler.markReconcilePending.calledOnceWithExactly(
+        'conn-sched',
+        'bbbbbbbbbbbbbbbbbbbbbbbb',
+      )).to.be.true
+    })
+
+    it('does not mark reconcile pending when the connector service refuses the delete', async () => {
+      const scheduler = makeScheduler({ markReconcilePending: sinon.stub().resolves() })
+      const handler = deleteConnectorInstance(mockAppConfig, scheduler)
+      req.params = { connectorId: 'conn-sched' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 403,
+        data: { detail: 'Only the owner can delete this connector' },
+      })
+
+      await handler(req, res, next)
+      await flushSetImmediate()
+
+      expect(scheduler.removeJobsForConnector.called).to.be.false
+      expect(scheduler.markReconcilePending.called).to.be.false
     })
   })
 
@@ -1020,6 +1059,24 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
+    })
+
+    it('refuses a sync toggle on a connector being deleted, without sending it on', async () => {
+      const handler = toggleConnectorInstance(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { type: 'sync', enabled: true }
+      const call = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { connector: { _key: 'c1', type: 'Web', isActive: false, status: 'DELETING' } },
+      })
+
+      await handler(req, res, next)
+
+      expect(call.calledOnce).to.be.true
+      expect(call.firstCall.args[1]).to.equal('GET')
+      const err = next.firstCall.args[0]
+      expect(err.statusCode).to.equal(409)
+      expect(err.message).to.equal('This connector is being deleted.')
     })
 
     it('should toggle without fullSync when not boolean', async () => {
@@ -1746,6 +1803,36 @@ describe('tokens_manager/controllers/connector.controllers', () => {
         expect(scheduler.clearReconcilePending.called).to.be.false
         expect(scheduler.scheduleJob.called || scheduler.removeJob.called).to.be.false
       } finally {
+        clock.restore()
+      }
+    })
+
+    it('a pending mark that throws before it returns a promise is logged, never an unhandled rejection', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
+      const rejections: unknown[] = []
+      const onRejection = (reason: unknown) => rejections.push(reason)
+      process.on('unhandledRejection', onRejection)
+      try {
+        // A plain stub returns undefined, so `.catch` on its result throws; outside a test run that kills the process.
+        const scheduler = { markReconcilePending: sinon.stub(), clearReconcilePending: sinon.stub().resolves() }
+        const handler = toggleConnectorInstance(mockAppConfig, scheduler as any)
+        req.params = { connectorId: 'conn-1' }
+        req.body = { type: 'sync' }
+        sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([{ type: 'admin' }]) } as any)
+        const command = sinon.stub(connectorUtils, 'executeConnectorCommand')
+        command.onCall(0).resolves({ statusCode: 200, data: { connector: { isActive: true } } })
+        command.onCall(1).resolves({ statusCode: 200, data: { success: true } })
+        command.rejects(new Error('connector service busy'))
+
+        await handler(req, res, next)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        for (let i = 0; i < 4; i++) await clock.tickAsync(30_000)
+        for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => setImmediate(resolve))
+
+        expect(rejections).to.deep.equal([])
+        expect(scheduler.markReconcilePending.calledOnce).to.be.true
+      } finally {
+        process.removeListener('unhandledRejection', onRejection)
         clock.restore()
       }
     })

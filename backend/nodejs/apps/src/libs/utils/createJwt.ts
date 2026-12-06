@@ -1,6 +1,8 @@
 import jwt from 'jsonwebtoken';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { deriveUserActionSecret } from './jwtKeys';
+import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from '../services/token-class';
+import { sessionNow } from './session-clock';
 
 const signUserActionToken = (
   payload: object,
@@ -169,19 +171,44 @@ export const newAccountPasswordLink = (
   return `${frontendUrl}/reset-password#token=${passwordResetToken}`;
 };
 
+/**
+ * A refresh token's place in its session family (ADR-WEB-02 D9): `sid` names the sign-in, `jti` this token of it.
+ * `expiresAtSeconds` is the end of the sign-in, which a rotated token keeps rather than restarting the lifetime.
+ */
+export interface RefreshTokenSession {
+  sid: string;
+  jti: string;
+  expiresAtSeconds?: number;
+}
+
 export const refreshTokenJwtGenerator = (
   userId: string,
   orgId: string,
   scopedJwtSecret: string,
+  session?: RefreshTokenSession,
+  sst?: number,
 ) => {
+  const claims = {
+    userId: userId,
+    orgId: orgId,
+    scopes: [TokenScopes.TOKEN_REFRESH],
+    // When the session began (ms). A sign-in starts it; a refresh passes the refresh token's own through unchanged.
+    sst: sst ?? sessionNow(),
+    ...(session ? { sid: session.sid, jti: session.jti } : {}),
+  };
+  if (session?.expiresAtSeconds !== undefined) {
+    return signUserActionToken(
+      { ...claims, exp: session.expiresAtSeconds },
+      scopedJwtSecret,
+      {},
+    );
+  }
   // Read expiry time from environment variable, default to 720h (30 days) if not set
   const expiryTime = (process.env.REFRESH_TOKEN_EXPIRY || '720h') as string;
 
-  return signUserActionToken(
-    { userId: userId, orgId: orgId, scopes: [TokenScopes.TOKEN_REFRESH] },
-    scopedJwtSecret,
-    { expiresIn: expiryTime } as jwt.SignOptions,
-  );
+  return signUserActionToken(claims, scopedJwtSecret, {
+    expiresIn: expiryTime,
+  } as jwt.SignOptions);
 };
 
 export const iamJwtGenerator = (email: string, scopedJwtSecret: string) => {
@@ -199,6 +226,12 @@ export interface SlackTokenClaims {
    * bot process does not get to choose which tenant it is talking to.
    */
   configId?: string;
+  /** The organisation the bot serves. The gateway refuses a token whose org disagrees with the one it resolves. */
+  orgId?: string;
+  /** The Slack workspace and person who sent the event. Node answers as the
+   * PipesHub account they linked (ADR-SLACKID-01), never by the email claim. */
+  slackTeamId?: string;
+  slackUserId?: string;
 }
 
 export const slackJwtGenerator = (
@@ -214,6 +247,9 @@ export const slackJwtGenerator = (
   if (claims?.configId) {
     payload.configId = claims.configId;
   }
+  if (claims?.orgId) payload.orgId = claims.orgId;
+  if (claims?.slackTeamId) payload.slackTeamId = claims.slackTeamId;
+  if (claims?.slackUserId) payload.slackUserId = claims.slackUserId;
   return jwt.sign(payload, scopedJwtSecret, { expiresIn: '1h' });
 };
 
@@ -238,9 +274,14 @@ export const authJwtGenerator = (
   fullName?: string | null,
   accountType?: string | null,
   role?: 'admin' | 'member' | null,
+  expiresIn?: string,
+  sst?: number,
 ) => {
   // Read expiry time from environment variable, default to 24h if not set
-  const expiryTime = (process.env.ACCESS_TOKEN_EXPIRY || '24h') as string;
+  const configured = process.env.ACCESS_TOKEN_EXPIRY;
+  const expiryTime =
+    expiresIn ??
+    (configured !== undefined && configured !== '' ? configured : '24h');
 
   const payload: Record<string, unknown> = {
     userId,
@@ -248,10 +289,13 @@ export const authJwtGenerator = (
     email,
     fullName,
     accountType,
+    // When the session began (ms): set at sign-in, copied unchanged by a refresh.
+    sst: sst ?? sessionNow(),
   };
   if (role === 'admin' || role === 'member') {
     payload.role = role;
   }
+  payload[TOKEN_CLASS_CLAIM] = TOKEN_CLASS.session;
 
   return jwt.sign(payload, scopedJwtSecret, {
     expiresIn: expiryTime,
@@ -372,10 +416,16 @@ export const jwtGeneratorForEmailVerified = (
   email: string,
   scopedJwtSecret: string,
   hashProof: string[] = [],
+  sst?: number,
 ) => {
   const expiryTime = (process.env.EMAIL_VERIFIED_TOKEN_EXPIRY || '30d') as string;
   return signUserActionToken(
-    { email, scopes: [TokenScopes.EMAIL_VERIFIED], hashProof },
+    {
+      email,
+      scopes: [TokenScopes.EMAIL_VERIFIED],
+      hashProof,
+      sst: sst ?? sessionNow(),
+    },
     scopedJwtSecret,
     { expiresIn: expiryTime } as jwt.SignOptions,
   );

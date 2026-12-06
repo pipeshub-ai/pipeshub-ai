@@ -22,6 +22,7 @@ from app.services.vector_db.pgvector.config import PgVectorConfig
 from app.services.vector_db.pgvector.errors import (
     CollectionNotFoundError,
     OrgRequired,
+    SearchBusy,
     SpaceMismatch,
 )
 from app.services.vector_db.pgvector.pgvector import PgVectorService
@@ -137,6 +138,23 @@ async def test_the_all_connectors_check_answers_beside_the_search_within_its_own
     assert lower.endswith("ms") and int(lower[:-2]) <= 40                                   # a unit's own lower limit is kept
 
 
+async def test_a_search_that_gets_no_connection_in_time_is_busy_not_an_empty_answer(store) -> None:
+    """Every pooled connection held elsewhere: the dense leg's tier and its degraded path both time out waiting for one. The search
+    used to answer an empty list, which reads as "nothing matched"; it is busy, and answers once a connection is free."""
+    await store.upsert_points("records", [point(A, n) for n in (1, 2, 3)])
+    [warm] = await store.query_nearest_points("records", [req(A, limit=3)])          # the catalog and the sizing are cached now
+    pool = store._db._pool
+    held = [await pool.acquire() for _ in range(pool.get_max_size())]
+    try:
+        with pytest.raises(SearchBusy):                                               # without payload no later read fails instead
+            await store.query_nearest_points("records", [req(A, limit=3, with_payload=False)])
+    finally:
+        for con in held:
+            await pool.release(con)
+    [again] = await store.query_nearest_points("records", [req(A, limit=3)])
+    assert [h.id for h in warm] == [h.id for h in again] == [pid(A, n) for n in (1, 2, 3)]
+
+
 async def test_deleted_points_are_not_found_and_the_refusals(store) -> None:
     await store.upsert_points("records", [point(A, n) for n in (1, 2, 3)])
     await store.delete_points("records", FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.virtualRecordId", value="r1")]))
@@ -207,6 +225,34 @@ async def test_the_vector_index_tests_membership_on_the_point_row_with_the_answe
     assert [h.id for h in after] == [pid(A, n) for n in range(2, 31) if n % 3 == 1][:8]
 
 
+async def test_a_narrowing_list_bounds_the_candidate_count_by_its_own_groups(store) -> None:
+    """A scope that admits 300 groups narrowed to one record: the count reads that record's group only (no membership row of the 300
+    admitted ones), and counts what the admitted-groups form counts, with and without the narrowing."""
+    from app.services.vector_db.pgvector.visibility import scope_of
+
+    await store.upsert_points("records", [point(A, n, conn=["c0"]) for n in range(1, 301)])
+    admin = await store.env.admin()
+    try:
+        space = await admin.fetchval("SELECT space_id FROM retrieval.org_spaces WHERE org_id = $1 AND role = 'active'", A)
+        await admin.execute(f"SET app.org_id = '{A}'")
+
+        def query(must: list[str] | None) -> dense.Query:
+            flt = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A),
+                                         *([FieldCondition(key="metadata.virtualRecordId", values=must)] if must else [])],
+                                   should=[FieldCondition(key="connectorIds", values=["c0"])])
+            return dense.Query(A, 1, space, 4, "cosine", "[1,0,0,0]", scope_of(flt), 16)
+
+        narrowed = query(["r7", "r9", "nowhere"])
+        assert await admin.fetchval(dense.count_sql(narrowed), *narrowed.args(1000)) == 2
+        assert await admin.fetchval(dense.count_sql(query(None)), *query(None).args(1000)) == 300
+        shown = "\n".join(r[0] for r in await admin.fetch("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) " + dense.count_sql(narrowed),
+                                                       *narrowed.args(1000)))
+        read = [line for line in shown.splitlines() if "Scan" in line and "group_members" in line and "never executed" not in line]
+        assert read == [], shown                                         # no membership row read: the narrowing's groups, tested on the row
+    finally:
+        await admin.close()
+
+
 async def test_the_quantisation_check_stores_a_verdict_for_the_orgs_space(store) -> None:
     await store.upsert_points("records", [point(A, n) for n in range(1, 61)])
     assert await store.validate_space("records", C) is None                                               # an org with no space has nothing to check
@@ -249,6 +295,35 @@ async def test_a_hybrid_search_fuses_the_legs_and_a_condition_on_a_point_column_
     block = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.blockId", value="b5")])
     [only] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7, 8], [1.0, 1.0]), filter=block, limit=10)])
     assert [h.id for h in only] == [pid(A, 5)]                                                         # the extra condition is applied to the lexical rows
+
+
+async def test_code_vector_scope_summary_leaves_a_code_files_unit_points_out_of_the_dense_and_the_lexical_leg(store) -> None:
+    """``codeVectorScope: summary``: a condition on ``metadata.blockType`` (not a column) narrows both legs. A code file's unit, class and
+    residue points carry no ``blockType``; its summary and every other record's points do."""
+    from app.services.vector_db.code_scope import summary_only_for_code
+
+    def kind(n: int, vrid: str, block_type: str | None) -> VectorPoint:
+        p = lexical(A, n, (7,))
+        meta = {**p.payload["metadata"], "virtualRecordId": vrid, **({"blockType": block_type} if block_type else {})}
+        return dataclasses.replace(p, payload={**p.payload, "metadata": meta})
+
+    await store.upsert_points("records", [kind(1, "code", None), kind(2, "code", None), kind(3, "code", "record_summary"),
+                                          kind(4, "doc", "text"), kind(5, "tbl", "sql_table")])
+    org_only = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A)])
+    narrowed = summary_only_for_code(org_only, "summary")
+    want = {pid(A, n) for n in (3, 4, 5)}
+    [dense_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed, limit=10)])
+    [lexical_hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
+    [both] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, sparse_query=SparseVector([7], [1.0]), filter=narrowed, limit=10)])
+    assert {h.id for h in dense_hits} == {h.id for h in lexical_hits} == {h.id for h in both} == want
+    # the default filter is the one it always was: every point
+    plain = summary_only_for_code(org_only, "units")      # the original filter: "units" returns its input as it is
+    [every] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=plain, limit=10)])
+    assert {h.id for h in every} == {pid(A, n) for n in range(1, 6)}
+    # still its own org, and still its membership
+    [other] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, limit=10, filter=summary_only_for_code(
+        FilterExpression(must=[FieldCondition(key="metadata.orgId", value=B)]), "summary"))])
+    assert other == []
 
 
 async def test_a_selective_condition_finds_its_matches_behind_many_better_scored_rows_and_flags_a_cut_off(store) -> None:

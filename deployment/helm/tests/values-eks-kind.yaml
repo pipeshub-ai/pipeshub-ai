@@ -111,7 +111,7 @@ neo4j:
       memory: 512Mi
     limits:
       cpu: 1
-      memory: 2Gi
+      memory: 4100Mi  # at least the smallest size the Neo4j wrapper accepts; it derives its heap and page cache from it
   persistence:
     size: 1Gi
     logsSize: 1Gi
@@ -119,11 +119,10 @@ neo4j:
   env:
     NEO4J_PLUGINS: '["apoc"]'
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
-    NEO4J_dbms_memory_heap_initial__size: 256m
-    NEO4J_dbms_memory_heap_max__size: 512m
-    NEO4J_dbms_memory_pagecache_size: 256m
   nodeSelector: null
   tolerations: null
 
+# Kept on (ADR-OPS-04), so a kind run on a policy-enforcing CNI checks the
+# same rules EKS gets.
 networkPolicy:
-  enabled: false
+  enabled: true

@@ -96,6 +96,7 @@ const COMMANDS = new Set([
   'cutover',
   'unfreeze',
   'reset',
+  'finalize',
   'status',
   'reverse',
   'rollback',
@@ -133,7 +134,8 @@ export const FLAGS: Record<string, string[]> = {
     'fail-at',
   ],
   unfreeze: [],
-  reset: ['yes', 'force'],
+  reset: ['yes', 'force', 'abandon-release'],
+  finalize: ['yes'],
   status: [],
   reverse: ['until-idle'],
   rollback: [
@@ -251,10 +253,14 @@ const log: Log = (event, data) =>
     `${JSON.stringify({ at: new Date().toISOString(), event, ...data })}\n`,
   );
 
-export const HELP = `commands: preflight, schema, bulk, follow, post_load, verify, drain, migrate --offline, migrate --online, cutover, unfreeze, reverse, rollback [--reverse|--online], reset, status
+export const HELP = `commands: preflight, schema, bulk, follow, post_load, verify, drain, migrate --offline, migrate --online, cutover, unfreeze, reverse, rollback [--reverse|--online], reset, finalize, status
+--yes (finalize): end the bridge window of a finished move to PostgreSQL: the key map is removed and an online rollback is no longer
+  offered (stop the reverse follower first).
 --confirm-fence-armed (drain): every application process runs with DOC_STORE_FENCE=on. Without it drain refuses while a connected
   application client does not name its connections pipeshub-fenced, because a process that does not wrap its writes keeps writing
   whatever the fence says.
+--abandon-release (reset): reset although a rollback has not finished letting go of what the move held in PostgreSQL (run rollback
+  again instead). The carriers given up are recorded in the cancelled job.
 --allow-clients (migrate --offline, preflight): go on although an application is still connected to MongoDB. WRITES THAT APPLICATION
   MAKES AFTER THE COPY BEGINS CAN BE LOST (they are fenced off or land after the copy read the data). Stop the application instead.`;
 
@@ -272,6 +278,12 @@ export async function runCli(
   // what can be refused without a server is refused first: no configuration is read and no connection is opened
   if (!COMMANDS.has(a.cmd)) {
     process.stderr.write(`${redact(HELP)}\n`);
+    return 2;
+  }
+  if (a.cmd === 'finalize' && !a.flags.has('yes')) {
+    process.stderr.write(
+      'finalize removes the key map and ends the online rollback; pass --yes\n',
+    );
     return 2;
   }
   if (a.cmd === 'reset' && !a.flags.has('yes')) {
@@ -511,7 +523,16 @@ export async function runCli(
         return r.ok ? 0 : 1;
       }
       case 'reset': {
-        const r = await reset(rt, { force: a.flags.has('force') });
+        const r = await reset(rt, {
+          force: a.flags.has('force'),
+          abandonRelease: a.flags.has('abandon-release'),
+        });
+        out(r);
+        return r.ok ? 0 : 1;
+      }
+      case 'finalize': {
+        const { finalize } = await import('./finalize');
+        const r = await finalize(rt, { log });
         out(r);
         return r.ok ? 0 : 1;
       }

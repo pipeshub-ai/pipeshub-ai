@@ -102,6 +102,22 @@ function buildModelOverrideFromInfoAndCatalog(
   return modelInfoToOverride(modelInfo);
 }
 
+/**
+ * The label a message shows for its model: the configured display name from any loaded catalog
+ * (matched by key and model), else what the message stored. Older messages stored the raw model
+ * name as their display name, so the catalog wins when it knows the model.
+ */
+export function modelDisplayLabel(
+  modelInfo: ModelInfo | undefined,
+  models: AvailableLlmModel[]
+): string {
+  if (!modelInfo) return '';
+  const k = modelInfo.modelKey?.trim();
+  const n = modelInfo.modelName?.trim();
+  const found = k && n ? models.find((m) => m.modelKey === k && m.modelName === n) : undefined;
+  return found?.modelFriendlyName?.trim() || modelInfo.modelFriendlyName?.trim() || modelInfo.modelName || '';
+}
+
 /** When the catalog is already loaded, detect conversation models removed from the org/agent list. */
 function isConversationModelInCatalog(
   modelInfo: ModelInfo,
@@ -136,21 +152,9 @@ type ChatStoreState = ReturnType<typeof useChatStore.getState>;
 
 function applyModeAndStrategy(
   store: ChatStoreState,
-  rawMode: string,
+  mode: string,
   isAgentContext: boolean
 ): void {
-  const mode = rawMode === 'web_search' ? 'web-search' : rawMode;
-
-  if (mode === 'web-search') {
-    store.setQueryMode('web-search');
-    return;
-  }
-
-  if (mode === 'image') {
-    store.setQueryMode('image');
-    return;
-  }
-
   const hasAgentPrefix = mode.startsWith('agent:');
   const agentSegment = hasAgentPrefix
     ? mode.slice(6)
@@ -184,7 +188,9 @@ function applyModeAndStrategy(
     return;
   }
 
-  store.setQueryMode('chat');
+  // An older chat (`internal_search`, `web_search`, `image`) opens in agent mode too. Nothing in the app chooses those
+  // modes now, and settings outlive the chat: leaving them here would carry over to the next new chat.
+  store.setQueryMode('agent');
   store.setMode('chat');
 }
 

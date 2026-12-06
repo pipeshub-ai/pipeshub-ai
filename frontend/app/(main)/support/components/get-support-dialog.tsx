@@ -7,6 +7,7 @@ import { Box, Button, Dialog, Flex, IconButton, Spinner, Text, Tooltip, Visually
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { getRecentErrors, installRecentErrorRecorder, type RecentError } from '@/lib/support/recent-errors';
 import { useFeedbackDialogStore } from '../../feedback/store';
@@ -42,6 +43,13 @@ function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+// A state's fill and its text on one line, so the contrast check reads the text against its own fill.
+const STEP_MARK = {
+  current: { border: 'none', background: 'var(--accent-9)', color: 'var(--accent-contrast)' },
+  done: { border: 'none', background: 'var(--accent-a3)', color: 'var(--accent-11)' },
+  todo: { border: '1px solid var(--gray-a7)', background: 'transparent', color: 'var(--slate-11)' },
+} as const;
+
 function StepIndicator({ current }: { current: 1 | 2 }) {
   const { t } = useTranslation();
   const steps = [t('support.steps.area'), t('support.steps.details')];
@@ -70,9 +78,7 @@ function StepIndicator({ current }: { current: 1 | 2 }) {
                       borderRadius: '50%',
                       fontSize: 12,
                       fontWeight: 700,
-                      border: isDone || isCurrent ? 'none' : '1px solid var(--gray-a7)',
-                      background: isCurrent ? 'var(--accent-9)' : isDone ? 'var(--accent-a3)' : 'transparent',
-                      color: isCurrent ? 'var(--accent-contrast)' : isDone ? 'var(--accent-11)' : 'var(--slate-11)',
+                      ...STEP_MARK[isCurrent ? 'current' : isDone ? 'done' : 'todo'],
                     }}
                   >
                     {isDone ? <MaterialIcon name="check" size={14} /> : number}
@@ -236,11 +242,14 @@ function SupportDialog() {
       const status = isProcessedError(error) ? error.statusCode : undefined;
       if (status === 429) {
         setFinished({ kind: 'limit', mail: buildMail(null) });
-      } else if (status === 400 && isProcessedError(error)) {
-        setSendError(error.message);
+      } else if (status === 400 || status === 413) {
+        // Something in the request to fix (a file too big, a missing field): the server says what.
+        setSendError(describeFailure(error, t('support.errors.send')));
       } else {
-        // The server could not take it at all: the person can still reach support by email.
-        setSendError(t('support.errors.send'));
+        // The server could not take it: say why when it said so for a reader, and offer email instead.
+        const reason = isProcessedError(error) ? describeFailure(error) : '';
+        const failed = t('support.errors.send');
+        setSendError(reason ? `${asSentence(failed)} ${reason}` : failed);
         setCanEmailInstead(true);
       }
     } finally {
@@ -345,9 +354,7 @@ function SupportDialog() {
     body = (
       <>
         <VisuallyHidden>
-          <Dialog.Title>
-            {finished.result.outcome === 'pending' ? t('support.result.pendingTitle') : t('support.result.sentTitle')}
-          </Dialog.Title>
+          <Dialog.Title>{t(finished.result.outcome === 'pending' ? 'support.result.pendingTitle' : 'support.result.sentTitle')}</Dialog.Title>
         </VisuallyHidden>
         <SavedView result={finished.result} />
       </>

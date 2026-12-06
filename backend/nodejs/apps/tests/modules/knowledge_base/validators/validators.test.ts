@@ -17,6 +17,7 @@ import {
   kbPermissionSchema,
   updateFolderSchema,
   FOLDER_NAME_SEPARATOR_MESSAGE,
+  FOLDER_NAME_DOT_MESSAGE,
   deleteFolderSchema,
   getPermissionsSchema,
   updatePermissionsSchema,
@@ -382,7 +383,7 @@ describe('knowledge_base/validators/validators', () => {
       const result = createFolderSchema.safeParse(data);
       expect(result.success).to.be.false;
       if (!result.success) {
-        expect(result.error.issues[0].message).to.equal(
+        expect(result.error.issues[0]!.message).to.equal(
           'To create a subfolder, use the subfolder route.',
         );
       }
@@ -400,7 +401,7 @@ describe('knowledge_base/validators/validators', () => {
       const result = createFolderSchema.safeParse(data);
       expect(result.success).to.be.false;
       if (!result.success) {
-        expect(result.error.issues[0].message).to.equal(
+        expect(result.error.issues[0]!.message).to.equal(
           'To create a subfolder, use the subfolder route.',
         );
       }
@@ -418,7 +419,7 @@ describe('knowledge_base/validators/validators', () => {
       const result = createFolderSchema.safeParse(data);
       expect(result.success).to.be.false;
       if (!result.success) {
-        expect(result.error.issues[0].message).to.equal(
+        expect(result.error.issues[0]!.message).to.equal(
           'To create a subfolder, use the subfolder route.',
         );
       }
@@ -433,7 +434,7 @@ describe('knowledge_base/validators/validators', () => {
       const result = createFolderSchema.safeParse(data);
       expect(result.success).to.be.false;
       if (!result.success) {
-        expect(result.error.issues[0].message).to.equal(
+        expect(result.error.issues[0]!.message).to.equal(
           'To create a subfolder, use the subfolder route.',
         );
       }
@@ -448,7 +449,7 @@ describe('knowledge_base/validators/validators', () => {
       const result = createFolderSchema.safeParse(data);
       expect(result.success).to.be.false;
       if (!result.success) {
-        expect(result.error.issues[0].message).to.equal(
+        expect(result.error.issues[0]!.message).to.equal(
           'To create a subfolder, use the subfolder route.',
         );
       }
@@ -508,6 +509,86 @@ describe('knowledge_base/validators/validators', () => {
         query: {},
       });
       expect(result.success).to.be.true;
+    });
+  });
+
+  describe('folder names are not "." or ".."', () => {
+    const validKbId = '550e8400-e29b-41d4-a716-446655440000';
+    const folderId = '123e4567-e89b-12d3-a456-426614174000';
+    const create = (folderName: string) =>
+      createFolderSchema.safeParse({
+        body: { folderName },
+        params: { kbId: validKbId },
+        query: {},
+      });
+    const rename = (folderName: string) =>
+      updateFolderSchema.safeParse({
+        body: { folderName },
+        params: { kbId: 'kb-1', folderId },
+      });
+
+    for (const folderName of [
+      '.',
+      '..',
+      ' . ',
+      ' .. ',
+      '\t..\n',
+      '   ',
+      '\t',
+    ]) {
+      it(`refuses to create a folder named ${JSON.stringify(folderName)}`, () => {
+        const result = create(folderName);
+        expect(result.success).to.be.false;
+        expect(result.error!.issues.map((i) => i.message)).to.deep.equal([
+          FOLDER_NAME_DOT_MESSAGE,
+        ]);
+      });
+
+      it(`refuses to rename a folder to ${JSON.stringify(folderName)}`, () => {
+        const result = rename(folderName);
+        expect(result.success).to.be.false;
+        expect(result.error!.issues.map((i) => i.message)).to.deep.equal([
+          FOLDER_NAME_DOT_MESSAGE,
+        ]);
+      });
+    }
+
+    for (const folderName of [
+      '.env',
+      '..keep',
+      '..x',
+      '...',
+      '....',
+      'v1.2',
+      'a.b',
+      '.a',
+      'a.',
+      '%2e',
+      '%2E%2E',
+    ]) {
+      it(`still accepts the real name ${JSON.stringify(folderName)}`, () => {
+        expect(create(folderName).success).to.be.true;
+        expect(rename(folderName).success).to.be.true;
+      });
+    }
+
+    it('gives an empty name only the empty-name error', () => {
+      const result = create('');
+      expect(result.success).to.be.false;
+      expect(result.error!.issues).to.have.length(1);
+      expect(result.error!.issues[0]!.message).to.not.equal(
+        FOLDER_NAME_DOT_MESSAGE,
+      );
+    });
+
+    it('still rejects "/" and "\\" with the separator message', () => {
+      for (const folderName of ['a/b', 'a\\b', '../x', '..\\x']) {
+        const result = create(folderName);
+        expect(result.success).to.be.false;
+        expect(result.error!.issues[0]!.message).to.equal(
+          FOLDER_NAME_SEPARATOR_MESSAGE,
+        );
+      }
     });
   });
 
