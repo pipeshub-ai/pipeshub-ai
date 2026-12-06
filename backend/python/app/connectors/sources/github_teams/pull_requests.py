@@ -17,7 +17,7 @@ in a sync of a busy repo.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -57,7 +57,7 @@ from .common.utils import (
     resume_point,
     sync_window_start,
 )
-from .constants import PR_PAGE_SIZE
+from .constants import ISSUE_PAGE_SIZE, PR_PAGE_SIZE
 from .models import GitHubLiterals, RecordUpdate
 
 if TYPE_CHECKING:
@@ -226,6 +226,10 @@ class PullRequestsSync:
             self.logger.info(
                 "Synced %s pull request(s) for %s across %s page(s)", processed, repo.full_name, page,
             )
+        reread = await self._reread_commented(repo, since_dt)
+        if reread is None:
+            return False  # the checkpoint stays put, so the next sync looks again
+        watermark = max(watermark, reread)
         if watermark:
             # Also when the pages read since a saved place held nothing new:
             # the watermark then comes from the pages read before it.
@@ -233,6 +237,66 @@ class PullRequestsSync:
         if cleared := resume_fields_to_clear({**saved, **saved_place}):
             await c.issues._write_checkpoint(group_id, cleared)
         return True
+
+    async def _reread_commented(self, repo: GhObject, since_dt: datetime | None) -> int | None:
+        """Re-read the pull requests the ``/pulls`` walk stopped before; return the newest
+        ``updated_at`` (ms) among them (0 for none), or None when it could not finish.
+
+        A new comment moves a pull request's ``updated_at`` but not its place in the
+        ``/pulls`` order, so the early stop can pass it and the checkpoint then moves past
+        its change. ``/issues`` is filtered and ordered by ``updated_at`` and lists pull
+        requests too: one call on a quiet repository. Each stub newer than the stored
+        revision (or not stored) costs one ``get_pull``.
+        """
+        c = self.c
+        # No bound: the walk read every pull request. No issues: GitHub answers 410 to the listing.
+        if since_dt is None or getattr(repo, "has_issues", True) is False:
+            return 0
+        owner, name = repo.owner.login, repo.name
+        stubs: dict[int, int] = {}  # pull request number -> updated_at in ms
+        page, cursor = 1, None
+        while True:
+            res = await c.runtime.ds_call(
+                c.data_source.list_issues, owner, name, state="all",
+                since=since_dt - timedelta(seconds=1), sort="updated", direction="desc",
+                per_page=ISSUE_PAGE_SIZE, page=page, after=cursor,
+            )
+            if not res.success:
+                if res.status_code == HttpStatusCode.GONE.value:
+                    return 0
+                self.logger.error("Error listing changed items of %s to find commented pull requests: %s; "
+                                  "not advancing the checkpoint.", repo.full_name, res.error)
+                return None
+            listed = res.data or []
+            for item in listed:
+                if "/pull/" in (getattr(item, "html_url", "") or ""):
+                    stubs[item.number] = epoch_ms_or_now(item.updated_at)
+            if len(listed) < ISSUE_PAGE_SIZE or (cursor is not None and res.next_cursor is None):
+                break
+            if res.next_cursor is not None and res.next_cursor == cursor:
+                self.logger.error("GitHub returned the same issues cursor twice for %s; not advancing the "
+                                  "checkpoint.", repo.full_name)
+                return None
+            cursor, page = res.next_cursor, page + 1
+        if not stubs:
+            return 0
+        ids = {f"{repo.id}/pull/{n}": n for n in stubs}
+        stored = await c.data_entities_processor.get_records_by_external_ids(c.connector_id, list(ids))
+        newest = 0
+        for external_id, number in ids.items():
+            record = stored.get(external_id)
+            stored_rev = str(getattr(record, "external_revision_id", None) or "")
+            if stored_rev.isdigit() and int(stored_rev) >= stubs[number]:
+                continue
+            got = await c.runtime.ds_call(c.data_source.get_pull, owner, name, number)
+            if not got.success or got.data is None:
+                self.logger.error("Error reading pull request %s of %s: %s; not advancing the checkpoint.",
+                                  number, repo.full_name, got.error)
+                return None
+            if not await c.issues.process_new_records(await self._build_pr_records(repo, [got.data]), {}):
+                return None
+            newest = max(newest, stubs[number])  # the listing time: get_pull may already show a later change
+        return newest
 
     def _is_after(self, pr: Any, since_dt: datetime | None) -> bool:
         if since_dt is None:
