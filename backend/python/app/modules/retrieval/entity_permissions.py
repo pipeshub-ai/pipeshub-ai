@@ -35,6 +35,11 @@ from app.modules.retrieval.selection_scope import (
 )
 from app.modules.transformers.entity_vectorstore import EntitySearchPass
 from app.services.graph_db.common.record_visibility import is_searchable_record
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    deadline_after_timeout,
+    remaining_timeout,
+)
 from app.services.graph_db.common.utils import (
     PERSON_EDGES_FROM_USER,
     PERSON_EDGES_TO_USER,
@@ -253,6 +258,7 @@ async def get_entity_access_context(
     strict: bool = False,
     exclude_app_ids: Iterable[str] | None = None,
     filters: Mapping[str, Any] | None = None,
+    timeout: float | None = None,
 ) -> EntityAccessContext:
     """Resolve (or reuse for this request) the apps and record groups the
     user can reach, narrowed to the agent's configured sources.
@@ -296,9 +302,22 @@ async def get_entity_access_context(
             row_scopes=(SelectionScope(),) if limited else (),
         )
     else:
-        context = await _load_access_context(graph_provider, org_id, user_id, scope, excluded)
-        if limited:
-            context = replace(context, row_scopes=await _row_scopes(graph_provider, context, filters))
+        try:
+            deadline = deadline_after_timeout(timeout)
+
+            async def _resolve() -> EntityAccessContext:
+                rem = remaining_timeout(deadline)
+                ctx = await _load_access_context(
+                    graph_provider, org_id, user_id, scope, excluded, timeout=rem,
+                )
+                if limited:
+                    ctx = replace(ctx, row_scopes=await _row_scopes(graph_provider, ctx, filters))
+                return ctx
+
+            rem = remaining_timeout(deadline)
+            context = await asyncio.wait_for(_resolve(), timeout=rem) if rem is not None else await _resolve()
+        except TimeoutError as exc:
+            raise EntityAccessError("Could not resolve the user's entity access in time") from exc
 
     if state is not None:
         if not isinstance(cache, dict):
@@ -314,11 +333,19 @@ async def _load_access_context(
     user_id: str,
     scope: tuple[str, ...],
     excluded: frozenset[str],
+    *,
+    timeout: float | None = None,
 ) -> EntityAccessContext:
+    timeout_kw = (
+        {"timeout": timeout}
+        if timeout is not None and accepts_timeout(graph_provider.get_entity_access_context)
+        else {}
+    )
     try:
-        raw = await graph_provider.get_entity_access_context(
-            user_id, org_id, list(scope) or None, exclude_app_ids=excluded,
+        coro = graph_provider.get_entity_access_context(
+            user_id, org_id, list(scope) or None, exclude_app_ids=excluded, **timeout_kw,
         )
+        raw = await asyncio.wait_for(coro, timeout=timeout) if timeout is not None else await coro
     except Exception as exc:
         raise EntityAccessError("Could not resolve the user's entity access") from exc
     if not raw:

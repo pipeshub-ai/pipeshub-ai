@@ -25,6 +25,7 @@ call of its own: one per context that makes such notes.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 from contextvars import ContextVar, Token
@@ -274,14 +275,14 @@ def _current() -> CallTrace | None:
 
 async def watch_check(
     check: Awaitable[_T], asked: Iterable[str], *, via: Via = "check", form: Form = "vrid", nodes: Iterable[str] = (),
-    issued: bool = True,
+    issued: bool = True, timeout: float | None = None,
 ) -> _T:
-    """Await an access check; one that raises is noted as ``unavailable`` (it could not run) and the error goes on. The caller
-    notes the answer. Nothing is noted when nothing was asked."""
+    """Await an access check (bounded by ``timeout`` when set); one that raises is noted as ``unavailable`` (it could
+    not run) and the error goes on. The caller notes the answer. Nothing is noted when nothing was asked."""
     if _live() is None:
-        return await check
+        return await asyncio.wait_for(check, timeout=timeout) if timeout is not None else await check
     try:
-        return await check
+        return await asyncio.wait_for(check, timeout=timeout) if timeout is not None else await check
     except Exception:
         ids = frozenset(asked)
         if ids:

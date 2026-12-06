@@ -5590,6 +5590,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -5621,6 +5622,7 @@ class IGraphDBProvider(ABC):
                 user who can reach nothing both return {}.
             exclude_app_ids: apps to leave out even where the user has access,
                 e.g. the Acme Corp demo for someone who switched it off.
+            timeout: optional read timeout in seconds. None keeps the store's own limits.
 
         Returns:
             Dict[str, str]: Mapping of virtualRecordId -> recordId
@@ -5633,6 +5635,8 @@ class IGraphDBProvider(ABC):
         org_id: str,
         filters: dict[str, list[str]] | None = None,
         time_range: dict[str, int] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> AccessibleContainers:
         """The containers a user may search, as an alternative to enumerating records.
 
@@ -5727,6 +5731,8 @@ class IGraphDBProvider(ABC):
         source_ids: list[str] | None = None,
         transaction: str | None = None,
         exclude_app_ids: frozenset[str] = frozenset(),
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """
         The apps and record groups a user can reach, for permission-scoping
@@ -7685,6 +7691,7 @@ class IGraphDBProvider(ABC):
         org_id: str,
         *,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, list[str]]:
         """``{"grantee_ids": [...], "gated_app_ids": [...]}`` for one request.
 
@@ -9466,7 +9473,12 @@ class IGraphDBProvider(ABC):
         return list(access["by_connector"].get(connector_id) or [])
 
     async def get_gated_apps(
-        self, user_key: str, org_id: str, transaction: str | None = None,
+        self,
+        user_key: str,
+        org_id: str,
+        transaction: str | None = None,
+        *,
+        timeout: float | None = None,
     ) -> list[dict]:
         """The App documents of ``org_id`` this user passes the connector gate for."""
         raise NotImplementedError

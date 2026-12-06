@@ -146,3 +146,49 @@ def test_the_timed_out_sentence_is_one_node_passes_on() -> None:
 
     allowlist = Path(__file__).resolve().parents[5] / "nodejs/apps/src/libs/errors/reader-friendly.ts"
     assert SEARCH_TIMED_OUT_MESSAGE in allowlist.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_slow_access_budget_returns_permission_unavailable_before_route_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.api.routes import search as search_route
+    from app.utils.stage_timer import span
+
+    monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "1.0")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+
+    req = MagicMock()
+    req.state.user = {"userId": "u1", "orgId": "o1"}
+    logger = MagicMock()
+    req.app.container.logger.return_value = logger
+
+    async def access_timed_out(*_args: object, **_kwargs: object) -> dict[str, object]:
+        with span("access"):
+            await asyncio.sleep(0.05)
+        return {
+            "status_code": 503,
+            "status": "permission_check_unavailable",
+            "message": "Permissions could not be checked right now.",
+        }
+
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(side_effect=access_timed_out)
+
+    with patch.object(search_route, "_unindexed_matches", AsyncMock(return_value=None)):
+        response = await search_route.search(
+            request=req,
+            body=search_route.SearchQuery(query="how to roll back", rewriteQuery=False, limit=10),
+            retrieval_service=retrieval,
+            graph_provider=MagicMock(),
+        )
+
+    assert response.status_code == 503
+    payload = json.loads(response.body)
+    assert payload["status"] == "permission_check_unavailable"
+    timing = _timing_line(logger)
+    assert "access=" in timing

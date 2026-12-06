@@ -25,13 +25,22 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["deadline_after", "knowledge_hub_deadline_seconds", "search_deadline_seconds", "seconds_left"]
+__all__ = [
+    "deadline_after",
+    "knowledge_hub_deadline_seconds",
+    "search_access_deadline_seconds",
+    "search_deadline_seconds",
+    "seconds_left",
+]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
 
 # Inside the MCP server's default 60 s, with room for the gateway to save the
 # search and send it on.
 _DEFAULT_SEARCH_DEADLINE_SECONDS = 50.0
+# Share of a search reserved for resolving user access and checking hits so a
+# busy graph fails fast cleanly instead of holding the whole search to its deadline.
+_DEFAULT_SEARCH_ACCESS_DEADLINE_SECONDS = 15.0
 # Inside the web app's 90 s request timeout (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts), with room for
 # the gateway to send the answer on. Past it nobody reads the listing: the browser has already shown a failure.
 _DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 80.0
@@ -55,6 +64,11 @@ def _deadline_from_env(name: str, default: float) -> float | None:
 def search_deadline_seconds() -> float | None:
     """How long a search may take, from ``SEARCH_DEADLINE_SECONDS``."""
     return _deadline_from_env("SEARCH_DEADLINE_SECONDS", _DEFAULT_SEARCH_DEADLINE_SECONDS)
+
+
+def search_access_deadline_seconds() -> float | None:
+    """How long permission resolution and hit verification in a search may take, from ``SEARCH_ACCESS_DEADLINE_SECONDS``."""
+    return _deadline_from_env("SEARCH_ACCESS_DEADLINE_SECONDS", _DEFAULT_SEARCH_ACCESS_DEADLINE_SECONDS)
 
 
 def knowledge_hub_deadline_seconds() -> float | None:

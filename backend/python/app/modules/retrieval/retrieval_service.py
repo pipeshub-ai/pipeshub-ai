@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import dataclasses
+import functools
 import logging
 import math
 import os
@@ -16,7 +17,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -95,6 +96,7 @@ from app.modules.retrieval.source_diversity import (
     record_source,
 )
 from app.modules.transformers.blob_storage import BlobStorage
+from app.services.graph_db.common.transaction_timeout import accepts_timeout
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
     CONTAINER_SCOPE_FILTER_KEYS,
@@ -157,6 +159,7 @@ from app.utils.llm import (
     require_embeddings_placement,
 )
 from app.utils.query_instruction import instruct_query
+from app.utils.request_deadline import search_access_deadline_seconds, seconds_left
 from app.utils.stage_timer import span, spanned
 from app.utils.user_lookup import get_caller_user
 from harness_core.knowledge.publications import (
@@ -169,6 +172,135 @@ from harness_core.knowledge.publications import (
 _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_T = TypeVar("_T")
+
+# Maximum share of the outer request deadline access checks may claim before
+# failing fast so vector search and response formatting keep their budget.
+_ACCESS_DEADLINE_SHARE = 0.4
+# Minimum seconds still offered to post-vector hit verification even when scope
+# resolution used nearly all of the access budget (scaled for tiny budgets).
+_POST_VECTOR_CHECK_MIN_SECONDS = 2.0
+# Reserve before the request deadline when running post-vector hit checks.
+_RESPONSE_RESERVE_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class _AccessBudget:
+    """Per-search wall-time budget shared by permission resolution and hit verification."""
+
+    total: float | None
+    deadline: float | None
+
+    @classmethod
+    def for_request(cls) -> "_AccessBudget":
+        configured = search_access_deadline_seconds()
+        if configured is None:
+            return cls(total=None, deadline=None)
+        req_left = seconds_left()
+        total = configured if req_left is None else min(configured, max(0.0, req_left * _ACCESS_DEADLINE_SHARE))
+        return cls(total=total, deadline=time.monotonic() + total)
+
+    def pre_vector_timeout(self) -> float | None:
+        if self.deadline is None:
+            return None
+        left = max(0.0, self.deadline - time.monotonic())
+        if (req_left := seconds_left()) is not None:
+            left = min(left, max(0.0, req_left))
+        return left
+
+    def post_vector_timeout(self) -> float | None:
+        if self.deadline is None or self.total is None:
+            return None
+        floor = min(_POST_VECTOR_CHECK_MIN_SECONDS, self.total * 0.25)
+        left = max(self.deadline - time.monotonic(), floor)
+        if (req_left := seconds_left()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+            left = min(left, max(0.0, req_left - reserve))
+        return max(0.0, left)
+
+
+_ACCESS_BUDGET: contextvars.ContextVar[_AccessBudget | None] = contextvars.ContextVar(
+    "retrieval_access_budget", default=None,
+)
+
+
+@contextmanager
+def _access_budget_scope() -> Iterator[None]:
+    """Bind one ``_AccessBudget`` for the current search if none is already open."""
+    if _ACCESS_BUDGET.get() is not None:
+        yield
+        return
+    token = _ACCESS_BUDGET.set(_AccessBudget.for_request())
+    try:
+        yield
+    finally:
+        _ACCESS_BUDGET.reset(token)
+
+
+def _with_access_budget(fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
+    """Bind one ``_AccessBudget`` for ``fn`` without changing its qualified log function name."""
+
+    @functools.wraps(fn)
+    async def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _access_budget_scope():
+            return await fn(*args, **kwargs)
+
+    return wrapped
+
+
+@contextmanager
+def _access_timeout_as_unavailable() -> Iterator[None]:
+    """Map an access-wait ``TimeoutError`` to ``PermissionVerificationUnavailableError``."""
+    try:
+        yield
+    except TimeoutError as exc:
+        raise PermissionVerificationUnavailableError("Permission verification timed out") from exc
+
+
+def _require_post_vector_access(
+    asked: Collection[str],
+    target: Any,  # noqa: ANN401
+    *,
+    via: search_trace.Via = "check",
+    form: search_trace.Form = "vrid",
+    nodes: Iterable[str] = (),
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Return ``(provider_timeout_kw, watch_timeout_kw)`` or fail closed when exhausted."""
+    budget = _ACCESS_BUDGET.get()
+    if budget is None:
+        return {}, {}
+    limit = budget.post_vector_timeout()
+    if limit is None:
+        return {}, {}
+    if limit <= 0.0:
+        if asked:
+            search_trace.note_access_check(asked, (), unavailable=True, via=via, form=form, nodes=nodes)
+        raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
+    provider_kw = {"timeout": limit} if accepts_timeout(target) else {}
+    return provider_kw, {"timeout": limit}
+
+
+async def _run_access_call(
+    call: Callable[[dict[str, float]], Awaitable[_T]],
+    target: Any = None,  # noqa: ANN401
+    *,
+    post_vector: bool = False,
+) -> _T:
+    """Await ``call(timeout_kw)`` within the active access budget, failing closed on timeout."""
+    budget = _ACCESS_BUDGET.get()
+    if budget is None:
+        return await call({})
+    limit = budget.post_vector_timeout() if post_vector else budget.pre_vector_timeout()
+    if limit is None:
+        return await call({})
+    if limit <= 0.0:
+        raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
+    timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
+    with _access_timeout_as_unavailable():
+        return await asyncio.wait_for(call(timeout_kw), timeout=limit)
 
 
 @dataclass(frozen=True)
@@ -907,6 +1039,7 @@ class RetrievalService:
         return formatted_results
 
     @search_trace.traced_call
+    @_with_access_budget
     async def search_with_filters(
         self,
         queries: list[str],
@@ -994,6 +1127,7 @@ class RetrievalService:
             return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
         return join_flags(final, merged)
 
+    @_with_access_budget
     async def _search_with_filters_once(
         self,
         queries: list[str],
@@ -1011,7 +1145,6 @@ class RetrievalService:
         _chunk_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
-
         try:
             # Get accessible records
             if not self.graph_provider:
@@ -1888,9 +2021,9 @@ class RetrievalService:
         except VectorDBEmptyError:
             self.logger.error("VectorDBEmptyError")
             return self._create_empty_response(
-                    "No records indexed yet. Please upload documents or enable connectors to index content",
-                    Status.VECTOR_DB_EMPTY,
-                )
+                "No records indexed yet. Please upload documents or enable connectors to index content",
+                Status.VECTOR_DB_EMPTY,
+            )
         except ValueError as e:
             self.logger.error("Filtered search failed with a ValueError: %s", e, exc_info=True)
             return self._create_empty_response("Unexpected server error during search.", Status.ERROR)
@@ -2115,13 +2248,18 @@ class RetrievalService:
         requested = {key: filters.get(key) for key in CONTAINER_SCOPE_FILTER_KEYS}
         requested.update(scope_request)
         try:
-            selection, scopes = await resolve_request_scopes(
-                self.graph_provider, user_key, org_id, requested,
-            )
-            if selection is not None:
-                if selection.is_empty:
-                    return self._create_empty_response(SELECTION_EMPTY_MESSAGE, Status.SELECTION_EMPTY)
-                await require_membership_ready(self.graph_provider, selection)
+            with span("access"):
+                selection, scopes = await _run_access_call(
+                    lambda _: resolve_request_scopes(self.graph_provider, user_key, org_id, requested),
+                    target=resolve_request_scopes,
+                )
+                if selection is not None:
+                    if selection.is_empty:
+                        return self._create_empty_response(SELECTION_EMPTY_MESSAGE, Status.SELECTION_EMPTY)
+                    await _run_access_call(
+                        lambda _: require_membership_ready(self.graph_provider, selection),
+                        target=require_membership_ready,
+                    )
         except SelectionTooLargeError:
             return self._create_empty_response(SELECTION_TOO_LARGE_MESSAGE, Status.SELECTION_TOO_LARGE)
         except SelectionNotReadyError:
@@ -2179,7 +2317,12 @@ class RetrievalService:
         if _unsupported_container_filters(filters, time_range):
             return None, await _legacy(), user
 
-        containers = await self.graph_provider.get_accessible_containers(user_id, org_id, filters, time_range)
+        containers = await _run_access_call(
+            lambda kw: self.graph_provider.get_accessible_containers(user_id, org_id, filters, time_range, **kw),
+            target=self.graph_provider.get_accessible_containers,
+        )
+        if containers.fallback_reason == "query_failed":
+            raise PermissionVerificationUnavailableError("Container access verification query failed")
         if containers.fallback_reason:
             # A data-readiness condition, not a rollout switch: an app whose
             # vector membership arrays were never built cannot be filtered by
@@ -2600,14 +2743,23 @@ class RetrievalService:
                 break
 
             try:
-                accessible = (await search_trace.watch_check(self.graph_provider.check_access(
-                    user_key or "",
-                    org_id,
-                    virtual_record_ids=returned_vids,
-                    indexed_only=True,
-                    connector_ids=scope_connector_ids,
-                    scopes=scopes,
-                ), returned_vids)).records_by_vrid
+                with span("access"), _access_timeout_as_unavailable():
+                    provider_kw, watch_kw = _require_post_vector_access(
+                        returned_vids, self.graph_provider.check_access,
+                    )
+                    accessible = (await search_trace.watch_check(
+                        self.graph_provider.check_access(
+                            user_key or "",
+                            org_id,
+                            virtual_record_ids=returned_vids,
+                            indexed_only=True,
+                            connector_ids=scope_connector_ids,
+                            scopes=scopes,
+                            **provider_kw,
+                        ),
+                        returned_vids,
+                        **watch_kw,
+                    )).records_by_vrid
             except PermissionVerificationUnavailableError as exc:
                 # The caller turns this into a 503 rather than telling a user
                 # with a full workspace that nothing matched.
@@ -2730,6 +2882,7 @@ class RetrievalService:
         return sum(counts)
 
     @search_trace.traced_call
+    @_with_access_budget
     async def search_lexical(
         self,
         queries: list[str],
@@ -2825,29 +2978,46 @@ class RetrievalService:
         }
         user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
         if containers is not None and returned and scopes:
-            check = await search_trace.watch_check(self.graph_provider.check_access(
-                user_key, org_id, virtual_record_ids=returned, indexed_only=True,
-                connector_ids=(
-                    frozenset(containers.scope_connector_ids)
-                    if containers.scope_connector_ids is not None else None
-                ),
-                scopes=scopes,
-            ), returned)
+            with span("access"), _access_timeout_as_unavailable():
+                provider_kw, watch_kw = _require_post_vector_access(
+                    returned, self.graph_provider.check_access,
+                )
+                check = await search_trace.watch_check(
+                    self.graph_provider.check_access(
+                        user_key, org_id, virtual_record_ids=returned, indexed_only=True,
+                        connector_ids=(
+                            frozenset(containers.scope_connector_ids)
+                            if containers.scope_connector_ids is not None else None
+                        ),
+                        scopes=scopes,
+                        **provider_kw,
+                    ),
+                    returned,
+                    **watch_kw,
+                )
             accessible = dict(check.records_by_vrid)
             search_trace.note_access_check(returned, accessible)
         elif containers is not None:
             accessible = {}
             if returned:
-                accessible = (
-                    await search_trace.watch_check(self.graph_provider.filter_accessible_virtual_record_ids(
-                        list(returned),
-                        user_id,
-                        org_id,
-                        trusted_app_ids=containers.app_ids_trusted,
-                        trusted_group_ids=containers.record_group_ids_trusted,
-                        scope_connector_ids=containers.scope_connector_ids,
-                    ), returned)
-                ) or {}
+                with span("access"), _access_timeout_as_unavailable():
+                    _, watch_kw = _require_post_vector_access(
+                        returned, self.graph_provider.filter_accessible_virtual_record_ids,
+                    )
+                    accessible = (
+                        await search_trace.watch_check(
+                            self.graph_provider.filter_accessible_virtual_record_ids(
+                                list(returned),
+                                user_id,
+                                org_id,
+                                trusted_app_ids=containers.app_ids_trusted,
+                                trusted_group_ids=containers.record_group_ids_trusted,
+                                scope_connector_ids=containers.scope_connector_ids,
+                            ),
+                            returned,
+                            **watch_kw,
+                        )
+                    ) or {}
                 search_trace.note_access_check(returned, accessible)
         else:
             # The enumerated map does not apply the access rules: every hit is
@@ -2950,18 +3120,33 @@ class RetrievalService:
         if scopes:
             # The enumerated record may lie outside the selection, and asking
             # for it by id would keep it: cite only what the scopes admit.
-            check = await search_trace.watch_check(self.graph_provider.check_access(
-                user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
-                connector_ids=connector_ids, scopes=scopes,
-            ), hits)
+            with _access_timeout_as_unavailable():
+                provider_kw, watch_kw = _require_post_vector_access(
+                    hits, self.graph_provider.check_access,
+                )
+                check = await search_trace.watch_check(
+                    self.graph_provider.check_access(
+                        user_key or "", org_id, virtual_record_ids=hits.keys(), indexed_only=True,
+                        connector_ids=connector_ids, scopes=scopes, **provider_kw,
+                    ),
+                    hits,
+                    **watch_kw,
+                )
             permitted = {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
             search_trace.note_access_check(hits, permitted)
             return permitted
-        check = await search_trace.watch_check(self.graph_provider.check_access(
-            user_key or "", org_id, node_ids=hits.values(),
-            virtual_record_ids=hits.keys(), indexed_only=True,
-            connector_ids=connector_ids,
-        ), hits, form="node", nodes=hits.values())
+        with _access_timeout_as_unavailable():
+            provider_kw, watch_kw = _require_post_vector_access(
+                hits, self.graph_provider.check_access, form="node", nodes=hits.values(),
+            )
+            check = await search_trace.watch_check(
+                self.graph_provider.check_access(
+                    user_key or "", org_id, node_ids=hits.values(),
+                    virtual_record_ids=hits.keys(), indexed_only=True,
+                    connector_ids=connector_ids, **provider_kw,
+                ),
+                hits, form="node", nodes=hits.values(), **watch_kw,
+            )
         # A placeholder is in node_ids so navigate can open it. It is not a
         # citation: a stub has no content, and a real copy of the same virtual
         # record id is the one to name.
@@ -3008,29 +3193,40 @@ class RetrievalService:
         access too, by the same one access check: the creator's clearance never opens a record to its caller."""
         if not permitted:
             return permitted
-        caller = (
-            await search_trace.watch_check(
-                self._get_user_cached(caller_user_id, org_id), permitted, via="caller", form="node", nodes=permitted.values(),
-                issued=False,
+        with span("access"):
+            caller = (
+                await search_trace.watch_check(
+                    self._get_user_cached(caller_user_id, org_id, post_vector=True),
+                    permitted, via="caller", form="node", nodes=permitted.values(),
+                    issued=False,
+                )
+                if caller_user_id else None
             )
-            if caller_user_id else None
-        )
-        caller_key = (caller.get("_key") or caller.get("id")) if caller else None
-        if not caller_key:
-            # No graph user to ask about: nothing is sent, and the caller is denied everything.
-            search_trace.note_access_check(
-                permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
-            )
-            return {}
-        check = await search_trace.watch_check(self.graph_provider.check_access(
-            caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,
-        ), permitted, via="caller", form="node", nodes=permitted.values())
-        kept = {
-            vrid: rid for vrid, rid in permitted.items()
-            if rid in check.node_ids or vrid in check.records_by_vrid
-        }
-        search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
-        return kept
+            caller_key = (caller.get("_key") or caller.get("id")) if caller else None
+            if not caller_key:
+                # No graph user to ask about: nothing is sent, and the caller is denied everything.
+                search_trace.note_access_check(
+                    permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
+                )
+                return {}
+            with _access_timeout_as_unavailable():
+                provider_kw, watch_kw = _require_post_vector_access(
+                    permitted, self.graph_provider.check_access,
+                    via="caller", form="node", nodes=permitted.values(),
+                )
+                check = await search_trace.watch_check(
+                    self.graph_provider.check_access(
+                        caller_key, org_id, node_ids=permitted.values(), virtual_record_ids=permitted.keys(), indexed_only=True,
+                        **provider_kw,
+                    ),
+                    permitted, via="caller", form="node", nodes=permitted.values(), **watch_kw,
+                )
+            kept = {
+                vrid: rid for vrid, rid in permitted.items()
+                if rid in check.node_ids or vrid in check.records_by_vrid
+            }
+            search_trace.note_access_check(permitted, kept, via="caller", form="node", nodes=permitted.values())
+            return kept
 
     async def _get_accessible_virtual_ids_task(
         self,
@@ -3052,9 +3248,12 @@ class RetrievalService:
         as "no documents are available", the wrong thing to tell this user.
         """
         try:
-            return await graph_provider.get_accessible_virtual_record_ids(
-                user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
-                raise_on_error=True, exclude_app_ids=exclude_app_ids,
+            return await _run_access_call(
+                lambda kw: graph_provider.get_accessible_virtual_record_ids(
+                    user_id=user_id, org_id=org_id, filters=filters, time_range=time_range,
+                    raise_on_error=True, exclude_app_ids=exclude_app_ids, **kw,
+                ),
+                target=graph_provider.get_accessible_virtual_record_ids,
             )
         except PermissionVerificationUnavailableError:
             raise
@@ -3075,7 +3274,10 @@ class RetrievalService:
         if not user_key:
             return frozenset()
         try:
-            gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
+            gated = frozenset((await _run_access_call(
+                lambda kw: self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **kw),
+                target=self.graph_provider.get_knowledge_hub_access_v3,
+            )).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
             return frozenset()
@@ -3106,7 +3308,7 @@ class RetrievalService:
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
             return frozenset()
 
-    async def _get_user_cached(self, user_id: str, org_id: str) -> dict[str, Any] | None:
+    async def _get_user_cached(self, user_id: str, org_id: str, *, post_vector: bool = False) -> dict[str, Any] | None:
         """
         OPTIMIZATION: Get user data with caching to avoid repeated DB calls.
         Cache expires after USER_CACHE_TTL seconds (default 5 minutes).
@@ -3127,7 +3329,13 @@ class RetrievalService:
         # Cache miss - fetch from database
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
-            user_data = await get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            user_data = await _run_access_call(
+                lambda _: get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id),
+                target=get_caller_user,
+                post_vector=post_vector,
+            )
+        except PermissionVerificationUnavailableError:
+            raise
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         if user_data is None:

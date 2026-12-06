@@ -34,6 +34,7 @@ class RecordAccessReader(Protocol):
         scopes: Iterable[RowScope] = (),
         access: dict[str, Any] | None = None,
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> AccessCheck:
         """The one batch access check (main #4255): every permission decision, the harness's raw reads too."""
         ...

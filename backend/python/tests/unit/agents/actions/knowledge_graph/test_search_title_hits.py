@@ -317,3 +317,39 @@ def test_the_title_lookup_bound_leaves_room_for_the_grants_wait() -> None:
     from app.modules.retrieval import entity_permissions as ep
 
     assert search_mod._TITLE_LOOKUP_TIMEOUT_SECONDS > ep.SEARCH_DEADLINE_SECONDS + ep.ACCESS_RESOLVE_CAP_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_hung_access_context_inside_unindexed_title_matches_times_out_cleanly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import asyncio
+    import time
+
+    log = logging.getLogger("test.title_hits.timeout")
+    state = _state(AsyncMock(), logger=log)
+    state["filters"] = {"apps": ["wiki"], "kb": []}
+    started_cancel = asyncio.Event()
+
+    async def hung_context(*_args: object, **_kwargs: object) -> object:
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            started_cancel.set()
+            raise
+        return None
+
+    with (
+        caplog.at_level(logging.WARNING, logger=log.name),
+        patch.object(search_mod, "_TITLE_LOOKUP_TIMEOUT_SECONDS", 0.05),
+        patch.object(search_mod, "load_entity_access_context", side_effect=hung_context),
+    ):
+        t0 = time.monotonic()
+        result = await search_mod._unindexed_title_matches(state, "Enterprise pricing", ["wiki"], log)
+        elapsed = time.monotonic() - t0
+
+    assert result is None
+    assert elapsed < 0.5
+    assert started_cancel.is_set()
+    failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING, *SENTINELS)
+    assert_text_free(caplog.records)

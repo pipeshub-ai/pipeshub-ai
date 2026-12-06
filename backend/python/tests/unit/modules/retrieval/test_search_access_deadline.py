@@ -1,0 +1,259 @@
+"""Access-deadline isolation tests for ``RetrievalService``."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+from app.exceptions.fastapi_responses import Status
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.retrieval import retrieval_service as mod
+from app.modules.retrieval.retrieval_service import (
+    PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    RetrievalService,
+)
+from app.services.graph_db.interface.graph_db_provider import (
+    AccessCheck,
+    AccessibleContainers,
+)
+from app.services.vector_db.models import VectorDBCapabilities
+from app.utils.stage_timer import collect_spans
+
+pytestmark = pytest.mark.asyncio
+
+_RECORD: dict[str, object] = {
+    "_key": "rec1",
+    "id": "rec1",
+    "recordName": "Runbook",
+    "origin": "CONNECTOR",
+    "connectorName": "Drive",
+    "recordType": "FILE",
+    "mimeType": "text/plain",
+    "virtualRecordId": "vr1",
+    "indexingStatus": "COMPLETED",
+    "createdAtTimestamp": 1,
+    "updatedAtTimestamp": 1,
+    "sourceCreatedAtTimestamp": 1,
+    "sourceLastModifiedTimestamp": 1,
+}
+
+
+def _point(vrid: str = "vr1") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=f"pt-{vrid}",
+        score=0.9,
+        payload={
+            "orgId": "o1",
+            "virtualRecordId": vrid,
+            "blockIndex": 0,
+            "page_content": "how to roll back",
+            "metadata": {
+                "recordId": "rec1",
+                "virtualRecordId": vrid,
+                "blockIndex": 0,
+            },
+        },
+        degraded=None,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _clean_caches(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    mod._user_cache.clear()
+    monkeypatch.delenv("SEARCH_ACCESS_DEADLINE_SECONDS", raising=False)
+    monkeypatch.delenv("SEARCH_NARROW_ACCESS_FALLBACK", raising=False)
+    yield
+    mod._user_cache.clear()
+
+
+@pytest.fixture
+def service(
+    mock_config_service, mock_vector_db_service, mock_graph_provider, mock_blob_store,
+) -> RetrievalService:
+    with patch("app.modules.retrieval.retrieval_service.SparseEmbedder"):
+        registry = MagicMock()
+        registry.strategy_name = "single"
+        registry.resolve_for_query = AsyncMock(return_value=["records"])
+        svc = RetrievalService(
+            logger=logging.getLogger("test.search_access_deadline"),
+            config_service=mock_config_service,
+            collection_registry=registry,
+            vector_db_service=mock_vector_db_service,
+            graph_provider=mock_graph_provider,
+            blob_store=mock_blob_store,
+        )
+    dense = AsyncMock()
+    dense.aembed_query = AsyncMock(return_value=[0.1])
+    svc.get_embedding_model_instance = AsyncMock(return_value=dense)
+    mock_graph_provider.get_user_by_user_id.return_value = {
+        "_key": "user-key", "email": "test@example.com",
+    }
+    mock_graph_provider.get_accessible_virtual_record_ids = AsyncMock(
+        return_value={"vr1": "rec1"},
+    )
+    mock_graph_provider.get_knowledge_hub_access_v3 = AsyncMock(
+        return_value={"gated_app_ids": ["app1"]},
+    )
+    mock_graph_provider.get_records_by_record_ids = AsyncMock(
+        return_value=[dict(_RECORD)],
+    )
+    mock_graph_provider.get_record_parent_adjacency = AsyncMock(return_value={})
+    mock_graph_provider.check_access = AsyncMock(
+        side_effect=lambda _user_key, _org_id, *, node_ids=(), virtual_record_ids=(), **_kwargs: AccessCheck(
+            node_ids=frozenset(node_ids),
+            records_by_vrid={v: "rec1" for v in virtual_record_ids if v == "vr1"},
+        )
+    )
+    return svc
+
+
+async def _search(svc: RetrievalService) -> dict[str, object]:
+    return await svc.search_with_filters(
+        queries=["how do I roll back"], user_id="u1", org_id="o1",
+    )
+
+
+async def test_hung_container_access_read_fails_fast_with_503_and_records_access_span(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    never = asyncio.Event()
+
+    async def hung_containers(*_args: object, **_kwargs: object) -> AccessibleContainers:
+        await never.wait()
+        return AccessibleContainers()
+
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_containers)
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+
+    t0 = time.monotonic()
+    with collect_spans() as spans:
+        result = await _search(service)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 0.5
+    assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert result["status_code"] == 503
+    assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+    assert mock_vector_db_service.query_nearest_points.await_count == 0
+    assert "access" in spans
+
+
+async def test_container_query_failed_fails_closed_without_legacy_vrid_fallback(
+    service: RetrievalService, mock_vector_db_service,
+) -> None:
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(fallback_reason="query_failed"),
+    )
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(
+        return_value={"vr1": "rec1"},
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+
+    result = await _search(service)
+
+    assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert result["status_code"] == 503
+    assert service.graph_provider.get_accessible_virtual_record_ids.await_count == 0
+    assert mock_vector_db_service.query_nearest_points.await_count == 0
+
+
+async def test_container_backfill_gap_passes_timeout_to_vrid_and_fails_fast_on_timeout(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_timeouts: list[float | None] = []
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(fallback_reason="membership_not_backfilled:app1"),
+    )
+
+    async def vrid_with_timeout(
+        *_args: object, timeout: float | None = None, **_kwargs: object,
+    ) -> dict[str, str]:
+        seen_timeouts.append(timeout)
+        return {"vr1": "rec1"}
+
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(
+        side_effect=vrid_with_timeout,
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+
+    ok_result = await _search(service)
+
+    assert ok_result["status"] == Status.SUCCESS.value
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] is not None and 0 < seen_timeouts[0] <= 15.0
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    never = asyncio.Event()
+
+    async def hung_vrid(*_args: object, **_kwargs: object) -> dict[str, str]:
+        await never.wait()
+        return {"vr1": "rec1"}
+
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(side_effect=hung_vrid)
+    mock_vector_db_service.query_nearest_points.reset_mock()
+
+    t0 = time.monotonic()
+    timed_out = await _search(service)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 0.5
+    assert timed_out["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert timed_out["status_code"] == 503
+    assert mock_vector_db_service.query_nearest_points.await_count == 0
+
+
+async def test_hung_post_vector_check_access_returns_503_with_access_span(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+    never = asyncio.Event()
+
+    async def hung_check(*_args: object, **_kwargs: object) -> AccessCheck:
+        await never.wait()
+        return AccessCheck(node_ids=frozenset())
+
+    service.graph_provider.check_access = AsyncMock(side_effect=hung_check)
+
+    t0 = time.monotonic()
+    with collect_spans() as spans:
+        result = await _search(service)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 0.5
+    assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert result["status_code"] == 503
+    assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+    assert service.graph_provider.check_access.await_count == 1
+    assert "access" in spans
+
+
+async def test_hung_search_lexical_access_budget_raises_permission_unavailable(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
+    never = asyncio.Event()
+
+    async def hung_containers(*_args: object, **_kwargs: object) -> AccessibleContainers:
+        await never.wait()
+        return AccessibleContainers()
+
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_containers)
+
+    t0 = time.monotonic()
+    with pytest.raises(PermissionVerificationUnavailableError):
+        await service.search_lexical(["rollback"], user_id="u1", org_id="o1")
+    assert time.monotonic() - t0 < 0.5

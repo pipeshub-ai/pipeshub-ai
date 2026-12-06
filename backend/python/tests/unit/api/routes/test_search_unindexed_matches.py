@@ -313,3 +313,155 @@ async def test_a_failed_name_lookup_is_one_text_free_line(caplog: pytest.LogCapt
         (line,) = [r for r in caplog.records if r.getMessage() == "title_lookup.failed"]
         assert "Traceback" in line.exc_text and "KeyError: <message omitted>" in line.exc_text
     assert_text_free(caplog.records, *SENTINELS)
+
+
+@pytest.mark.asyncio
+async def test_hung_access_context_in_unindexed_matches_times_out_within_budget(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import asyncio
+    import logging
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.api.routes import search as search_route
+    from app.core.org_context import for_org
+    from tests.support.log_capture import assert_text_free, failure_line
+
+    req = MagicMock()
+    req.state.user = {"userId": "u1", "orgId": "o1"}
+    req.app.container.config_service = MagicMock(return_value=MagicMock())
+    logger = logging.getLogger("test.unindexed_matches.timeout")
+    cancelled = asyncio.Event()
+
+    async def hung_access(*_args: object, **_kwargs: object) -> object:
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return None
+
+    with (
+        caplog.at_level(logging.WARNING, logger=logger.name),
+        for_org("o1", job="t"),
+        patch.object(search_route, "_UNINDEXED_ACCESS_TIMEOUT_SECONDS", 0.05),
+        patch("app.api.routes.search.load_entity_vector_store", AsyncMock(return_value=object())),
+        patch("app.api.routes.search.resolve_request_scopes", AsyncMock(return_value=(None, [], []))),
+        patch("app.api.routes.search.demo_exclusions_for_run", AsyncMock(return_value=frozenset())),
+        patch("app.api.routes.search.get_entity_access_context", side_effect=hung_access),
+    ):
+        t0 = time.monotonic()
+        out = await search_route._unindexed_matches(req, MagicMock(), {}, "pricing", logger)
+        elapsed = time.monotonic() - t0
+
+    assert out is None
+    assert elapsed < 0.5
+    assert cancelled.is_set()
+    failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING)
+    assert_text_free(caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_hung_by_name_task_never_triggers_search_timed_out() -> None:
+    import asyncio
+    import json
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.api.routes import search as search_route
+
+    req = MagicMock()
+    req.state.user = {"userId": "u1", "orgId": "o1"}
+    req.app.container.logger.return_value = MagicMock()
+
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(
+        return_value={
+            "status_code": 200,
+            "status": "success",
+            "searchResults": [{"virtual_record_id": "vr1", "block_index": 0, "content": "ok", "score": 0.9, "metadata": {"recordId": "r1"}}],
+            "records": [],
+            "virtual_to_record_map": {},
+        }
+    )
+
+    cancelled = asyncio.Event()
+
+    async def slow_by_name(*_args: object, **_kwargs: object) -> None:
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    with (
+        patch.object(search_route, "_UNINDEXED_POST_SEARCH_WAIT_SECONDS", 0.05),
+        patch.object(search_route, "_unindexed_matches", side_effect=slow_by_name),
+    ):
+        t0 = time.monotonic()
+        response = await search_route.search(
+            request=req,
+            body=search_route.SearchQuery(query="pricing", rewriteQuery=False, limit=10),
+            retrieval_service=retrieval,
+            graph_provider=MagicMock(),
+        )
+        elapsed = time.monotonic() - t0
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["status"] == "success"
+    assert elapsed < 0.5
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_failed_content_search_cancels_by_name_task_immediately() -> None:
+    import asyncio
+    import json
+    import time
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.api.routes import search as search_route
+
+    req = MagicMock()
+    req.state.user = {"userId": "u1", "orgId": "o1"}
+    req.app.container.logger.return_value = MagicMock()
+
+    async def fail_fast(*_args: object, **_kwargs: object) -> dict[str, object]:
+        await asyncio.sleep(0)
+        return {
+            "status_code": 503,
+            "status": "permission_check_unavailable",
+            "message": "Permissions could not be checked right now.",
+        }
+
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(side_effect=fail_fast)
+
+    cancelled = asyncio.Event()
+
+    async def slow_by_name(*_args: object, **_kwargs: object) -> None:
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    with (
+        patch.object(search_route, "_UNINDEXED_POST_SEARCH_WAIT_SECONDS", 5.0),
+        patch.object(search_route, "_unindexed_matches", side_effect=slow_by_name),
+    ):
+        t0 = time.monotonic()
+        response = await search_route.search(
+            request=req,
+            body=search_route.SearchQuery(query="pricing", rewriteQuery=False, limit=10),
+            retrieval_service=retrieval,
+            graph_provider=MagicMock(),
+        )
+        elapsed = time.monotonic() - t0
+
+    assert response.status_code == 503
+    assert json.loads(response.body)["status"] == "permission_check_unavailable"
+    assert elapsed < 0.5
+    assert cancelled.is_set()

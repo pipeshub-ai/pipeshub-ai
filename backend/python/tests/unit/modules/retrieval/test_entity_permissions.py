@@ -2075,7 +2075,7 @@ async def test_a_person_listing_keeps_a_member_and_an_outsider_of_one_id_apart()
 
 
 def test_every_graph_provider_takes_the_grants_read_timeout() -> None:
-    """A search reads the grants with ``timeout=``: a provider that refused it would fail every entity search."""
+    """Permission-check methods expose ``timeout=`` across all graph providers."""
     import inspect
 
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
@@ -2083,5 +2083,59 @@ def test_every_graph_provider_takes_the_grants_read_timeout() -> None:
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-    for provider in (IGraphDBProvider, Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
-        assert "timeout" in inspect.signature(provider.get_knowledge_hub_access_v3).parameters, provider.__name__
+    for method_name in (
+        "get_knowledge_hub_access_v3",
+        "get_knowledge_hub_access_context_v2",
+        "get_entity_access_context",
+        "get_accessible_containers",
+        "get_accessible_virtual_record_ids",
+        "get_gated_apps",
+        "check_access",
+    ):
+        for provider in (IGraphDBProvider, Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+            method = getattr(provider, method_name)
+            assert "timeout" in inspect.signature(method).parameters, (
+                f"{provider.__name__}.{method_name}"
+            )
+
+
+@pytest.mark.asyncio
+async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_error() -> None:
+    seen: list[float | None] = []
+
+    async def fast_context(
+        user_id: str,
+        org_id: str,
+        source_ids: list[str] | None = None,
+        *,
+        exclude_app_ids: list[str] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        seen.append(timeout)
+        return {
+            "user_key": "ukey",
+            "apps": [{"id": "kb-1", "name": "KB", "type": "KB", "permissionModel": None}],
+            "record_group_ids": [],
+        }
+
+    graph = MagicMock()
+    graph.get_entity_access_context = AsyncMock(side_effect=fast_context)
+    ctx = await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=4.5)
+    assert ctx.user_key == "ukey"
+    assert len(seen) == 1 and seen[0] is not None and 0 < seen[0] <= 4.5
+    assert seen[0] == pytest.approx(4.5, abs=0.2)
+
+    async def slow_context(
+        user_id: str,
+        org_id: str,
+        source_ids: list[str] | None = None,
+        *,
+        exclude_app_ids: list[str] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        await asyncio.sleep(5)
+        return {}
+
+    graph.get_entity_access_context = AsyncMock(side_effect=slow_context)
+    with pytest.raises(EntityAccessError):
+        await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=0.05)
