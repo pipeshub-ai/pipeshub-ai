@@ -309,6 +309,35 @@ describe('license check: features, install and the permission sync answer', () =
   });
 
   describe('installing a key', () => {
+    it('keeps both of two installs started at the same moment', async () => {
+      // A store that yields between each read and write, so the two installs interleave.
+      const slow = new MemoryStore();
+      const read = slow.read.bind(slow);
+      slow.read = async (key: string) => {
+        const value = await read(key);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return value;
+      };
+      const renewal = signed(
+        payload({
+          licenseId: 'lic_check_renewal',
+          issuedAt: NOW.toISOString(),
+          startDate: END.toISOString(),
+          endDate: at(END, 30 * DAY_MS).toISOString(),
+        }),
+      );
+      await Promise.all([
+        installLicense(slow, signed(payload()), NOW),
+        installLicense(slow, renewal, NOW),
+      ]);
+      const stored = (await slow.read(LICENSE_FILES_KEY)) as {
+        licenses: SignedLicense[];
+      };
+      expect(
+        stored.licenses.map((file) => file.license.licenseId),
+      ).to.have.members([payload().licenseId, 'lic_check_renewal']);
+    });
+
     it('reports a file installed twice as already installed', async () => {
       const file = signed(payload());
       await installLicense(store, file, NOW);
@@ -515,6 +544,20 @@ describe('license check: features, install and the permission sync answer', () =
           ].sort(),
         );
       });
+    });
+
+    it('refuses a body without a license file before reading the store', async () => {
+      await serve(async (url) => {
+        for (const body of [{}, { license: 'text' }, { license: [] }]) {
+          const refused = await post(url, body);
+          expect(refused.status).to.equal(400);
+          // The request validator's answer, not the license check's (HTTP_LICENSE_MALFORMED).
+          expect(await refused.json()).to.deep.include({
+            code: 'VALIDATION_ERROR',
+          });
+        }
+      });
+      expect(store.writes).to.deep.equal([]);
     });
 
     it('answers a refused file with its reason', async () => {

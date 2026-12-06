@@ -187,10 +187,23 @@ export interface InstallResult {
  * and a renewal dated ahead takes over when it starts. Refuses a file that
  * would never be in force. Publishes the connectors' answer at once.
  */
-export async function installLicense(
+let installing: Promise<unknown> = Promise.resolve();
+
+export function installLicense(
   store: LicenseStore,
   input: unknown,
   now: Date = new Date(),
+): Promise<InstallResult> {
+  // One install at a time in this process: each reads the stored files and writes them back with its own added.
+  const run = installing.then(() => installOne(store, input, now));
+  installing = run.catch(() => undefined);
+  return run;
+}
+
+async function installOne(
+  store: LicenseStore,
+  input: unknown,
+  now: Date,
 ): Promise<InstallResult> {
   const candidate = checkLicense(input, now, { purpose: 'stored' });
   const addressProblem = licenseAddressProblem(candidate.payload);
@@ -217,7 +230,7 @@ export async function installLicense(
     checkLicense(input, at);
     if (neverInForce(candidate, others, at))
       throw new LicenseError('NEVER_IN_FORCE');
-    // shortcut: read then write, so two installs at the same moment can lose one; installs are rare admin actions.
+    // shortcut: serialized in this process only; two processes installing at the same moment can still lose one.
     await store.write(LICENSE_FILES_KEY, {
       licenses: [...files.filter((file) => file !== existing), candidate.file],
     });

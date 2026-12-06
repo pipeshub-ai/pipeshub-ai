@@ -1033,10 +1033,12 @@ components:
           type: string
           enum: [none, pending, active, expiring, grace, expired]
         license:
+          type: object
           allOf: [{ $ref: '#/components/schemas/LicenseView' }]
           nullable: true
           description: The licence in force, or for an expired installation the one that ended last.
         upcoming:
+          type: object
           allOf: [{ $ref: '#/components/schemas/LicenseView' }]
           nullable: true
         permissionSync:

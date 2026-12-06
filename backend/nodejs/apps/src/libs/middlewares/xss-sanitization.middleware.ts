@@ -87,6 +87,8 @@ function sanitizeString(value: string, budget?: MarkupBudget): string {
 // As the router matches: a trailing slash and any letter case reach the same handler.
 const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
+// The license install route matches the same way.
+const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
@@ -586,7 +588,7 @@ export const xssSanitizationMiddleware = (
 
     // A license file is checked against its signature, so it must arrive byte for byte (sanitizing turns the
     // `/` of its web address into `&#x2F;`). Only a file PipesHub signed is installed; its text is shown as React text.
-    if (req.path === '/api/v1/license' && req.method === 'POST') {
+    if (LICENSE_INSTALL_PATH.test(req.path) && req.method === 'POST') {
       next();
       return;
     }
