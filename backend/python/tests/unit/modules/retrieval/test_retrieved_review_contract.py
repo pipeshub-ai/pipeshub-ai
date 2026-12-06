@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,10 +25,12 @@ from app.modules.retrieval.retrieved_review import (
     RetrievalReview,
     RetrievedResults,
     ReviewAdmission,
+    merge_requeried,
     requery_chosen,
     review_call,
 )
 from tests.support.bound_org import bind_test_org
+from tests.support.log_capture import assert_text_free
 from tests.support.retrieved_review_world import Rec, World, _Admission
 from tests.support.review_seam import ReviewClock, stamped
 
@@ -566,6 +571,57 @@ class TestASecondSearchThatFails:
         assert rr.review_failures() == {"invalid": 1}
 
 
+class TestTheSecondReviewIsGivenTheSecondSearchsAdmission:
+    @pytest.mark.asyncio
+    async def test_it_sees_the_second_searchs_review_answer_and_admits_only_what_that_search_admits(
+        self, seam: Seam,
+    ) -> None:
+        world = make_world()
+        first = _Admission(world, {})
+        first.review = SimpleNamespace(answer="first search's answer")  # type: ignore[attr-defined]
+        sink: list[Any] = [first]
+        seen: list[tuple[tuple[Any, ...], set[str]]] = []
+
+        async def answer(context: Any, results: RetrievedResults) -> RetrievalReview | None:  # noqa: ANN401
+            admitted = await results.admission.admit(list(world.records))
+            seen.append((results.admission.search_reviews(), set(admitted.records)))
+            return RetrievalReview(requery_record_ids=["r-b"]) if results.allow_requery else None
+
+        seam(answer)
+        review = await call_review({}, "c", RetrievedResults(
+            ranked=("v0", "va"), admission=ReviewAdmission(sink, {"v0": "r-v0", "va": "r-a1"}),
+        ))
+
+        async def fetch(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            second = _Admission(world, {"virtual_record_ids_from_tool": vrids})
+            second.review = SimpleNamespace(answer="second search's answer")  # type: ignore[attr-defined]
+            sink.append(second)
+            return [{"virtual_record_id": "vb", "metadata": {"virtualRecordId": "vb"}}], {"vb": world.doc("vb")}
+
+        again = await requery_chosen({}, "c", review, fetch, narrowing=None)
+        assert [h["virtual_record_id"] for h in again.hits] == ["vb"]
+        assert seen == [
+            (("first search's answer",), set(world.records)),
+            (("second search's answer",), {"vb"}),
+        ]
+
+
+class TestMergingASecondSearch:
+    def test_a_record_already_there_keeps_its_copy_unless_the_second_review_chose_one(self) -> None:
+        world = make_world()
+        hits = [{"virtual_record_id": "va", "block_index": 0}]
+        records = {"va": world.doc("va", "r-a2")}
+        default = Requeried(
+            hits=[{"virtual_record_id": "va", "block_index": 1}, {"virtual_record_id": "vb", "block_index": 0}],
+            records={"va": world.doc("va", "r-a1"), "vb": world.doc("vb")}, called=True,
+        )
+        merged_hits, merged = merge_requeried(hits, records, default)
+        assert [h["virtual_record_id"] for h in merged_hits] == ["va", "va", "vb"]
+        assert list(merged) == ["va", "vb"] and merged["va"]["_key"] == "r-a2"
+        chosen = dataclasses.replace(default, cited={"va": world.doc("va", "r-a1")})
+        assert merge_requeried(hits, records, chosen)[1]["va"]["_key"] == "r-a1"
+
+
 class _OnlyFirstCopies:
     """An admission that admits one copy of each record only, as the person's own access allows."""
 
@@ -711,5 +767,6 @@ class TestAFailureLogsNoText:
         seam(RuntimeError(secret))
         caplog.set_level("DEBUG")
         await call_review({}, "call-1", results_for(make_world()))
-        text = "\n".join(f"{r.getMessage()} {r.exc_text or ''} {r.__dict__}" for r in caplog.records)
-        assert caplog.records and secret not in text
+        warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert warned == ["retrieval_review.unavailable reason=error call=call-1"]
+        assert_text_free(caplog.records, secret)

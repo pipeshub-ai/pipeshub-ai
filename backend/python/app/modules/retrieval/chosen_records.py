@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+from app.core.org_context import spawn_in_request
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -112,6 +114,12 @@ def _mark_unavailable(state: dict[str, Any], reason: str) -> None:
     logger.warning("chosen_records.unavailable reason=%s", reason)
 
 
+def _forget(task: asyncio.Future[Any]) -> None:
+    """Read what the extension left behind once it ends, so nothing it raised is reported as never retrieved."""
+    if not task.cancelled():
+        task.exception()
+
+
 async def apply_chosen_records(
     state: dict[str, Any], *, org_id: str, user_id: str, conversation_id: str,
 ) -> None:
@@ -123,11 +131,23 @@ async def apply_chosen_records(
     from app import edition_services
 
     context = ChosenRecordsContext(org_id=org_id, user_id=user_id, conversation_id=conversation_id, state=state)
+    # Not wait_for: it waits out an extension that swallows its cancellation and takes what it returns after the deadline.
+    async def _ask() -> Any:  # noqa: ANN401 - whatever the extension answers
+        return await edition_services.chosen_records(context)
+
+    task = spawn_in_request(_ask(), name="chosen_records")
     try:
-        offered = await asyncio.wait_for(edition_services.chosen_records(context), timeout=CHOSEN_RECORDS_TIMEOUT_SECONDS)
-    except TimeoutError:
+        done, _ = await asyncio.wait({task}, timeout=CHOSEN_RECORDS_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if not done:
+        task.cancel()
+        task.add_done_callback(_forget)
         _mark_unavailable(state, "timeout")
         return
+    try:
+        offered = task.result()
     except Exception as exc:
         _mark_unavailable(state, f"error:{type(exc).__name__}")
         return

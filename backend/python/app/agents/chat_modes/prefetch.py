@@ -281,13 +281,16 @@ async def prefetch_retrieval(
             async def _requery(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 again = await retrieval_service.search_with_filters(
                     queries=[query], org_id=org_id, user_id=user_id, limit=limit, filter_groups=filters,
-                    caller_user_id=caller_user_id, virtual_record_ids_from_tool=vrids, **sink,
+                    caller_user_id=caller_user_id, virtual_record_ids_from_tool=vrids,
+                    **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}), **sink,
                 )
                 if again.get("status_code", 200) in _RETRIEVAL_ERROR_STATUS_CODES | {_FILTER_REFUSED_STATUS_CODE}:
                     raise RuntimeError("the narrowed search failed")
                 return again.get("searchResults", []), again.get("virtual_to_record_map", {})
 
             again = await requery_chosen(review_context, call_id, review, _requery, narrowing=None)
+            # A dropped hit the second review accepted is shown after all.
+            not_kept -= set(vrids_of(again.hits))
             search_results, virtual_to_record_map = merge_requeried(
                 keep_items(review, search_results), with_cited_docs(review, virtual_to_record_map), again,
             )

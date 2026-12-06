@@ -9,6 +9,7 @@ answer carries the notice.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -29,6 +30,8 @@ from app.modules.retrieval.chosen_records import (
     register_chosen_records_notice,
     with_chosen_records_notice,
 )
+from tests.support.log_capture import assert_not_logged
+from tests.support.settle import settle
 
 NOTICE = "An earlier choice could not be loaded for this answer."
 
@@ -147,6 +150,46 @@ async def test_a_seam_that_runs_past_the_timeout_is_a_failure(monkeypatch: pytes
     assert chosen_records_unavailable(state) and state["review_strict"] is False
 
 
+async def test_ids_returned_after_swallowing_the_timeout_cancellation_are_not_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _late(context: Any) -> ChosenRecords:  # noqa: ANN401
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.sleep(10)
+        return ChosenRecords(record_ids=("rec-late",))
+
+    monkeypatch.setattr(edition_services, "chosen_records", _late)
+    monkeypatch.setattr(cr, "CHOSEN_RECORDS_TIMEOUT_SECONDS", 0.01)
+    state = await settle(_apply(_state()))
+    assert chosen_records_unavailable(state)
+    assert state[CHOSEN_RECORD_IDS_STATE_KEY] == () and state["review_strict"] is False
+
+
+async def test_setup_does_not_wait_for_an_extension_that_ignores_its_timeout_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancelled, release = asyncio.Event(), asyncio.Event()
+
+    async def _stubborn(context: Any) -> ChosenRecords:  # noqa: ANN401
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+        return ChosenRecords(record_ids=("rec-late",))
+
+    monkeypatch.setattr(edition_services, "chosen_records", _stubborn)
+    monkeypatch.setattr(cr, "CHOSEN_RECORDS_TIMEOUT_SECONDS", 0.01)
+    try:
+        state = await settle(_apply(_state()))
+        assert chosen_records_unavailable(state) and state["review_strict"] is False
+        # The extension was cancelled, and its cleanup is still held: setup finished without waiting for it.
+        await settle(cancelled.wait())
+        assert not release.is_set()
+    finally:
+        release.set()
+
+
 async def test_cancellation_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     _seam(monkeypatch, asyncio.CancelledError())
     state = _state()
@@ -163,9 +206,9 @@ async def test_a_failure_logs_the_reason_and_no_ids_or_text(
         await _apply(_state())
         _seam(monkeypatch, ChosenRecords(record_ids=("secret-record-id-8", "has space")))
         await _apply(_state())
-    text = "\n".join(r.getMessage() for r in caplog.records)
-    assert "secret-record-id-7" not in text and "secret-record-id-8" not in text
-    assert text.count("chosen_records.unavailable") == 2
+    assert_not_logged(caplog.records, "secret-record-id-7", "secret-record-id-8")
+    assert [r.getMessage() for r in caplog.records].count("chosen_records.unavailable reason=error:RuntimeError") == 1
+    assert [r.getMessage() for r in caplog.records].count("chosen_records.unavailable reason=invalid") == 1
 
 
 def test_the_notice_can_be_replaced_for_the_process_and_an_empty_text_restores_the_default() -> None:
@@ -211,4 +254,4 @@ def test_a_carried_set_that_does_not_hold_up_is_not_used(ids: Any, caplog: pytes
     with caplog.at_level(logging.DEBUG):
         apply_carried_chosen_records(state, ids, unavailable=False)
     assert state[CHOSEN_RECORD_IDS_STATE_KEY] == () and state["review_strict"] is False
-    assert "has space" not in "\n".join(r.getMessage() for r in caplog.records)
+    assert_not_logged(caplog.records, "has space")

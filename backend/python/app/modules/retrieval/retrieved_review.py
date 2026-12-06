@@ -260,6 +260,8 @@ class ReviewAdmission:
     """
 
     def __init__(self, admissions: Iterable[SearchAdmission], cited: Mapping[str, str]) -> None:
+        # The caller's sink: a second search of the call appends its own admission to it later (``after``).
+        self._sink = admissions
         self._admissions = list(admissions)
         self._vrid_of: dict[str, str] = {record_id: vrid for vrid, record_id in cited.items()}
         self._copies: dict[str, tuple[str, ...]] = {}
@@ -302,6 +304,12 @@ class ReviewAdmission:
         if any(record_id not in self.copies_of(vrid) for vrid, record_id in wanted.items()):
             raise ReviewInvalidError("cite_as names a record that is not a copy admitted for it")
         self._docs.update(await _read_records(context, wanted))
+
+    def after(self, cited: Mapping[str, str]) -> ReviewAdmission:
+        """What only the searches the call ran after this admission was built admit (a second search's own), with
+        ``cited`` the records those searches cite. None ran, or the sink was not a list: it admits nothing."""
+        later = self._sink[len(self._admissions):] if isinstance(self._sink, list) else []
+        return ReviewAdmission(later, cited)
 
     def vrid_of(self, record_id: str) -> str | None:
         """The virtual record id of a record this admission has told of, else None."""
@@ -608,12 +616,14 @@ def _sources(context: Mapping[str, Any]) -> Mapping[str, Iterable[str]] | None:
 
 @dataclass(frozen=True)
 class Requeried:
-    """A second search's hits, reviewed. ``called`` is false when there was nothing to search."""
+    """A second search's hits, reviewed. ``called`` is false when there was nothing to search. ``cited``: the copies
+    its own review chose to cite, by virtual record id (also in ``records``)."""
 
     hits: list[dict[str, Any]] = field(default_factory=list)
     records: dict[str, Any] = field(default_factory=dict)
     notice: str | None = None
     called: bool = False
+    cited: dict[str, Any] = field(default_factory=dict)
 
 
 async def requery_chosen(
@@ -655,20 +665,21 @@ async def requery_chosen(
     if review.admission is None or not hits:
         await wait_until(deadline.at)
         return Requeried(hits=hits, records=records, called=True)
+    cited = {vrid: rid for vrid, record in records.items() if (rid := record_id_of(record))}
     second = await review_call(
         context, call_id,
         RetrievedResults(
-            ranked=vrids_of(hits), admission=review.admission,
-            cited={vrid: rid for vrid, record in records.items() if (rid := record_id_of(record))},
-            allow_requery=False,
+            ranked=vrids_of(hits), admission=review.admission.after(cited), cited=cited, allow_requery=False,
         ),
         deadline,
         records=records,
     )
     if second.dropped:
         return Requeried(notice=second.notice, called=True)
+    kept = with_cited_docs(second, records)
     return Requeried(
-        hits=keep_items(second, hits), records=with_cited_docs(second, records), called=True,
+        hits=keep_items(second, hits), records=kept, called=True,
+        cited={vrid: doc for vrid, doc in second.cite_docs.items() if vrid in kept},
     )
 
 
@@ -676,7 +687,7 @@ def merge_requeried(
     hits: list[dict[str, Any]], records: dict[str, Any], again: Requeried,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """``hits`` and ``records`` with a second search's added: a hit already there is not repeated, and a
-    record already there keeps its place (the second search's copy replaces it when the review chose it)."""
+    record already there keeps its place and its copy, unless the second review chose another to cite."""
     def key(hit: dict[str, Any]) -> tuple[Any, Any, Any]:
         metadata = hit.get("metadata") if isinstance(hit.get("metadata"), dict) else {}
         block = hit.get("block_index", metadata.get("blockNum"))
@@ -684,7 +695,8 @@ def merge_requeried(
 
     seen = {key(hit) for hit in hits}
     added = [hit for hit in again.hits if key(hit) not in seen]
-    return [*hits, *added], {**records, **again.records}
+    new = {vrid: record for vrid, record in again.records.items() if vrid not in records}
+    return [*hits, *added], {**records, **new, **again.cited}
 
 
 __all__ = [

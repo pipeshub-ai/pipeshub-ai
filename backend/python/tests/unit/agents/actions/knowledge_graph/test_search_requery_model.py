@@ -6,8 +6,8 @@ which records may be shown from the second search (those the chosen set, the cal
 and its bounds all admit, and the review keeps) and when no second search may run at all.
 
 Seeds are fresh each run and printed; ``REVIEW_MODEL_SEED=<n>`` replays one run. Two deliberately broken implementations of the
-second search (one replaces the call's narrowing instead of intersecting it, one passes an empty set on) must fail the
-same check.
+second search (one replaces the call's narrowing instead of intersecting it, one passes an empty set on) must each fail
+the narrowing check on worlds the real one passes.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ def _bound_org():  # noqa: ANN202 - a pytest fixture
     yield from bind_test_org("o1")
 
 WORLDS = 60
+#: Leads every failure of the check on what the second search was asked for.
+NARROWING = "narrowing"
 DATES = {"created_after": "2026-01-01", "created_before": "2026-01-12"}
 INSIDE = ("2026-01-02", "2026-01-05", "2026-01-09")
 OUTSIDE = ("2025-11-03", "2026-02-20")
@@ -158,12 +160,11 @@ class Case:
             assert not again, f"an invalid answer ran a second search ({where})"
             return
         expected = self.model_requery_vrids()
-        if not expected:
-            assert not again, f"a second search ran for an empty narrowed set ({where}): {again}"
+        assert len(again) == (1 if expected else 0), f"{NARROWING}: {len(again)} second searches for {sorted(expected)} ({where})"
         for call in again:
             narrowed = call["virtual_record_ids_from_tool"]
-            assert narrowed, f"an empty narrowing set reached the search ({where})"
-            assert set(narrowed) == expected, f"the search was asked for {narrowed}, not {sorted(expected)} ({where})"
+            assert narrowed, f"{NARROWING}: an empty narrowing set reached the search ({where})"
+            assert set(narrowed) == expected, f"{NARROWING}: the search was asked for {narrowed}, not {sorted(expected)} ({where})"
         # What was shown is the call's own kept hits, or what the second search may add.
         first_hits = {
             v for v in self.world.records
@@ -198,8 +199,10 @@ class _Wide:
         return self._world.admits(vrid, {**kwargs, "virtual_record_ids_from_tool": None})
 
 
-async def run_worlds(monkeypatch: pytest.MonkeyPatch, count: int = WORLDS) -> list[tuple[Case, AssertionError | None]]:
-    seed = base_seed()
+async def run_worlds(
+    monkeypatch: pytest.MonkeyPatch, count: int = WORLDS, seed: int | None = None,
+) -> list[tuple[Case, AssertionError | None]]:
+    seed = base_seed() if seed is None else seed
     out: list[tuple[Case, AssertionError | None]] = []
     for i in range(count):
         with pytest.MonkeyPatch.context() as mp:
@@ -211,6 +214,17 @@ async def run_worlds(monkeypatch: pytest.MonkeyPatch, count: int = WORLDS) -> li
             except AssertionError as exc:
                 out.append((case, exc))
     return out
+
+
+async def caught_by_the_narrowing_check(monkeypatch: pytest.MonkeyPatch, broken: Any) -> list[int]:  # noqa: ANN401
+    """The seeds of worlds that pass with the real second search and fail the narrowing check with ``broken``."""
+    seed = base_seed()
+    passing = {case.seed for case, exc in await run_worlds(monkeypatch, 120, seed) if exc is None}
+    monkeypatch.setattr(search_mod, "requery_chosen", broken)
+    return [
+        case.seed for case, exc in await run_worlds(monkeypatch, 120, seed)
+        if case.seed in passing and exc is not None and str(exc).startswith(NARROWING)
+    ]
 
 
 class TestTheSecondSearchStaysInsideTheCall:
@@ -237,8 +251,7 @@ class TestTheSecondSearchStaysInsideTheCall:
         async def replacing(context: Any, call_id: str, review: Any, fetch: Any, *, narrowing: Any) -> Any:  # noqa: ANN401
             return await real(context, call_id, review, fetch, narrowing=None)
 
-        monkeypatch.setattr(search_mod, "requery_chosen", replacing)
-        caught = [c.seed for c, exc in await run_worlds(monkeypatch, 120) if exc is not None]
+        caught = await caught_by_the_narrowing_check(monkeypatch, replacing)
         assert caught, "no generated world noticed that the narrowing was replaced"
 
     @pytest.mark.asyncio
@@ -248,16 +261,16 @@ class TestTheSecondSearchStaysInsideTheCall:
         async def passing_empty(context: Any, call_id: str, review: Any, fetch: Any, *, narrowing: Any) -> Any:  # noqa: ANN401
             result = await real(context, call_id, review, fetch, narrowing=narrowing)
             if review.requery_vrids and not result.called:
-                await fetch([])  # the search reads [] as no restriction at all
+                await fetch([])  # the vector query reads [] as no restriction at all
             return result
 
-        monkeypatch.setattr(search_mod, "requery_chosen", passing_empty)
-        caught = [c.seed for c, exc in await run_worlds(monkeypatch, 120) if exc is not None]
+        caught = await caught_by_the_narrowing_check(monkeypatch, passing_empty)
         assert caught, "no generated world noticed that an empty set was passed on"
 
 
 def test_an_empty_narrowing_list_is_no_restriction_in_the_search_itself() -> None:
-    """The fact the empty-set rule exists for: the search reads ``[]`` as no narrowing at all."""
+    """The fact the empty-set rule exists for: the vector query reads ``[]`` as no narrowing at all. Only the search's
+    own admission keeps it to no record (``test_search_admission_equivalence.py`` checks the hits)."""
     from types import SimpleNamespace
 
     from app.modules.retrieval.retrieval_service import RetrievalService

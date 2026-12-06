@@ -2,8 +2,8 @@
 
 ``World`` stands in for the retrieval service as the knowledge tools call it: records with copies, an app, a
 source date and a score; a search that applies the call's filters, date bounds and narrowing the way the real
-search does (an empty narrowing list is no narrowing at all); and a ``SearchAdmission`` look-alike that answers
-``admit`` by the same rules, so a reference model can be written over hits and non-hits alike.
+search does (an empty narrowing list names no record, so it finds nothing); and a ``SearchAdmission`` look-alike
+that answers ``admit`` by the same rules, given only by a search that found something, so a reference model can be written over hits and non-hits alike.
 """
 
 from __future__ import annotations
@@ -75,16 +75,15 @@ class World:
     async def search_with_filters(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
         self.calls.append(kwargs)
         narrowing = kwargs.get("virtual_record_ids_from_tool")
-        # The retrieval service reads an empty list as no restriction at all.
-        search_kwargs = {**kwargs, "virtual_record_ids_from_tool": narrowing or None}
         found = sorted(
-            (v for v in self.records if self.admits(v, search_kwargs) and (v not in self.hidden or narrowing)), key=lambda v: -self.records[v].score,
+            (v for v in self.records if self.admits(v, kwargs) and (v not in self.hidden or narrowing)), key=lambda v: -self.records[v].score,
         )[: min(kwargs.get("limit") or 50, self.cap or 50)]
+        if not found:
+            # As the retrieval service: a search that found nothing gives no admission.
+            return {"status_code": 404, "searchResults": [], "message": "none"}
         sink = kwargs.get("admission_sink")
         if sink is not None:
             sink.append(_Admission(self, kwargs))
-        if not found:
-            return {"status_code": 404, "searchResults": [], "message": "none"}
         return {
             "status_code": 200,
             "searchResults": [

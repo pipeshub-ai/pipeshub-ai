@@ -80,8 +80,11 @@ def install(monkeypatch: pytest.MonkeyPatch, review: Any = None) -> list[Retriev
     return seen
 
 
-async def prefetch(world: World, state: dict[str, Any] | None, mapper: CitationRefMapper | None = None) -> PrefetchResult:
+async def prefetch(
+    world: World, state: dict[str, Any] | None, mapper: CitationRefMapper | None = None, **extra: Any,  # noqa: ANN401
+) -> PrefetchResult:
     kwargs: dict[str, Any] = {
+        **extra,
         "query": "q", "org_id": "o1", "user_id": "u1", "retrieval_service": SimpleNamespace(
             search_with_filters=world.search_with_filters,
         ),
@@ -192,6 +195,62 @@ class TestASecondSearch:
         assert set(result.virtual_record_id_to_result) == {"v0", "vc"}
         assert result.virtual_record_id_to_result["vc"]["_key"] == "r-c2"
         assert world.calls[-1]["virtual_record_ids_from_tool"] == ["vc"]
+
+    @staticmethod
+    def _dropped_then_chosen(second: RetrievalReview | None) -> Any:  # noqa: ANN401
+        """The first review keeps ``v0`` only and asks again for ``vb``, a hit it dropped; ``second`` answers the
+        second search."""
+
+        async def review(results: RetrievedResults) -> RetrievalReview | None:
+            if results.allow_requery:
+                await results.admission.admit(["vb"])
+                return RetrievalReview(keep_vrids=frozenset({"v0"}), requery_record_ids=["r-b"])
+            return second
+
+        return review
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_hit_the_second_review_accepts_is_shown(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        world = World({"v0": Rec("v0", ("r-v0",), score=0.9), "vb": Rec("vb", ("r-b",), score=0.8)})
+        install(monkeypatch, self._dropped_then_chosen(None))
+        result = await prefetch(world, search_state(world))
+        assert world.calls[-1]["virtual_record_ids_from_tool"] == ["vb"]
+        assert set(result.virtual_record_id_to_result) == {"v0", "vb"}
+        assert {u["virtual_record_id"] for u in result.final_results} == {"v0", "vb"}
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_hit_the_second_review_rejects_stays_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        world = World({"v0": Rec("v0", ("r-v0",), score=0.9), "vb": Rec("vb", ("r-b",), score=0.8)})
+        install(monkeypatch, self._dropped_then_chosen(RetrievalReview(keep_vrids=frozenset())))
+        result = await prefetch(world, search_state(world))
+        assert set(result.virtual_record_id_to_result) == {"v0"}
+        assert {u["virtual_record_id"] for u in result.final_results} == {"v0"}
+
+    @pytest.mark.asyncio
+    async def test_the_second_search_keeps_the_code_vector_scope(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        world = World({"v0": Rec("v0", ("r-v0",), score=0.9), "vb": Rec("vb", ("r-b",), score=0.8)})
+        install(monkeypatch, self._dropped_then_chosen(None))
+        await prefetch(world, search_state(world), code_vector_scope="summary")
+        assert [c.get("virtual_record_ids_from_tool") for c in world.calls] == [None, ["vb"]]
+        assert [c.get("code_vector_scope") for c in world.calls] == ["summary", "summary"]
+
+    @pytest.mark.asyncio
+    async def test_the_first_reviews_cited_copy_stays_when_the_second_review_names_none(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        world = World({"v0": Rec("v0", ("r-v0",), score=0.9), "vc": Rec("vc", ("r-c1", "r-c2"), score=0.8)})
+
+        async def review(results: RetrievedResults) -> RetrievalReview | None:
+            if results.allow_requery:
+                await results.admission.admit(["vc"])
+                return RetrievalReview(requery_record_ids=["r-c2"], cite_as={"vc": "r-c2"})
+            return None
+
+        install(monkeypatch, review)
+        result = await prefetch(world, search_state(world))
+        assert world.calls[-1]["virtual_record_ids_from_tool"] == ["vc"], "the second search found vc's default copy"
+        assert result.virtual_record_id_to_result["vc"]["_key"] == "r-c2"
+        assert "Record ID: r-c2" in result.formatted_context and "Record ID: r-c1" not in result.formatted_context
 
     @pytest.mark.asyncio
     async def test_a_failed_second_search_keeps_the_filter_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -333,4 +392,4 @@ class TestTheTurnsStateReachesTheReview:
         monkeypatch.setattr(edition_services, "review_retrieved", stamped(review_retrieved))
         result = await self._started(make_world(), {"org_id": "o1", "review_strict": True})
         assert result is not None and not result.final_results and not result.virtual_record_id_to_result
-        assert result.failure_notice or DEFAULT_REVIEW_NOTICE
+        assert result.review_notice == DEFAULT_REVIEW_NOTICE

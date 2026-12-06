@@ -33,8 +33,10 @@ from app.modules.retrieval.retrieved_review import (
     review_call,
 )
 from tests.support.bound_org import bind_test_org
+from tests.support.log_capture import assert_text_free
 from tests.support.retrieved_review_world import Rec, World, _Admission
 from tests.support.review_seam import ReviewClock, stamped
+from tests.support.settle import settle
 
 SEED = int(os.environ.get("REVIEW_BYPASS_SEED") or random.SystemRandom().randrange(10**9))
 print(f"REVIEW_BYPASS_SEED={SEED}")
@@ -151,14 +153,18 @@ async def test_cancelled_review_propagates_strict_and_not(monkeypatch: pytest.Mo
     monkeypatch.setattr(rr, "_sleep", asyncio.sleep)
     w = World({"va": Rec("va", ("r-a1",))})
 
+    started = asyncio.Event()
+
     async def slow(context: Any, r: Any) -> None:  # noqa: ANN401
+        started.set()
         await asyncio.sleep(30)
 
     install(monkeypatch, slow, budget=10.0)
     for strict in (False, True):
+        started.clear()
         state = {"review_strict": strict}
         task = asyncio.ensure_future(call(state, results(w)))
-        await asyncio.sleep(0.01)
+        await settle(started.wait())
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -235,5 +241,4 @@ async def test_review_logs_carry_no_record_names(monkeypatch: pytest.MonkeyPatch
     for answer in (RuntimeError("Doc va (r-a1) secret"), RetrievalReview(cite_as={"va": "r-b"}), RetrievalReview(disclose=["r-b"])):
         install(monkeypatch, answer)
         await call({"review_strict": True, "graph_provider": w}, res, records={"va": w.doc("va")})
-    text = "\n".join(r.getMessage() for r in caplog.records)
-    assert TITLE_MARK not in text and "secret" not in text, text
+    assert_text_free(caplog.records, TITLE_MARK, "secret")
