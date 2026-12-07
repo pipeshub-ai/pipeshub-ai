@@ -6610,7 +6610,7 @@ class TestOnMessageAbandoned:
         assert updates["reason"] == user_errors.RETRIES_EXHAUSTED
 
     @pytest.mark.asyncio
-    async def test_a_reason_written_for_people_is_the_one_the_record_keeps(self):
+    async def test_a_reason_written_for_people_is_the_one_the_record_keeps(self) -> None:
         """A consumer that refused the record for a known cause (its memory need) gives that text; the record shows it
         instead of the generic retries-exhausted one, which would send the user to Reindex a file that cannot fit."""
         handler = _make_handler()
