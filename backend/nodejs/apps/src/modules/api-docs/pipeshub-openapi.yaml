@@ -1003,6 +1003,86 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    LicenseView:
+      type: object
+      nullable: true
+      description: A licence as shown to an admin. Null where no licence fills the place.
+      additionalProperties: false
+      required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
+      properties:
+        licenseId: { type: string }
+        licensee: { type: string }
+        type: { type: string, enum: [trial, pro, development] }
+        seats:
+          oneOf:
+            - type: integer
+            - type: string
+              enum: [unlimited]
+        features:
+          type: array
+          items: { type: string }
+          description: What the licence turns on; a licence issued without the field shows `permissionSync`.
+        url: { type: string, nullable: true }
+        notForProduction:
+          type: boolean
+          description: A development licence; every page says the installation is not for production use.
+        startDate: { type: string, format: date-time }
+        endDate: { type: string, format: date-time }
+        graceEndsAt: { type: string, format: date-time }
+    LicenseStatus:
+      type: object
+      additionalProperties: false
+      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace, seatLimit]
+      properties:
+        status:
+          type: string
+          enum: [none, pending, active, expiring, grace, expired]
+        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
+        license:
+          $ref: '#/components/schemas/LicenseView'
+        upcoming:
+          $ref: '#/components/schemas/LicenseView'
+        permissionSync:
+          type: object
+          nullable: true
+          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          additionalProperties: false
+          required: [allowed, until, status]
+          properties:
+            allowed: { type: boolean }
+            until: { type: string, format: date-time, nullable: true }
+            status: { type: string }
+        ignored:
+          type: integer
+          description: Installed files that do not count here (signature, trusted key or web address).
+        upgradeGrace:
+          type: object
+          nullable: true
+          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          additionalProperties: false
+          required: [endsAt, affected]
+          properties:
+            endsAt: { type: string, format: date-time, nullable: true }
+            affected: { type: boolean, nullable: true }
+        seatLimit:
+          type: object
+          nullable: true
+          description: |
+            Null when nothing limits seats: no licence in force, or unlimited seats. Seats are held by every
+            account that is not removed, invited ones included; service accounts hold none. Once the count goes
+            above the seats, admins are warned for 14 days; after that new users are refused (those already here
+            keep working) until the count is back within the licence, which clears `overSince`.
+          additionalProperties: false
+          required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
+          properties:
+            seats: { type: integer, description: The seats of the licence in force. }
+            used: { type: integer, description: Accounts holding a seat now. }
+            over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
+            overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused, 14 days after `overSince`.' }
+            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
+            refusing: { type: boolean, description: New users are refused now. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -1159,6 +1239,7 @@ components:
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
+          type: object
           nullable: true
     ConnectorUserInvite:
       type: object
@@ -1205,10 +1286,12 @@ components:
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
+          type: object
           nullable: true
         invite:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserInvite'
+          type: object
           nullable: true
     ConnectAccountLinkToken:
       type: object
@@ -2284,6 +2367,7 @@ components:
       properties:
         decision: { type: string, enum: [accepted, rejected] }
         memory:
+          type: object
           nullable: true
           description: The accepted memory; null once rejected (a rejected memory is deleted)
           allOf:
@@ -2394,9 +2478,9 @@ components:
           maxItems: 200
           items: { type: string }
         pause:
-          nullable: true
           oneOf:
             - type: object
+              nullable: true
               additionalProperties: false
               required: [until]
               properties: { until: { type: integer, minimum: 0, description: Epoch ms } }
@@ -2763,8 +2847,10 @@ components:
         actorId: { type: string, description: The user every run acts as (its creator) }
         agentKey: { type: string, nullable: true }
         agentVersion:
-          nullable: true
-          allOf: [{ $ref: '#/components/schemas/AgentVersionPin' }]
+          oneOf:
+            - $ref: '#/components/schemas/AgentVersionPin'
+            # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+            - { type: integer, nullable: true, enum: [null] }
           description: "The agent version its firings run (OWD-14); a schedule from before versions runs 1. Null for the assistant"
         trigger: { $ref: '#/components/schemas/AgentScheduleTrigger' }
         maxCostUsd: { type: number, nullable: true }
@@ -2976,7 +3062,7 @@ components:
             properties:
               section: { type: string }
               reason: { type: string, enum: [not_offered] }
-        warnings: { nullable: true, description: Attachments the agents service could not make }
+        warnings: { type: array, items: { type: object, additionalProperties: true }, nullable: true, description: Attachments the agents service could not make }
 
     AgentVersionPublished:
       type: object
@@ -5686,6 +5772,7 @@ components:
         authHint:
           allOf:
             - $ref: '#/components/schemas/McpServerAuthHint'
+          type: object
           nullable: true
       required:
         - typeId
@@ -6406,6 +6493,40 @@ components:
               format: int64
               nullable: true
               description: When the next attempt is due, in epoch milliseconds.
+    ConnectorOAuthCallbackFailure:
+      type: object
+      description: The body of a failed connector sign-in (`400`, or `503` for `temporarily_unavailable`).
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        redirectUrl:
+          type: string
+          description: Where the web app would send the user next
+          example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
+        error:
+          type: string
+          description: |
+            The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
+            `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
+            `user_sign_in_failed` (a user's own sign-in), `server_error`, or `temporarily_unavailable`
+            (`503`: the provider or PipesHub's own storage could not respond; try again). A `server_error` raised by
+            PipesHub itself may mark the connector as signed out (one the provider reports does not); every other
+            failure leaves its signed-in state as it was.
+            If only the final status write failed (`temporarily_unavailable`), the new tokens may already be
+            saved, so don't assume the old token is still in use.
+          example: access_denied
+        errorMessage:
+          type: string
+          description: Only when PipesHub itself failed (`server_error`, or `temporarily_unavailable` from its own storage) or for `user_sign_in_failed`. A readable reason for the failed sign-in.
+        message:
+          type: string
+          description: A readable reason to show the user (`errorMessage`, or a generic one).
+      required:
+        - success
+        - redirectUrl
+        - error
+        - message
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -7490,6 +7611,7 @@ components:
             that only adds (a lift included) keeps them: each token, and each
             refresh of it, stays at the limit its user agreed to, and the new
             items reach a user once they connect again.
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/KnowledgeLimit'
@@ -9863,6 +9985,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY: SharePoint document library
         - LINK: Web link / bookmark
         - PROJECT: Project entity (e.g. Jira project)
+        - RELEASE: A release (Jira version, GitHub or GitLab milestone)
+        - ITERATION: An iteration (Jira sprint, GitLab iteration, Linear cycle)
         - PULL_REQUEST: Source-control pull request
         - MEETING: Meeting record (e.g. Zoom)
         - PRODUCT: Product entity (CRM)
@@ -9894,6 +10018,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY
         - LINK
         - PROJECT
+        - RELEASE
+        - ITERATION
         - PULL_REQUEST
         - MEETING
         - PRODUCT
@@ -11288,6 +11414,7 @@ components:
         current:
           allOf:
             - $ref: '#/components/schemas/KnowledgeGraphNodeRefSchema'
+          type: object
           nullable: true
           description: The node that was opened. Null at the root listing.
         breadcrumbs:
@@ -11313,6 +11440,7 @@ components:
         pagination:
           allOf:
             - $ref: '#/components/schemas/KnowledgeGraphPaginationSchema'
+          type: object
           nullable: true
         web_url:
           type: string
@@ -12681,14 +12809,17 @@ components:
                   items:
                     type: string
                 createdAt:
+                  type: object
                   nullable: true
                   allOf:
                     - $ref: '#/components/schemas/DateRangeFilter'
                 updatedAt:
+                  type: object
                   nullable: true
                   allOf:
                     - $ref: '#/components/schemas/DateRangeFilter'
                 size:
+                  type: object
                   nullable: true
                   allOf:
                     - $ref: '#/components/schemas/SizeRangeFilter'
@@ -16973,9 +17104,9 @@ components:
           type: string
           nullable: true
         recordVersion:
-          nullable: true
           oneOf:
             - type: string
+              nullable: true
             - type: number
         origin:
           type: string
@@ -17109,9 +17240,9 @@ components:
           description: Knowledge base id merged from graph record during retrieval (when present).
         point_id:
           description: Qdrant point identifier attached during vector lookup (shape varies by deployment).
-          nullable: true
           oneOf:
             - type: string
+              nullable: true
             - type: integer
             - type: number
     SemanticSearchTableRowHit:
@@ -19728,6 +19859,7 @@ components:
           $ref: '#/components/schemas/AgentEnvironment'
 
     AgentEngineProfile:
+      type: object
       nullable: true
       allOf:
         - $ref: '#/components/schemas/EngineProfileNarrowing'
@@ -20204,6 +20336,7 @@ components:
           type: string
           example: "Agent updated successfully"
         version:
+          type: object
           nullable: true
           allOf: [{ $ref: '#/components/schemas/AgentVersionSummary' }]
           description: The version this save published; null for a draft save or a failed publish
@@ -21901,10 +22034,12 @@ components:
         API for that capability.
       properties:
         tts:
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/SpeechCapabilitySummary'
         stt:
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/SpeechCapabilitySummary'
@@ -27132,10 +27267,10 @@ components:
         required:
           type: boolean
         defaultValue:
-          nullable: true
           description: Default value, typed by `filterType`; `null` when there is none
           oneOf:
             - type: string
+              nullable: true
             - type: boolean
             - type: number
             - type: array
@@ -27207,9 +27342,9 @@ components:
         A stored credential value, returned exactly as it was sent on create or update. Usually a
         string, boolean, number or list of strings, but the value is not checked, so `null`, a
         nested object or an array of other items comes back as well.
-      nullable: true
       anyOf:
         - type: string
+          nullable: true
         - type: boolean
         - type: number
         - type: array
@@ -31419,7 +31554,7 @@ components:
                     auth:
                       type: object
                       nullable: true
-                      description: The credential fields the calling user saved for a non-OAuth instance, returned as stored (an API token is not masked). Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
+                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
 security:
   - bearerAuth: []
@@ -36653,7 +36788,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The account cannot sign in (a disabled or service account).
+          description: |
+            The account cannot sign in. Possible causes:
+            - A disabled or service account
+            - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
+              more users than its licence covers for 14 days (`Your organization's licence has no free seats. Ask your
+              administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
               schema:
@@ -37949,9 +38089,9 @@ paths:
           in: query
           required: false
           description: |
-            Page number (1-based). Defaults to 1 when omitted. The validator accepts any
-            run of digits, but `0` and values above 90071992547409
-            (`Number.MAX_SAFE_INTEGER / 100`) then fail in the handler with `500`.
+            Page number (1-based). Defaults to 1 when omitted. A positive integer without a
+            leading zero; `0`, `01` or a value above 90071992547409
+            (`Number.MAX_SAFE_INTEGER / 100`) is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -37961,8 +38101,8 @@ paths:
           in: query
           required: false
           description: |
-            Number of users per page. Defaults to 25, capped at 100 (`101` and above is a `400`).
-            `0` passes validation and then fails in the handler with `500`.
+            Number of users per page. Defaults to 25, capped at 100. `0`, a leading zero or `101`
+            and above is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -38361,6 +38501,10 @@ paths:
             The caller is not an admin of this organization (`You need admin access to do this...`).
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
+
+            The installation has had more users than its licence covers for 14 days, so new users are
+            refused until the count is back within it (`Your licence covers N users. Remove users or add
+            seats to invite more.`). Nothing is created.
 
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
@@ -39439,6 +39583,11 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
+        New and restored accounts each take a licence seat. Once the installation has had more users
+        than its licence covers for 14 days, they are refused, whole and in the order given, beyond
+        the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
+        out. If nothing else was done, the request is refused with `403` and that reason.
+
         Optional `groupIds` adds new/restored users to the specified groups via `$addToSet`.
 
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
@@ -39529,7 +39678,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
                 properties:
                   message:
                     type: string
@@ -39554,6 +39703,13 @@ paths:
                     type: integer
                     minimum: 0
                     description: Addresses skipped because they already belong to an active account
+                  refused:
+                    type: array
+                    items: { type: string }
+                    description: Addresses not added or restored because the licence has no seat left
+                  refusedReason:
+                    type: string
+                    description: Present when `refused` is not empty, such as `Your licence covers 10 users. Remove users or add seats to invite more.`
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -39588,6 +39744,9 @@ paths:
           description: |
             A member (not an org admin) asked to invite as `admin` (`Members can only invite users as member`)
             or to assign `groupIds` (`Members cannot assign groups when inviting`).
+
+            Every new or restored address was refused because the licence has no seat left, and nothing
+            else was done (`Your licence covers N users. Remove users or add seats to invite more.`).
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
@@ -39742,7 +39901,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
+        not added because the licence has no seat left, with the reason).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -42892,6 +43052,235 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /license:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence status
+      description: |
+        The licence key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a licence's signature.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The licence status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseStatus'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Organizations
+      summary: Install or replace the licence key
+      description: |
+        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
+        on permission sync is updated at once.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: installLicense
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license]
+              properties:
+                license:
+                  type: object
+                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+      responses:
+        '200':
+          description: Installed, or already installed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installed, alreadyInstalled, status]
+                properties:
+                  installed:
+                    type: boolean
+                  alreadyInstalled:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/LicenseStatus'
+        '400':
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED or WRONG_ADDRESS."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A different file with the same licence ID is already installed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /license/notice:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence notices
+      description: |
+        What the in-app licence notices need, for any signed-in user: whether the upgrade grace runs and when it
+        ends, whether permission sync is allowed, whether a development key (not for production) is in force, and
+        how many company-wide connectors are limited or restoring access. Admins also get each such connector's
+        name and sync status; a member gets only counts, of the connectors someone else created. Never includes
+        the licence file, its signature or the licensee.
+
+        **Requirements:** a signed-in user (a session, or an OAuth access token with `org:read`).
+      operationId: getLicenseNotice
+      security:
+        - bearerAuth: []
+        - oauth2: [org:read]
+      responses:
+        '200':
+          description: The licence notices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                properties:
+                  seatLimit:
+                    description: |
+                      Admins only, for the seat banner: the same seat state as `GET /license` returns. Null for a member,
+                      when nothing limits seats, or when it could not be worked out (the other notices still answer).
+                    allOf:
+                      - $ref: '#/components/schemas/LicenseStatus/properties/seatLimit'
+                  upgradeGrace:
+                    type: object
+                    nullable: true
+                    description: Set while no key is in force and the upgrade grace runs.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                      key:
+                        type: string
+                        enum: [missing, startsLater, ended]
+                        description: No key installed, a key dated ahead, or a key that ended inside the grace.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        nullable: true
+                        description: When the key starts (startsLater) or ended (ended); null when missing.
+                      keyIncludesSync:
+                        type: boolean
+                        description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  permissionSync:
+                    type: boolean
+                  notForProduction:
+                    type: boolean
+                  connectors:
+                    type: object
+                    required: [limited, restoring, items]
+                    properties:
+                      limited:
+                        type: integer
+                      restoring:
+                        type: integer
+                      items:
+                        type: array
+                        nullable: true
+                        description: Admins only; null for a member.
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            type:
+                              type: string
+                            state:
+                              type: string
+                              enum: [affected, limited, restoring]
+                            status:
+                              type: string
+                              nullable: true
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /license/grace:
+    get:
+      tags:
+        - Organizations
+      summary: Read when the upgrade grace ends
+      description: |
+        When this install's upgrade grace ends, while it runs with no licence key in force. `graceEndsAt` is null
+        otherwise: a key is in force, the grace has not started (or the install does not need one), or it has ended.
+        Nothing else is returned: no licence details, no organization name, no counts.
+
+        **Note:** This endpoint requires no authentication and is publicly accessible, so a site can check it
+        server to server. It is rate limited per address, like the other public routes.
+      operationId: getLicenseGrace
+      security: []
+      responses:
+        '200':
+          description: When the upgrade grace ends, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [graceEndsAt]
+                additionalProperties: false
+                properties:
+                  graceEndsAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: The end of the upgrade grace (ISO 8601, UTC), or null when it is not running.
+              examples:
+                inGrace:
+                  value:
+                    graceEndsAt: '2026-12-14T09:30:00.000Z'
+                notInGrace:
+                  value:
+                    graceEndsAt: null
+        '429':
+          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /org:
     post:
       tags:
@@ -43556,8 +43945,10 @@ paths:
                   - __v
                 properties:
                   logo:
+                    type: string
                     nullable: true
                   mimeType:
+                    type: string
                     nullable: true
                   _id:
                     type: string
@@ -43915,9 +44306,8 @@ paths:
         - `search` — case-insensitive substring match on group name
         - `createdAfter` / `createdBefore` — filter by creation date (`YYYY-MM-DD`)
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getAllUserGroups
       security:
         - bearerAuth: []
@@ -43926,7 +44316,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -43934,7 +44324,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of groups per page. Outside 1-100 or not a number is a `500`.
+          description: Number of groups per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -44641,9 +45031,8 @@ paths:
         carries each member's id, name and address, so a service account here
         would be fully identifiable — and its id is what binds an agent to it.
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -44659,7 +45048,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -44667,7 +45056,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of users per page. Outside 1-100 or not a number is a `500`.
+          description: Number of users per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -45052,7 +45441,6 @@ paths:
           description: No such document.
         '500':
           $ref: '#/components/responses/BodyParserFailure'
-  /document/internal/{documentId}/:
     delete:
       tags:
         - Internal Storage
@@ -52076,7 +52464,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -52628,7 +53017,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -69624,7 +70014,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Result of exchanging the code. `success` is false when the provider refused it.
+          description: The code was exchanged and the connector is signed in (`success` is true).
           content:
             application/json:
               schema:
@@ -69636,22 +70026,7 @@ paths:
                   redirectUrl:
                     type: string
                     description: Where the web app would send the user next
-                    example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
-                  error:
-                    type: string
-                    description: |
-                      Only when `success` is `false`. The provider's own code when
-                      it was passed in `error`, otherwise one of `invalid_state`,
-                      `instance_not_found`, `config_not_found`,
-                      `oauth_config_fetch_error`, `invalid_token`, `server_error`, or
-                      `temporarily_unavailable` (PipesHub's own storage did not respond; try again). The
-                      connector's signed-in state is left as it was (an existing sign-in is not cleared), but if
-                      only the final status write failed, the new tokens may already be saved, so don't assume
-                      the old token is still in use.
-                    example: "access_denied"
-                  errorMessage:
-                    type: string
-                    description: Only when `error` is `server_error` or `temporarily_unavailable`. A readable reason for the failed sign-in.
+                    example: "https://pipeshub.mycompany.com/workspace/connectors/c1"
                 required:
                   - success
         '400':
@@ -69662,7 +70037,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid credentials
           content:
@@ -69684,6 +70061,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector
+            service being unreachable is answered with the standard error body instead.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Filters --------------------
   /connectors/{connectorId}/filters:
@@ -72853,7 +73240,7 @@ paths:
             /instances/{instance_id}/oauth/authorize endpoint to authenticate.`); `auth` is missing or empty
             (`Credentials are required.`) or not an object (`auth must be an object.`); `auth` holds a field
             the toolset does not declare (`Unexpected credential fields for this toolset: ...`); or a field
-            the auth type requires is missing (`Invalid authentication configuration: ...`). The path id
+            the auth type requires is missing (`Invalid authentication configuration: ...`). A field sent as the mask `••••••••` is refused (`A masked value cannot be saved. Enter the value again.`). The path id
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
@@ -72957,7 +73344,7 @@ paths:
             validator has dropped unlisted fields (`Credentials are required.`, checked before the instance
             is looked up); the instance uses OAuth (`OAuth toolsets sign in through the OAuth flow. Use
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
-            (`Unexpected credential fields for this toolset: ...`). The path id contains `/`, `\`, `?`, `#`,
+            (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -80325,9 +80712,9 @@ paths:
           content:
             application/json:
               schema:
-                nullable: true
                 oneOf:
                   - type: string
+                    nullable: true
                   - type: number
                   - type: boolean
                   - type: object
@@ -85228,6 +85615,7 @@ paths:
                       ENABLE_SKILLS: true
                       ENABLE_USER_CONTEXT: true
                   agentHarness:
+                    type: object
                     nullable: true
                     description: The durable harness rollout decision for the caller's org. `ENABLE_AGENT_HARNESS` in `featureFlags` mirrors `useHarness`. Null without an org identity.
                     allOf:
@@ -92017,8 +92405,8 @@ paths:
                       required: [path, ours, theirs]
                       properties:
                         path: { type: string }
-                        ours: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], nullable: true }
-                        theirs: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], nullable: true }
+                        ours: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], type: object, nullable: true }
+                        theirs: { allOf: [{ $ref: '#/components/schemas/AgentHarnessWorkspaceFile' }], type: object, nullable: true }
                   repositoryConflicts: { type: array, items: { type: string }, description: "`.git` directories both sides touched" }
                   merged: { type: array, items: { type: string }, description: "Paths the merge wrote or deleted in the target" }
                   kinds:
@@ -93621,7 +94009,7 @@ paths:
                 additionalProperties: false
                 required: [binding, outcome]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
                   outcome: { type: string, enum: [created, updated, unchanged, conflict] }
         '400': { description: A malformed body (an org in the body is refused) }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
@@ -93652,7 +94040,7 @@ paths:
                 additionalProperties: false
                 required: [binding, changedSinceImport]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
                   changedSinceImport: { type: boolean }
         '400': { description: A malformed body }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
@@ -93682,7 +94070,7 @@ paths:
                 additionalProperties: false
                 required: [binding]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
         '400': { description: A malformed body }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
         '403': { description: "CP_FORBIDDEN: the token names no org" }
@@ -93803,7 +94191,7 @@ paths:
                 additionalProperties: false
                 required: [binding]
                 properties:
-                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], nullable: true }
+                  binding: { allOf: [{ $ref: '#/components/schemas/BindingRecord' }], type: object, nullable: true }
         '400': { description: A malformed query }
         '401': { description: "No service token, or one without scope control-plane:bindings" }
         '403': { description: "CP_FORBIDDEN: the token names no org" }
@@ -94067,6 +94455,7 @@ paths:
                 required: [schedule, changed]
                 properties:
                   schedule:
+                    type: object
                     nullable: true
                     allOf: [{ $ref: '#/components/schemas/AgentSchedule' }]
                   changed: { type: boolean }
@@ -94121,6 +94510,7 @@ paths:
                 required: [schedule, changed]
                 properties:
                   schedule:
+                    type: object
                     nullable: true
                     allOf: [{ $ref: '#/components/schemas/AgentSchedule' }]
                   changed: { type: boolean }
@@ -94509,6 +94899,7 @@ paths:
                     properties:
                       used:
                         description: The run's own calls' usage; null on an account no settler ever told one (nothing to reconcile)
+                        type: object
                         nullable: true
                         allOf: [{ $ref: '#/components/schemas/AgentHarnessBudgetUsage' }]
                       reserved: { $ref: '#/components/schemas/AgentHarnessBudgetAmount' }
@@ -95376,6 +95767,7 @@ paths:
                 properties:
                   firing:
                     allOf: [{ $ref: '#/components/schemas/AgentScheduleFiring' }]
+                    type: object
                     nullable: true
                   ignored: { type: string, enum: [paused, duplicate] }
         '400': { description: Malformed headers }

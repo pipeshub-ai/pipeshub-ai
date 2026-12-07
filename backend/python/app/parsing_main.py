@@ -88,9 +88,11 @@ from app.services.resource_governor.probe import (
     effective_cpu_source,
 )
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
+from harness_core.logs import HarnessLog
 
 logger = logging.getLogger("parsing_main")
 
@@ -286,6 +288,9 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     app_container = await _get_initialized_container()
     app.container = app_container  # type: ignore[attr-defined]
 
