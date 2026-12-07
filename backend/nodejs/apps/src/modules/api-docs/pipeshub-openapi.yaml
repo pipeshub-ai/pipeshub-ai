@@ -6429,14 +6429,15 @@ components:
           description: |
             The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
             `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
-            `server_error` (`500`), or `temporarily_unavailable` (`503`: PipesHub's own storage did not respond;
-            try again). The connector's signed-in state is left as it was (an existing sign-in is not cleared),
-            but if only the final status write failed, the new tokens may already be saved, so don't assume
-            the old token is still in use.
+            `user_sign_in_failed` (a user's own sign-in), `server_error` (`500`), or `temporarily_unavailable`
+            (`503`: the provider or PipesHub's own storage could not respond; try again). Only `server_error`
+            marks the connector as signed out; every other failure leaves its signed-in state as it was.
+            If only the final status write failed (`temporarily_unavailable`), the new tokens may already be
+            saved, so don't assume the old token is still in use.
           example: access_denied
         errorMessage:
           type: string
-          description: Only when `error` is `server_error` or `temporarily_unavailable`. A readable reason for the failed sign-in.
+          description: Only when PipesHub itself failed (`server_error`, or `temporarily_unavailable` from its own storage) or for `user_sign_in_failed`. A readable reason for the failed sign-in.
         message:
           type: string
           description: A readable reason to show the user (`errorMessage`, or a generic one).
@@ -69731,7 +69732,7 @@ paths:
                   - $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            PipesHub's own storage did not respond (`error: temporarily_unavailable`); try again. The connector
+            The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector
             service being unreachable is answered with the standard error body instead.
           content:
             application/json:
