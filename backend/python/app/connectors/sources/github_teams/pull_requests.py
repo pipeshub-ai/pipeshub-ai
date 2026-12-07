@@ -136,11 +136,12 @@ class PullRequestsSync:
             # GitHub answers 404 for the listing and hides every pull request. Mirror that
             # as the issues step does, and drop the watermark and any saved listing place so
             # turning pull requests back on reads them all again.
-            await c.issue_reconciler.remove_all(repo, group_id, "pull")
             # Unconditional: an unreadable checkpoint reads as {} and must not keep the watermark or a saved place.
+            # Written before the removal, so a removal that fails part way still leaves a run that lists every PR.
             await c.issues._write_checkpoint(group_id, {
                 GitHubLiterals.LAST_SYNC_TIME.value: None, **resume_fields_to_clear(None),
             })
+            await c.issue_reconciler.remove_all(repo, group_id, "pull")
             return True
         checkpoint_dt = await self._checkpoint_datetime(group_id)
         window_dt = sync_window_start(c.sync_filters)

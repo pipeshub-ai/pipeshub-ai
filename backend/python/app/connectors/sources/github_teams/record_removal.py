@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.models.entities import Record, RecordType
+from app.services.graph_db.common.record_visibility import RecordVisibility
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -44,11 +45,14 @@ class RecordRemover:
         for record in records:
             if not record.external_record_id:
                 continue
+            is_pr = record.record_type == RecordType.PULL_REQUEST.value
+            # A pull request's files in the trash must go with it too: read them all.
             children = await self._processor.get_records_by_parent(
-                self._connector_id, record.external_record_id
+                self._connector_id, record.external_record_id,
+                visibility=RecordVisibility.ALL if is_pr else RecordVisibility.LIVE,
             )
             survivors.extend(c.id for c in children if c.record_type == RecordType.TICKET.value)
-            if record.record_type == RecordType.PULL_REQUEST.value:
+            if is_pr:
                 # A pull request's files hang off it by PARENT_CHILD edges, which
                 # cascade_children=False does not follow: remove them here.
                 files.extend(c.id for c in children if c.record_type == RecordType.FILE.value)

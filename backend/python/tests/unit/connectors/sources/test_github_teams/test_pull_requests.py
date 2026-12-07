@@ -129,6 +129,21 @@ class TestFetchPrsBatched:
             "10-pull-requests", {"last_sync_time": None, **resume_fields_to_clear(None)},
         )
 
+    async def test_off_drops_the_watermark_even_when_the_removal_fails(self) -> None:
+        """Turning pull requests back on before a good retry must still list every removed PR."""
+        c = make_mock_connector()
+        c.issue_reconciler.remove_all = AsyncMock(side_effect=RuntimeError("delete refused"))
+        sync = self._sync(c)
+        repo = make_repo(repo_id=10)
+        repo.has_pull_requests = False
+
+        with pytest.raises(RuntimeError):
+            await sync.fetch_prs_batched(repo)
+
+        c.issues._write_checkpoint.assert_awaited_once_with(
+            "10-pull-requests", {"last_sync_time": None, **resume_fields_to_clear(None)},
+        )
+
     async def test_off_drops_the_watermark_even_when_the_checkpoint_read_returned_nothing(self) -> None:
         """``_read_checkpoint`` turns a store error into ``{}``; the write must not depend on it,
         and sync-point writes merge, so every saved-place field is nulled too."""
