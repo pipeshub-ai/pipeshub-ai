@@ -569,7 +569,7 @@ class GraphCall:
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> None:
         wall_ms = (time.perf_counter() - self.started) * 1000.0
-        try:
+        try:  # noqa: SIM105 (contextlib.suppress adds three calls to every graph call)
             _CALL.reset(self._token)
         except ValueError:  # exited in another context than it entered; nothing of this call is bound there
             pass

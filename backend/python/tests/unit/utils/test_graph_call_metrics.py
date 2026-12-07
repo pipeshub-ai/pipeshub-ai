@@ -584,7 +584,7 @@ async def test_the_measured_path_does_no_work_per_row() -> None:
         def __iter__(self):  # noqa: ANN204
             raise AssertionError("the metrics walked the rows")
 
-        def __getitem__(self, index):  # noqa: ANN001, ANN204
+        def __getitem__(self, index):
             raise AssertionError("the metrics read a row")
 
     async def many() -> list:
@@ -602,7 +602,7 @@ async def test_calls_started_in_one_pass_of_the_loop_share_one_lateness_probe() 
     scheduled: list[object] = []
     real_call_soon = loop.call_soon
 
-    def counting_call_soon(callback, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+    def counting_call_soon(callback, *args, **kwargs):
         if callback is gcm._probe:
             scheduled.append(callback)
         return real_call_soon(callback, *args, **kwargs)
