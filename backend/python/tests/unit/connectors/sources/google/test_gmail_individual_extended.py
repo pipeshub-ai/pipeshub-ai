@@ -11,6 +11,7 @@ from app.connectors.core.registry.filters import Filter, FilterCollection, SyncF
 from app.connectors.sources.google.common.gmail_received_date_query import (
     build_gmail_received_date_threads_query,
 )
+from tests.support.log_capture import assert_text_free
 
 
 def _make_logger():
@@ -371,13 +372,17 @@ class TestCreateConnector:
 # A linked Drive file the mailbox owner cannot open
 # ===========================================================================
 
+# Text Google puts in its error: the file's title and owner, which a log line must not carry.
+_PRIVATE = "Q3 salaries.xlsx owned by carol@ex.com"
+
+
 def _drive_http_error(status: int, reason: str | None, details_reason: str | None = None) -> Exception:
     import json
 
     import httplib2
     from googleapiclient.errors import HttpError
 
-    error: dict = {"code": status, "message": "m"}
+    error: dict = {"code": status, "message": f"Access denied to {_PRIVATE}"}
     if reason is not None:
         error["errors"] = [{"reason": reason, "domain": "global"}]
     if details_reason is not None:
@@ -427,7 +432,8 @@ class TestUnreadableDriveLink:
                 "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is None
         connector._get_existing_record.assert_not_awaited()
-        assert f"HTTP {status}, {reason}" in caplog.text
+        assert any(f"HTTP {status}, {reason}" in r.getMessage() for r in caplog.records)
+        assert_text_free(caplog.records, _PRIVATE)
 
     @patch("app.connectors.sources.google.gmail.individual.connector.GoogleClient")
     async def test_missing_drive_scope_gets_no_record(
@@ -439,7 +445,8 @@ class TestUnreadableDriveLink:
             result = await connector._process_gmail_attachment(
                 "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is None
-        assert "HTTP 403, insufficientPermissions" in caplog.text
+        assert any("HTTP 403, insufficientPermissions" in r.getMessage() for r in caplog.records)
+        assert_text_free(caplog.records, _PRIVATE)
 
     @pytest.mark.parametrize("status,reason,details_reason", [
         (403, "forbidden", None),
