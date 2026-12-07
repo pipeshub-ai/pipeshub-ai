@@ -97,8 +97,8 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
 
 
 # Known gap, strict: under a lasting failure of the dependency reads the run still reports success, saves the issues
-# without their blocking links and deletes the stored ones, and no later run restores them (_related_from_dependencies
-# in app/connectors/sources/github_teams/issues.py). FAIL-005 fails once the links are kept: remove this with the fix.
+# without their blocking links and deletes the stored ones, and the next incremental run does not restore them
+# (_related_from_dependencies in app/connectors/sources/github_teams/issues.py). FAIL-005 fails once the links are kept: remove this with the fix.
 LINKS_LOST_WHEN = "dependencies"
 
 
@@ -167,10 +167,11 @@ class TestGithubSimFailure:
         assert succeeded(await w.start(acme(), ops=rich()))
         failures, links_lost = [], set()
 
-        async def check_links(name: str, label: str) -> None:
-            # links lost in the known-gap group stay lost in the groups after it; any other missing link fails
+        async def check_links(name: str, label: str, faulted: bool) -> None:
+            # only the faulted run of the known-gap group may lose links; they stay lost in the runs after it, and any
+            # other missing link fails
             m = await missing_links(w)
-            if name == LINKS_LOST_WHEN:
+            if faulted and name == LINKS_LOST_WHEN:
                 links_lost.update(m)
             if new := [x for x in m if x not in links_lost]:
                 raise AssertionError(f"{name}: {label} lacks the links {new}")
@@ -185,7 +186,7 @@ class TestGithubSimFailure:
                 if succeeded(outcome):
                     # reported success: everything must have been read
                     await w.assert_matches_source(f"{name}: a run that reported success")
-                    await check_links(name, "a run that reported success")
+                    await check_links(name, "a run that reported success", faulted=True)
                 else:
                     await w.assert_holdings_kept(before, f"{name}: after the failed run", new_records_ok=True)
             except AssertionError as exc:
@@ -194,7 +195,7 @@ class TestGithubSimFailure:
             assert succeeded(await w.sync()), f"{name}: the next clean run failed"
             try:
                 await w.assert_matches_source(f"{name}: the next clean run")
-                await check_links(name, "the next clean run")
+                await check_links(name, "the next clean run", faulted=False)
             except AssertionError as exc:
                 failures.append(f"{name} (clean run after): {exc}")
         assert not failures, "\n".join(failures)
