@@ -47,6 +47,8 @@ UNPARSED: dict[tuple[str, str], str] = {}
 _VERB = re.compile(r"(?:SELECT|WITH|INSERT|UPDATE|DELETE)\b", re.I)
 _CONTINUES = re.compile(r"^\s*(?:FROM|WHERE|AND|OR|JOIN|LEFT|RIGHT|INNER|CROSS|FULL|ON|ORDER|GROUP|HAVING|LIMIT|OFFSET|RETURNING|USING)\b", re.I)
 _TAG = re.compile(r"/\*\s*pipeshub:([\w.]+)\s*\*/")
+# PL/pgSQL's SELECT ... INTO [STRICT] a, b, ... (local variables, which sqlglot parses only one of): the first stands for them all
+_PLPGSQL_INTO = re.compile(r"\bINTO\s+(?:STRICT\s+)?([A-Za-z_]\w*)(?:\s*,\s*[A-Za-z_]\w*)*(?=\s+FROM\b|\s*$)", re.I)
 
 
 def _starts_statement(text: str) -> bool:
@@ -461,7 +463,7 @@ def _body_statements(body: str) -> list[str]:
         # a statement starts a line of its chunk (after the control lines of PL/pgSQL, a CREATE FUNCTION's header, a RETURN QUERY)
         m = re.search(r"(?im)^[ \t]*(?:RETURN\s+QUERY\s+)?((?:SELECT|WITH|INSERT|UPDATE|DELETE)\b)", s)
         if m:
-            out.append(s[m.start(1):].strip())
+            out.append(_PLPGSQL_INTO.sub(r"INTO \1", s[m.start(1):].strip()))
     return out
 
 
@@ -713,6 +715,19 @@ def test_a_column_list_kept_apart_from_its_statement_is_read_in_it() -> None:
 def test_a_statement_that_does_not_parse_is_named_not_skipped() -> None:
     with pytest.raises(Unparsed):
         reads(["/* pipeshub:kg.broken */ SELECT r.rule FROM kg.records r WHERE ((("])
+
+
+@pytest.mark.parametrize("body, found", [
+    ("BEGIN\n  SELECT array_agg(k.sk), array_agg(k.rule) INTO v_sks, v_rules FROM kg.records k WHERE k.org_id = o;\nEND", {"rule"}),
+    ("BEGIN\n  SELECT array_agg(t.sk), array_agg(c.hdepth) INTO v_sks, v_depths FROM newtab t\n"
+     "    CROSS JOIN LATERAL (SELECT k.hdepth FROM kg.records k WHERE k.sk = t.sk LIMIT 1) c;\nEND", set()),
+    ("BEGIN\n  SELECT k.origin INTO STRICT v_origin FROM kg.records k WHERE k.sk = s;\nEND", {"origin"}),
+])
+def test_a_plpgsql_select_into_several_variables_is_read(body: str, found: set[str]) -> None:
+    """``SELECT ... INTO a, b`` and ``INTO STRICT a`` (PL/pgSQL) write variables: the columns they take are read as in any other statement."""
+    statements = _body_statements(body)
+    assert len(statements) == 1
+    assert reads(statements) == found
 
 
 def test_a_module_s_constants_fill_its_f_strings_and_a_computed_statement_is_named(tmp_path: Path) -> None:
