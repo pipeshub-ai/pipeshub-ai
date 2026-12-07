@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -112,3 +113,55 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
         "record_group_schema changed: raise RECORD_GROUP_SCHEMA_GENERATION and pin the new hash in this file"
     )
     assert generation_of_schema(record_group_schema) == RECORD_GROUP_SCHEMA_GENERATION
+
+
+# The ledger is the append-only record of every pin that has shipped. The pin tables above must agree with it, so a
+# merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see.
+LEDGER = Path(__file__).with_name("schema_pins.ledger")
+
+
+def _read_ledger(text: str) -> dict[tuple[str, int], str]:
+    entries: dict[tuple[str, int], str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        table, generation, digest = line.split()
+        key = (table, int(generation))
+        assert key not in entries, f"ledger lists {key} twice"
+        entries[key] = digest
+    return entries
+
+
+def _pin_problems(ledger: dict[tuple[str, int], str], tables: dict[str, dict[int, str]]) -> list[str]:
+    """Pins that disagree with the ledger: a changed hash, a removed pin, or a pin the ledger lacks."""
+    pins = {(name, gen): digest for name, pinned in tables.items() for gen, digest in pinned.items()}
+    problems = [f"{k[0]} generation {k[1]} changed hash: shipped pins are append-only, take the next number" for k in ledger if k in pins and pins[k] != ledger[k]]
+    problems += [f"{k[0]} generation {k[1]} was removed from the pins" for k in ledger if k not in pins]
+    problems += [f"{k[0]} generation {k[1]} is not in schema_pins.ledger: append it there" for k in pins if k not in ledger]
+    return problems
+
+
+_TABLES = {"records": PINNED, "record_groups": RECORD_GROUPS_PINNED, "apps": APPS_PINNED}
+
+
+def test_the_pins_only_ever_append_to_the_ledger() -> None:
+    assert _pin_problems(_read_ledger(LEDGER.read_text()), _TABLES) == []
+
+
+def test_the_ledger_catches_a_rewritten_pin() -> None:
+    """The negative control: a shipped pin given a new hash, or dropped, is reported."""
+    ledger = _read_ledger(LEDGER.read_text())
+    shipped = max(PINNED)
+    rewritten = {**_TABLES, "records": {**PINNED, shipped: "0" * 64}}
+    assert _pin_problems(ledger, rewritten) == [f"records generation {shipped} changed hash: shipped pins are append-only, take the next number"]
+    dropped = {**_TABLES, "apps": {k: v for k, v in APPS_PINNED.items() if k != 4}}
+    assert _pin_problems(ledger, dropped) == ["apps generation 4 was removed from the pins"]
+
+
+def test_the_next_generation_appends_without_touching_the_old_ones() -> None:
+    ledger = _read_ledger(LEDGER.read_text())
+    nxt = max(PINNED) + 1
+    grown = {**_TABLES, "records": {**PINNED, nxt: "1" * 64}}
+    assert _pin_problems(ledger, grown) == [f"records generation {nxt} is not in schema_pins.ledger: append it there"]
+    assert _pin_problems({**ledger, ("records", nxt): "1" * 64}, grown) == []
