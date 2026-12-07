@@ -76,4 +76,17 @@ describe('a reply to a question of records keeps no typed words', () => {
     const answers = [{ questionUuid: 'q-plain', optionIds: [] as string[], text: 'Markdown please' }]
     expect(checkedCardAnswers(saved, answers)).to.deep.equal(answers)
   })
+
+  it('keeps them in the reply rebuilt beside a question of records, stored and read', () => {
+    const answers = [
+      { questionUuid: 'q-rec', optionIds: ['o1'] },
+      { questionUuid: 'q-plain', optionIds: [] as string[], text: 'Markdown please' },
+    ]
+    const kept = checkedCardAnswers(saved, answers)
+    const sent = 'User selections:\n1. "Which report?" → Q3 report\n2. "Format?" → Markdown please'
+    const stored = `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 1\n2. "Format?" → Markdown please`
+    expect(storedCardReply(saved, sent, kept)).to.equal(stored)
+    const row = { messageType: 'user_query', content: stored, answers: kept }
+    expect(readableCardReply([...saved, row], 1, () => true)!.content).to.equal(stored)
+  })
 })

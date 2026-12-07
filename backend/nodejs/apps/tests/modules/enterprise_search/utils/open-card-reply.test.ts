@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import {
   historyOpenCardReply,
   openCardReply,
+  readableHistoryToolResults,
 } from '../../../../src/libs/utils/card-options-access'
 import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload'
 import { buildUserQueryMessage, formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -44,6 +45,33 @@ describe('text typed after a card', () => {
       { type: 'tool_call', toolName: 'ask_user_question', resultPreview: JSON.stringify(card(EXPIRES)) },
     ] }]
     expect(openCardReply(rows, 'Europe', AFTER)).to.equal(false)
+  })
+
+  it('reads a card saved whole by that, not by a preview of it cut too short to read', () => {
+    const rows = [{
+      messageType: 'bot_response',
+      tools: [{ toolName: 'ask_user_question', toolResult: card(EXPIRES) }],
+      parts: [{ type: 'tool_call', toolName: 'ask_user_question', resultPreview: JSON.stringify(card(EXPIRES)).slice(0, 40) }],
+    }]
+    expect(openCardReply(rows, 'Summarise the travel policy', AFTER)).to.equal(false)
+    expect(openCardReply(rows, 'Europe', BEFORE)).to.equal(true)
+  })
+
+  it('reads a card of records the run history withholds by the expiry it keeps', () => {
+    const records = {
+      ...card(EXPIRES),
+      questions: [{ uuid: 'q-1', question: 'Which version?', options: [{ id: 'r1', label: 'Option 1', recordId: 'rec-1' }] }],
+    }
+    for (const result of [records, JSON.stringify(records)]) {
+      const rows = readableHistoryToolResults(
+        [{ tool_name: 'internaltools__ask_user_question', status: 'success', result }],
+        NO_RECORD_OPTIONS,
+      )
+      expect(JSON.stringify(rows)).to.not.include('rec-1')
+      const turns = [{ role: 'user_query', content: 'Find the plan' }, { role: 'bot_response', content: '', tool_results: rows }]
+      expect(historyOpenCardReply(turns, 'Summarise the travel policy', AFTER)).to.equal(false)
+      expect(historyOpenCardReply(turns, 'the newer one', BEFORE)).to.equal(true)
+    }
   })
 
   it('decides nothing for a tapped reply, an approval answer, empty text, or a turn without a card', () => {

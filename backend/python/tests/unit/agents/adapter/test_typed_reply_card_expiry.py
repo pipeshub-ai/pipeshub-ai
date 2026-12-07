@@ -61,3 +61,17 @@ def test_a_failed_ask_beside_an_expired_card_does_not_keep_it_open() -> None:
     turn["tool_results"].insert(0, {"tool_name": "internaltools__ask_user_question", "status": "error",
                                     "result": "invalid arguments"})
     assert not is_open_card_reply([USER, turn], "PLAT", now=NOW)
+
+
+def test_an_expiry_without_an_offset_is_read_like_one_that_cannot_be_parsed() -> None:
+    """A history sent with a request can carry a card whose expiry has no offset: it cannot be compared with the clock,
+    so the card stays open, as for an expiry that does not parse, instead of failing the request."""
+    assert is_open_card_reply([USER, _card("2000-01-01T00:00:00")], "PLAT", now=NOW)
+
+
+def test_a_card_the_history_withholds_keeps_its_expiry() -> None:
+    """A card of records reaches a run's history as a notice beside the time it was answerable until."""
+    withheld = {"withheld": "A question card was shown.", "expiresAt": _iso(NOW - timedelta(seconds=1))}
+    turn = {"role": "bot_response", "content": "", "tool_results": [
+        {"tool_name": "internaltools__ask_user_question", "status": "success", "result": json.dumps(withheld)}]}
+    assert not is_open_card_reply([USER, turn], "PLAT", now=NOW)

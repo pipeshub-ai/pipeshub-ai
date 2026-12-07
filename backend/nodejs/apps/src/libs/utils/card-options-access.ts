@@ -68,6 +68,35 @@ const cardPayload = (result: unknown): Obj | undefined => {
   return isObj(value) && Array.isArray(value.questions) ? value : undefined;
 };
 
+/** The time a card result (whole, or as a run's history withholds it) says it is answerable until, if it says one. */
+const expiryOf = (result: unknown): string | undefined => {
+  let value = result;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  const expiresAt = isObj(value) ? value.expiresAt : undefined;
+  return typeof expiresAt === 'string' && TIME.test(expiresAt)
+    ? expiresAt
+    : undefined;
+};
+
+/**
+ * What a run's history keeps of a card it may not show: the notice, with the time the card is answerable until, so
+ * text typed after it is decided against the card's own expiry.
+ */
+const withheldCard = (
+  payload: Obj | undefined,
+): string | { withheld: string; expiresAt: string } => {
+  const expiresAt = expiryOf(payload);
+  return expiresAt === undefined
+    ? CARD_WITHHELD
+    : { withheld: CARD_WITHHELD, expiresAt };
+};
+
 /**
  * The record an option names: undefined when it names none. A `recordId` that is set but is not a non-empty string
  * cannot be checked, so it reads as `''`, which no reader can read.
@@ -378,18 +407,16 @@ export const readableHistoryToolResults = <
     )
       return row;
     const { result_summary: _summary, args: _args, ...rest } = row;
-    const kept =
-      payload === undefined
+    const shown =
+      (payload === undefined
         ? undefined
-        : readableCard(payload, access.readable);
+        : readableCard(payload, access.readable)) ?? withheldCard(payload);
     return {
       ...rest,
       result:
-        kept === undefined
-          ? CARD_WITHHELD
-          : typeof row.result === 'string'
-            ? JSON.stringify(kept)
-            : kept,
+        typeof row.result === 'string' && typeof shown !== 'string'
+          ? JSON.stringify(shown)
+          : shown,
     } as unknown as R;
   });
 
@@ -442,7 +469,14 @@ const answerLine = (
     : typeof question.question === 'string'
       ? oneLine(question.question)
       : '';
-  return `"${text}" → ${[...new Set(said.length > 0 ? said : [CHOICE_MADE])].join(', ')}`;
+  // A plain question answered only in words keeps them; words beside a question of records never are.
+  const shown =
+    said.length > 0
+      ? said
+      : !ofRecords && typed !== undefined && typed !== ''
+        ? [typed]
+        : [CHOICE_MADE];
+  return `"${text}" → ${[...new Set(shown)].join(', ')}`;
 };
 
 /**
@@ -604,17 +638,19 @@ export const openCardReply = (
   nowMs: number,
 ): boolean | undefined => {
   if (query.trim() === '' || ANSWER_PREFIX.test(query)) return undefined;
-  const results = rows.flatMap((row) => [
-    ...(row.tools ?? []).filter(isCardTool).map((tool) => tool.toolResult),
-    ...(row.parts ?? []).filter(isCardPart).map((part) => part.resultPreview),
-  ]);
+  // A part's preview is bounded and may not parse: a row that saved its cards whole is read by those.
+  const results = rows.flatMap((row) => {
+    const whole = (row.tools ?? [])
+      .filter(isCardTool)
+      .map((tool) => tool.toolResult);
+    return whole.length > 0
+      ? whole
+      : (row.parts ?? []).filter(isCardPart).map((part) => part.resultPreview);
+  });
   if (results.length === 0) return undefined;
   return results.some((result) => {
-    const expiresAt = cardPayload(result)?.expiresAt;
-    const at =
-      typeof expiresAt === 'string' && TIME.test(expiresAt)
-        ? Date.parse(expiresAt)
-        : Number.NaN;
+    const expiresAt = expiryOf(result);
+    const at = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
     return Number.isNaN(at) || at > nowMs;
   });
 };

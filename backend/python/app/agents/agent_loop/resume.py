@@ -128,9 +128,12 @@ def _card_expired(turn: Any, now: datetime | None = None) -> bool:  # noqa: ANN4
                 result = None
         expires = result.get("expiresAt") if isinstance(result, dict) else None
         try:
-            expiries.append(datetime.fromisoformat(str(expires).replace("Z", "+00:00")))
+            at = datetime.fromisoformat(str(expires).replace("Z", "+00:00"))
         except ValueError:
             return False
+        if at.tzinfo is None:  # no offset: not a time this check can compare, so read like one it cannot parse
+            return False
+        expiries.append(at)
     now = now or datetime.now(timezone.utc)
     return bool(expiries) and all(e <= now for e in expiries)
 
