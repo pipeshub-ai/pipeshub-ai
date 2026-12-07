@@ -21,7 +21,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, NamedTuple, TypeVar, cast
 
 import asyncpg
 
@@ -189,10 +189,8 @@ class Tx:
 
     @staticmethod
     def _check_usage(sql: str) -> None:
-        if _REBIND.search(_COMMENTS.sub(" ", sql)):
-            raise UowUsageError("a statement may not change the unit's org, role or settings")
-        if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
-            raise UowUsageError("transaction control statements are not allowed inside a unit; use tx.savepoint()")
+        if why := _text(sql).refusal:
+            raise UowUsageError(why)
 
     def _record(self, op: str, site: str | None, started: float, error: Exception | None = None, sqlstate: str | None = None) -> None:
         """The statement's db.query record: failed, or slow (the caller has checked the threshold)."""
@@ -202,19 +200,22 @@ class Tx:
     async def _run(self, op: str, sql: str, *args: object, internal: bool = False) -> Any:  # noqa: ANN401
         if not self._open:
             raise RuntimeError("transaction handle used outside its unit of work")
+        text = _text(sql)
         if not internal:
-            self._check_usage(sql)
-            if (hook := self._db.graph_write_hook) is not None and _GRAPH_DML.search(_SQL_NOISE.sub(" ", sql)):
+            if text.refusal:
+                raise UowUsageError(text.refusal)
+            if (hook := self._db.graph_write_hook) is not None and text.graph_dml:
                 hook(self, sql)  # may refuse (strict mode): before the statement runs
                 self.kg_dirty = True
         catalog.record(sql, args)
-        site = _site(sql)
+        site = text.site
         t0 = time.perf_counter()
         try:
             # Only the graph's own statements are graph calls: the unit of work also carries the broker, the KV store and pgvector.
             measure = (
-                graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args, writes=_writes(op, sql))
-                if _on_graph(sql) else graph_call_metrics.not_measured()
+                graph_call_metrics.graph_call("postgres", op, skip=QUERY_LOG_SKIP, name=site, values=args,
+                                              writes=True if op in ("execute", "executemany") else text.writes)
+                if text.on_graph else graph_call_metrics.not_measured()
             )
             with measure as call:
                 result = await getattr(self._con, op)(sql, *args)
@@ -349,6 +350,43 @@ async def notify(tx: Tx, channel: str, payload: str = "") -> None:
 def _site(sql: str) -> str:
     m = _SITE.search(sql[:200])
     return m.group(1) if m else "untagged"
+
+
+class _Text(NamedTuple):
+    """What ``Tx._run`` reads from a statement's text. Each field is a pure function of the text alone."""
+
+    refusal: str | None  # why the unit refuses the statement (Tx._check_usage), or None
+    graph_dml: bool  # it writes graph.nodes or graph.edges: the kg guard looks at it before it runs
+    on_graph: bool  # it names the graph schema: a graph call for the metrics
+    writes: bool | None  # what _writes answers for a fetch of it
+    site: str
+
+
+def _refusal(sql: str) -> str | None:
+    if _REBIND.search(_COMMENTS.sub(" ", sql)):
+        return "a statement may not change the unit's org, role or settings"
+    if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
+        return "transaction control statements are not allowed inside a unit; use tx.savepoint()"
+    return None
+
+
+# The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
+# exact text (a str key compares by value, so two texts never share an answer). Bounded, as a few statements are built per call.
+TEXT_MEMO_MAX = 1024
+TEXT_MEMO_CHARS = 32_768  # a longer text is judged every time, so the memo holds at most TEXT_MEMO_MAX x this many characters
+
+
+@functools.lru_cache(maxsize=TEXT_MEMO_MAX)
+def _text_memo(sql: str) -> _Text:
+    return _judge(sql)
+
+
+def _judge(sql: str) -> _Text:
+    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql))
+
+
+def _text(sql: str) -> _Text:
+    return _text_memo(sql) if len(sql) <= TEXT_MEMO_CHARS else _judge(sql)
 
 
 MAX_SIDE_LOOPS = 4  # event loops besides the one that started KernelDB (the indexing consumers each run one)
