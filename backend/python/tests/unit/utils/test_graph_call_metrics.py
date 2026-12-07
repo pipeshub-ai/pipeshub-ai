@@ -655,14 +655,15 @@ def test_probes_on_loops_in_other_threads_run_while_one_is_running() -> None:
         asyncio.run(one())
 
     gcm._probe = slow_probe
+    other = threading.Thread(target=run_one, args=("other",))
     try:
-        other = threading.Thread(target=run_one, args=("other",))
         other.start()
         assert inside.wait(5)
         run_one("main")  # runs while the other thread's probe is still inside its callback
+    finally:
         release.set()
         other.join(5)
-    finally:
         gcm._probe = real_probe
+    assert not other.is_alive(), "the other thread's loop did not finish"
     assert late["main_stale"] == 0.0 and late["other_stale"] == 0.0
     assert gcm.snapshot()["calls"] == 2
