@@ -224,6 +224,12 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
     )
 
 
+def _wal_capacity_mb(config: CollectionConfig) -> int:
+    """The operator's WAL capacity, lowered to what the collection says it needs at most."""
+    configured = int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
+    return min(configured, config.wal_capacity_mb) if config.wal_capacity_mb is not None else configured
+
+
 # How long a read server release is trusted: long enough that collection creates do not each ask, short enough that an
 # in-place Qdrant upgrade is seen within minutes.
 _SERVER_VERSION_TTL_SECONDS = 300.0
@@ -1054,9 +1060,7 @@ class QdrantService(IVectorDBService):
             sparse_vectors_config=sparse_vectors_config,
             optimizers_config=optimizers_config,
             hnsw_config=hnsw_config,
-            wal_config=WalConfigDiff(
-                wal_capacity_mb=int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
-            ),
+            wal_config=WalConfigDiff(wal_capacity_mb=_wal_capacity_mb(config)),
         )
         if quantization_config is not None:
             create_kwargs["quantization_config"] = quantization_config

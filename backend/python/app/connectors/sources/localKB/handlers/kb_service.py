@@ -3819,6 +3819,7 @@ class KnowledgeBaseService:
                 if conflict:
                     skipped_files.append({
                         "filePath": file_data.get("filePath", ""),
+                        "recordKey": record.get("_key"),
                         "name": file_name,
                         "reason": "DUPLICATE_NAME",
                     })
@@ -3871,6 +3872,7 @@ class KnowledgeBaseService:
                     f"Upload to KB {kb_id} refused: {len(ungranted)} file(s) are not named by the upload grant"
                 )
                 return {"success": False, "code": 403, "reason": "Upload is not authorised"}
+            requested_keys = [(f.get("record") or {}).get("_key") for f in files]
             # A file with no usable name fails on its own; the rest of the batch goes ahead.
             unusable: list[str] = []
             usable: list[dict] = []
@@ -3921,6 +3923,9 @@ class KnowledgeBaseService:
                     processor = await self.processor_for_kb(kb_id)
                     await processor.on_new_records(entities)
 
+            # Two files in one upload can share a path, so the gateway matches outcomes by record key.
+            answered = {fr.id for fr in file_records} | {entry.get("recordKey") for entry in skipped_files}
+            failed_record_keys = [k for k in requested_keys if k not in answered]
             result = {
                 "total_created": len(file_records),
                 "folders_created": len(new_folder_records),
@@ -3934,6 +3939,7 @@ class KnowledgeBaseService:
                 "foldersCreated": len(new_folder_records),
                 "createdFolders": [{"id": fr.id} for fr in new_folder_records],
                 "failedFiles": [*unusable, *failed_files],
+                "failedRecordKeys": failed_record_keys,
                 "skippedFiles": skipped_files,
                 "kbId": kb_id,
                 "parentFolderId": parent_folder_id,

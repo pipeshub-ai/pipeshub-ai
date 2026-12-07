@@ -186,6 +186,16 @@ def frozen_heap() -> Iterator[None]:
     gc.unfreeze()
 
 
+@pytest.fixture(autouse=True)
+def _heap_left_unfrozen() -> Iterator[None]:
+    """A service lifespan freezes the process's heap for good (``freeze_startup_heap``). In a test worker that would keep
+    every later test's garbage of that moment out of collection, so a test that froze more is followed by an unfreeze."""
+    was_frozen = gc.get_freeze_count()
+    yield
+    if gc.get_freeze_count() > was_frozen:
+        gc.unfreeze()
+
+
 _LEAK_PREFIX = "pipeshub_"
 
 
