@@ -3,8 +3,9 @@
 edges_app_by_holder led with (org_id, coll), so any read of the edges to apps bounded by the org and the edge kind could plan on it: the reads by app
 (a connector's stats, a collection's members, the user-app links of a connector) then walked every edge to apps of that kind in the org instead of
 seeking the app's own by edges_by_target. The new index adds ``from_id >= ''`` to its predicate. Every row holds it (``from_id`` is NOT NULL and the
-empty string sorts first in every collation), but the planner uses a partial index only for a statement whose conditions imply its predicate, and
-only the gate states it (``permissions._GATE_SQL``), so no other read can take this index whatever the statistics say."""
+empty string sorts first in every collation), but the planner uses a partial index only for a statement whose conditions imply its predicate: the gate
+states it (``permissions._GATE_SQL``), and a read whose holder ids are given (``from_id = ANY(...)``) implies it, so those seeks by holder may use it,
+while a read that leaves the holder open (by app) never can, whatever the statistics say."""
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 

@@ -70,8 +70,8 @@ def _timeout_ms(timeout: float | None) -> int | None:
 
 # The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_grantee (graph_0033: the edges to
 # apps by edge kind, holder, its collection, then ekey), one seek per grantee id, principal collection and kind, then each app by its key. Its predicate holds
-# ``from_id >= ''``, true of every row, which only this statement states: no other read can plan on the index (a read of an app's edges by to_id took it
-# under graph_0032 and walked every edge to apps of its kind in the org). The seek asks for
+# ``from_id >= ''``, true of every row, which this statement states: a read that leaves the holder open cannot plan on the index (a read of an app's edges by
+# to_id took graph_0032's and walked every edge to apps of its kind in the org). The seek asks for
 # ekey's order, which the primary key (same leading columns) cannot give, and the statement runs under kg.reader.seeks (no sorts), so the planner takes this
 # index whatever the statistics say, stale ones included; the other arms' seeks by key can turn into reads by org and kind on stale statistics. The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
 # with the whole org); read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users).

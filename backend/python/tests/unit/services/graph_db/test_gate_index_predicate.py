@@ -1,6 +1,6 @@
 """graph_0033's index of the edges to apps by grantee carries ``from_id >= ''`` in its predicate, so the planner uses it only for a statement that states
-that condition. Only the connector gate may: under graph_0032, reads of an app's edges by to_id planned on the gate's index and walked every edge to apps of
-their kind in the organisation."""
+that condition (or bounds the holder by given ids). The gate is the one statement that states it: under graph_0032, reads of an app's edges by to_id planned
+on the gate's index and walked every edge to apps of their kind in the organisation."""
 from __future__ import annotations
 
 import re
