@@ -92,6 +92,7 @@ from app.utils.oauth_config import (
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
+    validate_oauth_destinations,
 )
 from app.utils import error_class
 from app.utils.credential_refresh_log import token_endpoint_error_class
@@ -910,6 +911,8 @@ async def _create_or_update_toolset_oauth_config(
     """
     try:
         check_salesforce_login_url_setting(toolset_type, auth_config)
+        # The token request sends the client secret to these URLs from the server.
+        validate_oauth_destinations(toolset_type, auth_config)
     except ValueError as e:
         raise InvalidAuthConfigError(str(e)) from e
 

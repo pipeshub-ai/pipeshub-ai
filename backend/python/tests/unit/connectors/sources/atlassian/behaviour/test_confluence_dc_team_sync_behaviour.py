@@ -673,6 +673,38 @@ class TestPlaceholderSweep:
             "an ancestor the source no longer returns fails closed"
         )
 
+    async def test_a_filled_in_parent_that_did_not_change_keeps_its_grants(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        await connector._sync_users()
+        db.records["5"] = page_stub("5")
+        restriction = f"{API}/content/5/restriction/relevantViewRestrictions"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+        atlassian_api.on("GET", restriction, restricted_to(users=[{"userKey": "alice"}]))
+        db.get_placeholder_records = AsyncMock(side_effect=lambda _cid: [db.records["5"]])
+        await connector._sweep_placeholder_records("org-1")
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
+        reads_before = len(atlassian_api.calls("GET", restriction))
+        version, revision = db.records["5"].version, db.records["5"].external_revision_id
+
+        await connector._sweep_placeholder_records("org-1")
+
+        assert len(atlassian_api.calls("GET", restriction)) > reads_before, "its restrictions are read again"
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"], "its grants stay"
+        assert (db.records["5"].version, db.records["5"].external_revision_id) == (version, revision), (
+            "an unchanged page keeps its version and revision"
+        )
+
+    async def test_a_reindexed_placeholder_stays_a_placeholder(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        stub = page_stub("5")
+        stub.external_revision_id = "3"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+
+        result = await connector._check_and_fetch_updated_record("org-1", stub)
+
+        assert result is not None and result[0].is_placeholder is True, "a filtered ancestor is never indexed"
+
     async def test_a_full_sync_ends_with_the_sweep(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
         db.records["10"] = page_stub("10")
@@ -872,13 +904,41 @@ class TestContentSync:
 
 
 class TestAuditLogRestrictionChanges:
-    async def test_first_sync_only_starts_the_audit_clock(self, atlassian_api, db, store, search) -> None:
+    async def test_the_first_sync_reads_the_audit_window_it_opened_when_it_started(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
 
         await connector.run_sync()
 
-        assert atlassian_api.calls("GET", AUDIT) == []
+        assert len(atlassian_api.calls("GET", AUDIT)) == 1, "the window opened at the start is read at the end"
         assert audit_key(store)["last_sync_time_ms"] > 0
+
+    async def test_a_restriction_added_while_the_first_sync_runs_is_applied(self, atlassian_api, db, store, search) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        search.add("page", 0, listing([content("p1")]))
+        # Restricted after the page was read, while the first sync still runs: only the audit log reports it.
+        atlassian_api.on("GET", AUDIT, {
+            "entities": [{
+                "type": {"category": "Pages and Blogs", "action": "Content restriction added"},
+                "affectedObjects": [{"name": "x", "type": "Page", "id": "p1"}, {"name": "Eng", "type": "Space", "id": "10"}],
+            }],
+            "pagingInfo": {"lastPage": True},
+        })
+        atlassian_api.on("GET", f"{API}/content/p1", {**content("p1"), "type": "page"})
+        restricted = {"n": 0}
+
+        def p1_restrictions(_request: httpx.Request) -> httpx.Response:
+            restricted["n"] += 1  # the content sync's read sees it open; the audit pass's read sees it restricted
+            return json_response(
+                restricted_to(users=[{"userKey": "alice"}]) if restricted["n"] > 1 else {"viewContentRestrictions": {"results": []}}
+            )
+
+        atlassian_api.on("GET", f"{API}/content/p1/restriction/relevantViewRestrictions", p1_restrictions)
+
+        await connector.run_sync()
+
+        assert db.records["p1"].access_rule == AccessRule.RESTRICTED
+        assert [p.email for p in db.record_permissions["p1"]] == ["alice@example.com"]
 
     async def test_restriction_changes_from_the_audit_log_are_applied_to_synced_pages_only(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
@@ -887,6 +947,7 @@ class TestAuditLogRestrictionChanges:
         await connector.run_sync()
         assert db.records["p1"].access_rule == AccessRule.STRICT
         first_clock = audit_key(store)["last_sync_time_ms"]
+        first_sync_reads = len(atlassian_api.calls("GET", AUDIT))  # the window the first sync opened at its start
         search.add("page", 0, listing([]))
 
         def event(obj_id: str, category: str = "Pages and Blogs", kind: str = "Page") -> dict[str, Any]:
@@ -907,7 +968,7 @@ class TestAuditLogRestrictionChanges:
 
         await connector.run_sync()
 
-        audit_calls = atlassian_api.calls("GET", AUDIT)
+        audit_calls = atlassian_api.calls("GET", AUDIT)[first_sync_reads:]
         assert [AtlassianApiStub.query(r).get("pageCursor") for r in audit_calls] == [None, "cur-2"]
         assert AtlassianApiStub.query(audit_calls[0])["categories"] == "Pages and Blogs"
         assert db.records["p1"].access_rule == AccessRule.RESTRICTED
@@ -1964,6 +2025,37 @@ class TestRemovalFromSource:
         assert "10" in db.record_groups
         assert {"p1", "p2"} <= set(db.records)
         assert connector.full_sync_coverage().complete is False
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_a_gated_sync_stores_the_pages_and_reads_no_access_from_confluence(self, atlassian_api, db, store, search) -> None:
+        db.skips_permission_writes = _no_licence
+        connector = await make_connector(atlassian_api, db, store)
+        alice = user("alice", "alice@example.com")
+        with_directory(atlassian_api, [alice], {"eng": [alice]})
+        search.add("page", 0, listing([content("p1")]))
+
+        await connector.run_sync()
+
+        assert db.records["p1"].record_type == RecordType.CONFLUENCE_PAGE
+        assert db.record_group_permissions == {"10": []}, "the space carries no grant of its own"
+        assert db.user_groups == []
+        assert _access_reads(atlassian_api, "/permissions", "/restriction", "/group", AUDIT) == []
+        # The space listing must not ask for the spaces' permissions either: the path alone does not show that.
+        space_lists = atlassian_api.calls("GET", f"{API}/space")
+        assert space_lists, "the spaces were listed"
+        expanded = [AtlassianApiStub.query(r).get("expand", "").split(",") for r in space_lists]
+        assert all("permissions" not in fields for fields in expanded), expanded
 
 
 ANA = user("ana", "ana@example.com")

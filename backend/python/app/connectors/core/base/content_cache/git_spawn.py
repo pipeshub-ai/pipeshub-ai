@@ -170,6 +170,10 @@ def assert_readable(git_dir: Path) -> None:
 
 
 _NOT_OUR_REF: Final = re.compile(r"not our ref ([0-9a-f]{40})")
+# The exit code ``run_git`` reports for a command that exited while something outside it still held its pipes: its output
+# is not known to be complete. Positive, so every caller's ``returncode`` check fails it and ``classify_failure`` reads it
+# as "other"; a negative code would read as a signal ("stopped").
+PIPES_HELD_EXIT: Final = 255
 
 
 def not_our_ref_sha(stderr: str) -> str | None:
@@ -362,10 +366,12 @@ async def run_git(
             kill_group(process.pid)
             await asyncio.shield(waiter)
         feeding.cancel()
-    # A straggler outside the session that still holds the pipes must not hold us.
-    done, _ = await asyncio.wait({out, tail}, timeout=grace if (stopped or stalled or straggler) else None)
+    # A straggler outside the session that still holds the pipes must not hold us. That includes a clean exit: when the
+    # exit was reaped before the first look, ``process.wait()`` returns at once while the pipes may still be open.
+    done, _ = await asyncio.wait({out, tail}, timeout=grace)
     data = out.result() if out in done else b""
     text = tail.result().text() if tail in done else ""
+    held = not (stopped or stalled) and len(done) < 2  # exited, but its output never reached its end
     for task in (out, tail):
         task.cancel()
     if stopped or stalled:
@@ -376,12 +382,16 @@ async def run_git(
         waiter.cancel()  # a straggler held the pipes: the process was reaped, nothing is left to wait for
     # it ended between two looks, having received bytes: its end is the first byte's upper bound
     if (
-        not first and progress_of is not None and not stopped and not stalled and process.returncode == 0
+        not first and progress_of is not None and not stopped and not stalled and not held and process.returncode == 0
         and await asyncio.to_thread(progress_of) != last_data
     ):
         first.append(time.monotonic() - started)
+    if held:
+        returncode = PIPES_HELD_EXIT
+    else:
+        returncode = process.returncode if process.returncode is not None else -1
     return RunResult(
-        process.returncode if process.returncode is not None else -1, data, text, stopped, stalled, process.pid, stall,
+        returncode, data, text, stopped, stalled, process.pid, stall,
         elapsed_s=time.monotonic() - started, first_progress_s=first[0] if first else None, peak_anon_bytes=peak,
         progress_bytes=max(0, (await asyncio.to_thread(progress_of) - baseline) if progress_of is not None else 0),
     )

@@ -65,12 +65,13 @@ def test_shown_forms(endpoint: str, shown: str) -> None:
 @pytest.mark.parametrize(
     ("url", "kept"),
     [
-        ("https://10.0.0.5:8443/@user/feed", "https://10.0.0.5:8443/@user/feed"),
-        ("https://host.example:8443/@user/feed?token=abc#f", "https://host.example:8443/@user/feed"),
+        # A port with a later `@` is `<redacted-url>`: `user:1234/x@host` has the same shape, so the
+        # parsers disagree about the host (rule 2 in `redact_url`, tested in test_url_redaction_userinfo.py).
+        ("https://10.0.0.5:8443/@user/feed", "<redacted-url>"),
+        ("https://host.example:8443/@user/feed?token=abc#f", "<redacted-url>"),
         ("http://host.example/a/@b", "http://host.example/a/@b"),
         ("https://u:p@host.example:443/v1", "https://host.example:443/v1"),
     ],
 )
-def test_redact_url_is_unchanged_for_ordinary_urls_with_ports(url: str, kept: str) -> None:
-    """The shared helper keeps the host, port and path of an ordinary URL (as on main)."""
+def test_redact_url_keeps_the_host_of_an_ordinary_url_and_redacts_a_port_with_a_later_at(url: str, kept: str) -> None:
     assert redact_url(url) == kept
