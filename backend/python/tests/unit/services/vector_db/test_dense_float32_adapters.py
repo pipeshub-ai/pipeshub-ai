@@ -325,7 +325,9 @@ async def test_upsert_accepts_grpc_pointstruct_or_falls_back(monkeypatch: pytest
     wire = await svc.prepare_points(rows)
     assert all(isinstance(p, grpc.PointStruct) for p in wire)
     server, port, stub = await _serve()
+    threads_before = set(threading.enumerate())
     client = AsyncQdrantClient(host="127.0.0.1", grpc_port=port, prefer_grpc=True, https=False, timeout=10, check_compatibility=False)
+    started = [t for t in threading.enumerate() if t not in threads_before]
     try:
         # the pinned client warns for grpc.PointStruct (and only that) and sends the points unchanged
         with warnings.catch_warnings(record=True) as caught:
@@ -335,7 +337,9 @@ async def test_upsert_accepts_grpc_pointstruct_or_falls_back(monkeypatch: pytest
         assert len(deprecations) == 1 and "grpc.PointStruct" in deprecations[0]
         # no version check against a real host (``check_compatibility=False``): that would warn "Failed to obtain server version"
         assert not [w for w in caught if issubclass(w.category, UserWarning) and not issubclass(w.category, DeprecationWarning)]
-        await asyncio.sleep(0.5)  # the version check, if there is one, runs on a thread of its own
+        for t in started:  # a version check, if the client made one, runs on a thread of its own: wait for that thread itself
+            t.join(timeout=10)
+            assert not t.is_alive()
         assert not [a for a in dialled if isinstance(a, tuple) and a[1] in (6333, 6334)], dialled
         assert [p.SerializeToString() for p in stub.requests[0].points] == [p.SerializeToString() for p in wire[:2]]
 
@@ -366,19 +370,27 @@ async def test_prepared_upserts_leave_the_process_warning_filters_alone() -> Non
     svc = _service()
     wire = await svc.prepare_points(_points(_seed(), 2, 8)[1])
     svc.client = AsyncMock()
+    flushes = 10
+    in_flight = 0
+    all_in_flight, filter_installed = asyncio.Event(), asyncio.Event()
 
     async def slow(collection_name: str, points: Any, **kw: Any) -> None:  # noqa: ANN401
-        await asyncio.sleep(0.005)
+        nonlocal in_flight
+        in_flight += 1
+        if in_flight == flushes:
+            all_in_flight.set()
+        await filter_installed.wait()  # every upsert is inside its await while the filter goes in
 
     svc.client.upsert = AsyncMock(side_effect=slow)
 
     async def install_a_filter() -> None:
-        await asyncio.sleep(0.002)
+        await all_in_flight.wait()
         warnings.filterwarnings("error", category=RuntimeWarning, message="kept-filter")
+        filter_installed.set()
 
     before = list(warnings.filters)
     try:
-        await asyncio.gather(*(svc.upsert_points("c", wire) for _ in range(10)), install_a_filter())
+        await asyncio.gather(*(svc.upsert_points("c", wire) for _ in range(flushes)), install_a_filter())
         assert any(getattr(f[1], "pattern", "") == "kept-filter" for f in warnings.filters)
     finally:
         warnings.filters[:] = before

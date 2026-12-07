@@ -13,7 +13,7 @@ import os
 import random
 import socket
 import subprocess
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import asyncpg
 import pytest
@@ -21,6 +21,9 @@ import pytest
 from app.services.vector_db.pgvector import writes
 from tests.support import wire_points as wp
 from tests.support import wire_serialisers as ws
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 

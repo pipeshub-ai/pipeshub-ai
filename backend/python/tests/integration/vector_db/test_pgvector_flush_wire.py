@@ -18,8 +18,8 @@ import os
 import random
 import secrets
 import uuid
-from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import asyncpg
 import pytest
@@ -31,6 +31,9 @@ from app.services.vector_db.pgvector.pgvector import PgVectorService
 from tests.integration.db.conftest import Env, _py, cluster, env  # noqa: F401  (fixtures)
 from tests.support import wire_points as wp
 from tests.support import wire_serialisers as ws
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 ORG = "a" * 24

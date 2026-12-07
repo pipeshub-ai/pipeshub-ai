@@ -133,6 +133,10 @@ class IVectorDBService(ABC):
 
         The writer calls this before it takes a lane permit and passes the result as ``upsert_points(points=...)``.
         The default is the identity: a store with nothing to build up front receives the points as they are.
+
+        What a store builds here is about as large as the request it makes (``vector_budget.wire_take`` bounds it), and it is held
+        until the upsert returns. The caller holds that many bytes of ``vector_budget.wire_slots()`` from before this call to the
+        end of the upsert, so a built flush is on the gate while it exists.
         """
         return points
 

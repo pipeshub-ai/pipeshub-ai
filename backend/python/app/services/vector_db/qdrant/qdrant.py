@@ -736,6 +736,7 @@ class QdrantService(IVectorDBService):
     @client.setter
     def client(self, value: Optional[AsyncQdrantClient]) -> None:
         self._client_override = value
+        self._replication_cache().clear()  # another client may reach another server
 
     def _get_client_for_current_loop(self) -> AsyncQdrantClient:
         try:
@@ -796,6 +797,7 @@ class QdrantService(IVectorDBService):
                 raise ValueError("Qdrant configuration not found")
 
             cfg = QdrantConfig.from_dict(raw)
+            self._replication_cache().clear()  # a new connection may reach another server, whose collections are laid out as it says
 
             client_kwargs: dict = dict(
                 host=cfg.host,
@@ -834,6 +836,7 @@ class QdrantService(IVectorDBService):
             raise
 
     async def disconnect(self) -> None:
+        self._replication_cache().clear()
         with self._clients_lock:
             clients = list(self._clients.values())
             self._clients.clear()
@@ -1197,6 +1200,10 @@ class QdrantService(IVectorDBService):
 
     def _grpc_wire(self) -> bool:
         """Whether upserts go over gRPC (the client's ``prefer_grpc``), which is when a write's protos are built up front."""
+        # An assigned client is the one that sends, so it decides (a stand-in that does not say, as a mock, defers to the configuration).
+        stated = getattr(getattr(self._client_override, "_client", None), "_prefer_grpc", None)  # the client's transport object holds it
+        if isinstance(stated, bool):
+            return stated
         if self._client_kwargs is not None:
             return bool(self._client_kwargs.get("prefer_grpc"))
         return bool(getattr(self._client_override, "_prefer_grpc", False))
@@ -1207,7 +1214,7 @@ class QdrantService(IVectorDBService):
             # more than its JSON, covered by per_point for up to 16 numeric scalars (the builders put no numeric array in a payload)
             return WireCosts(per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0)
         # a float's repr is <= 24 characters + ","; sparse index <= 10 digits + value <= 24 + two separators
-        return WireCosts(per_point=64, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
+        return WireCosts(per_point=96, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
 
     async def prepare_points(self, points: list[VectorPoint]) -> list:
         """Over gRPC, the protos ``upsert_points`` sends, built on the ``vector-wire`` executor (a flush of 500 x 3,072 dims
