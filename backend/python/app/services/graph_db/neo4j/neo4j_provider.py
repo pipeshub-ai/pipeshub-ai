@@ -25852,7 +25852,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     _KH_WARM_USERS = 3
     _KH_WARM_PLACES = 5
 
-    async def get_knowledge_hub_warm_samples(self) -> list[dict[str, str]]:
+    async def get_knowledge_hub_warm_samples(self) -> list[dict[str, str | None]]:
         """See the interface. A sample browse the user may not open is refused as "Node not found" and plans nothing. So
         the user is an active member of the org (a source's synced accounts are members marked inactive, and never sign
         in); the places are ones a browse can list, by the browse's own navigation rule (no group that hides its
@@ -25861,9 +25861,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         hidden = " OR ".join(
             [self._kh_v3_hidden_above("g", "g"), self._kh_v3_in_hidden_group("g", "gm"),
              self._kh_v3_hidden_above("r", "r"), self._kh_v3_in_hidden_group("r", "rm")])
+        collection_hidden = " OR ".join([self._kh_v3_hidden_above("r", "c"), self._kh_v3_in_hidden_group("r", "cm")])
         rows = await self.client.execute_query(
             f"""
-            MATCH (a:App) WHERE coalesce(a.type, '') <> 'KB' AND NOT coalesce(a.isDeleted, false)
+            MATCH (a:App) WHERE NOT coalesce(a.isDeleted, false)
             CALL (a) {{
                 MATCH (u:User)-[:USER_APP_RELATION]->(a)
                 WHERE u.userId IS NOT NULL AND u.id IS NOT NULL AND u.orgId = a.orgId AND coalesce(u.isActive, true)
@@ -25878,24 +25879,35 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   AND NOT coalesce(r.isDeleted, false) AND NOT coalesce(r.isPlaceholder, false)
                   AND NOT ({hidden})
                 WITH g, r ORDER BY g.id, r.id LIMIT $places
-                RETURN collect({{groupId: g.id, recordId: r.id}}) AS places
+                RETURN collect({{groupId: g.id, recordId: r.id}}) AS groupPlaces
             }}
+            // A collection holds no record groups: its places are the records directly under it.
+            CALL (a) {{
+                MATCH (a)-[e0:NODE_RELATION]->(r:Record)
+                WHERE coalesce(a.type, '') = 'KB' AND e0.relationshipType = 'PARENT_CHILD'
+                  AND NOT coalesce(r.isDeleted, false) AND NOT coalesce(r.isPlaceholder, false)
+                  AND NOT ({collection_hidden})
+                WITH r ORDER BY r.id LIMIT $places
+                RETURN collect({{groupId: null, recordId: r.id}}) AS appPlaces
+            }}
+            WITH a, users, groupPlaces + appPlaces AS places
             // An App with no candidate user or place spends none of the App budget.
             WITH a, users, places WHERE size(users) > 0 AND size(places) > 0
             RETURN a.id AS appId, a.orgId AS appOrg, users, places
-            ORDER BY appId LIMIT $apps
+            // A connector App's sample also warms the group browse, so collections come after.
+            ORDER BY coalesce(a.type, '') = 'KB', appId LIMIT $apps
             """,
             parameters={"apps": self._KH_WARM_APPS, "users": self._KH_WARM_USERS, "places": self._KH_WARM_PLACES},
         )
-        samples: list[dict[str, str]] = []
+        samples: list[dict[str, str | None]] = []
         for row in rows or []:
             places, app_org = row["places"], row["appOrg"]
-            ids = {node for place in places for node in (place["groupId"], place["recordId"])}
+            ids = {node for place in places for node in (place["groupId"], place["recordId"]) if node is not None}
             for user in row["users"]:
                 # The candidates come from every org; each App's access check runs in that App's org.
                 with for_org(app_org, job="kh_plan_keeper"):
                     admitted = (await self.check_access(user["key"], app_org, node_ids=ids)).node_ids
-                place = next((p for p in places if p["groupId"] in admitted and p["recordId"] in admitted), None)
+                place = next((p for p in places if p["groupId"] in admitted | {None} and p["recordId"] in admitted), None)
                 if place is not None:
                     samples.append({"userId": user["userId"], "orgId": app_org, "appId": row["appId"], **place})
                     break
