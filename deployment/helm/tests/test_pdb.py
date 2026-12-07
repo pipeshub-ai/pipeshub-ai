@@ -111,6 +111,7 @@ class AppPdb(unittest.TestCase):
         hint = self.refused("--set", "podDisruptionBudget.minAvailable=1", *ONE_REPLICA,
                             message="--set podDisruptionBudget.minAvailable=null")
         self.assertIn("--reuse-values", hint)
+        self.assertIn("--reset-then-reuse-values", hint)  # --reuse-values puts an explicit minAvailable back
 
     def test_malformed_values_are_refused_with_their_own_message(self) -> None:
         for value in ('"1"', '" 50%"', "-1", '"101%"', '"abc"', "1.5", '"1000%"', '""', "3000000000", "1e19"):
@@ -200,6 +201,50 @@ class ParsingPdb(unittest.TestCase):
         done = self.render("--set", "parsing.replicas=0", "--set", "parsing.podDisruptionBudget.maxUnavailable=0")
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertNotIn("autoscaling", done.stderr)
+
+
+class Notes(unittest.TestCase):
+    """The install note about a single replica speaks of the replica floor, not the count the cluster runs now."""
+
+    def notes(self, *args: str) -> str:
+        done = subprocess.run(
+            ["helm", "install", "ci", str(CHART), *SECRETS, "--dry-run=client", *args],
+            capture_output=True, text=True, check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.partition("NOTES:")[2].partition("IMPORTANT SECURITY NOTE")[0]
+
+    def test_a_floor_of_one_is_described_as_a_minimum_and_the_budget_is_part_of_the_advice(self) -> None:
+        for args in (ONE_REPLICA, ["--set", "autoscaling.enabled=true", "--set", "autoscaling.minReplicas=1"]):
+            with self.subTest(args=args):
+                text = " ".join(self.notes(*args).split())
+                self.assertIn("can run as a single replica (its minimum is one)", text)
+                self.assertIn("with a budget that leaves at least one of them up", text)
+                self.assertNotIn("runs one replica", text)
+
+    def test_two_replicas_or_a_disabled_budget_print_no_warning(self) -> None:
+        self.assertNotIn("single replica", self.notes("--set", "autoscaling.enabled=false", "--set", "replicaCount=2"))
+        self.assertNotIn("single replica", self.notes(*ONE_REPLICA, "--set", "podDisruptionBudget.enabled=false"))
+
+
+class Sources(unittest.TestCase):
+    """What a render with the Helm pinned in CI cannot show."""
+
+    HELPERS = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
+    README = (CHART / "README.md").read_text(encoding="utf-8")
+
+    def test_the_helper_reads_the_json_number_helm_3_18_gives_a_yaml_number(self) -> None:
+        """Helm 3.18 and later decode values with ``UseNumber``: a number from a values file is a ``json.Number``, whose
+        kind is string. The helper must read it as a number before its string branch (the render here, on another Helm,
+        never produces one)."""
+        helper = self.HELPERS[self.HELPERS.index('define "pipeshub-ai.pdbSpec"'):]
+        self.assertLess(helper.index('typeIs "json.Number" $v'), helper.index('kindIs "string" $v'))
+
+    def test_the_upgrade_note_names_the_path_that_drops_an_explicit_min_available(self) -> None:
+        note = " ".join(self.README[self.README.index("**Upgrading.**"):].split("## High-Value Features")[0].split())
+        self.assertIn("--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null", note)
+        self.assertIn("an upgrade that passes no values keeps the previous release's own values", note)
+        self.assertNotIn("Without `--reuse-values` nothing needs to change", note)
 
 
 class KindSmokeStep(unittest.TestCase):

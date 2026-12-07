@@ -8,9 +8,10 @@ To learn more about the release, try:
 
 {{- if and .Values.podDisruptionBudget.enabled (le (int (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))) 1) }}
 
-The application runs one replica, so its disruption budget lets a node drain or
-upgrade evict the pod: expect a short outage while it restarts elsewhere. Run
-two or more replicas to keep it available.
+The application can run as a single replica (its minimum is one), and then its
+disruption budget lets a node drain or upgrade evict the pod: expect a short
+outage while it restarts elsewhere. Run two or more replicas, with a budget that
+leaves at least one of them up, to keep it available.
 {{- end }}
 
 == IMPORTANT SECURITY NOTE ==

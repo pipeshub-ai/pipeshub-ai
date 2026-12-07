@@ -2077,6 +2077,10 @@ minAvailable percentage blocks once it rounds up to the floor.
 {{- else if kindIs "invalid" $v -}}
 {{- $v = 1 -}}
 {{- end -}}
+{{- if typeIs "json.Number" $v -}}
+{{- /* Helm 3.18 and later load YAML numbers as json.Number, whose kind is string: read it as the number it is. */ -}}
+{{- $v = float64 (toString $v) -}}
+{{- end -}}
 {{- $n := int64 -1 -}}
 {{- $pct := false -}}
 {{- if or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) -}}

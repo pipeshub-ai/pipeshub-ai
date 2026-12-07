@@ -808,7 +808,7 @@ The parsing pods share the app pods' environment (`pipeshub-ai.appEnv`), so they
 `podDisruptionBudget` (the app) and `parsing.podDisruptionBudget` (the parsing pods) cap how many pods a node
 drain, a node-group upgrade or a node consolidation may take down at once. The app's default is
 `maxUnavailable: 1` with `minAvailable: null`, so one pod may move even at `replicaCount: 1` (the pod restarts
-elsewhere; run two or more replicas to avoid that outage). Set `minAvailable` (a number or `N%`) instead to keep
+elsewhere; run two or more replicas, with a budget that leaves at least one of them up, to avoid that outage). Set `minAvailable` (a number or `N%`) instead to keep
 that many pods up. When it is set it wins over `maxUnavailable`.
 
 The chart refuses a budget that would allow no disruption at the lowest replica count (`autoscaling.minReplicas`
@@ -823,13 +823,19 @@ pins the pod to its node for good. It follows the Kubernetes disruption controll
 | `maxUnavailable`, `N%` | `N` is 0 (`1%` at 1 replica allows one pod) |
 
 A value that is not an integer or `N%` (0 to 100) is refused too, for example the string `"1"`, `"101%"`, an empty
-string `""` or an integer above 2147483647. The parsing budget takes only `maxUnavailable`; a
+string `""` in the field the budget uses, or an integer above 2147483647. The parsing budget takes only `maxUnavailable`; a
 `parsing.podDisruptionBudget.minAvailable` is refused.
 
-**Upgrading.** Earlier releases defaulted `minAvailable: 1`. An upgrade with `--reuse-values` keeps that value and,
-at `replicaCount: 1`, is now refused; add `--set podDisruptionBudget.minAvailable=null` to take the new default.
-Without `--reuse-values` nothing needs to change. An empty string (`minAvailable: ""` or `maxUnavailable: ""`) used to be ignored and is now refused. A release that sets `minAvailable: 1` itself keeps it, and is
-refused only where it would allow no disruption.
+**Upgrading.** Earlier releases defaulted `minAvailable: 1`. Plain `--reuse-values` keeps that value, and
+`--set podDisruptionBudget.minAvailable=null` does not remove it when the old release set `minAvailable` itself (Helm
+puts the old value back), so at `replicaCount: 1` the upgrade is refused. Use
+`--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null` (Helm 3.14 or later) to take the new default
+and keep your other values. Without `--reuse-values`, an upgrade that passes no values keeps the previous release's
+own values, so a release that set `minAvailable: 1` itself keeps it and is refused the same way; add
+`--set podDisruptionBudget.minAvailable=null` to take the new default. Otherwise nothing needs to change. A
+`minAvailable` you set yourself is refused only where it would allow no disruption. An empty string in the field
+the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
+now refused.
 
 ## High-Value Features
 

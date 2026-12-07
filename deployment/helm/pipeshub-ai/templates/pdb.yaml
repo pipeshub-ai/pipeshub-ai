@@ -12,7 +12,7 @@ spec:
         "path" "podDisruptionBudget"
         "floorText" "autoscaling.minReplicas when autoscaling is on, otherwise replicaCount"
         "advice" "Set podDisruptionBudget.maxUnavailable to 1 (and podDisruptionBudget.minAvailable to null), or lower podDisruptionBudget.minAvailable below the replica count, or raise autoscaling.minReplicas (replicaCount without autoscaling), or set podDisruptionBudget.enabled=false."
-        "hint" "On helm upgrade with --reuse-values, add --set podDisruptionBudget.minAvailable=null.") | nindent 2 }}
+        "hint" "On helm upgrade, add --set podDisruptionBudget.minAvailable=null; with --reuse-values use --reset-then-reuse-values instead, because --reuse-values puts an explicit minAvailable back.") | nindent 2 }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
