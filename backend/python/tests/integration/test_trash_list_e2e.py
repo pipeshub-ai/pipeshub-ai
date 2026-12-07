@@ -239,9 +239,9 @@ async def _neo4j_db_hits(graph: Neo4jProvider, monkeypatch: pytest.MonkeyPatch, 
     sent: list[tuple[str, dict]] = []
     original = graph.client.execute_query
 
-    async def recording(query, parameters=None, txn_id=None, timeout=None) -> list[dict]:
+    async def recording(query, parameters=None, txn_id=None, timeout=None, **kw) -> list[dict]:
         sent.append((query, parameters or {}))
-        return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout)
+        return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout, **kw)
 
     monkeypatch.setattr(graph.client, "execute_query", recording)
     result = await call()

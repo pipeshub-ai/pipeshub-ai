@@ -15,6 +15,7 @@ before anything is installed. docs/agent-harness-v2/guides/SUPPLY-CHAIN.md is th
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as _dt
 import hashlib
 import json
@@ -508,6 +509,26 @@ def _node_locks(repo: Path) -> list[tuple[str, dict]]:
             for p in _walk(repo, names=("package-lock.json",))]
 
 
+# npm-package-arg reads a file: target as a URL relative to the lock: a leading ~ is the home directory, and
+# `.`/`..` segments, percent escapes, backslashes, `?`, `#` and drive letters change the path it opens. A target of
+# plain segments, none starting with a dot, means the same path to npm and to this check.
+_VENDORED_TARGET = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*(?:/[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*)*")
+
+
+def _vendored_tarball_problem(repo: Path, lock_dir: Path, target: str, integrity: str) -> str | None:
+    """Why a `file:` lock entry is not a tarball vendored inside the repository whose bytes match its sha512, or None."""
+    path = repo / lock_dir / target
+    if not _VENDORED_TARGET.fullmatch(target) or not path.resolve().is_relative_to(repo.resolve()):
+        return f"file:{target} is not a path inside the repository"
+    if not path.is_file():
+        return f"file:{target} is not a vendored tarball in the repository"
+    digest = "sha512-" + base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
+    # npm accepts the file if it matches any listed hash, so only the file's own hash may be listed.
+    if integrity != digest:
+        return f"file:{target}: the lock's integrity is not exactly the sha512 of the file"
+    return None
+
+
 def check_node_locks(repo: Path) -> list[Finding]:
     findings = []
     locked_dirs = set()
@@ -521,6 +542,9 @@ def check_node_locks(repo: Path) -> list[Finding]:
             resolved, integrity = pkg.get("resolved", ""), pkg.get("integrity", "")
             if not integrity.startswith("sha512-"):
                 findings.append(Finding("NODE-INTEGRITY", rel, f"{key} has no sha512 integrity"))
+            elif resolved.startswith("file:"):
+                if why := _vendored_tarball_problem(repo, Path(rel).parent, resolved.removeprefix("file:"), integrity):
+                    findings.append(Finding("NODE-INTEGRITY", rel, f"{key}: {why}"))
             elif not resolved.startswith(NPM_HOSTS):
                 findings.append(Finding("NODE-INTEGRITY", rel, f"{key} resolves outside the npm registry: {resolved}"))
     for p in _walk(repo, names=("package.json",)):
@@ -535,7 +559,14 @@ def check_node_locks(repo: Path) -> list[Finding]:
 # --- install commands -----------------------------------------------------------------------------------------
 
 _NPM_INSTALL = re.compile(r"\b(?:npm\s+(?:install|i|add)|yarn\s+(?:install|add)|pnpm\s+(?:install|i|add))(?=\s|$)|^\s*yarn\s*$")
-_PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)\s+install\b")
+# A path-prefixed pip may be quoted (`"$VENV/bin/pip" install`): the closing quote sits before the space.
+_PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?(?:\.\d+)?\s+-m\s+pip|uv\s+pip)[\"']?\s+install\b")
+# A quoted pip (`"pip"`, `"$VENV/bin/pip"`) followed by `install` is the command itself, not a message, so a script keeps it.
+_QUOTED_PIP = re.compile(r"[\"'](?:[^\"']*/)?pip3?[\"']")
+# `--require-hashes` as a whole argument, bare or quoted (also inside a quoted run scalar), not inside a longer token.
+# A shell operator may follow it directly (`--require-hashes>install.log`).
+# shortcut: a quoted message with the option as a separate word (`"x --require-hashes"`) counts; tokenize if it ever matters.
+_HASH_OPT = re.compile(r"(?<![^\s\"'])--require-hashes(?![^\s\"'<>|&;)])")
 _UV_SYNC = re.compile(r"\buv\s+sync\b")
 # Each resolves a throwaway environment from the index at run time: no lock, no hash, whatever was published last.
 _PY_ADHOC = re.compile(r"\buv\s+run\b.*\s--with(?:=|\s)|\buvx\s|\buv\s+tool\s+(?:install|run)\b|\bpipx\s+(?:install|run)\b")
@@ -561,6 +592,11 @@ def _install_files(repo: Path) -> list[Path]:
     return [f for f in files if f.exists()]
 
 
+def _keep_quoted_pip(m: re.Match[str]) -> str:
+    command = _QUOTED_PIP.fullmatch(m[0]) and re.match(r"\s+install\b", m.string[m.end():])
+    return m[0] if command or _HASH_OPT.fullmatch(m[0][1:-1]) else '""'
+
+
 def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str]]:
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
@@ -572,10 +608,10 @@ def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str
                 continue
             if inside:
                 keep.append((n, line))
-    elif _SCRIPT_FILE.search(path.name) and not keep_quotes:
-        keep = [(n, _QUOTED.sub('""', line)) for n, line in enumerate(lines, 1)]
     else:
         keep = list(enumerate(lines, 1))
+    # Masked after the continuation join, so a quoted pip on one line still sees the `install` on the next.
+    mask = bool(_SCRIPT_FILE.search(path.name)) and not keep_quotes
     out, buf, start = [], "", 0
     for n, line in keep:
         stripped = line.strip()
@@ -587,7 +623,7 @@ def _command_lines(path: Path, keep_quotes: bool = False) -> list[tuple[int, str
             buf += stripped[:-1] + " "
             continue
         buf += stripped
-        out.append((start, buf))
+        out.append((start, _QUOTED.sub(_keep_quoted_pip, buf) if mask else buf))
         buf = ""
     return out
 
@@ -653,7 +689,7 @@ def check_install_commands(repo: Path) -> list[Finding]:
             text = cmd.strip()[:100]
             if _NPM_INSTALL.search(cmd):
                 found.append((Finding("NODE-CI", f"{rel}:{n}", f"use `npm ci` against a committed package-lock.json: {text}"), rel, cmd))
-            if _PIP_INSTALL.search(cmd) and "--require-hashes" not in cmd:
+            if _PIP_INSTALL.search(cmd) and not _HASH_OPT.search(cmd):
                 found.append((Finding("PY-INSTALL", f"{rel}:{n}",
                                       "install from a hashed lock (backend/python/requirements/install.sh, "
                                       f"or --require-hashes): {text}"), rel, cmd))

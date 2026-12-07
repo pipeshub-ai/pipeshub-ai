@@ -28,6 +28,7 @@ from app.connectors.sources.localKB.handlers.kb_service import (
     restored_name,
 )
 from app.services.graph_db.common.utils import RESTORED_AT_FIELD
+from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -337,8 +338,15 @@ class TestWhatComesBack:
         assert result["code"] == 403
         mock_processor.reindex_existing_records.assert_not_called()
 
-    async def test_an_unexpected_failure_says_try_again(self, svc) -> None:
+    async def test_a_failed_record_read_is_a_503_not_gone(self, svc) -> None:
         svc.graph_provider.get_document = AsyncMock(side_effect=RuntimeError("boom"))
+        result = await svc.restore_record("r1", "u1", ORG)
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+    async def test_an_unexpected_failure_says_try_again(self, svc, mock_processor) -> None:
+        doc = _doc("r1")
+        _batch(svc, doc, [_member(doc)])
+        mock_processor.restore_trashed_records = AsyncMock(side_effect=RuntimeError("boom"))
         result = await svc.restore_record("r1", "u1", ORG)
         assert result["code"] == 500 and "boom" not in result["reason"]
 

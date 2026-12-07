@@ -188,6 +188,18 @@ class Issue:
 
 
 @dataclass
+class Milestone:
+    number: int  # numbered per repository, apart from issues
+    id: int
+    title: str
+    created_at: int
+    updated_at: int
+    state: str = "open"
+    due_on: int | None = None
+    closed_at: int | None = None
+
+
+@dataclass
 class PullRequest:
     number: int
     id: int
@@ -236,11 +248,19 @@ class Repo:
     commits: dict[str, Commit] = field(default_factory=dict)
     branches: dict[str, str] = field(default_factory=dict)
     old_names: list[str] = field(default_factory=list)  # (owner_login/name) that redirect here
+    milestones: dict[int, Milestone] = field(default_factory=dict)
     _number: int = 0
+    _milestone_number: int = 0
 
     @property
     def full_name(self) -> str:
         return f"{self.owner.login}/{self.name}"
+
+    @property
+    def size_kb(self) -> int:
+        """The repository's size as GitHub reports it (``size``, in KB): here the bytes of the default branch's files, rounded up."""
+        head = self.head()
+        return -(-sum(len(b) for b in head.tree.values()) // 1024) if head else 0
 
     def next_number(self) -> int:
         self._number += 1
@@ -297,6 +317,8 @@ class World:
         self.gaps: list[str] = []
         self.bytes_read: dict[str, int] = {}  # url -> body bytes the client actually read
         self.sync_token: Token | None = None
+        # When set, every commit is made in a real bare repository too and the commit id is the real one (see gitmirror.py).
+        self.git_mirror: Any = None
         self.issue_numbers_lag = False  # GraphQL lists no issue numbers yet (search index lag)
         # (resource, token value) -> [window reset epoch, used]
         self.rate: dict[tuple[str, str], list[int]] = {}
@@ -363,7 +385,10 @@ class World:
                 tree[path] = text.encode()
         self.tick(1)
         parent_sha = (head.sha if head else None) if parent == "head" else parent
-        sha = hashlib.sha1(f"{repo.id}:{parent_sha}:{sorted(tree.items())}:{self.clock.now()}:{message}".encode()).hexdigest()
+        if self.git_mirror is not None:
+            sha = self.git_mirror.commit(repo, tree, parent_sha, self.clock.now(), message)
+        else:
+            sha = hashlib.sha1(f"{repo.id}:{parent_sha}:{sorted(tree.items())}:{self.clock.now()}:{message}".encode()).hexdigest()
         c = Commit(sha, parent_sha, tree, self.clock.now(), message)
         repo.commits[sha] = c
         repo.branches[branch] = sha
@@ -436,6 +461,19 @@ class World:
 
     def delete_issue(self, issue: Issue) -> None:
         issue.deleted = True
+
+    def add_milestone(self, repo: Repo, title: str, *, state: str = "open", due_on: int | None = None) -> Milestone:
+        self.tick(1)
+        now = self.clock.now()
+        repo._milestone_number += 1
+        milestone = Milestone(repo._milestone_number, next_id(), title, now, now, state=state, due_on=due_on,
+                              closed_at=now if state == "closed" else None)
+        repo.milestones[milestone.number] = milestone
+        return milestone
+
+    def delete_milestone(self, repo: Repo, milestone: Milestone) -> None:
+        """GitHub deletes a milestone outright: it leaves the listing and its issues lose it."""
+        repo.milestones.pop(milestone.number, None)
 
     def transfer_issue(self, issue: Issue, target: Repo) -> Issue:
         self.tick(1)

@@ -437,6 +437,32 @@ describe('XSS Sanitization Middleware', () => {
       }
     })
 
+    it('passes a license file through unchanged, and only on its install route', () => {
+      const body = { license: { license: { url: 'https://pipeshub.example', licensee: 'A & B <x>' } } }
+      const res = createMockResponse()
+      const req = createMockRequest({ path: '/api/v1/license', method: 'POST', body: structuredClone(body) })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, res, next)
+      expect(next.firstCall.args).to.have.length(0)
+      expect(req.body).to.deep.equal(body)
+
+      // The router also reaches the install handler with a trailing slash or another letter case.
+      for (const path of ['/api/v1/license/', '/API/v1/License']) {
+        const same = createMockRequest({ path, method: 'POST', body: structuredClone(body) })
+        const nextSame = createMockNext()
+        xssSanitizationMiddleware(same, res, nextSame)
+        expect(nextSame.firstCall.args).to.have.length(0)
+        expect(same.body).to.deep.equal(body)
+      }
+
+      // Anywhere else the same body is checked as usual: rewritten or refused, never passed through as sent.
+      const elsewhere = createMockRequest({ path: '/api/v1/license/other', method: 'POST', body: structuredClone(body) })
+      const nextElsewhere = createMockNext()
+      xssSanitizationMiddleware(elsewhere, res, nextElsewhere)
+      const refused = nextElsewhere.called && nextElsewhere.firstCall.args.length > 0
+      expect(refused || JSON.stringify(elsewhere.body) !== JSON.stringify(body)).to.be.true
+    })
+
     it('passes an MCP server logo through and checks the same string anywhere else', () => {
       // Base64 whose last segment reads like an event handler (`/onAb=`).
       const logo = `data:image/png;base64,iVBORw0KGgo${'A'.repeat(120_000)}/onAb=`
@@ -1333,5 +1359,69 @@ describe('XSS Sanitization Middleware', () => {
         expect(status).to.equal(400)
       })
     })
+  })
+})
+
+describe('XSS Sanitization Middleware: prototype keys', () => {
+  // express.json (JSON.parse) gives `__proto__` as an own key; copying it with `sanitized[key] = ...`
+  // would set the rebuilt object's prototype and hand the request's properties to later readers.
+  const run = (body: unknown, path = '/api/v1/toolsets/instances') => {
+    const req = createMockRequest({ path, method: 'POST', body })
+    const next = sinon.stub()
+    xssSanitizationMiddleware(req, createMockResponse(), next)
+    expect(next.calledOnceWithExactly(), 'next was called with an error').to.equal(true)
+    return req.body
+  }
+  const proto = '{"a":1,"__proto__":{"authConfig":{"clientId":"x"}},"b":"two"}'
+
+  it('drops an own __proto__ key instead of making it the prototype', () => {
+    const body = run(JSON.parse(proto))
+    expect(Object.getPrototypeOf(body)).to.equal(Object.prototype)
+    expect(Object.keys(body)).to.deep.equal(['a', 'b'])
+    expect(body.authConfig).to.equal(undefined)
+    expect(({} as any).authConfig).to.equal(undefined)
+  })
+
+  it('drops constructor and prototype keys at every depth', () => {
+    const body = run(JSON.parse(
+      '{"constructor":{"x":1},"prototype":{"y":2},"keep":{"constructor":"c","prototype":[1],"deep":{"__proto__":{"z":3},"ok":"v"}}}',
+    ))
+    expect(Object.keys(body)).to.deep.equal(['keep'])
+    expect(Object.keys(body.keep)).to.deep.equal(['deep'])
+    expect(Object.keys(body.keep.deep)).to.deep.equal(['ok'])
+    expect(body.keep.deep.z).to.equal(undefined)
+  })
+
+  it('drops them inside arrays and keeps the elements and their order', () => {
+    const body = run(JSON.parse(`{"list":[{"__proto__":{"p":1},"n":1},"s",[{"constructor":"c","m":2}],null]}`))
+    expect(body.list).to.have.length(4)
+    expect(Object.keys(body.list[0])).to.deep.equal(['n'])
+    expect(Object.getPrototypeOf(body.list[0])).to.equal(Object.prototype)
+    expect(body.list[0].p).to.equal(undefined)
+    expect(body.list[1]).to.equal('s')
+    expect(Object.keys(body.list[2][0])).to.deep.equal(['m'])
+    expect(body.list[3]).to.equal(null)
+  })
+
+  it('leaves the rebuilt objects ordinary objects, so consumers can still call Object.prototype methods', () => {
+    const body = run(JSON.parse('{"a":{"b":"c"}}'))
+    /* eslint-disable no-prototype-builtins -- calling the inherited method is what this test checks */
+    expect(body.hasOwnProperty('a')).to.equal(true)
+    expect(body.a.hasOwnProperty('b')).to.equal(true)
+    /* eslint-enable no-prototype-builtins */
+    expect(String(body)).to.equal('[object Object]')
+  })
+
+  it('does the same for query and params', () => {
+    const req = createMockRequest({
+      path: '/api/v1/x', method: 'GET', body: {},
+      query: JSON.parse('{"q":"1","__proto__":{"admin":"yes"}}'),
+      params: JSON.parse('{"id":"1","constructor":"c"}'),
+    })
+    const next = sinon.stub()
+    xssSanitizationMiddleware(req, createMockResponse(), next)
+    expect(Object.keys(req.query)).to.deep.equal(['q'])
+    expect((req.query as any).admin).to.equal(undefined)
+    expect(Object.keys(req.params)).to.deep.equal(['id'])
   })
 })

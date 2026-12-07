@@ -69,6 +69,24 @@ async def test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it(store: Store
     assert doc["indexingStatus"] == "FAILED" and doc["failedAt"] >= before
 
 
+async def test_an_admission_refusal_is_stored_as_failed_with_its_own_sentence(store: Store) -> None:
+    """``EventProcessor.admit_paid_work`` refused the record: the dispatcher's one write stores FAILED, the refusal's
+    sentence over an earlier reason and the failure stamp, and keeps the run's start (the record never started)."""
+    flow = flows.Flow(store)
+    await store.put(flow.key, indexingStatus="QUEUED", reason="An earlier failure.", firstQueuedAt=1000, indexingAttempts=0)
+    before = flows.get_epoch_timestamp_in_ms()
+
+    await flow._event_processor().mark_record_status(
+        {"_key": flow.key}, flows.ProgressStatus.FAILED, reason="This file was not admitted for indexing.",
+    )
+
+    doc = await store.doc(flow.key)
+    assert doc["indexingStatus"] == "FAILED"
+    assert doc["reason"] == "This file was not admitted for indexing."
+    assert doc["failedAt"] >= before
+    assert doc["firstQueuedAt"] == 1000 and doc["indexingAttempts"] == 0
+
+
 async def test_f19_a_save_that_read_a_closed_record_while_the_consumer_started_it_stays_within_the_race(store: Store) -> None:
     """The save reads COMPLETED; the consumer's forceReindex starts a run; the save then writes. The error is bounded by
     the race (both writes are 'now'); reported, not zero."""
@@ -428,7 +446,7 @@ async def test_a_conditional_write_that_failed_while_another_writer_stored_the_r
     assert after["contentRev"] == "rev-b" and not after.get("pageCount"), after
 
 
-TEST_NAMES = ['test_random_flows_match_the_oracle', 'test_a_write_conditional_on_the_snapshot_applies_to_an_unchanged_record', 'test_flow', 'test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it', 'test_f19_a_save_that_read_a_closed_record_while_the_consumer_started_it_stays_within_the_race', 'test_f20_a_store_only_parse_now_run_writes_none_of_the_run_fields', 'test_a_record_from_before_the_fields_in_the_middle_of_a_run_continues_from_its_queue_time', 'test_f22_the_residual_of_a_failure_written_by_an_older_process_is_reported', 'test_a_rule_that_always_continues_fails_the_flow', 'test_a_rule_without_the_outcome_stamps_fails_f22', 'test_a_sink_only_end_that_keeps_the_start_fails_f9', 'test_a_restore_that_continues_the_stored_run_fails_f21', 'test_attempt_increment_in_statement', 'test_a_reset_between_the_read_and_the_write_starts_a_new_run_not_old_plus_one', 'test_a_read_modify_write_loses_increments',
+TEST_NAMES = ['test_random_flows_match_the_oracle', 'test_an_admission_refusal_is_stored_as_failed_with_its_own_sentence', 'test_a_write_conditional_on_the_snapshot_applies_to_an_unchanged_record', 'test_flow', 'test_f18_a_failure_handed_to_a_queued_duplicate_stamps_it', 'test_f19_a_save_that_read_a_closed_record_while_the_consumer_started_it_stays_within_the_race', 'test_f20_a_store_only_parse_now_run_writes_none_of_the_run_fields', 'test_a_record_from_before_the_fields_in_the_middle_of_a_run_continues_from_its_queue_time', 'test_f22_the_residual_of_a_failure_written_by_an_older_process_is_reported', 'test_a_rule_that_always_continues_fails_the_flow', 'test_a_rule_without_the_outcome_stamps_fails_f22', 'test_a_sink_only_end_that_keeps_the_start_fails_f9', 'test_a_restore_that_continues_the_stored_run_fails_f21', 'test_attempt_increment_in_statement', 'test_a_reset_between_the_read_and_the_write_starts_a_new_run_not_old_plus_one', 'test_a_read_modify_write_loses_increments',
               'test_a_store_only_write_that_sets_a_new_revision_drops_the_page_count_of_the_old_one',
               'test_a_write_of_the_revision_the_record_holds_keeps_the_page_count_and_a_new_revision_drops_it',
               'test_a_conditional_write_that_failed_while_another_writer_stored_the_revision_and_its_count_keeps_that_count',

@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     AppGroups,
@@ -67,7 +68,10 @@ from app.modules.parsers.code_parser.file_role import (
     is_sensitive_path,
     should_index_code_file,
 )
-from app.modules.parsers.code_parser.lang_config import detect_language
+from app.modules.parsers.code_parser.lang_config import (
+    config_for_extension,
+    detect_language,
+)
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -126,6 +130,9 @@ def external_id(rel: str) -> str:
 def _mime(name: str, ext: str | None) -> str:
     if ext is None:
         return MimeTypes.PLAIN_TEXT.value
+    registered = file_types.mime_for_extension(ext)
+    if registered is not None:  # the registry decides a type it names, before any OS guess
+        return registered
     named = MimeTypes.__members__.get(ext.upper())
     if named is not None:
         return named.value
@@ -136,6 +143,18 @@ def _mime(name: str, ext: str | None) -> str:
 def _ancestors(rel: str) -> list[str]:
     parts = rel.split("/")
     return ["/".join(parts[:i]) for i in range(1, len(parts))]
+
+
+def _reader(record_type: str, mime: str | None, ext: str | None, name: str) -> tuple[str, object] | None:
+    """What reads a stored or new record: its type and the in-process reader its labels select, None when the gate refuses it."""
+    is_code = record_type == RecordType.CODE_FILE.value
+    gate = file_types.gate_decision(
+        mime=mime, extension=ext, record_name=name, is_code_file=is_code, code_file_extension=ext if is_code else None,
+    )
+    if not gate.supported:
+        return None
+    dispatch = file_types.labels_route(ext, mime, record_name=name)
+    return record_type, dispatch.route if dispatch else None
 
 
 def _ext_allowed(rel: str, sync_filters: FilterCollection) -> bool:
@@ -311,8 +330,13 @@ class FolderConnector(BaseConnector):
         language = detect_language(name)
         if language:
             ok, role = self._may_index_code(entry, name)
-            if not ok:
+            if not ok and config_for_extension(ext):
                 return None
+            if not ok:
+                # Source with no grammar that the code rule leaves out (a vendored tree): it keeps the plain
+                # record it always had, read as text.
+                language = None
+        if language:
             rec: Record = CodeFileRecord(
                 **common, record_type=RecordType.CODE_FILE, extension=ext, language=language,
                 file_role=role.value, file_path=entry.rel, file_hash=sha, preview_renderable=True,
@@ -320,6 +344,10 @@ class FolderConnector(BaseConnector):
             repo = self._repo_of(entry.rel)
             if repo is not None:      # code in a git repository is filed under the repository's own group
                 rec.external_record_group_id = self._repo_group_id(repo)
+                if rec.parent_external_record_id is None:
+                    # No folder above it to be listed under, and the repository's group is no browse row: list it in the root group too.
+                    rec.shared_with_me_record_group_ids = [self._group_id()]
+                    rec.shared_groups_complete = True
         else:
             rec = FileRecord(
                 **common, record_type=RecordType.FILE, is_file=True, extension=ext,
@@ -351,14 +379,31 @@ class FolderConnector(BaseConnector):
         self._owner_permission = owner
         await self.data_entities_processor.on_new_record_groups([(group, [owner])])
 
+    async def _access_only_repo_groups(self, group_ids: list[str]) -> set[str]:
+        """The repository groups that carry access only. A group that exists is left as it is: it becomes access only when the browse migration
+        has listed its top-level code files in the root group, and a sync that set it earlier would hide the files that sync skips as
+        unchanged, while one that cleared it would undo the migration. A group this sync creates has no earlier files, so it is access only
+        from the start."""
+        flagged: set[str] = set()
+        async with self.data_store_provider.transaction() as tx:
+            for group_id in group_ids:
+                existing = await tx.get_record_group_by_external_id(connector_id=self.connector_id, external_id=group_id)
+                if existing is None or existing.access_only:
+                    flagged.add(group_id)
+        return flagged
+
     async def _repo_groups(self, repos: tuple[str, ...]) -> None:
         """One record group per git repository, owned like the root group: its code files are what the code graph is built from."""
+        access_only = await self._access_only_repo_groups([self._repo_group_id(repo) for repo in repos])
         groups = [(RecordGroup(
             org_id=self.data_entities_processor.org_id, name=repo or self.repo_name or self.root.name or str(self.root),
             external_group_id=self._repo_group_id(repo), connector_name=self.connector_name, connector_id=self.connector_id,
             # The same single grant as the root group (the creator), so the repository is never reachable by more people. It is not a child of the
             # root group: a code repository with a parent is named after that parent.
+            # It carries the code graph's grouping only, never a browse row: its files are listed in the folder tree under the root group,
+            # so a repository does not show up as a second folder of the same name.
             group_type=RecordGroupType.DRIVE, web_url=f"{self.web_base}/{repo}".rstrip("/"), inherit_permissions=False,
+            access_only=self._repo_group_id(repo) in access_only,
         ), [self._owner_permission]) for repo in repos]
         if groups:
             await self.data_entities_processor.on_new_record_groups(groups)
@@ -376,6 +421,8 @@ class FolderConnector(BaseConnector):
             os.close(fd)
             raise
         return scan.sha256_fd(fd), binary
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that could not name the records it held back for unreadable files has not read everything, so it unlinks nothing."""
@@ -401,7 +448,9 @@ class FolderConnector(BaseConnector):
         if point.get("root") != self._root_identity():
             # A different root (or a sync point from before roots were recorded): the manifest is not about this tree.
             prev, prev_dirs = {}, set()
-        stored = await self._stored_ids()
+        kinds: dict[str, tuple[str, str | None]] = {}
+        stored = await self._stored_ids(kinds)
+        candidates = await asyncio.to_thread(self._refile_candidates, prev, kinds) if stored is not None else set()
         if stored is not None:
             # Records lost from the store (purge, restore) are rewritten even when the file is unchanged.
             prev = {k: v for k, v in prev.items() if not v[2] or external_id(k) in stored}
@@ -432,15 +481,19 @@ class FolderConnector(BaseConnector):
         pending: list[tuple[scan.Entry, str]] = []
         left_out = 0
         for e in entries:
-            if is_sensitive_path(e.rel):
-                # A credential file never gets a record, whatever its type, and is never read; a record it had is retired below as gone.
+            why = self._left_out_by_path(e.rel)
+            if why:
+                # A file a path rule leaves out (a credential file, say) never gets a record, whatever its type, and is never read; a record it
+                # had is retired below as gone.
                 manifest[e.rel] = (e.mtime_ns, e.size, "")
-                self._left_out(e.rel, "sensitive")
+                self._left_out(e.rel, why)
                 left_out += 1
                 continue
             old = prev.get(e.rel)
             if old and old[0] == e.mtime_ns and old[1] == e.size:
                 manifest[e.rel] = old
+                if e.rel in candidates and await self._reader_changed(e, old[2], kinds[external_id(e.rel)], manual_only):
+                    pending.append((e, old[2]))
                 continue
             try:
                 sha, binary = await asyncio.to_thread(self._inspect, e)
@@ -459,7 +512,10 @@ class FolderConnector(BaseConnector):
                 continue
             manifest[e.rel] = (e.mtime_ns, e.size, sha)
             if old and old[2] == sha:
-                continue  # touched, content identical
+                # Touched, content identical: filed again only when the registry gives it another reader now.
+                if e.rel in candidates and await self._reader_changed(e, sha, kinds[external_id(e.rel)], manual_only):
+                    pending.append((e, sha))
+                continue
             pending.append((e, sha))
 
         live = {r for r, v in manifest.items() if v[2]}
@@ -503,7 +559,7 @@ class FolderConnector(BaseConnector):
             self._sync_incomplete = True
 
         self.logger.info(
-            "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d credential files left out",
+            "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d files left out by path rules",
             self.root, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
         )
         await self._sync_finished({r: manifest[r][1] for r in live if r in manifest}, set(manifest))
@@ -522,6 +578,10 @@ class FolderConnector(BaseConnector):
     def _may_index_code(self, entry: scan.Entry, name: str) -> tuple[bool, Any]:  # noqa: ANN401, RUF100
         """Whether a code file gets a record, and its role; a connector with more to go on than the path overrides it."""
         return should_index_code_file(entry.rel, name)
+
+    def _left_out_by_path(self, rel: str) -> str | None:
+        """Why the file at ``rel`` gets no record whatever it holds (it is not even read), or None; a connector with more rules overrides it."""
+        return "sensitive" if is_sensitive_path(rel) else None
 
     def _left_out(self, rel: str, why: str) -> None:
         """A file the sync gives no record on purpose, and why; a connector that reports these overrides it."""
@@ -552,8 +612,42 @@ class FolderConnector(BaseConnector):
                 self.logger.error("Folder: could not delete record for %s", x, exc_info=True)
         return failed
 
-    async def _stored_ids(self) -> dict[str, str] | None:
-        """The record id of every record the store holds for this connector by external id, or None if they cannot be listed."""
+    def _refile_candidates(self, prev: dict[str, tuple[int, int, str]], kinds: dict[str, tuple[str, str | None]]) -> set[str]:
+        """Paths whose stored record is read differently from the one the name would get now (a type the indexer
+        refused, or source filed as a plain file). Only these are looked at again when their bytes are unchanged."""
+        out = set()
+        for rel, row in prev.items():
+            kept = kinds.get(external_id(rel))
+            if kept is None or not row[2]:
+                continue
+            name = rel.rsplit("/", 1)[-1]
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
+            want = RecordType.CODE_FILE.value if detect_language(name) else RecordType.FILE.value
+            if want == RecordType.CODE_FILE.value and kept[0] == RecordType.FILE.value and not config_for_extension(ext) \
+                    and not self._may_index_code(scan.Entry(rel, 0, 0), name)[0]:
+                want = RecordType.FILE.value  # source with no grammar that the code rule leaves out: settled as a plain file
+            new_mime = _mime(name, ext)
+            if file_types.keeps_stored_mime(kept[1], new_mime, name) and kept[0] == want:
+                continue  # a .log/.cfg stored as text/plain keeps being read as text
+            if kept[0] != want or _reader(*kept, ext, name) != _reader(want, new_mime, ext, name):
+                out.add(rel)
+        return out
+
+    async def _reader_changed(self, entry: scan.Entry, sha: str, kept: tuple[str, str | None], manual_only: bool) -> bool:  # noqa: FBT001
+        """Whether the record this file gets now is read by another reader than the stored one."""
+        rec = await asyncio.to_thread(self._file_record, entry, sha, manual_only)
+        if rec is None:
+            return False
+        name = entry.rel.rsplit("/", 1)[-1]
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
+        if rec.record_type.value == kept[0] and file_types.keeps_stored_mime(kept[1], rec.mime_type, name):
+            return False
+        return _reader(*kept, ext, name) != _reader(rec.record_type.value, rec.mime_type, ext, name)
+
+    async def _stored_ids(self, kinds: dict[str, tuple[str, str | None]] | None = None) -> dict[str, str] | None:
+        """The record id of every record the store holds for this connector by external id, or None if they cannot be listed.
+
+        With *kinds*, also each record's (type, mime)."""
         ids: dict[str, str] = {}
         offset = 0
         statuses = [s.value for s in ProgressStatus]
@@ -567,6 +661,8 @@ class FolderConnector(BaseConnector):
                     return ids
                 for r in page:
                     ids[r.external_record_id] = r.id
+                    if kinds is not None:
+                        kinds[r.external_record_id] = (getattr(r.record_type, "value", r.record_type), getattr(r, "mime_type", None))
                 offset += len(page)
         except asyncio.CancelledError:
             raise

@@ -28,7 +28,10 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import AccessLimit, CollectionNames, Connectors
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    gated,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.modules.agents.capability_summary import PROJECT_FILES_KEY
 from app.modules.agents.qna.chat_state import (
@@ -36,8 +39,9 @@ from app.modules.agents.qna.chat_state import (
     _extract_knowledge_connector_ids,
 )
 from app.modules.retrieval.selection_scope import SERVER_SET_FILTER_KEYS, has_selection
+from app.utils import error_class
 from app.utils.connector_instances import fetch_user_connector_instances
-from app.utils.user_lookup import get_caller_user
+from app.utils.user_lookup import get_caller_user, read_or_503
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -252,7 +256,7 @@ async def admit_caller_project_collections(
     if not candidates or not caller_user_id:
         return []
     try:
-        caller = await get_caller_user(graph_provider, caller_user_id)
+        caller = await get_caller_user(graph_provider, caller_user_id, org_id=org_id)
         caller_key = (caller or {}).get("_key") or (caller or {}).get("id")
         if not caller_key:
             return []
@@ -277,7 +281,7 @@ async def admit_caller_project_collections(
     admitted: list[str] = []
     for kb_id in [k for k in candidates if k in hidden][:MAX_CALLER_COLLECTIONS]:
         try:
-            if await graph_provider.get_user_kb_permission(kb_id, caller_key):
+            if await graph_provider.get_user_kb_permission(kb_id, caller_key, org_id=org_id):
                 admitted.append(kb_id)
         except Exception:
             logger.warning(
@@ -344,25 +348,32 @@ async def service_account_knowledge(
     logger: Logger,
     *,
     bound: bool,
+    licensed: bool,
 ) -> list[dict[str, Any]]:
     """The part of a service-account agent's knowledge it may search.
 
     Anyone in the org runs such an agent on one identity, so it keeps only what
     is shared with the whole org: the org's team connectors, never a personal
-    one. Collections have no org-wide grant, so one is kept only when the agent
+    one, nor one whose access limit admits less than the whole org (the agent's
+    creator passes a limit to the creator, its callers must not). Collections have no org-wide grant, so one is kept only when the agent
     runs as a bound service account, whose own grants then decide what of it is
     read. A failed connector lookup keeps no connector, and a source whose app
     could not be read is kept only if the lookup lists it as a team connector.
+    Without a licence key, an unbound agent searches as its creator, so it keeps only the
+    connectors everyone in the org can already see (``permission_sync_gate``).
     """
     knowledge = [k for k in agent_knowledge or [] if isinstance(k, dict)]
     team: set[str] = set()
     if any(not _is_collection(k) for k in knowledge):
         instances = await fetch_user_connector_instances(graph_provider, user_id, org_id, logger)
+        open_only = not bound and not licensed
         # Typed from the lookup, not the entry: an entry the graph could not resolve is typed UNKNOWN.
         team = {
             str(i.get("_key") or i.get("id"))
             for i in instances
             if isinstance(i, dict) and i.get("scope") == ConnectorScope.TEAM.value and not _is_collection(i)
+            and i.get("accessLimit") in (None, AccessLimit.ORG.value)
+            and not (open_only and gated(i))
         }
     kept = [
         k for k in knowledge
@@ -376,6 +387,152 @@ async def service_account_knowledge(
     return kept
 
 
+async def hide_names_the_viewer_cannot_open(
+    graph_provider: IGraphDBProvider,
+    knowledge_lists: Iterable[Sequence[object]],
+    user_id: str,
+    org_id: str,
+    *,
+    is_admin: bool,
+) -> set[str]:
+    """Show, in place, the id instead of the name of every knowledge source whose connector is limited (``accessLimit``, which
+    ``get_agent`` and ``get_all_agents`` carry on each source) and does not admit the viewer, as a source that cannot be resolved
+    reads. The limit is weighed by the connector list a member gets (``apply_access_limit``), asked only when a source is limited.
+    A failed lookup admits nothing, so it hides the name. The node titles saved in ``filters`` and ``filtersParsed`` are left out
+    with it. An admin of the request's org sees every name, as on the connectors page. Returns the ids of the connectors hidden,
+    so a caller leaves out what else would name them (a chat turn's connector configs)."""
+    refused = await _refused_sources(graph_provider, knowledge_lists, user_id, org_id, is_admin=is_admin)
+    for k in refused:
+        k["name"] = k["displayName"] = k.get("connectorId")
+        # The folder and file titles the agent builder saved go too; the ids that limit the search stay.
+        for key in ("filters", "filtersParsed"):
+            if key in k:
+                k[key] = _without_titles(k[key])
+    return {str(k.get("connectorId")) for k in refused}
+
+
+async def with_current_limits(graph_provider: IGraphDBProvider, knowledge: Sequence[object]) -> None:
+    """Set, in place, each source's ``accessLimit`` to its connector's as it is now. A published version (and so an export
+    of one) froze the limit its sources had then; a connector limited since must be weighed as it is. A connector that
+    is gone is weighed as limited to its creator. A failed read raises, rather than reading as no limit."""
+    for k in knowledge or []:
+        if isinstance(k, dict) and k.get("connectorId"):
+            app = await graph_provider.get_document(
+                str(k["connectorId"]), CollectionNames.APPS.value, raise_on_error=True,
+            )
+            # A connector that is gone is weighed as limited, so its name becomes its id, as live get_agent names it.
+            k["accessLimit"] = app.get("accessLimit") if app else AccessLimit.CREATOR.value
+
+
+async def hide_limited_names(
+    graph_provider: IGraphDBProvider,
+    knowledge: list[dict[str, Any]],
+    user_id: str,
+    org_id: str,
+    logger: Logger,
+    *,
+    is_admin: bool,
+) -> set[str]:
+    """For a turn's knowledge: each source's limit as it is now (``with_current_limits``; a published version froze
+    an older one, or none), then ``hide_names_the_viewer_cannot_open``. A limit that cannot be read is weighed as
+    limited to the creator, so the viewer's own connector list decides. Returns the hidden connector ids."""
+    try:
+        await with_current_limits(graph_provider, knowledge)
+    except Exception as e:
+        # Every source is weighed as limited.
+        error_class.log_failure(logger, "agent.route.failed", e, op="read_connector_limits", include_error_text=False)
+        for k in knowledge:
+            if isinstance(k, dict) and k.get("connectorId"):
+                k["accessLimit"] = AccessLimit.CREATOR.value
+    return await hide_names_the_viewer_cannot_open(graph_provider, [knowledge], user_id, org_id, is_admin=is_admin)
+
+
+async def _refused_sources(
+    graph_provider: IGraphDBProvider, knowledge_lists: Iterable[Sequence[object]], user_id: str, org_id: str, *, is_admin: bool,
+    strict: bool = False,
+) -> list[dict[str, Any]]:
+    """The knowledge sources whose connector is limited and does not admit the user; none for an admin. A failed lookup admits
+    nothing, or with ``strict`` is a 503 (a save must not read an outage as a refusal)."""
+    if is_admin:
+        return []
+    limited = [k for ks in knowledge_lists for k in ks or [] if isinstance(k, dict) and k.get("accessLimit") is not None]
+    if not limited:
+        return []
+    lookup = graph_provider.get_user_connector_instances(
+        collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_id, team_scope=ConnectorScope.TEAM.value,
+        personal_scope=ConnectorScope.PERSONAL.value, apply_access_limit=True, raise_on_error=strict,
+    )
+    if strict:
+        listed = await read_or_503(lookup) or []
+    else:
+        try:
+            listed = await lookup or []
+        except Exception:  # a failed lookup admits nothing
+            listed = []
+    opens = {str(d.get("_key") or d.get("id")) for d in listed if isinstance(d, dict)}
+    return [k for k in limited if str(k.get("connectorId") or "") not in opens]
+
+
+async def keep_hidden_titles(
+    graph_provider: IGraphDBProvider,
+    incoming: dict[str, dict[str, Any]],
+    stored_knowledge: Sequence[object],
+    user_id: str,
+    org_id: str,
+    *,
+    is_admin: bool,
+) -> None:
+    """On an agent save, keep in ``incoming`` (``_parse_knowledge_sources``' output) the saved node titles of every source the
+    limit refuses the editor: the editor was shown that source with its titles left out (``hide_names_the_viewer_cannot_open``),
+    so their copy must not erase them. Their ids and choices stand; a node the source had saved keeps its stored title. When the
+    stored ``filters`` cannot be read, the stored value is kept as it is. An admin, or an editor the limit admits, saves as sent. A
+    connector list that cannot be read is a 503: read as a refusal, it would save the stored titles over the editor's."""
+    stored = {str(k.get("connectorId")): k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")}
+    touched = [stored[cid] for cid in incoming if cid in stored]
+    for k in await _refused_sources(graph_provider, [touched], user_id, org_id, is_admin=is_admin, strict=True):
+        cid = str(k["connectorId"])
+        raw = k.get("filters")
+        saved: object = raw if isinstance(raw, dict) else None
+        if isinstance(raw, str):
+            try:
+                saved = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                saved = None
+        elif raw is None:
+            saved = {}
+        if not isinstance(saved, dict):
+            incoming[cid]["filters"] = raw  # unreadable: what is stored stays
+            continue
+        saved_nodes = saved.get("nodes")
+        if not isinstance(saved_nodes, list):  # stored before nodes were checked: no titles to keep, the editor's choices stand
+            continue
+        titles = {n["id"]: n for n in saved_nodes if isinstance(n, dict) and isinstance(n.get("id"), str) and n.get("name")}
+        if not titles:
+            continue
+        filters = incoming[cid]["filters"]
+        nodes = [dict(n, name=titles[n["id"]]["name"]) if isinstance(n, dict) and n.get("id") in titles else n
+                 for n in filters.get("nodes") or []]
+        present = {n.get("id") for n in nodes if isinstance(n, dict)}
+        chosen = [i for key in ("recordGroups", "records") for i in filters.get(key) or [] if isinstance(i, str)]
+        nodes += [dict(titles[i]) for i in dict.fromkeys(chosen) if i in titles and i not in present]
+        incoming[cid]["filters"] = {**filters, "nodes": nodes}
+
+
+def _without_titles(filters: object) -> object:
+    """``filters`` with the ``name`` of each saved node (``nodes[].name``) left out, as a JSON string when it came as one. A
+    value that is not such an object is returned as it is: an unreadable limit must stay unreadable, never become no limit."""
+    parsed = filters
+    if isinstance(filters, str):
+        try:
+            parsed = json.loads(filters)
+        except ValueError:
+            return filters
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("nodes"), list):
+        return filters
+    stripped = {**parsed, "nodes": [{f: v for f, v in n.items() if f != "name"} if isinstance(n, dict) else n for n in parsed["nodes"]]}
+    return json.dumps(stripped) if isinstance(filters, str) else stripped
+
+
 __all__ = [
     "MAX_CALLER_COLLECTIONS",
     "MAX_COLLECTION_CANDIDATES",
@@ -384,6 +541,8 @@ __all__ = [
     "AgentScope",
     "UnreadableSourceLimitError",
     "admit_caller_project_collections",
+    "hide_names_the_viewer_cannot_open",
+    "keep_hidden_titles",
     "project_files_knowledge",
     "read_source_limit",
     "resolve_agent_filters",

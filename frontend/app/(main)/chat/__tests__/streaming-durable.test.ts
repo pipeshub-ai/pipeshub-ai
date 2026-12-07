@@ -21,7 +21,9 @@ installMemoryStorage('sessionStorage');
 
 vi.mock('@/config', async () => {
   const auth = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
-  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn() };
+  // The chat's extension point as the app wires it by default: no edition hooks.
+  const { defaultChatExtension } = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>('@/app/(main)/chat/chat-extension');
+  return { useAuthStore: auth.useAuthStore, logoutAndRedirect: vi.fn(), chatExtension: defaultChatExtension };
 });
 
 const { useAuthStore } = await import('@/config');
@@ -118,6 +120,19 @@ describe('reattaching the in-flight run (F-13, F-1)', () => {
     ]);
   });
 
+  it('keeps the finished conversation’s stored rows, so its answer keeps the asker its turn names', async () => {
+    fakeApi({});
+    fetchMock.mockImplementation(async (_url, init) =>
+      sseResponse({ chunks: [toWire(completedRun())], signal: init?.signal }),
+    );
+    const slotId = newSlot();
+
+    await resumeActiveDurableRunForSlot(slotId, AGENT, SESSION_ID, RUN_ID);
+
+    // Who asked each turn is read from these rows: without them the finished answer read as the viewer's own.
+    expect(slot(slotId).rawMessages?.map((row) => row._id)).toEqual(['u1', 'b1']);
+  });
+
   it('announces a reattached run that finishes while another chat is open, as a fresh send does (#4249)', async () => {
     fakeApi({});
     fetchMock.mockImplementation(async (_url, init) =>
@@ -129,6 +144,31 @@ describe('reattaching the in-flight run (F-13, F-1)', () => {
     await resumeActiveDurableRunForSlot(slotId, AGENT, SESSION_ID, RUN_ID);
 
     expect(useChatStore.getState().unreadConversationIds.has(SESSION_ID)).toBe(true);
+  });
+
+  it('a reattach that fails with an API error shows its reason; an unexpected error shows the chat fallback', async () => {
+    const { ChatApi } = await import('../api');
+    const { processError } = await import('@/lib/api/api-error');
+    const { AxiosError } = await import('axios');
+    const refused = new AxiosError('Request failed with status code 409');
+    refused.response = {
+      status: 409,
+      statusText: '',
+      headers: {},
+      config: {},
+      data: { error: { code: 'RUN_GONE', message: 'This run was moved to another conversation.' } },
+    } as never;
+    const resume = vi.spyOn(ChatApi, 'resumeDurableAgentRun');
+
+    resume.mockRejectedValueOnce(processError(refused));
+    const refusedSlot = newSlot();
+    await resumeActiveDurableRunForSlot(refusedSlot, AGENT, SESSION_ID, RUN_ID);
+    expect(texts(refusedSlot).at(-1)).toEqual(['assistant', 'This run was moved to another conversation.']);
+
+    resume.mockRejectedValueOnce(new TypeError("Cannot read properties of undefined (reading 'parts')"));
+    const brokenSlot = newSlot();
+    await resumeActiveDurableRunForSlot(brokenSlot, AGENT, SESSION_ID, RUN_ID);
+    expect(texts(brokenSlot).at(-1)).toEqual(['assistant', 'An error occurred. Please try again.']);
   });
 
   it('asks nothing for a conversation with no run in flight', async () => {

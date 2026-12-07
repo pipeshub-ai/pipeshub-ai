@@ -265,39 +265,6 @@ async def test_the_user_override_point_still_decides_the_user(
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason="_get_user_app_ids is defined as an override point but has no "
-           "caller in the service package; v2 gates on the access context instead",
-)
-async def test_the_app_gate_override_point_is_still_consulted(
-    logger, provider, config_service
-) -> None:
-    """A subclass overriding only `_get_user_app_ids`
-    should still change which apps the request may reach.
-
-    It does not. The method survives the v2 rewrite, so the override compiles and
-    looks effective, but nothing calls it — the gate comes from
-    `get_knowledge_hub_access_context_v2`. A subclass relying on it would
-    widen or narrow nothing, with no error to notice.
-    """
-    consulted: list[tuple[str, str]] = []
-
-    class _OverridingService(KnowledgeHubService):
-        async def _get_user_app_ids(self, user_key: str, org_id: str) -> list[str]:
-            consulted.append((user_key, org_id))
-            return ["override-app"]
-
-    service = _OverridingService(
-        logger=logger, graph_provider=provider, config_service=config_service
-    )
-    provider.get_knowledge_hub_root_nodes_v2.return_value = envelope([])
-    await service.get_nodes(user_id="u1", org_id="o1")
-
-    assert consulted, "the override point was never consulted"
-
-
-@pytest.mark.asyncio
 async def test_a_global_search_is_partitioned(service, provider) -> None:
     """The one mode that fans out across partitions and merges."""
     page = SearchPage(rows=[row("r1", "Report")], total=1, counts_by_type={"record": 1},
@@ -569,7 +536,8 @@ async def test_a_user_lookup_that_finds_the_memory_pool_spent_is_busy_not_an_unk
 
     assert (result.success, result.errorCode) == (False, 503)
     assert result.error != "User not found"
-    assert provider.get_user_by_user_id.call_args.kwargs == {"raise_on_error": True}
+    # The person's record in the request's org (a person in two orgs has one in each).
+    assert provider.get_user_by_user_id.call_args.kwargs == {"raise_on_error": True, "org_id": "o1"}
     provider.get_knowledge_hub_root_nodes_v2.assert_not_called()
 
 
@@ -1064,7 +1032,7 @@ async def test_collection_rows_carry_the_collection_role(service, provider) -> N
     ]
     provider.get_user_kb_permission.return_value = "WRITER"
     await service._stamp_collection_roles(rows, "uk1")
-    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1")
+    provider.get_user_kb_permission.assert_awaited_once_with("kb-1", "uk1", org_id=None)
     assert [r.get("userRole") for r in rows] == ["WRITER", "WRITER", "READER", None]
 
 
@@ -1078,7 +1046,7 @@ async def test_collection_roles_are_looked_up_together(service, provider) -> Non
     ]
     running = most_at_once = 0
 
-    async def role(kb_id: str, user_key: str) -> str:
+    async def role(kb_id: str, user_key: str, **_: object) -> str:
         nonlocal running, most_at_once
         running += 1
         most_at_once = max(most_at_once, running)

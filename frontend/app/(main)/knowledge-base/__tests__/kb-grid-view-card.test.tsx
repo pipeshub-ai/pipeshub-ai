@@ -104,7 +104,7 @@ describe('grid card', () => {
     const onSelectAll = vi.fn();
     const other = hubNode({ id: 'r2', name: 'Notes.txt' });
     renderGrid([record, other], { selectedItems: new Set(['r1']), onSelectAll });
-    expect(screen.getByRole('checkbox', { name: 'Select Notes.txt' }).parentElement?.style.visibility).toBe('visible');
+    expect(screen.getByRole('checkbox', { name: 'Select Notes.txt' }).parentElement?.style.opacity).toBe('1');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
     expect(onSelectAll).toHaveBeenCalled();
   });

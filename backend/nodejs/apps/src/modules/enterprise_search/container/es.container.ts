@@ -1,3 +1,9 @@
+import { AGENT_HARNESS_CLASSIC_TURNS } from '../../agent-harness/binders/tokens';
+import {
+  type ClassicTurnPipelines,
+  InProcessClassicTurns,
+} from '../utils/in-process-turn';
+import { createScheduledTurnPipelines } from '../routes/es.routes';
 import { etcdComponentLogins } from '../../agent-harness/adapters/etcd/etcd-component-roles';
 import { createGroupMembership } from '../../../libs/repositories/agent-harness/group-membership';
 import {
@@ -12,6 +18,7 @@ import { RedisOrgEraser } from '../../agent-harness/adapters/redis/redis-org-era
 import { createOrgDeletedAnnouncer } from '../../../libs/repositories/agent-harness/org-deleted-announcer';
 import { MailService as AuthMailService } from '../../auth/services/mail.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { redactRunConversationFor } from '../utils/utils';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
@@ -28,6 +35,7 @@ import {
   prepareAgentHarnessStore,
   startAgentHarnessBackgroundServices,
   startSessionErasureServices,
+  startScheduleServices,
   stopAgentHarnessBackgroundServices,
 } from '../../agent-harness/composition';
 import {
@@ -92,6 +100,7 @@ import { createApproverPeople } from '../../../libs/repositories/agent-harness/a
 import {
   isAgentHarnessInfrastructureReady,
   recordOrgHarnessReader,
+  recordOrgSchedulesReader,
 } from '../../agent-harness/config';
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
 import { RedisLiveBus } from '../../agent-harness/adapters/redis/redis-live-bus';
@@ -104,6 +113,10 @@ import { LiveBusCapabilityProbe } from '../../agent-harness/adapters/redis/live-
 import { createConversationReader } from '../../../libs/repositories/agent-harness/conversation-reader';
 import { createSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import { createConversationEraser } from '../../../libs/repositories/agent-harness/conversation-eraser';
+import {
+  defaultPurgeSteps,
+  withConversationLeftovers,
+} from '../lifecycle/janitor-tasks';
 import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
@@ -122,6 +135,15 @@ import {
 import { controlPlaneEventBroker } from '../../agent-harness/adapters/messaging/control-plane-event-broker';
 import { harnessRedisProvider } from '../../agent-harness/adapters/redis/harness-redis';
 import { configurationCipher } from '../../agent-harness/adapters/configuration/encrypted-config-document-store';
+import { ProjectServiceAccessAdapter } from '../../projects/services/project-access.adapter';
+import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
+import { MongoUserDirectory } from '../../user_management/services/user-directory.service';
+import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
+import { IConversationGuards } from '../services/conversation/http/conversation-guards';
+import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
+import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
+import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
+import { configureVisibility } from '../services/conversation/privacy/visibility';
 
 const loggerConfig = {
   service: 'Enterprise Search Service',
@@ -151,6 +173,10 @@ export class EnterpriseSearchAgentContainer {
       .bind<AppConfig>('AppConfig')
       .toDynamicValue(() => appConfig) // Always fetch latest reference
       .inTransientScope();
+    // The reader check asks the query service which records a reader may open.
+    configureVisibility({
+      appConfig: () => container.get<AppConfig>('AppConfig'),
+    });
     // Initialize and bind services
     await this.initializeServices(container, appConfig);
 
@@ -194,6 +220,21 @@ export class EnterpriseSearchAgentContainer {
       container
         .bind<AuthMiddleware>('AuthMiddleware')
         .toConstantValue(authMiddleware);
+      container
+        .bind<IConversationGuards>(CONVERSATION_TYPES.ConversationGuards)
+        .toConstantValue(
+          new DefaultConversationGuards({
+            projects: new ProjectServiceAccessAdapter(),
+            teamIdsOf: (req) => resolveCallerTeamIds(req, appConfig),
+          }),
+        );
+      container
+        .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
+        .toConstantValue({
+          feed: new RepositoryConversationHistory(),
+          users: new MongoUserDirectory(),
+          appConfig,
+        });
       // The Redis the workers stream token deltas to (REPORT 6.2.4); only
       // touched when the deployment asked for the harness.
       const configurationManagerConfig =
@@ -256,6 +297,17 @@ export class EnterpriseSearchAgentContainer {
         ...harnessOrgStops(harnessEditionOf(container), keyValueStoreService),
       });
       recordOrgHarnessReader(orgHarnessReaderOf(rollout));
+      const scheduledRuns = new PlatformScheduledRuns(orgSettings);
+      recordOrgSchedulesReader((orgId) => scheduledRuns.enabled(orgId));
+      // ADR-SCH-02 D3: a schedule's firing on classic chat is the chat route's own turn, started in this process.
+      let turnPipelines: ClassicTurnPipelines | null = null;
+      container
+        .bind(AGENT_HARNESS_CLASSIC_TURNS)
+        .toConstantValue(
+          new InProcessClassicTurns(
+            () => (turnPipelines ??= createScheduledTurnPipelines(container)),
+          ),
+        );
       bindAgentHarness(container, {
         edition: harnessEditionOf(container),
         sessions: createChatSessionRepository(),
@@ -271,6 +323,8 @@ export class EnterpriseSearchAgentContainer {
         gatewayTokens: createGatewayTokenStores(keyValueStoreService),
         inlineClaimer: () => appConfig.aiBackend,
         conversationReader: createConversationReader(),
+        conversationView: (viewer, conversation, opts) =>
+          redactRunConversationFor(appConfig, viewer, conversation, opts),
         // D-SLACK-ASK: a Slack turn's end, posted into its thread by the bot that answers it.
         slackThreads: new SlackBotThreadReplies(
           async () =>
@@ -357,7 +411,7 @@ export class EnterpriseSearchAgentContainer {
         },
         schedules: {
           actors: createActorAuthority(() => appConfig.jwtSecret),
-          setting: new PlatformScheduledRuns(orgSettings),
+          setting: scheduledRuns,
           // TR-07: a run's end in the inbox, and by email and Slack where the schedule and the org allow.
           slackBots: agentSlackBots,
           notifier: harnessNotices,
@@ -397,7 +451,15 @@ export class EnterpriseSearchAgentContainer {
           ),
         },
         erasure: {
-          conversations: createConversationEraser(queryServiceEraser),
+          conversations: withConversationLeftovers(
+            createConversationEraser(queryServiceEraser),
+            defaultPurgeSteps(() => ({
+              aiBackend: appConfig.aiBackend,
+              jwtSecret: appConfig.jwtSecret,
+              scopedJwtSecret: appConfig.scopedJwtSecret,
+              storageEndpoint: appConfig.storage.endpoint,
+            })),
+          ),
           artifacts: queryServiceEraser,
           traces: queryServiceEraser,
           liveBus: liveStreams,
@@ -464,6 +526,7 @@ export class EnterpriseSearchAgentContainer {
         container,
         container.get<Logger>('Logger'),
       );
+      await startScheduleServices(container, container.get<Logger>('Logger'));
       await preparePolicyStore(container.get<Logger>('Logger'));
       this.logger.info(
         'Enterprise Search Agent services initialized successfully',
