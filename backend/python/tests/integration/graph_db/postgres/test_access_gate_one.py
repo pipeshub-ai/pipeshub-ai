@@ -14,7 +14,6 @@ from app.core.db import DbConfig, KernelDB
 from app.models.permission import RETIRED_ROLES
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import permissions as perm
-from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.permissions import _ROLE_RANK
 from tests.support import plan_gate
 
@@ -198,10 +197,9 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
 
 
 async def _gate_plan(pg_db, org: str, user: str) -> list:
-    """The gate statement's plan for ``user`` (EXPLAIN ANALYZE, BUFFERS, JSON), under the settings ``_gate_rows`` reads it with."""
+    """The gate statement's plan for ``user`` (EXPLAIN ANALYZE, BUFFERS, JSON)."""
     async def go(tx) -> list:
-        async with seeks(tx):
-            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
         return json.loads(got) if isinstance(got, str) else got
     return await pg_db.run(go, isolation="repeatable_read")
 
@@ -213,10 +211,9 @@ def _cte_buffers(plan: list, name: str) -> int:
 
 
 async def _gate_buffers(pg_db, org: str, user: str) -> tuple[int, list[str]]:
-    """The gate statement's buffers for ``user``, under the settings ``_gate_rows`` reads it with, and its reads of graph.edges that no grantee or user bounds."""
+    """The gate statement's buffers for ``user``, and its reads of graph.edges that no grantee or user bounds."""
     async def go(tx) -> tuple[int, list[str]]:
-        async with seeks(tx):
-            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
         plan = json.loads(got) if isinstance(got, str) else got
         top = plan[0]["Plan"]
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"], plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")
@@ -268,9 +265,9 @@ async def test_the_gate_reads_the_users_own_app_edges_not_every_grant_on_the_app
 
 
 @pytest.mark.pg_table_lock           # analyses the shared edges and nodes tables
-async def test_an_org_with_many_apps_reads_each_grantee_by_its_range_not_one_seek_per_app(w: World, pg_db, org_ctx) -> None:  # noqa: F811
-    """An org can hold many apps (a personal connector is one per user). A grantee holding many edges is then read by its range, not by one seek per app: with 2,000
-    apps and grants on records held by the viewer and its group, the apps arm's cost stays about as it was, and the answer the same."""
+async def test_an_org_with_many_apps_reads_each_grantee_once_not_once_per_app(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """An org can hold many apps (a personal connector is one per user). A grantee's edges to apps are read in one seek, never one per app: with 2,000 apps and
+    grants on records held by the viewer and its group, the apps arm's cost stays about as it was, and the answer the same."""
     await _world(w)
     with org_ctx(w.org):
         before = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
@@ -294,3 +291,28 @@ async def test_an_org_with_many_apps_reads_each_grantee_by_its_range_not_one_see
     # one seek per app for each of the grantees' heavy ranges would cost thousands of buffers in the apps arm (``ap``); the gated-apps arm (``ga``) reads
     # every app's document for its access limit whatever this arm does
     assert crowded < alone + 200, (alone, crowded)
+
+
+
+@pytest.mark.pg_table_lock           # analyses the shared edges and nodes tables
+async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """Every read of graph.edges in the apps arm is a seek of edges_app_by_holder by the grantee (graph_0032): the primary key's range of a grantee also holds
+    its grants on records, and a read by target holds every grant on an app."""
+    await _world(w)
+    with org_ctx(w.org):
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+            SELECT $1, 'permission', 'organizations', $1, 'records', 'z' || i, jsonb_build_object('type', 'ORG', 'role', 'READER') FROM generate_series(0, 19999) i
+            UNION ALL SELECT $1, 'permission', 'users', 'x' || (i % 500), 'records', 'y' || i, jsonb_build_object('type', 'USER', 'role', 'READER')
+              FROM generate_series(0, 19999) i""", w.org), write=True)
+        try:
+            await _analyse()
+            plan = await _gate_plan(pg_db, w.org, "u")
+        finally:      # the next tests plan with statistics of the graph they write, not of these rows
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND (from_id LIKE 'x%' OR from_id = $1 AND to_coll = 'records')", w.org), write=True)
+            await _analyse()
+    ap = next(n for n in plan_gate.nodes(plan) if n.get("Subplan Name") == "CTE ap")
+    # the team rule's lookup of the user's own role in a team (``ut``) is its own read, by the team
+    reads = [n for n in plan_gate.scans(ap, "edges") if "'teams'" not in f"{n.get('Index Cond', '')} {n.get('Filter', '')}"]
+    assert reads, ap
+    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_holder\w*|edges_app_by_holder\w*") for n in reads), \
+        [(n["Node Type"], plan_gate.bounds(n)) for n in reads]
