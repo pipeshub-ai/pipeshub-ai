@@ -128,6 +128,7 @@ class TestHindiRecordsTakeEnglishRules:
             # After a label separator or opening bracket, with no space.
             ("नाम:डॉ. शर्मा आए। अगला वाक्य।", ["नाम:डॉ. शर्मा आए। ", "अगला वाक्य।"]),
             ("लेखक (डॉ. वर्मा) आए। अगला वाक्य।", ["लेखक (डॉ. वर्मा) आए। ", "अगला वाक्य।"]),
+            ("नाम-डॉ. शर्मा आए। अगला वाक्य।", ["नाम-डॉ. शर्मा आए। ", "अगला वाक्य।"]),
             # Everyday words that are also letter names or units, inside a dotted run or after a number.
             ("इसे जी.आई. डायट कहते हैं.", ["इसे जी.आई. डायट कहते हैं."]),
             ("लेखक डी. के. गुप्ता हैं. अंत.", ["लेखक डी. के. गुप्ता हैं. ", "अंत."]),

@@ -56,7 +56,7 @@ _ABBREVIATIONS = frozenset(
 # only in a dotted run or after a number ("जी.आई.", "डी. के.", "१८० कि.", "से. मी.").
 _AMBIGUOUS_ABBREVIATIONS = frozenset("आई के से कि मी पी जी ओ কে কি আর ও এ সে জি".split())
 _ABBREVIATION_END_RE = re.compile(
-    r"(?:([.\d])\s*|[\s(\[\"'\u201c\u2018:;,/\u2013\u2014])([\u0900-\u0963\u0966-\u097f\u0980-\u09e3\u09e6-\u09ff]+)\.\s*$"
+    r"(?:([.\d])\s*|[\s(\[\"'\u201c\u2018:;,/\-\u2013\u2014])([\u0900-\u0963\u0966-\u097f\u0980-\u09e3\u09e6-\u09ff]+)\.\s*$"
 )
 # Text with no Devanagari or Bengali letter has none of the tokens above: it skips the rejoin.
 _INDIC_LETTER_RE = re.compile(r"[\u0900-\u09ff]")
