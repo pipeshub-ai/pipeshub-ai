@@ -251,29 +251,28 @@ async def test_a_connector_distrusted_while_another_ones_trust_is_read_takes_all
     assert {"L1", "A1"} <= seen(got) and got == await as_before(p, all_records(p, org, "u1")), got
 
 
-@pytest.mark.pg_table_lock           # vacuums and analyses the shared tables
+@pytest.mark.pg_table_lock           # analyses the shared tables
 async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(pg_db, monkeypatch) -> None:
     """The viewer holds 500, then 5,000 grants in another connector. The grant statements All Records runs (the read by id of every grant, kg's read of the grants, the check's
     reads per node): read by id, every grant costs its edge and its graph node (about 3 blocks a grant, once); read as kg keys, a range of members per principal, many to a block
-    (about a fifth of a block a grant, once per connector page: two here)."""
+    (about a fifth of a block a grant, once per connector page: two here).
+
+    The reads are judged on tables the test has analysed: a table the planner has not seen the rows of is estimated as empty, and kg's read of the grants then takes
+    ``scope_members_by_node`` (the whole organisation, under the grants' filter) where it takes ``scope_members_viewer`` (the viewer's range) once it knows them. Whether
+    autovacuum had analysed ``kg.scope_members`` by then followed the tests that ran before this one: 120 blocks a read at 5,000 grants analysed, 847 not."""
     real = uow.Tx.fetch
     blocks: list[int] = []
-    reads: list[tuple[str, int, str]] = []      # (statement, blocks, the plan's scans): what a failure of the bound below is read from
+    reads: list[tuple[str, int, str]] = []      # (statement, blocks, the indexes it read): what a failure of the bound below is read from
 
     async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
         if any(n in sql for n in GRANT_READS):
             plan = json.loads(await self._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args))
             blocks.append(plan[0]["Plan"]["Shared Hit Blocks"] + plan[0]["Plan"]["Shared Read Blocks"])
-            scans = [f"{n['Node Type']} {n.get('Index Name') or n.get('Relation Name')} x{n.get('Actual Loops')}" for n in plan_gate.nodes(plan) if n.get("Relation Name")]
-            reads.append((next(n for n in GRANT_READS if n in sql), blocks[-1], "; ".join(scans)))
+            reads.append((next(n for n in GRANT_READS if n in sql).split(":")[1].split(" ")[0], blocks[-1], ",".join(str(n.get("Index Name")) for n in plan_gate.nodes(plan) if n.get("Index Name"))))
         return await real(self, sql, *args)
     p = prov(pg_db)
     by_size: dict[int, int] = {}
     detail: dict[int, list[tuple[str, int, str]]] = {}
-    # Where a new row lands depends on the free space earlier tests left in these tables (deleted organisations): a viewer's grants placed in
-    # freed pages all over the table cost a block each, where placed at the end they share blocks. Start from tables rewritten compact, so the
-    # blocks measured are those of the reads and not of the tests that ran before this one.
-    await _admin("VACUUM (FULL, ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links")
     for n in (500, 5000):
         org = new_org()
         await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "L1")])
@@ -281,9 +280,7 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
             await p.batch_upsert_nodes([{**kgg._rec(f"B{i:05d}", "app2"), "orgId": org} for i in range(n)], "records")
             await p.batch_create_edges([kgg._perm("u1", "users", f"B{i:05d}") for i in range(n)], "permission")
         await drain_org(pg_db, org)
-        # which pages autovacuum has marked all-visible and what it has analysed by now also follows the tests that ran before this one:
-        # judge the reads on tables vacuumed and analysed here, as the seek gate of test_kg_read.py does
-        await _admin("VACUUM (ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links")
+        await _admin("VACUUM (ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links, kg.scope_members, kg.principal_closure")
         monkeypatch.setattr(uow.Tx, "fetch", fetch)
         blocks.clear()
         reads.clear()
