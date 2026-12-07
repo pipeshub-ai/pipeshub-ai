@@ -61,26 +61,21 @@ ENDPOINTS: dict[str, str] = {
     "graphql": r"^/api/graphql$",
     "tree": rf"^/api/v4/projects/{PID}/repository/tree$",
 }
-# Read only when the GraphQL walk fails: the REST listing of the tree is its fallback.
-FALLBACK_ONLY = ("tree",)
 # Read only by a first or a full sync (the whole repository's walk, and the code changes and commits of each merge
 # request); every other run compares commits and reads what changed.
-FULL_ONLY = ("graphql", "tree", "merge_request_changes", "merge_request_commits")
-# What each endpoint's faults can reach: endpoints that can hide behind another (an issue's notes are only read for an
-# issue the listing returned) are in the same group, and a group is faulted by itself in the lasting matrix.
-GROUPS: list[list[str]] = [
-    ["user"], ["project"], ["group", "group_members"], ["project_members"], ["issues", "issue", "issue_notes"],
-    ["merge_requests", "merge_request", "merge_request_notes"], ["merge_request_changes", "merge_request_commits"],
-    ["branch"], ["compare"], ["commits"], ["files"], ["uploads"], ["graphql"], ["graphql", "tree"],
-]
+FULL_ONLY = ("graphql", "merge_request_changes", "merge_request_commits")
+# The lasting matrix faults each endpoint by itself, so every fault fires: a lasting fault on one endpoint stops the
+# reads behind it (an issue's notes are only read for an issue the listing returned; a merge request's commits only once
+# its code changes were read).
+GROUPS: list[list[str]] = [[n] for n in ENDPOINTS]
 
 
-# OUTCOME pins: the endpoint groups whose lasting fault still leaves a run recorded as succeeded while PipesHub differs
+# OUTCOME pins: the endpoints whose lasting fault still leaves a run recorded as succeeded while PipesHub differs
 # from GitLab (the change that was not read is missing). Safety holds for them (nothing lost, nobody gains). Each is a
 # known gap, with its cause: GitLab answering 403 or 404 is taken for "refused for good: an answer, not a gap"
 # (backend/python/app/connectors/sources/gitlab/connector.py note_failed_read), so the run carries on without it.
 # The branch read too (repos.py): its 403 ends the code step with nothing read, so a new file stays missing.
-SILENT_403: set[str] = {"project", "issues+issue+issue_notes", "merge_requests+merge_request+merge_request_notes", "branch"}
+SILENT_403: set[str] = {"project", "issues", "merge_requests", "branch"}
 
 
 def fold(path: str) -> str:
@@ -118,8 +113,7 @@ class TestGitLabSimFailure:
         called = [c["path"] for c in w.sim.calls() if c["status"] < 400 or c["status"] in (301,)]
         unmatched = sorted({fold(p) for p in called if not any(re.search(rx, p) for rx in ENDPOINTS.values())})
         assert not unmatched, f"the connector calls endpoints the fault matrix does not name: {unmatched}"
-        unused = sorted(n for n, rx in ENDPOINTS.items()
-                        if n not in FALLBACK_ONLY and not any(re.search(rx, p) for p in called))
+        unused = sorted(n for n, rx in ENDPOINTS.items() if not any(re.search(rx, p) for p in called))
         assert not unused, f"endpoints of the matrix the connector never called: {unused}"
 
     async def _recovers(self, w: GitLabWorld, rule_for, label: str, names: list[str] | None = None) -> None:
@@ -127,7 +121,7 @@ class TestGitLabSimFailure:
         full sync."""
         assert succeeded(await w.start(base_instance()))
         for full in (False, True):
-            chosen = [n for n in (names or list(ENDPOINTS)) if (n in FULL_ONLY) == full and n not in FALLBACK_ONLY]
+            chosen = [n for n in (names or list(ENDPOINTS)) if (n in FULL_ONLY) == full]
             if not chosen:
                 continue
             await churn(w)
@@ -159,10 +153,14 @@ class TestGitLabSimFailure:
         await churn(w)
         w.faults(*[fault(ENDPOINTS[n], code) for n in group])
         outcome = await w.sync(full=any(n in FULL_ONLY for n in group))
-        if "commits" in group:
-            await w.wait_fired(ENDPOINTS["commits"])  # read by the timestamp task the run starts as it ends
         try:
-            w.clear_faults()
+            # Some reads come after the run ends: the timestamp task's commits, a merge request's while it is indexed.
+            for n in group:
+                await w.wait_fired(ENDPOINTS[n])
+        except AssertionError as exc:
+            unsafe.append(f"{label}: {exc}")
+        try:
+            w.clear_faults(every_rule=True)
         except AssertionError as exc:
             unsafe.append(f"{label}: {exc}")
         after = await w.holdings()
