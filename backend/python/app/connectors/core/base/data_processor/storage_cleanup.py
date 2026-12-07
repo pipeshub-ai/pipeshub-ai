@@ -640,5 +640,5 @@ class StorageCleanupHelper:
             await self._get_session(), nodejs_endpoint, headers, old_path, new_path,
             virtual_record_id=virtual_record_id, virtual_record_ids=virtual_record_ids,
         )
-        self.logger.info("✅ Moved storage tree", extra={"moved": result.get("moved")})
+        self.logger.info("Moved storage tree", extra={"moved": result.get("moved")})
         return result

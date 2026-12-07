@@ -66,10 +66,10 @@ from app.telemetry.modules.record_storage_metrics import (
     record_retire_mark,
     record_store_switch,
 )
-from app.utils.jwt import mint_service_token
-from app.utils.request_context import inject_request_headers
 from app.utils.error_class import log_failure
+from app.utils.jwt import mint_service_token
 from app.utils.logging_fields import log_event
+from app.utils.request_context import inject_request_headers
 from app.utils.storage_move import MoveTreeSourceMissing, post_move_tree
 from app.utils.storage_path import build_hierarchical_storage_path
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -1110,7 +1110,7 @@ class BlobStorage(Transformer):
             return None
         record = await self._decode_record(data, lease)
         self.logger.debug(
-            "✅ Successfully retrieved the record from storage for virtual_record_id: %s",
+            "Retrieved the record from storage for virtual_record_id: %s",
             virtual_record_id,
         )
         return record
@@ -3684,7 +3684,7 @@ class BlobStorage(Transformer):
                     if keep_raw:
                         sizing["raw"] = body
                 self.logger.debug(
-                    "✅ Successfully retrieved the record from storage for virtual_record_id: %s",
+                    "Retrieved the record from storage for virtual_record_id: %s",
                     virtual_record_id,
                 )
                 return record
