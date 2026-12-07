@@ -49,13 +49,13 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: () => true,
 }));
 vi.mock('@/app/(main)/components/full-name-dialog', () => ({ FullNameDialog: nothing }));
-vi.mock('@/app/components/license-notices/license-banners', () => ({ LicenseBanners: nothing }));
 vi.mock('@/app/components/electron/server-url-setup', () => ({ ServerUrlGuard: passthrough }));
 vi.mock('@/app/(main)/notifications/websocket-manager', () => ({ NotificationProvider: nothing }));
 vi.mock('@/app/(main)/notifications/panel', () => ({ NotificationsPanel: nothing }));
 vi.mock('@/app/components/sidebar/sidebar-expand-button', () => ({ SidebarExpandButton: nothing }));
 vi.mock('@/app/components/sidebar/use-nav-hidden', () => ({ useNavHidden: () => false }));
 vi.mock('@/app/(main)/components/mobile-menu-button', () => ({ MobileMenuButton: nothing }));
+vi.mock('@/app/components/license-notices/license-banners', () => ({ LicenseBanners: nothing }));
 vi.mock('@/lib/harness-jobs/use-inbox-live', () => ({ useInboxLive: () => {} }));
 vi.mock('@/lib/store/language-store', () => ({ useLanguageStore: (select: (s: unknown) => unknown) => select({ language: 'en' }) }));
 
