@@ -1,6 +1,7 @@
 """Unit tests for app.telemetry.pusher — the metrics push loop."""
 
 import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -288,11 +289,11 @@ class TestRunLoop:
         real_logger(pusher)
         for exc in (ConnectionError(secret), RuntimeError(secret)):  # WARNING without a stack; ERROR with one
             pusher._config_service.get_config = AsyncMock(side_effect=exc)
-            with patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
-                try:
-                    await pusher._run()
-                except asyncio.CancelledError:
-                    pass
+            with (
+                patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)),
+                contextlib.suppress(asyncio.CancelledError),
+            ):
+                await pusher._run()
 
         lines = [r for r in caplog.records if r.getMessage() == "telemetry.push.failed"]
         assert [r.levelno for r in lines] == [logging.WARNING, logging.ERROR]
