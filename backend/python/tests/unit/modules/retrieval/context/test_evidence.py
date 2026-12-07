@@ -292,6 +292,24 @@ class TestTokenBudget:
         assert evidence_tokens_of(chosen.units, records) <= 400
 
     @pytest.mark.asyncio
+    async def test_one_table_larger_than_the_budget_keeps_the_rows_that_best_match_the_question(self) -> None:
+        records = {"a": _record("a")}
+        rows = [
+            {"content": f"Sensor batch {i}: calibration drift {i}.0 mV, shipped week {i}", "block_type": "table_row",
+             "block_index": i, "virtual_record_id": "a"}
+            for i in range(300)
+        ]
+        rows[217]["content"] = "Kelpie K5 tide gauge moon cycle: drift 0.4 mV, shipped week 217"
+        table = {"virtual_record_id": "a", "block_index": 0, "block_type": "table", "metadata": {}, "score": 0.9,
+                 "content": ("Calibration log", rows)}
+        chosen = await select_evidence([table], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=400))
+        [kept] = chosen.units
+        kept_rows = kept["content"][1]
+        assert 0 < len(kept_rows) < len(rows) and rows[217] in kept_rows
+        assert [r["block_index"] for r in kept_rows] == sorted(r["block_index"] for r in kept_rows)
+        assert evidence_tokens_of(chosen.units, records) <= 400
+
+    @pytest.mark.asyncio
     async def test_a_large_passage_does_not_push_out_the_smaller_ones_after_it(self) -> None:
         records = {v: _record(v) for v in "abc"}
         access = dict.fromkeys(records, {})

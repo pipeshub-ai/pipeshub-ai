@@ -682,10 +682,42 @@ _MD_LINK = re.compile(r"\[([^\[\]\n]*)\]\([^()\s]*\)")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s|\n")
 # The answer's first sentence names the subject; past this it is a list, not a sentence.
 _ANSWER_CHARS = 300
-# What a turn names: a quoted term, a code with a digit (E-22, BP-9), an acronym, a name of several capitalised words.
-_NAMED = re.compile(
-    r"'([^'\n]{3,40})'|\"([^\"\n]{3,40})\"|(\b[A-Z][A-Za-z]*-?\d(?:[\w.-]*\w)?|\b[A-Z]{2,}[\w-]*|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)"
+# A quoted term. The marks must stand apart from words, so an apostrophe ("didn't", "team's", "O'Brien") is no quote.
+_QUOTED = re.compile(r"(?<!\w)(?:'([^'\n]{3,40})'|\"([^\"\n]{3,40})\"|\u2018([^\u2019\n]{3,40})\u2019|\u201c([^\u201d\n]{3,40})\u201d)(?!\w)")
+# A word in any script, joined across ".-'" inside it ("E-22", "O'Brien", "3.3").
+_TOKEN = re.compile(r"[^\W_](?:[\w.'\u2019-]*[^\W_])?")
+# Words a sentence or question starts with: capitalised by grammar, never the start of a name.
+_NOT_NAME_START = frozenset(
+    "A An And Are At But By Can Could Did Do Does For From Had Has Have How I If In Is It Its Of On Or So That The "
+    "Their There These This Those To Was We Were What When Where Which Who Whom Whose Why Will With Would You Your"
+    .split()
 )
+
+
+def _named(text: str) -> list[str]:
+    """What ``text`` names: quoted terms, codes (a capital and a digit: "E-22", "ÉCOLE-3"), acronyms, and names of two
+    or more capitalised words in a row ("Café Müller"), in any script that has capitals."""
+    names = [next(group for group in m.groups() if group) for m in _QUOTED.finditer(text)]
+    run: list[str] = []
+    run_end = -1
+    for m in _TOKEN.finditer(text):
+        word = m.group(0)
+        letters = [c for c in word if c.isalpha()]
+        code = bool(letters) and word[0].isupper() and any(c.isdigit() for c in word)
+        acronym = len(letters) >= 2 and all(c.isupper() for c in letters)
+        capitalised = bool(letters) and word[0].isupper() and word not in _NOT_NAME_START
+        if run and not (capitalised and not code and not acronym and text[run_end:m.start()] == " "):
+            if len(run) >= 2:
+                names.append(" ".join(run))
+            run = []
+        if code or acronym:
+            names.append(word)
+        elif capitalised:
+            run.append(word)
+            run_end = m.end()
+    if len(run) >= 2:
+        names.append(" ".join(run))
+    return names
 
 
 def contextual_query(query: str, previous_conversations: list[dict[str, Any]] | None) -> str:
@@ -706,10 +738,7 @@ def contextual_query(query: str, previous_conversations: list[dict[str, Any]] | 
         (str(row.get("content") or "") for row in rows[last + 1:] if row.get("role") == "bot_response"), "",
     )
     sentence = _SENTENCE_END.split(_MD_LINK.sub(r"\1", answer).strip(), maxsplit=1)[0][:_ANSWER_CHARS]
-    named = dict.fromkeys(
-        next(group for group in match.groups() if group)
-        for text in (previous, sentence) for match in _NAMED.finditer(text)
-    )
+    named = dict.fromkeys(name for text in (previous, sentence) for name in _named(text))
     return f"{query}\n{' '.join(named) or previous}"
 
 

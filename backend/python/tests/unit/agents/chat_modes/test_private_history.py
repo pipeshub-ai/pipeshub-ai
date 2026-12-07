@@ -5,8 +5,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from app.agent_loop_lib.core.messages import AssistantMessage, UserMessage
 from app.agent_loop_lib.core.types import Goal
+from app.agents.chat_modes.evidence import replayable_answer
 from app.agents.chat_modes.private_history import (
     kept_from,
     private_history_messages,
@@ -165,3 +168,46 @@ class TestCitationsOfEarlierTurns:
             _turn("One?", f"Partial [1]({_LINK})", status="failed"), history_tokens=None, history_low_tokens=None,
         )
         assert extract_text(replayed).startswith("Partial\n\n") and _LINK not in extract_text(replayed)
+
+
+class TestOnlyCitationsChange:
+    """Only citation links and id markers leave a replayed answer, with the blanks and separators that only stood
+    between them; code, other links and prose punctuation stay byte for byte."""
+
+    @pytest.mark.parametrize("answer", [
+        "```python\nvals = arr[1](x)\nm = a[1, :]\nref1 = load()\n```",
+        "```csv\nName,,Age\nBob,,42\n```",
+        "```\nNAME     STATUS   AGE\npod-a    Running  3d\n```",
+        "Run `curl https://status.example.com/health` to check.",
+        f"Inline `a[1]({_LINK})` stays.",
+        "Values: 1, 2, 3, ... and so on; ; done.",
+        "Let S = {a, b, }; f(x, ) and t = (1, ).",
+        "See [the onboarding guide](https://docs.example.com/onboarding) for details.",
+        "Contact [support](mailto:help@example.com) or www.example.com.",
+        f"![diagram]({_LINK}) shows it.",
+        "Two  spaces and a tab\there stay.",
+        "~~~\n[1](https://x.example/record/r/preview#blockIndex=1) in a tilde fence\n~~~",
+        "",
+    ])
+    def test_what_is_not_a_citation_is_untouched(self, answer: str) -> None:
+        assert replayable_answer(answer) == answer
+
+    @pytest.mark.parametrize(("answer", "replayed"), [
+        (f"The cap is 10% [1]({_LINK}), [2]({_LINK}).", "The cap is 10%."),
+        (f"हार्बरलाइन अनुबंध में अपटाइम 99.7% है [1]({_LINK})। क्रेडिट 10% तक सीमित है [2]({_LINK}), [3]({_LINK})।",
+         "हार्बरलाइन अनुबंध में अपटाइम 99.7% है। क्रेडिट 10% तक सीमित है।"),
+        (f"状态 ✅ ok [1]({_LINK}); naïve café — done [2]({_LINK}).", "状态 ✅ ok; naïve café — done."),
+        (f"| OC-12B | 2,400 [1]({_LINK}) |\n| BP-9 | 12 [2]({_LINK}) |", "| OC-12B | 2,400 |\n| BP-9 | 12 |"),
+        (f"[1]({_LINK}) Opening citation.", "Opening citation."),
+        (f"See [the SLA]({_LINK}) and [the guide](ref2).", "See the SLA and the guide."),
+        ("The refund ref2 policy and prefix_ref3 and [ref4].", "The refund policy and prefix_ref3 and."),
+        (f"Code `x[1]` then text [1]({_LINK}) and ```inline``` end.", "Code `x[1]` then text and ```inline``` end."),
+        (f"Before\n```\n[1]({_LINK})\n```\nafter [1]({_LINK}).", f"Before\n```\n[1]({_LINK})\n```\nafter."),
+    ])
+    def test_citations_go_with_only_the_blanks_and_separators_between_them(self, answer: str, replayed: str) -> None:
+        assert replayable_answer(answer) == replayed
+        assert replayable_answer(replayed) == replayed
+
+    def test_an_unclosed_fence_keeps_the_rest_as_code(self) -> None:
+        answer = f"Text [1]({_LINK}).\n```\ncode [1]({_LINK})"
+        assert replayable_answer(answer) == f"Text.\n```\ncode [1]({_LINK})"

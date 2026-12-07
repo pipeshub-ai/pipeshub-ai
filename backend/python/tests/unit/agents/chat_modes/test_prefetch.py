@@ -473,3 +473,58 @@ class TestAPrivateModesEvidenceIsNotCutAgain:
         )
         assert "Qty\n2,400" in passage.text and "EUR 92,400.00" in passage.text
         assert len(passage.blocks) == 20
+
+    async def test_a_form_larger_than_the_budget_shows_its_blocks_that_best_match_the_question(self) -> None:
+        import copy
+
+        from app.agents.chat_modes.evidence import (
+            block_index_of_url,
+            passages_from_units,
+        )
+        from app.ai_mode.tokens import estimate_tokens
+        from app.modules.retrieval.context.evidence import EvidencePlan
+        from app.utils.chat_helpers import CitationRefMapper, get_flattened_results
+        from tests.support import scanned_po_turn as po
+
+        by_vrid = po.records()
+        record = by_vrid["vr-po-55810"]
+        blocks = record["block_containers"]["blocks"]
+        for i in range(400):  # a form far past the evidence budget
+            line = copy.deepcopy(blocks[2])
+            line["index"], line["data"] = len(blocks), f"Line item {i}: widget WX-{i}, {i * 3} units, delivered to Tromso"
+            blocks.append(line)
+        record["block_containers"]["block_groups"][0]["children"]["block_ranges"] = [{"start": 2, "end": len(blocks) - 1}]
+        plan = EvidencePlan(
+            query="What was the order total of purchase order PO-55810?",
+            language="en", first_stage=50, rerank_top_n=None, keep_max=None, evidence_tokens=1_200,
+        )
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status_code": 200, "virtual_to_record_map": dict.fromkeys(by_vrid, {}), "evidencePlan": plan,
+            "searchResults": [{"metadata": {"virtualRecordId": "vr-po-55810", "blockIndex": 2, "isBlockGroup": False},
+                               "score": 0.9, "content": ""}],
+        }
+
+        async def flatten(results, blob, org, mm, records, *args, **kwargs) -> list[dict]:
+            records.update(by_vrid)
+            return await get_flattened_results(results, blob, org, mm, records, *args, **kwargs)
+
+        blob_store = MagicMock()
+        blob_store.config_service.get_config = AsyncMock(return_value={})
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten))
+            for name in ("enrich_virtual_record_id_to_result_with_fk_children", "enrich_records_with_graph_context",
+                         "enrich_records_with_address_links", "keep_record_text_inside_connection"):
+                stack.enter_context(patch(f"{_BUILDER}.{name}", new=AsyncMock()))
+            result = await prefetch_retrieval(**_make_kwargs(
+                query=plan.query, retrieval_service=retrieval_service, blob_store=blob_store, limit=50, force=True,
+            ))
+
+        [passage] = passages_from_units(
+            result.ranked_results, result.virtual_record_id_to_result, CitationRefMapper(), max_tokens=1_200,
+        )
+        assert "PURCHASE ORDER PO-55810" in passage.text and "Order total (excluding VAT): EUR 92,400.00" in passage.text
+        assert estimate_tokens(passage.text) <= plan.evidence_tokens
+        # Each block a citation can point at is one of the form's own, in the record's order.
+        shown = [block_index_of_url(url, "rec-po-55810") for url, _ in passage.blocks]
+        assert 1 < len(shown) < 420 and shown == sorted(shown) and all(2 <= i < len(blocks) for i in shown)

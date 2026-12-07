@@ -15,11 +15,13 @@ pointed at the block of it that shares the most words with the claim it follows,
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.retrieval.context.ranking import overlap_scores
 from app.modules.retrieval.context.units import unit_children
 
 if TYPE_CHECKING:
@@ -207,45 +209,120 @@ def accept_turn_citations(
     return _cite_blocks(text, passages, ref_to_url), kept, removed
 
 
-# What removed citations leave: a comma or semicolon in front of other punctuation, two blanks between words.
-_ORPHAN_SEPARATOR_RE: Final = re.compile(r"[ \t]*[,;](?=[ \t]*[.,;:!?)])")
-_DOUBLE_BLANK_RE: Final = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
+# A fenced code block's opening line: up to three spaces, then three or more backticks or tildes.
+_FENCE_RE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
+_BACKTICKS_RE: Final = re.compile(r"`+")
+# A link of an earlier turn's answer that is a citation: to a record's page, or to a citation id.
+_RECORD_LINK_RE: Final = re.compile(r"/record/[^/\s]+(?:/preview)?(?:[#?]|$)|^ref\d+$")
+# What may stand between two citations of one run: blanks and one comma or semicolon.
+_BETWEEN_CITATIONS_RE: Final = re.compile(r"[ \t]*[,;]?[ \t]*")
+
+
+def _code_spans(text: str) -> list[tuple[int, int]]:
+    """Where ``text`` holds code: fenced blocks (to their closing fence, or to the end) and inline code spans."""
+    spans: list[tuple[int, int]] = []
+    fence: tuple[str, int, int] | None = None  # character, length, start
+    prose_start = 0
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        opener = _FENCE_RE.match(line)
+        if fence is None and opener:
+            spans += _inline_code(text, prose_start, pos)
+            fence = (opener.group(1)[0], len(opener.group(1)), pos)
+        elif fence is not None and opener and opener.group(1)[0] == fence[0] and len(opener.group(1)) >= fence[1] \
+                and not line[opener.end():].strip():
+            spans.append((fence[2], pos + len(line)))
+            fence, prose_start = None, pos + len(line)
+        pos += len(line)
+    if fence is not None:
+        spans.append((fence[2], len(text)))
+    else:
+        spans += _inline_code(text, prose_start, len(text))
+    return spans
+
+
+def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Inline code spans between ``start`` and ``end``: a run of backticks to the next run of the same length."""
+    runs = [(m.start(), m.end()) for m in _BACKTICKS_RE.finditer(text, start, end)]
+    by_length: dict[int, list[int]] = {}
+    for i, (a, b) in enumerate(runs):
+        by_length.setdefault(b - a, []).append(i)
+    spans: list[tuple[int, int]] = []
+    taken = -1
+    for i, (a, b) in enumerate(runs):
+        if i <= taken:
+            continue
+        same = by_length[b - a]
+        k = bisect.bisect_right(same, i)
+        if k < len(same):
+            spans.append((a, runs[same[k]][1]))
+            taken = same[k]
+    return spans
+
+
+def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
+    """The citations in a stretch of prose, as (start, end, replacement) in the answer's positions: a link keeps its
+    words unless they are only a label or a number; an id goes. A run of citations goes with the blanks and the
+    separators between them and the blanks before it (after it, when it opens a line)."""
+    found: list[tuple[int, int, str]] = []
+    for m in _LINK_RE.finditer(prose):
+        _space, bang, words, target = m.groups()
+        target = target[1:-1].strip() if target.startswith("<") else target
+        label = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
+        if bang or not (label or _RECORD_LINK_RE.search(target)):
+            continue
+        found.append((m.start(2), m.end(), "" if label else words))
+    links = [(m.start(), m.end()) for m in _LINK_RE.finditer(prose)]
+    starts = [a for a, _ in links]
+    for pattern in (_BRACKET_REF_RE, _BARE_REF_RE):
+        for m in pattern.finditer(prose):
+            k = bisect.bisect_right(starts, m.start()) - 1
+            if k < 0 or m.start() >= links[k][1]:  # an id inside a link is the link's to keep or drop
+                found.append((m.start(), m.end(), ""))
+    found.sort()
+    edits: list[tuple[int, int, str]] = []
+    for start, end, words in found:
+        if edits and not words and not edits[-1][2] \
+                and _BETWEEN_CITATIONS_RE.fullmatch(prose, edits[-1][1], start):
+            edits[-1] = (edits[-1][0], end, "")
+        else:
+            edits.append((start, end, words))
+    tidy: list[tuple[int, int, str]] = []
+    for start, end, words in edits:
+        left, right = start, end
+        if not words:
+            while left > 0 and prose[left - 1] in " \t":
+                left -= 1
+            if left == start and (start == 0 or prose[start - 1] == "\n"):
+                while right < len(prose) and prose[right] in " \t":
+                    right += 1
+        tidy.append((left + offset, right + offset, words))
+    return tidy
 
 
 def replayable_answer(text: str) -> str:
-    """An earlier answer as a later turn replays it: every citation removed (a link keeps its words unless they are
-    only a label or a number), so the model sees only this turn's ids and neither copies an old link nor reuses an old
-    id. A pure function of the stored text: the replayed history is the same bytes on every turn, so it stays cached."""
-    from app.utils.chat_helpers import CitationRefMapper
-
-    text = accept_turn_citations(text, CitationRefMapper())[0]
-    return _DOUBLE_BLANK_RE.sub(" ", _ORPHAN_SEPARATOR_RE.sub("", text))
-
-
-# Words of a claim or a block: runs of letters and digits, joined across ".,:/-" inside them ("2026-09-24", "OC-12B",
-# "92,400.00"); digit-group commas dropped so "2,400" meets "2400".
-_WORD_RE: Final = re.compile(r"[^\W_]+(?:[.,:/-][^\W_]+)*")
-_DIGIT_COMMA_RE: Final = re.compile(r"(?<=\d),(?=\d{3})")
-
-
-def _words(text: str) -> set[str]:
-    words = {_DIGIT_COMMA_RE.sub("", w) for w in _WORD_RE.findall(text.lower())}
-    # One- and two-letter words ("a", "of", "is") match too much to say which block a claim came from.
-    return {w for w in words if len(w) > 2 or any(c.isdigit() for c in w)}
+    """An earlier answer as a later turn replays it, with its citations removed: links to a record or to a citation id
+    keep their words, unless the words are only a label or a number; then the link goes, with the blanks and
+    separators that stood only between citations. Citation ids go too. The model then sees only this turn's ids, and
+    neither copies an old link nor reuses an old id. Code and every other part of the answer stay byte for byte. A pure
+    function of the stored text: the replayed history is the same bytes on every turn, so it stays cached."""
+    edits: list[tuple[int, int, str]] = []
+    pos = 0
+    for start, end in sorted(_code_spans(text)):
+        edits += _citation_edits(text[pos:start], pos)
+        pos = end
+    edits += _citation_edits(text[pos:], pos)
+    out, last = [], 0
+    for start, end, words in edits:
+        out += [text[last:start], words]
+        last = end
+    return "".join([*out, text[last:]])
 
 
 def _best_block(claim: str, blocks: tuple[tuple[str, str], ...]) -> str | None:
-    """The link of the block sharing the most with ``claim``: each shared word counts more the fewer blocks hold
-    it, and twice when it has a digit. None when no block shares a word; the first block wins a tie."""
-    claimed = _words(claim)
-    held = [_words(text) & claimed for _, text in blocks]
-    spread: dict[str, int] = {}
-    for words in held:
-        for word in words:
-            spread[word] = spread.get(word, 0) + 1
-    scores = [
-        sum((2 if any(c.isdigit() for c in w) else 1) / spread[w] for w in words) for words in held
-    ]
+    """The link of the block sharing the most with ``claim`` (`ranking.overlap_scores`). None when no block shares a
+    word; the first block wins a tie."""
+    scores = overlap_scores(claim, [text for _, text in blocks])
     best = max(range(len(blocks)), key=lambda i: scores[i])
     return blocks[best][0] if scores[best] > 0 else None
 

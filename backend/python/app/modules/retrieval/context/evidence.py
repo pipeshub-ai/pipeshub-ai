@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Final
 from app.ai_mode.tokens import estimate_tokens
 from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
-from app.modules.retrieval.context.ranking import rank_units
+from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.units import unit_children
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
@@ -208,10 +208,11 @@ async def _rerank(
     return ranked, len(scores) == len(documents)
 
 
-def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> list[Unit]:
+def _within_budget(units: list[Unit], records: dict[str, Any], budget: int, query: str) -> list[Unit]:
     """The units, best first, whose rendered evidence fits ``budget``. A unit that does not fit is skipped and the
     next one tried, so one large table does not push out every smaller passage after it. When not even one fits,
-    the best unit's text is shortened to fit, so readable evidence never becomes none because of its size."""
+    the best unit is cut to fit (its text, or its blocks that best match ``query``), so readable evidence never
+    becomes none because of its size."""
     room = max(budget - RENDER_SLACK_TOKENS, 0)
     kept: list[Unit] = []
     used = 0
@@ -223,13 +224,15 @@ def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> l
             kept.append(unit)
             used = size
     if not kept and units:
-        trimmed = _trimmed_to(units[0], records, room)
+        trimmed = _trimmed_to(units[0], records, room, query)
         kept = [trimmed] if trimmed is not None else []
     return kept
 
 
-def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
+def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
     content = unit.get("content")
+    if isinstance(content, tuple):
+        return _blocks_within(unit, records, room, query)
     if not isinstance(content, str) or not content:
         return None
     low, high = 0, len(content)
@@ -240,6 +243,29 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
         else:
             high = middle - 1
     return {**unit, "content": content[:low]} if low else None
+
+
+def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -> Unit | None:
+    """A group or table unit cut to its blocks that best match ``query`` (the overlap block citations are resolved
+    by; then the blocks the search matched; then reading order), as many as fit ``room``, shown in reading order."""
+    summary, children = unit["content"][0], unit_children(unit)
+    texts = [child["content"] if isinstance(child.get("content"), str) else "" for child in children]
+    scores = overlap_scores(query, texts)
+    matched = unit.get("hit_block_scores") or {}
+    best = sorted(range(len(children)), key=lambda i: (-scores[i], children[i].get("block_index") not in matched, i))
+
+    def first(count: int) -> Unit:
+        return {**unit, "content": (summary, [children[i] for i in sorted(best[:count])])}
+
+    # More blocks never render shorter, so the most that fit is found by halving.
+    low, high = 0, len(children)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if evidence_tokens_of([first(middle)], records) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    return first(low) if low else None
 
 
 async def select_evidence(
@@ -281,7 +307,7 @@ async def select_evidence(
         ranked = ranked[: plan.keep_max]
     result.counts["before_budget"] = len(ranked)
     if plan.evidence_tokens is not None:
-        ranked = _within_budget(ranked, records, plan.evidence_tokens)
+        ranked = _within_budget(ranked, records, plan.evidence_tokens, plan.query)
     result.units = ranked
     result.counts["kept"] = len(ranked)
     logger.info(

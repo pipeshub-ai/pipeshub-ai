@@ -65,3 +65,37 @@ class TestContextualQuery:
     def test_names_are_carried_once(self) -> None:
         history = _turn("What does E-22 mean?", "E-22 means a low battery: replace the BP-9 pack, then reset E-22.")
         assert contextual_query("Cost?", history) == "Cost?\nE-22 BP-9"
+
+
+class TestWhatCountsAsNamed:
+    def test_an_apostrophe_is_no_quote_and_a_turn_that_named_nothing_carries_its_question(self) -> None:
+        for question, answer in (
+            ("Why didn't the build pass?", "It didn't pass because the linter wasn't run and the tests weren't green."),
+            ("What's the team's on-call rota?", "The team's on-call rota is in the wiki."),
+            # An apostrophe in a word, then one ending a word: no quote between them.
+            ("What did O'Brien say about the vendors' report?", "He approved it."),
+        ):
+            assert contextual_query("And what about that?", _turn(question, answer)) == (
+                f"And what about that?\n{question}"
+            )
+
+    def test_a_name_with_an_apostrophe_is_one_name(self) -> None:
+        history = _turn("What did Sean O'Brien approve?", "He approved the budget.")
+        assert contextual_query("When?", history) == "When?\nSean O'Brien"
+
+    def test_names_and_codes_in_any_script(self) -> None:
+        history = _turn("Which venue?", "Café Müller is the venue for ÉCOLE-3.")
+        assert contextual_query("When?", history) == "When?\nCafé Müller ÉCOLE-3"
+
+    def test_a_quoted_term_in_a_script_without_capitals(self) -> None:
+        history = _turn("'हार्बरलाइन अनुबंध' में अपटाइम कितना है?", "अपटाइम 99.7% है।")
+        assert contextual_query("और क्रेडिट?", history) == "और क्रेडिट?\nहार्बरलाइन अनुबंध"
+
+    def test_a_sentence_start_word_does_not_join_a_name(self) -> None:
+        history = _turn("Which region has the highest churn?", "The North Region has the highest churn at 12%.")
+        assert contextual_query("Why?", history) == "Why?\nNorth Region"
+
+    def test_only_the_answers_first_three_hundred_characters_are_read(self) -> None:
+        listing = "Vendors: " + ", ".join(f"vendor {i}" for i in range(40))
+        early = _turn("Which vendors?", f"{listing[:280]} ZX-1 {listing[280:]} and QY-9 last.")
+        assert contextual_query("Which is cheapest?", early) == "Which is cheapest?\nZX-1"
