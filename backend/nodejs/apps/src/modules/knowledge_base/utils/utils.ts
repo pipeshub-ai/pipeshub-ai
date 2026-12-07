@@ -1,4 +1,5 @@
 import FormData from 'form-data';
+import path from 'path';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { FileBufferInfo } from '../../../libs/middlewares/file_processor/fp.interface';
@@ -8,6 +9,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { STORAGE_WRITE_FAILED_MESSAGE } from '../../storage/constants/constants';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
+import { BadRequestError } from '../../../libs/errors/http.errors';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { RecordRelationService } from '../services/kb.relation.service';
 import { IRecordDocument } from '../types/record';
@@ -813,6 +815,77 @@ export const saveFileToStorageAndGetDocumentId = async (
   };
 };
 
+interface StoredDocumentInfo {
+  _id?: string;
+  documentName?: string;
+  extension?: string;
+  isVersionedFile?: boolean;
+}
+
+const IN_PLACE_RETRY_MS = 500;
+
+const bareExtension = (ext: string | undefined): string =>
+  (ext ?? '').trim().replace(/^\./, '').toLowerCase();
+
+/**
+ * Replaces the bytes of a document that keeps no versions, in place. The
+ * stored document keeps its name and extension, so a file of another
+ * extension is refused as storage refuses one for a new version.
+ */
+const replaceStoredFile = async (
+  storageUrl: string,
+  file: FileBufferInfo,
+  document: StoredDocumentInfo,
+  documentId: string,
+  storageToken: string,
+): Promise<StorageResponseMetadata> => {
+  const uploadedExtension = path.extname(file.originalname);
+  if (bareExtension(uploadedExtension) !== bareExtension(document.extension)) {
+    throw new BadRequestError(
+      `Uploaded file extension ${uploadedExtension} does not match the original document extension ${document.extension ?? ''}`,
+    );
+  }
+  const put = async (): Promise<void> => {
+    const formData = new FormData();
+    formData.append('file', file.buffer, {
+      filename: file.originalname,
+      contentType: file.mimetype,
+    });
+    await axiosInstance.put(
+      `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
+      formData,
+      {
+        headers: {
+          ...formData.getHeaders(),
+          Authorization: `Bearer ${storageToken}`,
+        },
+      },
+    );
+  };
+  try {
+    await put();
+  } catch (error) {
+    // Storage answers 503 when the write meets another on the same path (a folder move, say). The write
+    // replaces the whole file, so one more try is safe; a second 503 is the caller's to retry.
+    const status = (error as { response?: { status?: number } }).response
+      ?.status;
+    if (status !== HTTP_STATUS.SERVICE_UNAVAILABLE) {
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, IN_PLACE_RETRY_MS));
+    await put();
+  }
+  return {
+    documentId: document._id ?? documentId,
+    documentName: document.documentName ?? file.originalname,
+  };
+};
+
+/**
+ * Stores `file` as the document's next version. A document created without
+ * versions (`isVersioned: false`) has none to add, so its file is replaced in
+ * place instead.
+ */
 export const uploadNextVersionToStorage = async (
   _req: AuthenticatedUserRequest,
   file: FileBufferInfo,
@@ -838,19 +911,48 @@ export const uploadNextVersionToStorage = async (
   );
 
   // A failure propagates unlogged: its call line has the status, and the caller reports it once.
-  const response = await axiosInstance.post(
-    `${storageUrl}/api/v1/document/internal/${documentId}/uploadNextVersion`,
-    formData,
-    {
-      headers: {
-        ...formData.getHeaders(),
-        Authorization: `Bearer ${storageToken}`,
+  try {
+    const response = await axiosInstance.post(
+      `${storageUrl}/api/v1/document/internal/${documentId}/uploadNextVersion`,
+      formData,
+      {
+        headers: {
+          ...formData.getHeaders(),
+          Authorization: `Bearer ${storageToken}`,
+        },
       },
-    },
-  );
+    );
 
-  return {
-    documentId: response.data?._id,
-    documentName: response.data?.documentName,
-  };
+    return {
+      documentId: response.data?._id,
+      documentName: response.data?.documentName,
+    };
+  } catch (error) {
+    const status = (error as { response?: { status?: number } }).response
+      ?.status;
+    if (status === HTTP_STATUS.BAD_REQUEST) {
+      // Storage refuses a new version of an unversioned document with a 400 that shares its status with
+      // other refusals, so the document itself says which this is.
+      let document: StoredDocumentInfo | undefined;
+      try {
+        const info = await axiosInstance.get(
+          `${storageUrl}/api/v1/document/internal/${documentId}`,
+          { headers: { Authorization: `Bearer ${storageToken}` } },
+        );
+        document = info.data as StoredDocumentInfo;
+      } catch {
+        document = undefined;
+      }
+      if (document && !document.isVersionedFile) {
+        return replaceStoredFile(
+          storageUrl,
+          file,
+          document,
+          documentId,
+          storageToken,
+        );
+      }
+    }
+    throw error;
+  }
 };

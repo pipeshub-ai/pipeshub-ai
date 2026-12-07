@@ -420,6 +420,140 @@ describe('knowledge_base/utils - functional tests', () => {
       }
     })
 
+    describe('a document stored without versions', () => {
+      const NOT_VERSIONED = { error: { code: 'HTTP_BAD_REQUEST', message: 'This document cannot be versioned' } }
+
+      it('replaces the stored file in place', async () => {
+        nock(STORAGE_URL)
+          .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+          .reply(400, NOT_VERSIONED)
+        nock(STORAGE_URL)
+          .get('/api/v1/document/internal/flat-doc')
+          .reply(200, { _id: 'flat-doc', documentName: 'report', extension: '.pdf', isVersionedFile: false })
+        let authorization: string | undefined
+        const put = nock(STORAGE_URL)
+          .put('/api/v1/document/internal/flat-doc/buffer')
+          .reply(function () {
+            authorization = this.req.headers.authorization as string
+            return [200, 'stored']
+          })
+
+        const result = await uploadNextVersionToStorage(
+          makeReq(),
+          makeFile('report.pdf'),
+          'flat-doc',
+          makeKVS() as any,
+          defaultStorageConfig,
+          'service-token',
+        )
+
+        expect(put.isDone()).to.be.true
+        expect(authorization).to.equal('Bearer service-token')
+        expect(result.documentId).to.equal('flat-doc')
+        expect(result.documentName).to.equal('report')
+      })
+
+      it('tries an in-place write storage could not take (503) once more', async () => {
+        nock(STORAGE_URL)
+          .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+          .reply(400, NOT_VERSIONED)
+        nock(STORAGE_URL)
+          .get('/api/v1/document/internal/flat-doc')
+          .reply(200, { _id: 'flat-doc', documentName: 'report', extension: '.pdf', isVersionedFile: false })
+        const busy = nock(STORAGE_URL).put('/api/v1/document/internal/flat-doc/buffer').reply(503, { error: { message: 'busy' } })
+        const stored = nock(STORAGE_URL).put('/api/v1/document/internal/flat-doc/buffer').reply(200, 'stored')
+
+        const result = await uploadNextVersionToStorage(
+          makeReq(),
+          makeFile('report.pdf'),
+          'flat-doc',
+          makeKVS() as any,
+          defaultStorageConfig,
+          'service-token',
+        )
+
+        expect(busy.isDone() && stored.isDone()).to.be.true
+        expect(result.documentId).to.equal('flat-doc')
+      })
+
+      it('passes on a 503 that outlasts the second try', async () => {
+        nock(STORAGE_URL)
+          .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+          .reply(400, NOT_VERSIONED)
+        nock(STORAGE_URL)
+          .get('/api/v1/document/internal/flat-doc')
+          .reply(200, { _id: 'flat-doc', documentName: 'report', extension: '.pdf', isVersionedFile: false })
+        nock(STORAGE_URL).put('/api/v1/document/internal/flat-doc/buffer').times(2).reply(503, { error: { message: 'busy' } })
+
+        try {
+          await uploadNextVersionToStorage(
+            makeReq(),
+            makeFile('report.pdf'),
+            'flat-doc',
+            makeKVS() as any,
+            defaultStorageConfig,
+            'service-token',
+          )
+          expect.fail('Should have thrown')
+        } catch (error: any) {
+          expect(error.response?.status).to.equal(503)
+        }
+      })
+
+      it('refuses a file of another extension with a 400 and stores nothing', async () => {
+        nock(STORAGE_URL)
+          .post('/api/v1/document/internal/flat-doc/uploadNextVersion')
+          .reply(400, NOT_VERSIONED)
+        nock(STORAGE_URL)
+          .get('/api/v1/document/internal/flat-doc')
+          .reply(200, { _id: 'flat-doc', documentName: 'report', extension: 'pdf', isVersionedFile: false })
+        const put = nock(STORAGE_URL).put('/api/v1/document/internal/flat-doc/buffer').reply(200, 'stored')
+
+        try {
+          await uploadNextVersionToStorage(
+            makeReq(),
+            makeFile('report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            'flat-doc',
+            makeKVS() as any,
+            defaultStorageConfig,
+            'service-token',
+          )
+          expect.fail('Should have thrown')
+        } catch (error: any) {
+          expect(error.statusCode).to.equal(400)
+          expect(error.message).to.include('.docx')
+        }
+        expect(put.isDone()).to.be.false
+        nock.cleanAll()
+      })
+
+      it("passes on a versioned document's own refusal", async () => {
+        nock(STORAGE_URL)
+          .post('/api/v1/document/internal/v-doc/uploadNextVersion')
+          .reply(400, { error: { message: 'Uploaded file extension .txt does not match the original document extension .pdf' } })
+        nock(STORAGE_URL)
+          .get('/api/v1/document/internal/v-doc')
+          .reply(200, { _id: 'v-doc', extension: '.pdf', isVersionedFile: true })
+        const put = nock(STORAGE_URL).put('/api/v1/document/internal/v-doc/buffer').reply(200, 'stored')
+
+        try {
+          await uploadNextVersionToStorage(
+            makeReq(),
+            makeFile('notes.txt', 'text/plain'),
+            'v-doc',
+            makeKVS() as any,
+            defaultStorageConfig,
+            'service-token',
+          )
+          expect.fail('Should have thrown')
+        } catch (error: any) {
+          expect(error.response?.status).to.equal(400)
+        }
+        expect(put.isDone()).to.be.false
+        nock.cleanAll()
+      })
+    })
+
     it('should forward Authorization header', async () => {
       let capturedHeaders: any = {}
       nock(STORAGE_URL)

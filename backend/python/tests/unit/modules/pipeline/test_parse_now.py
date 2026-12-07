@@ -282,3 +282,25 @@ async def test_a_dead_broker_does_not_stall_the_read(monkeypatch) -> None:
     send.side_effect = hang
 
     assert await asker.request("rec-1", _doc("QUEUED"), "org-1", "u") is False
+
+
+# --- Chat attachments and agent artifacts ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"recordType": "ARTIFACT", "connectorName": "CODING_SANDBOX", "connectorId": "coding_sandbox_org-1", "origin": "UPLOAD"},
+        {"recordType": "ARTIFACT", "connectorName": "IMAGE_GENERATION", "connectorId": "image_generation_org-1", "origin": "UPLOAD"},
+        {"recordType": "FILE", "connectorName": "ATTACHMENTS", "connectorId": "attachments_org-1", "origin": "UPLOAD"},
+    ],
+)
+async def test_chat_content_is_never_parsed_on_demand(extra) -> None:
+    # Read where it was made and never indexed: its connector id names no app, so indexing could only fail it.
+    asker, send = _asker()
+    graph = MagicMock()
+    graph.get_document = AsyncMock()
+
+    assert await asker.assess(graph, _doc("NOT_STARTED", **extra)) == (False, "NOT_STARTED")
+    graph.get_document.assert_not_awaited()
+    send.assert_not_awaited()

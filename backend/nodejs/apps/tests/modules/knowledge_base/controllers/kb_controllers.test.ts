@@ -3337,6 +3337,29 @@ describe('Knowledge Base Controller', () => {
       expect(connectorStub.callCount).to.equal(2)
     })
 
+    it('passes on a storage refusal of the file as a 400 and leaves the record as it was', async () => {
+      const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
+      const refusal: any = new Error('Request failed with status code 400')
+      refusal.response = { status: 400, data: { error: { message: 'This document cannot be versioned' } } }
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').rejects(refusal)
+
+      const handler = updateRecord(
+        createMockKeyValueStore(),
+        createMockAppConfig(),
+      )
+      const req = createMockRequest({
+        params: { recordId: 'r1' },
+        body: UPDATE_RECORD_FILE_BUFFER,
+      })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+      expect(next.firstCall.args[0].message).to.equal('This document cannot be versioned')
+      expect(connectorStub.callCount).to.equal(2)
+    })
+
     it('should call next when existing record has no externalRecordId for file upload', async () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls({
         existingExternalRecordId: null,

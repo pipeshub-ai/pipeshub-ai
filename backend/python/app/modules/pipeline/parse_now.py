@@ -19,6 +19,7 @@ from app.config.constants.arangodb import (
     EventTypes,
     ProgressStatus,
 )
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.indexing.connector_off_events import (
     ConnectorState,
     connector_state,
@@ -171,6 +172,10 @@ class ParseNow:
         status = doc.get("indexingStatus") or "unknown"
         if is_folder_record(doc):
             return False, FOLDER
+        # Read where it was made and never indexed: its per-org connector id names no app the
+        # indexer could stream it through, so a parse could only fail it.
+        if is_chat_content(doc):
+            return False, status
         if status not in ELIGIBLE_STATUSES or not is_live_record(doc):
             return False, status
         if (ended := terminal_marker_status(doc)) is not None:
