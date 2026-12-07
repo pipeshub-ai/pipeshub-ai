@@ -688,6 +688,23 @@ describe('license check: features, install and the permission sync answer', () =
       ).to.equal('grace');
     });
 
+    it("keeps an ended key ended when another replica saves a mark from a clock set back within tolerance", async () => {
+      await installLicense(store, signed(payload()), NOW);
+      // This process saves a mark half an hour before grace ends, then measures two hours more: past grace.
+      await publishAt(at(GRACE_END, -30 * 60 * 1000));
+      running += 2 * HOUR_MS;
+      const setBack = at(GRACE_END, -10 * 60 * 1000);
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      // A replica started after the host clock was set back saves its wall time, ahead of the old mark.
+      await store.write(CLOCK_KEY, {
+        at: setBack.toISOString(),
+        clock: setBack.toISOString(),
+      });
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+    });
+
     it('keeps a later mark another replica saved between this check reading it and writing', async () => {
       const later = {
         at: at(NOW, HOUR_MS).toISOString(),
