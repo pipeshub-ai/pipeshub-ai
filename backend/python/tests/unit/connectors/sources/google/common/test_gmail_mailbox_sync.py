@@ -20,6 +20,7 @@ from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
     MailboxWindow,
+    RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncHealth
 
@@ -363,3 +364,71 @@ async def test_a_page_refused_mid_read_fails_the_mailbox_instead_of_looping() ->
     gmail.users_threads_list = page_two_always_refused  # type: ignore[method-assign]
     with pytest.raises(HttpError):
         await make(gmail, store, point).run()
+
+
+class Unanswered:
+    """build_records for a mailbox where Google does not answer for a file some messages link to (`missing`)."""
+
+    def __init__(self, *missing: str) -> None:
+        self.missing = set(missing)
+        self.built: list[str] = []
+
+    async def __call__(self, message: dict, thread_id: str) -> list:
+        self.built.append(message["id"])
+        records = await build_records(message, thread_id)
+        if message["id"] in self.missing:
+            raise RecordsIncomplete(records)
+        return records
+
+
+def with_build(sync: GmailMailboxSync, build: Unanswered) -> GmailMailboxSync:
+    sync.build_records = build
+    return sync
+
+
+@pytest.mark.asyncio
+async def test_a_thread_whose_records_are_incomplete_is_read_again_until_they_are_complete() -> None:
+    # A link stored with placeholder values was never replaced: an unchanged mail is not read again. The mail is
+    # stored, and its thread is read again on the next sync until every record could be built.
+    gmail, store, point = mailbox_of(3), FakeStore(), FakeSyncPoint()
+    build = Unanswered("m1")
+    await with_build(make(gmail, store, point), build).run()
+    assert {"m0", "m1", "m2"} <= set(store.records)
+    assert point.data["k"]["retryThreads"] == ["t1"]
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()  # Google still does not answer
+    assert build.built == ["m1"] and point.data["k"]["retryThreads"] == ["t1"]
+    build.missing.clear()
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()
+    assert build.built == ["m1"] and point.data["k"]["retryThreads"] == []
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()
+    assert build.built == []
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_thread_does_not_hold_back_removing_what_gmail_no_longer_has() -> None:
+    # The thread was read, so the full read saw all its messages: only a thread that could not be read keeps the
+    # removal for a later read.
+    gmail, store, point = mailbox_of(3), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.delete("m2")
+    gmail.min_history = gmail.history_id + 1
+    await with_build(make(gmail, store, point), Unanswered("m1")).run()
+    assert "m2" not in store.records and {"m0", "m1"} <= set(store.records)
+    assert point.data["k"]["retryThreads"] == ["t1"] and not point.data["k"]["fullSyncReconcile"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_message_with_incomplete_records_is_read_again_through_its_thread() -> None:
+    gmail, store, point = mailbox_of(2), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.add("m9", "t9", ["INBOX"], 5000)
+    build = Unanswered("m9")
+    await with_build(make(gmail, store, point), build).run()
+    assert "m9" in store.records and point.data["k"]["retryThreads"] == ["t9"]
+    build.missing.clear()
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()
+    assert build.built == ["m9"] and point.data["k"]["retryThreads"] == []

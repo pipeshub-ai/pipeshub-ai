@@ -78,12 +78,14 @@ from app.connectors.sources.google.common.datasource_refresh import (
     refresh_google_datasource_credentials,
 )
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
+from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
     MailboxWindow,
+    RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_message_parts import decode_body_data, find_message_part
 from app.connectors.sources.google.common.gmail_notices import GmailNotices
@@ -805,6 +807,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         attachment_info: Dict,
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail attachment and create a FileRecord.
@@ -815,6 +818,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             attachment_info: Attachment metadata dict with attachmentId, driveFileId, filename, mimeType, size
             parent_mail_permissions: Permissions from parent mail (attachments inherit these)
             external_record_group_id: Mailbox group key from parent message labelIds (matches MailRecord)
+            read_again: Gets the Drive file id when Google did not answer for a linked file just now
+                (`keep_placeholder`): the message is to be read again on a later sync
 
         Returns:
             RecordUpdate object or None
@@ -837,6 +842,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 return None
 
             # For Drive files, always fetch metadata from Drive API
+            drive_lookup_error: Exception | None = None
             if is_drive_file and drive_file_id:
                 try:
                     # Create Drive client for the user (individual connector)
@@ -896,13 +902,17 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             f"still indexed. ({http_error_summary(e)})"
                         )
                         return None
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch Drive file metadata for {drive_file_id}: {str(e)}"
-                    )
-                    # Continue with existing values from attachment_info
+                    drive_lookup_error = e
 
             # Check for existing record
             existing_record = await self._get_existing_record(stable_attachment_id)
+            if drive_lookup_error is not None and not keep_placeholder(
+                self.logger, drive_file_id, message_id, drive_lookup_error, existing_record, read_again
+            ):
+                if existing_record is not None:
+                    # Not written, so a full sync in progress would unlink it afterwards.
+                    self.data_entities_processor.note_kept_records(self.connector_id, [existing_record.id])
+                return None
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False
@@ -982,6 +992,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         attachment_infos: List[Dict],
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> AsyncGenerator[Optional[RecordUpdate], None]:
         """
         Process Gmail attachments and yield RecordUpdate objects.
@@ -1002,6 +1013,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     attach_info,
                     parent_mail_permissions,
                     external_record_group_id,
+                    read_again,
                 )
 
                 if attach_update:
@@ -1058,6 +1070,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
     ) -> list[tuple[Record, list[Permission]]]:
         """A message's record followed by its attachments' records, with the indexing filters applied."""
         out: list[tuple[Record, list[Permission]]] = []
+        read_again: list[str] = []
         async for mail_update in self._process_gmail_message_generator([message], user_email, thread_id):
             if not mail_update or not mail_update.record:
                 continue
@@ -1071,9 +1084,12 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     self._extract_attachment_infos(message),
                     mail_update.new_permissions or [],
                     mail_record.external_record_group_id,
+                    read_again,
                 )
                 if attach_update and attach_update.record
             ])
+        if read_again:
+            raise RecordsIncomplete(out)
         return out
 
     async def test_connection_and_access(self) -> bool:
