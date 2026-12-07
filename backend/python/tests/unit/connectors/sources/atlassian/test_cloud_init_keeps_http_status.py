@@ -242,12 +242,26 @@ class TestCloudInitReachesTheClassifierWithItsStatus:
         assert BODY_MARKER not in str(caught.value)
 
     @pytest.mark.asyncio
-    async def test_confluence_still_gives_the_user_its_generic_message(self, connector_logger) -> None:
+    @pytest.mark.parametrize(("status", "says"), [
+        (401, "has expired or been revoked. Reconnect it"),
+        (403, "Access was denied by Confluence"),
+        (429, "Too many requests to Confluence"),
+        (503, "Could not reach Confluence"),
+    ])
+    async def test_confluence_tells_the_user_what_its_answer_means(
+        self, connector_logger, status: int, says: str,
+    ) -> None:
+        """An expired grant, a missing permission and an outage each need a different fix,
+        and the admin cannot read the connector's log to tell them apart."""
         logger, _ = connector_logger
         connector = _cloud_connector("confluence", logger)
-        with patch(f"{CONNECTORS['confluence'][1]}.HTTPClient", _http_client_answering(401, _error_body(401))):
-            with pytest.raises(ConnectorInitError, match="Couldn't connect to Confluence"):
+        with patch(f"{CONNECTORS['confluence'][1]}.HTTPClient", _http_client_answering(status, _error_body(status))):
+            with pytest.raises(ConnectorInitError) as caught:
                 await connector.init()
+
+        assert says in str(caught.value)
+        assert BODY_MARKER not in str(caught.value)
+        assert "log" not in str(caught.value)
 
 
 async def _init_error(connector) -> ConnectorInitError:

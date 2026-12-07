@@ -81,7 +81,7 @@ async def _edge(p, coll: str, frm: tuple[str, str], to: tuple[str, str], **doc: 
 async def _world(p, org: str) -> None:
     assert await p.batch_upsert_nodes([{"_key": org, "name": org, "accountType": "individual", "isActive": True}], "organizations")
     assert await p.batch_upsert_nodes([
-        {"_key": u, "orgId": org, "userId": u, "email": f"{u}@example.com"} for u in ("user-a", "user-b", "user-c", "admin-1")
+        {"_key": u, "orgId": org, "userId": u, "email": f"{u}@example.com"} for u in ("user-a", "user-b", "user-c", "admin-1", "user-z")
     ], "users")
     await _store(p, org, "user-a").create_skill("a-private", _md("a-private"))
     await skill_store(p, org, SEED_IDENTITY).create_skill("it-pack", _md("it-pack", _FM))
@@ -108,6 +108,8 @@ def _shape(usage) -> tuple[set[str], int, list[str], int]:
     ("co-worker", "a-private", (set(), 0, [], 0)),
     ("admin", "a-private", ({"agOrg"}, 2, [], 0)),
     ("runtime", "a-private", ({"agOrg"}, 2, [], 0)),
+    # No user of the org behind the id: no agent is named, every one is only counted.
+    ("no-user-node", "a-private", (set(), 3, [], 0)),
     ("other-org", "a-private", (set(), 0, [], 0)),
     ("creator", "it-pack", ({"agA", "agOrg"}, 1, ["a-wrapper"], 1)),
     ("co-worker", "it-pack", ({"agB", "agOrg"}, 1, ["b-wrapper"], 1)),
@@ -121,6 +123,7 @@ async def test_usage_names_only_what_the_caller_may_see(pg_provider, org, org_ct
             "co-worker": lambda: _store(pg_provider, org, "user-b"),
             "admin": lambda: _store(pg_provider, org, "admin-1", scoped=False, admin=True),
             "runtime": lambda: _store(pg_provider, org, "user-z", scoped=False),
+            "no-user-node": lambda: _store(pg_provider, org, "nobody-1", scoped=False),
             "other-org": lambda: _store(pg_provider, uuid.uuid4().hex[:24], "user-x"),
         }[who]()
         usage = await store.get_referential_usage(skill)

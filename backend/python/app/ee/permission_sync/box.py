@@ -15,10 +15,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.models.entities import AppUserGroup
-from app.models.permission import Permission
 from app.sources.client.box.box import BoxResponse
 
 if TYPE_CHECKING:
+    from app.models.permission import Permission
     from app.sources.external.box.box import BoxDataSource
 
 

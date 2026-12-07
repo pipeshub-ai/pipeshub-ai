@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import {
   connectableHere,
+  ownerUnchecked,
   parseUnavailableTools,
+  someoneElsesPersonalAction,
   toolsUnavailableNotice,
   type UnavailableTool,
 } from '../unavailable-tools';
@@ -59,6 +61,35 @@ describe('tools_unavailable event', () => {
     ).toEqual([{ kind: 'mcp', instanceId: 'y', displayName: 'y', problem: 'not_found', sharedCredential: false, userCanConnect: false }]);
     expect(toolsUnavailableNotice({ items: [{ nope: true }] })).toBeNull();
     expect(toolsUnavailableNotice('x')).toBeNull();
+  });
+});
+
+describe('an action’s scope', () => {
+  it('keeps org, personal or unknown, and nothing else', () => {
+    expect(
+      parseUnavailableTools([
+        { ...GMAIL, scope: 'personal' },
+        { ...GITHUB, scope: 'everyone' },
+        { ...GMAIL, instanceId: 'i-u', scope: 'unknown' },
+      ]),
+    ).toEqual([{ ...GMAIL, scope: 'personal' }, GITHUB, { ...GMAIL, instanceId: 'i-u', scope: 'unknown' }]);
+  });
+
+  it('names an action whose owner could not be checked, which nobody here can connect', () => {
+    const unchecked = { ...GMAIL, userCanConnect: false, scope: 'unknown' as const };
+    expect(ownerUnchecked(unchecked)).toBe(true);
+    expect(connectableHere(unchecked, false)).toBe(false);
+    expect(someoneElsesPersonalAction(unchecked)).toBe(false);
+    expect(ownerUnchecked({ ...GMAIL, userCanConnect: false, scope: 'org' })).toBe(false);
+  });
+
+  it('names another person’s own action, which nobody here can connect', () => {
+    const theirs = { ...GMAIL, userCanConnect: false, scope: 'personal' as const };
+    expect(someoneElsesPersonalAction(theirs)).toBe(true);
+    expect(connectableHere(theirs, false)).toBe(false);
+    expect(someoneElsesPersonalAction({ ...GMAIL, scope: 'personal' })).toBe(false);
+    expect(someoneElsesPersonalAction({ ...GMAIL, userCanConnect: false, scope: 'org' })).toBe(false);
+    expect(someoneElsesPersonalAction({ ...GMAIL, userCanConnect: false })).toBe(false);
   });
 });
 

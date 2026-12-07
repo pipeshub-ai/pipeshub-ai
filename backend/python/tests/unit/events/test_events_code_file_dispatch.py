@@ -121,7 +121,10 @@ async def test_a_lock_file_goes_to_the_code_file_path_not_the_json_parser() -> N
 
     await _drain(ep, _repository_event("package-lock.json", "application/json", b"{}"))
 
-    processor.process_code_document.assert_called_once()
+    # Refused by its name before a twin can be chosen (the refusal moved ahead of the dedup): the status and the reason
+    # people see are written there, and the JSON parser never reads it.
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3] == "generated"
     processor.process_structured_document.assert_not_called()
 
 
@@ -161,8 +164,9 @@ async def test_a_generated_file_is_never_sent_to_the_parsing_service() -> None:
     await _drain(ep, _repository_event("package-lock.json", "application/json", b"{}"))
 
     parsing_client.parse.assert_not_awaited()
-    # The code-file path writes the status and the reason people see.
-    processor.process_code_document.assert_called_once()
+    # Refused before the dedup, where the status and the reason people see are written.
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3] == "generated"
 
 
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})
@@ -177,7 +181,8 @@ async def test_an_oversized_text_file_is_never_sent_to_the_parsing_service(
     await _drain(ep, _repository_event("dump.sql", "text/plain", b"INSERT INTO t VALUES (1);\n" * 100))
 
     parsing_client.parse.assert_not_awaited()
-    processor.process_code_document.assert_called_once()
+    processor._skip_code_file.assert_called_once()
+    assert processor._skip_code_file.call_args.args[3] == "too_large"
 
 
 @pytest.mark.parametrize(
