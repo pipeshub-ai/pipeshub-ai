@@ -2215,3 +2215,8 @@ class TestMeetingBuild:
         table = ZoomConnector._build_participants_markdown(
             [ZoomParticipant(name="A \\| B", user_email="a@x.io", duration=60)])
         assert "| A \\\\\\| B | a@x.io |" in table
+
+    def test_a_backtick_in_a_name_opens_no_code_span(self) -> None:
+        table = ZoomConnector._build_participants_markdown(
+            [ZoomParticipant(name="`a\\b`", user_email="a@x.io", duration=60)])
+        assert "| \\`a\\\\b\\` | a@x.io |" in table

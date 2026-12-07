@@ -1224,8 +1224,9 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
     @staticmethod
     def _table_cell(text: str) -> str:
         """Text for one markdown table cell: a line break or a pipe would end it, and so would a pipe after a
-        backslash, which would then escape the backslash instead."""
-        return " ".join(text.split()).replace("\\", "\\\\").replace("|", "\\|")
+        backslash, which would then escape the backslash instead. A backtick is escaped too, so no code span keeps
+        the doubled backslashes as written."""
+        return " ".join(text.split()).replace("\\", "\\\\").replace("|", "\\|").replace("`", "\\`")
 
     @staticmethod
     def _build_participants_markdown(participants: list[ZoomParticipant]) -> str:
