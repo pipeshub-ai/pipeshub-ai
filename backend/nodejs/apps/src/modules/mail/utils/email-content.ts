@@ -62,12 +62,9 @@ export function getEmailContent(
       return resetEmail(templateData);
 
     case EmailTemplateType.EmailChangeNotice:
-      // The notice names the person and the new address; a caller that
-      // omits either would render a blank where a reader expects a fact.
+      // A notice without the new address would not say what is changing.
       if (!isEmailChangeNoticeData(templateData)) {
-        throw new BadRequestError(
-          'emailChangeNotice requires name, orgName and newEmail',
-        );
+        throw new BadRequestError('emailChangeNotice requires newEmail');
       }
       return emailChangeNotice(templateData);
 

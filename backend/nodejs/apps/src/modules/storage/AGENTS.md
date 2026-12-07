@@ -66,6 +66,8 @@ The window registers a writer token before the first byte and removes it after, 
 
 ## Decisions
 
+- **Folder names keep a trailing space; moves find it from the rows** (#7315). A name cut at 100 characters can end in a space, and the document store keeps `documentPath` trimmed, so the folder on disk is not at the stored path. Rejected: trimming the segment, which would move existing folders and leave old names in search scopes and folder moves. Instead the writer compares paths trimmed, and `moveTreeLocal`, when the stored path holds nothing, renames the folder every row's own `local.localPath` names (the stored path plus trailing whitespace). It answers 409 and moves nothing when the rows disagree or one has no file URL. Pinned by `storage.controller.move-local.test.ts` ("a folder whose name ends in a space").
+
 - **A storage failure is one line whose cause names the vendor's status and code** (#6376). Storage code used to log the vendor's text and then throw a 503 with no cause, so one failure was up to three lines and a misconfigured bucket read like a throttle. Rejected: logging the vendor error at the failure site.
 - **Vendor text lives outside the error's metadata** (#6390). Kept in `metadata.originalError`, it reached the log and, in development, the answer. The local provider also wraps a raw `fs` failure of `openObject` and `listObjects`, so an absolute path never reaches a line.
 
