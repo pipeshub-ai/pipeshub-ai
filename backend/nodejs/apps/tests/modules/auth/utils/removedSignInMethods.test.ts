@@ -113,6 +113,50 @@ describe('withoutRemovedSignInMethods in an edition that removes nothing', () =>
   });
 });
 
+describe('withoutRemovedSignInMethods with a method the edition holds back', () => {
+  // This build's lists: SAML is not removed, only held back while the licence does not cover it.
+  useSignInLists(['oauth'], { azureAd: 'microsoft' });
+  const held = ['samlSso'];
+
+  it('adds no password next to a method that still works', () => {
+    const result = withoutRemovedSignInMethods([step(1, 'samlSso', 'google')], held);
+    expect(result.steps).to.deep.equal([step(1, 'google')]);
+    expect(result.removed).to.deep.equal(['samlSso']);
+  });
+
+  it('offers password where the held method was the only one', () => {
+    expect(withoutRemovedSignInMethods([step(1, 'samlSso')], held).steps).to.deep.equal([
+      step(1, 'password'),
+    ]);
+  });
+
+  it('decides each step of a two-step policy on its own', () => {
+    expect(
+      withoutRemovedSignInMethods([step(1, 'samlSso', 'google'), step(2, 'otp')], held).steps,
+    ).to.deep.equal([step(1, 'google'), step(2, 'otp')]);
+    expect(withoutRemovedSignInMethods([step(1, 'samlSso'), step(2, 'otp')], held).steps).to.deep.equal([
+      step(1, 'password'),
+      step(2, 'otp'),
+    ]);
+    // Password once per policy: a later step already offers it, so the emptied step goes.
+    expect(withoutRemovedSignInMethods([step(1, 'samlSso'), step(2, 'password')], held).steps).to.deep.equal([
+      step(1, 'password'),
+    ]);
+  });
+
+  it('still adds password for a method removed in 1.0, as before', () => {
+    expect(withoutRemovedSignInMethods([step(1, 'oauth', 'google')], held).steps).to.deep.equal([
+      step(1, 'google', 'password'),
+    ]);
+  });
+
+  it('reads back as a policy the save puts SAML back into unchanged', () => {
+    const stored = [step(1, 'samlSso', 'google')];
+    const shown = withoutRemovedSignInMethods(stored, held).steps;
+    expect(withHeldMethodsKept(shown, stored, held)).to.deep.equal(stored);
+  });
+});
+
 describe('withHeldMethodsKept', () => {
   const held = ['samlSso'];
 

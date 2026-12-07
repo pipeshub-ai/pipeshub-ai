@@ -5068,7 +5068,8 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the licence does not cover SSO, and read the same way until a key covers it.
+            while the licence does not cover SSO and read without it until a key covers it; a
+            step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -37615,8 +37616,10 @@ paths:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
           (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
-          cover SSO; a step left with no method is dropped, and when a method was left out
-          `password` is added to the first step
+          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          out, `password` is added to the first step. A step that `samlSso` leaves with no other
+          method offers `password` in its place instead; one with another method left gets no
+          `password`
         - `allowedMethods`: Array of methods allowed for that step
 
         `unavailableMethods` names the methods held back (`samlSso` without a licence key that
@@ -37838,9 +37841,12 @@ paths:
         at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
-        ID, so the response that answers it is held to them whatever RelayState comes back. A
-        `web` or `desktop` client must send `code_challenge` (S256, 43 characters); a desktop
-        client also sends `state` (`phd.` and up to 124 URL-safe characters).
+        ID, so the response that answers it is held to them whatever RelayState comes back.
+        Send `client` (`web` or `desktop`) and `code_challenge` (S256, 43 characters); a desktop
+        client also sends `state` (`phd.` and up to 124 URL-safe characters). Without a valid
+        `client` and `code_challenge` (and `state` for a desktop client), the browser is still
+        sent to the identity provider, but the callback then answers
+        `saml_error=sign_in_restart` and nothing is issued.
       operationId: samlSignIn
       security: []
       parameters:
@@ -37900,8 +37906,10 @@ paths:
       description: |
         Where the identity provider posts the SAML response (`application/x-www-form-urlencoded`,
         `SAMLResponse` and `RelayState`). Add this address to the identity provider as the ACS
-        URL; the SP entity ID and audience is `SAML_SP_ENTITY_ID` (by default the frontend
-        URL).
+        URL. It is built from the public URL: `FRONTEND_PUBLIC_URL`, else the saved public
+        endpoint, else `http://localhost:<PORT>`. The SP entity ID and audience is
+        `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`. Register the
+        `acsUrl` and `spEntityId` that `GET /configurationManager/authConfig/sso` returns.
 
         The assertion must be signed with the saved certificate, at most 5 minutes old, and is
         accepted once. A response whose signed assertion (or signed Response) names a request
@@ -37931,6 +37939,7 @@ paths:
           application/x-www-form-urlencoded:
             schema:
               type: object
+              required: [SAMLResponse]
               properties:
                 SAMLResponse: { type: string }
                 RelayState: { type: string }
@@ -38083,7 +38092,11 @@ paths:
         - `samlSso` is accepted only while the install's licence key covers SSO (`403`
           otherwise), and only in a policy of one step
         - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
-          that leaves it out (the settings page does not show it) puts it back in the same step
+          that leaves it out (the settings page does not show it) puts it back in the same step.
+          This works only when both the saved policy and the new one have one step. Otherwise
+          the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
+          of more than one step that names `samlSso` can be changed only after a licence key
+          that covers SSO is entered
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -38162,8 +38175,9 @@ paths:
               email OTP, Google or Microsoft sign-in instead.` or `"azureAd" sign-in is now
               "microsoft". Use "microsoft" instead.`
             - `samlSso` in a policy of more than one step (`VALIDATION_ERROR`)
-            - A policy of more than one step while a saved `samlSso` is held back, since it would
-              be kept in it (`HTTP_BAD_REQUEST`)
+            - A save while a saved `samlSso` is held back, when the saved policy or the new one
+              has more than one step, since `samlSso` could not be kept where it was
+              (`HTTP_BAD_REQUEST`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -83000,7 +83014,6 @@ paths:
       operationId: setSamlAuthConfig
       security:
         - bearerAuth: []
-        - oauth2: [config:write]
       requestBody:
         description: The SAML identity provider settings
         required: true
@@ -83093,10 +83106,10 @@ paths:
                   samlPlatform: { type: string }
                   spEntityId:
                     type: string
-                    description: The SP entity ID and audience (`SAML_SP_ENTITY_ID`, by default the frontend URL), to enter at the identity provider
+                    description: The SP entity ID and audience, to enter at the identity provider as returned. `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`
                   acsUrl:
                     type: string
-                    description: The ACS URL to register at the identity provider, on the public URL (`FRONTEND_PUBLIC_URL`). Sign-in requests name this same address
+                    description: The ACS URL to register at the identity provider, as returned. Built from the public URL (`FRONTEND_PUBLIC_URL`, else the saved public endpoint, else `http://localhost:<PORT>`); sign-in requests name this same address
         '401':
           description: Unauthorized
           content:
@@ -83146,10 +83159,10 @@ paths:
                   samlPlatform: { type: string }
                   spEntityId:
                     type: string
-                    description: The SP entity ID and audience (`SAML_SP_ENTITY_ID`, by default the frontend URL), to enter at the identity provider
+                    description: The SP entity ID and audience, to enter at the identity provider as returned. `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`
                   acsUrl:
                     type: string
-                    description: The ACS URL to register at the identity provider, on the public URL (`FRONTEND_PUBLIC_URL`). Sign-in requests name this same address
+                    description: The ACS URL to register at the identity provider, as returned. Built from the public URL (`FRONTEND_PUBLIC_URL`, else the saved public endpoint, else `http://localhost:<PORT>`); sign-in requests name this same address
         '401':
           description: Scoped token missing, invalid, expired, or lacking `fetch:config`
           content:

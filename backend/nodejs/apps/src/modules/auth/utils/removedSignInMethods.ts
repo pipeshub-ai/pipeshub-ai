@@ -25,8 +25,9 @@ export interface CleanedAuthSteps {
 /**
  * Rewrites a stored sign-in policy without the removed methods. A policy that
  * named one also gets password sign-in, so nobody is left without a way in.
- * `unavailable` (the edition's sign-in gate) is read the same way, for reading
- * only: callers never store the result, so the saved policy is kept.
+ * `unavailable` (the edition's sign-in gate) is read for reading only: callers
+ * never store the result, so the saved policy is kept. A step that loses a held
+ * method gets password only when nothing else in it remains.
  */
 export function withoutRemovedSignInMethods(
   stored: readonly SavedAuthStep[] | undefined | null,
@@ -34,26 +35,39 @@ export function withoutRemovedSignInMethods(
 ): CleanedAuthSteps {
   const removed: string[] = [];
   const seen = new Set<string>();
-  const steps: StoredAuthStep[] = [];
+  let removedFor1_0 = false;
+  // Each step's methods, and whether it lost a held method.
+  const read: { allowedMethods: { type: string }[]; lostHeld: boolean }[] = [];
 
   const byOrder = [...(stored ?? [])].sort(
     (a, b) => (a.order ?? 0) - (b.order ?? 0),
   );
   for (const step of byOrder) {
     const allowedMethods: { type: string }[] = [];
+    let lostHeld = false;
     for (const { type: storedType } of step.allowedMethods ?? []) {
       const type = RENAMED_SIGN_IN_METHODS[storedType] ?? storedType;
-      if (
-        REMOVED_SIGN_IN_METHODS.includes(type) ||
-        unavailable.includes(type)
-      ) {
+      const isRemoved = REMOVED_SIGN_IN_METHODS.includes(type);
+      if (isRemoved || unavailable.includes(type)) {
         if (!removed.includes(type)) removed.push(type);
+        if (isRemoved) removedFor1_0 = true;
+        else lostHeld = true;
         continue;
       }
       // A method may appear once per policy; a rename can create a repeat.
       if (seen.has(type)) continue;
       seen.add(type);
       allowedMethods.push({ type });
+    }
+    read.push({ allowedMethods, lostHeld });
+  }
+
+  const steps: StoredAuthStep[] = [];
+  for (const { allowedMethods, lostHeld } of read) {
+    // A step that held back its only methods offers password in their place, once per policy.
+    if (allowedMethods.length === 0 && lostHeld && !seen.has('password')) {
+      seen.add('password');
+      allowedMethods.push({ type: 'password' });
     }
     if (allowedMethods.length > 0) {
       steps.push({ order: steps.length + 1, allowedMethods });
@@ -63,7 +77,7 @@ export function withoutRemovedSignInMethods(
   const [firstStep] = steps;
   if (!firstStep) {
     steps.push({ order: 1, allowedMethods: [{ type: 'password' }] });
-  } else if (removed.length > 0 && !seen.has('password')) {
+  } else if (removedFor1_0 && !seen.has('password')) {
     firstStep.allowedMethods.push({ type: 'password' });
   }
 
