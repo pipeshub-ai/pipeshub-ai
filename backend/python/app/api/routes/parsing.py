@@ -44,6 +44,7 @@ from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.docling.client import DoclingNotServing
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.services.paid_cache import access as paid_cache_access
@@ -93,7 +94,6 @@ from app.services.resource_governor.kinds import (
     parse_format_kind,
     permit_excess_bytes,
 )
-from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.resource_governor.lanes import LaneWaitTimeout
 from app.services.resource_governor.memory_domain import (
     parse_admission_cap,

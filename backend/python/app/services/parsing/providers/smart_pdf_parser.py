@@ -26,6 +26,7 @@ from app.services.docling.client import (
     docling_max_pages,
     docling_takes,
 )
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -33,7 +34,6 @@ from app.services.parsing.interface import (
     ParseResult,
     ParserProvider,
 )
-from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.parsing.providers.ocr_parser import OCRParser
 
 logger = logging.getLogger(__name__)

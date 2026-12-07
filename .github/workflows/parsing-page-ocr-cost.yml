@@ -75,6 +75,10 @@ jobs:
               (out / f"{name}.pdf").write_bytes(fx.build_big(name))
           PY
 
+      # The stack's own settings: a fresh key for this run, never reused.
+      - name: Make the stack's secret key
+        run: echo "SECRET_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+
       - name: Build the stack images
         working-directory: deployment/docker-compose
         run: docker compose -f integration/docker-compose.integration.neo4j.yml build
@@ -110,7 +114,7 @@ jobs:
             docker compose $FILES exec -T parsing mkdir -p /tmp/cost
             docker compose $FILES cp "$PDFS/." parsing:/tmp/cost/
             docker compose $FILES cp "$GITHUB_WORKSPACE/backend/python/tests/perf/parsing_page_ocr_cost_driver.py" parsing:/tmp/cost/driver.py
-            for run in 1 2 3; do
+            for _ in 1 2 3; do
               docker compose $FILES exec -T parsing python /tmp/cost/driver.py /tmp/cost 3 | tail -n 1 >> "$RUNNER_TEMP/cost/$arm.jsonl"
             done
             docker compose $FILES down -v

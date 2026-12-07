@@ -116,7 +116,7 @@ async def _parse(pdf: bytes) -> tuple[PDFPlumberOpenCVProcessor, list]:
     return proc, await proc.parse_document("x.pdf", pdf)
 
 
-async def _read(pdf: bytes, config: object | None = None):
+async def _read(pdf: bytes, config: object | None = None) -> tuple:
     """The page-OCR parse of *pdf*: the processor and what ``parse_document_with_page_ocr`` returned."""
     proc = PDFPlumberOpenCVProcessor(logger=logging.getLogger("t"), config=config or MagicMock())
     return proc, await proc.parse_document_with_page_ocr("x.pdf", pdf)

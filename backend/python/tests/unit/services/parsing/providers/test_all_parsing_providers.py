@@ -7,8 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
-
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     MultimodalModelNotConfiguredError,
@@ -17,6 +15,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import Block, BlocksContainer, BlockType
 from app.modules.parsers.parse_pool import ParseWorkerError
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
 from app.services.base_client import ServiceCallError
 from app.services.docling.client import DoclingUnavailableError
 from app.services.parsing.interface import (

@@ -5,7 +5,12 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.unit.events.test_events import _copy, _make_event_processor, _record_attach, _twin
+from tests.unit.events.test_events import (
+    _copy,
+    _make_event_processor,
+    _record_attach,
+    _twin,
+)
 
 
 @pytest.mark.asyncio

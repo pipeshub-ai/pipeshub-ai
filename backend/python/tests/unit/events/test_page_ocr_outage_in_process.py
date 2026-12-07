@@ -12,11 +12,25 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers import parse_pool
 from app.modules.parsers.pdf import page_ocr
 from app.services.llm_gateway.gateway import ProviderUnavailableError
-from app.services.messaging.consumer_concurrency import BigAdmissionTimeout, ParseAdmissionTimeout, RequeueWithoutAttempt
-from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
-from app.utils.user_errors import RETRY_SCHEDULED, WAITING_FOR_PARSING_CAPACITY, retry_reason
+from app.services.messaging.consumer_concurrency import (
+    BigAdmissionTimeout,
+    ParseAdmissionTimeout,
+    RequeueWithoutAttempt,
+)
+from app.services.messaging.error_classifier import (
+    MessageErrorClassifier,
+    MessageErrorType,
+)
+from app.utils.user_errors import (
+    RETRY_SCHEDULED,
+    WAITING_FOR_PARSING_CAPACITY,
+    retry_reason,
+)
 from tests.unit.modules.parsers import page_ocr_fixtures as fx
-from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import MODELS, _model
+from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import (
+    MODELS,
+    _model,
+)
 
 
 def _processor() -> Processor:
@@ -49,7 +63,7 @@ async def test_page_ocr_errors_wait_or_complete_never_fail_the_document(small_12
     classify = MessageErrorClassifier.classify_by_exception
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=True)
     for error, wait in ((outage, True), (AISettingsUnavailableError("store down"), True)):
-        with _model({n: error for n in range(1, 5)}), pytest.raises(Exception) as raised:
+        with _model(dict.fromkeys(range(1, 5), error)), pytest.raises(Exception) as raised:
             await _index(_processor(), small_12)
         # Unwrapped or wrapped with the outage as its cause: either way the consumer reads it as a wait.
         assert raised.value is error or raised.value.__cause__ is error
@@ -76,7 +90,7 @@ def test_a_failure_raised_while_a_hand_back_was_handled_is_not_labelled_as_one()
         try:
             raise ParseAdmissionTimeout("parsing", 30.0)
         except ParseAdmissionTimeout:
-            raise RuntimeError("a counted failure") from None  # noqa: B904 - the hand-back is only its context
+            raise RuntimeError("a counted failure") from None
     except RuntimeError as counted:
         assert counted.__context__ is not None
         assert retry_reason(counted) == RETRY_SCHEDULED

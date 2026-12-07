@@ -10,10 +10,12 @@ service token, and prints one JSON document of measurements on its last line:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 PORT = 8092
 CGROUP_PEAK = Path("/sys/fs/cgroup/memory.peak")
@@ -29,13 +31,11 @@ def _read_int(path: Path) -> int | None:
 
 
 def _reset_peak() -> None:
-    try:
+    with contextlib.suppress(OSError):
         CGROUP_PEAK.write_text("0")
-    except OSError:
-        pass
 
 
-async def _client():  # noqa: ANN202
+async def _client() -> Any:  # noqa: ANN401
     """A ParsingClient built from the parsing app's own container, so it carries the container's service token."""
     from app.containers.parsing import ParsingAppContainer, initialize_container
     from app.services.parsing.client import ParsingClient

@@ -74,8 +74,8 @@ from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
-from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 from app.utils.request_context import reset_admitted_in, set_admitted_in
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from collections.abc import (

@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.modules.transformers.test_sink_orchestrator import _make_ctx, _make_orchestrator
+from tests.unit.modules.transformers.test_sink_orchestrator import (
+    _make_ctx,
+    _make_orchestrator,
+)
 
 
 async def _row(flag: object) -> dict:

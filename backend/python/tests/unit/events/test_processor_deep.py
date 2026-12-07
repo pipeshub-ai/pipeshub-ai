@@ -11,12 +11,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
-
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     RecordDeletedError,
 )
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
 from app.services.docling.client import DoclingParseError
 from app.services.messaging.config import (
     IndexingEvent,

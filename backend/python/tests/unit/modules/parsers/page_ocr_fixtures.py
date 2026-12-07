@@ -112,7 +112,10 @@ def _sampled(total: int) -> set[int]:
     """The 1-based pages either whole-document detector looks at."""
     from app.modules.parsers.pdf.pdf_inspection import sample_page_indices
     from app.modules.parsers.pdf.untrusted_pdf import ocr_sample_pages
-    from app.services.parsing.providers.smart_pdf_parser import _OCR_SAMPLE_PAGES, _sample_page_indices
+    from app.services.parsing.providers.smart_pdf_parser import (
+        _OCR_SAMPLE_PAGES,
+        _sample_page_indices,
+    )
 
     smart = _sample_page_indices(total, min(_OCR_SAMPLE_PAGES, total))
     in_process = sample_page_indices(total, ocr_sample_pages())

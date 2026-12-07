@@ -305,7 +305,7 @@ You are a precise document OCR specialist. Convert the provided document image t
 Return ONLY the extracted markdown. No preamble, no explanations, no commentary."""
 
     def __init__(
-        self, logger: logging.Logger, config: "ConfigurationService", contain_page_refusals: bool = False
+        self, logger: logging.Logger, config: "ConfigurationService", *, contain_page_refusals: bool = False
     ) -> None:
         """
         Initialize VLM OCR strategy
@@ -795,7 +795,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 "height": getattr(page, "height", None),
             }
 
-        async def process_page_with_retry(page: object, page_number: int) -> Dict[str, Any]:
+        async def process_page_with_retry(page: object, page_number: int) -> dict[str, Any]:
             """One page, and with ``contain_page_refusals`` a refusal from any path of its call gives up that page only."""
             try:
                 return await read_page(page, page_number)
@@ -813,7 +813,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     "height": getattr(page, "height", None),
                 }
 
-        async def read_page(page: object, page_number: int) -> Dict[str, Any]:
+        async def read_page(page: object, page_number: int) -> dict[str, Any]:
             """Process page with retry logic (3 total attempts); a cut-off page is read another way instead."""
             nonlocal retried_after_send
             async with semaphore:

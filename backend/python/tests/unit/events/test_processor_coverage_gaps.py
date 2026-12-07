@@ -14,8 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
-
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.indexing_exceptions import (

@@ -170,8 +170,8 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
-from app.utils.cpu_offload import offload_if_large
 from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
+from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
 from app.utils.indexing_timing import note, stage
@@ -1226,7 +1226,10 @@ class EventProcessor:
 
         Documents are searchable after step 2 regardless of what classification does.
         """
-        from app.events.processor import convert_record_dict_to_record, stamp_parse_outcome
+        from app.events.processor import (
+            convert_record_dict_to_record,
+            stamp_parse_outcome,
+        )
         from app.modules.transformers.transformer import (
             TransformContext,
         )

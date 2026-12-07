@@ -39,7 +39,10 @@ from app.services.parsing.interface import (
     ParserProvider,
 )
 from app.services.resource_governor.kinds import ParseKind
-from app.utils.user_errors import is_page_detection_failed_note, is_unreadable_pages_note
+from app.utils.user_errors import (
+    is_page_detection_failed_note,
+    is_unreadable_pages_note,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

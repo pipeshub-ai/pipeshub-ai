@@ -7,10 +7,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.modules.parsers.pdf.pdfplumber_opencv_processor import PDFPlumberOpenCVProcessor
+from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
+    PDFPlumberOpenCVProcessor,
+)
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from tests.unit.modules.parsers import page_ocr_fixtures as fx
-from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import _config, _model
+from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import (
+    _config,
+    _model,
+)
 
 APP = Path(__file__).resolve().parents[4] / "app"
 
@@ -41,7 +46,7 @@ async def _in_process(content: bytes) -> object:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make", [fx.outlined_40, fx.text_only_40], ids=["outlined_40", "text_only_40"])
-async def test_both_paths_read_the_same_pages_with_the_pdfplumber_provider(make) -> None:  # noqa: ANN001
+async def test_both_paths_read_the_same_pages_with_the_pdfplumber_provider(make) -> None:
     content = make()
     with _model():
         in_process = await _in_process(content)

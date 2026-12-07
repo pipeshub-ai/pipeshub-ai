@@ -127,7 +127,8 @@ def test_a_checkpoint_holds_the_blocks_the_semantic_metadata_and_the_flag_only()
 
 @pytest.mark.asyncio
 async def test_an_old_checkpoint_without_the_flag_resumes_as_not_read_whole() -> None:
-    from tests.unit.events.test_processor_checkpoint import REV, _processor as with_blob, _stored
+    from tests.unit.events.test_processor_checkpoint import REV, _stored
+    from tests.unit.events.test_processor_checkpoint import _processor as with_blob
 
     blob = await _stored()
     assert "is_vlm_ocr_processed" not in blob
@@ -167,7 +168,7 @@ async def test_the_note_is_written_before_apply_and_survives_resume() -> None:
         try:
             async for _ in proc.process_pdf_with_pdf_plumber("x.pdf", "r1", b"%PDF-1.4", "vr1"):
                 pass
-        except Exception:  # noqa: BLE001 - what follows the note is not under test
+        except Exception:
             pass
     assert order and order[0] == "note"
     if "apply" in order:

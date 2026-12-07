@@ -9,9 +9,14 @@ from fastapi.testclient import TestClient
 from app.api.routes import parsing
 from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.modules.parsers.parse_pool import ParseAbandonedError
-from app.modules.parsers.pdf.pdfplumber_opencv_processor import PDFPlumberOpenCVProcessor
+from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
+    PDFPlumberOpenCVProcessor,
+)
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
-from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout, RequeueWithoutAttempt
+from app.services.messaging.consumer_concurrency import (
+    ParseAdmissionTimeout,
+    RequeueWithoutAttempt,
+)
 from app.services.parsing.interface import ParseError, ParseErrorCode
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
@@ -19,7 +24,11 @@ from app.services.parsing.registry import ParserRegistry
 from app.utils.llm import LLMUnavailableError
 from tests.unit.api.routes.test_parsing_routes import _build_app
 from tests.unit.modules.parsers import page_ocr_fixtures as fx
-from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import PHRASE, _config, _model
+from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import (
+    PHRASE,
+    _config,
+    _model,
+)
 
 FORM = {"mime_type": "application/pdf", "extension": "pdf", "provider": "default"}
 
@@ -66,7 +75,7 @@ def test_a_provider_outage_during_page_ocr_answers_424() -> None:
 
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=True)
     plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=_config()))
-    with _model({n: outage for n in range(1, 9)}):
+    with _model(dict.fromkeys(range(1, 9), outage)):
         response = _post(plumber, fx.outlined_40())
     assert response.status_code == 424
 
@@ -91,7 +100,7 @@ def _post_smart(parser: SmartPDFParser, *, docling_takes: bool = False) -> objec
     ids=["not-serving", "plain-unavailable"],
 )
 @pytest.mark.parametrize("wait", [lambda: ParseAdmissionTimeout("parsing", 30.0), lambda: ParseAbandonedError("gone")], ids=["admission", "abandoned"])
-def test_pool_waits_answer_backpressure_and_docling_waits_keep_424(wait, docling_down) -> None:  # noqa: ANN001
+def test_pool_waits_answer_backpressure_and_docling_waits_keep_424(wait, docling_down) -> None:
     # Primary route (the layout parser is primary): 429 with the reason, counted, and OCR never starts.
     smart, ocr = _smart(wait(), None)
     before = parsing.parse_admission_stats()

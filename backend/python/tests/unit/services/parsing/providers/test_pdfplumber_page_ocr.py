@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,7 +13,9 @@ from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers import parse_pool
 from app.modules.parsers.pdf import page_ocr, pdf_inspection
-from app.modules.parsers.pdf.pdfplumber_opencv_processor import PDFPlumberOpenCVProcessor
+from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
+    PDFPlumberOpenCVProcessor,
+)
 from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy, VlmOutputTruncated
 from app.services.llm_gateway.gateway import ProviderUnavailableError
 from app.services.paid_cache.orphan import RecordGone
@@ -43,7 +46,7 @@ def small_12() -> bytes:
     return fx.small_12()
 
 
-def _config(models: Any = MODELS, *, error: Exception | None = None) -> MagicMock:  # noqa: ANN401
+def _config(models: object = MODELS, *, error: Exception | None = None) -> MagicMock:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=models, side_effect=error)
     return config
@@ -58,7 +61,7 @@ def _parser(config: MagicMock) -> PdfPlumberParser:
 
 
 @contextmanager
-def _model(outcomes: dict[int, Any] | None = None, *, cut_off_refusal: bool = False):  # noqa: ANN201
+def _model(outcomes: dict[int, Any] | None = None, *, cut_off_refusal: bool = False) -> Iterator[list[int]]:
     """The real strategy and handler, with the model call per page replaced.
 
     *outcomes* maps a page of the document sent to OCR (1-based, the subset) to an exception to raise or a text to read.
@@ -66,17 +69,17 @@ def _model(outcomes: dict[int, Any] | None = None, *, cut_off_refusal: bool = Fa
     outcomes = outcomes or {}
     sent: list[int] = []
 
-    async def process_page(self: VLMOCRStrategy, page: object, number: int) -> dict[str, Any]:  # noqa: ANN001
+    async def process_page(self: VLMOCRStrategy, page: object, number: int) -> dict[str, Any]:
         sent.append(number)
         outcome = outcomes.get(number, f"{PHRASE} {number}")
         if isinstance(outcome, BaseException):
             raise outcome
         return {"page_number": number, "markdown": outcome, "width": 612, "height": 792}
 
-    async def cut_off_page(self: VLMOCRStrategy, page: object, number: int, cut: object) -> tuple[str, bool]:  # noqa: ANN001
+    async def cut_off_page(self: VLMOCRStrategy, page: object, number: int, cut: object) -> tuple[str, bool]:
         raise NonRetryableError("refused on a half")
 
-    async def no_preload(self: VLMOCRStrategy, numbers: object = None) -> None:  # noqa: ANN001
+    async def no_preload(self: VLMOCRStrategy, numbers: object = None) -> None:
         return None
 
     with patch.object(VLMOCRStrategy, "process_page", process_page), \
@@ -87,7 +90,7 @@ def _model(outcomes: dict[int, Any] | None = None, *, cut_off_refusal: bool = Fa
         yield sent
 
 
-def _texts(parsed: Any, page: int) -> list[str]:  # noqa: ANN401
+def _texts(parsed: object, page: int) -> list[str]:
     return [str(b.data) for b in parsed.block_container.blocks if b.citation_metadata and b.citation_metadata.page_number == page]
 
 
@@ -137,7 +140,7 @@ async def test_unreadable_ai_settings_stop_before_the_layout_parse(outlined_40: 
 @pytest.mark.parametrize("sent", [False, True])
 async def test_a_provider_outage_is_not_indexed_as_empty_pages(outlined_40: bytes, sent: bool) -> None:
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=sent)
-    with _model({n: outage for n in range(1, 9)}), pytest.raises(ProviderUnavailableError) as raised:
+    with _model(dict.fromkeys(range(1, 9), outage)), pytest.raises(ProviderUnavailableError) as raised:
         await _parser(_config()).parse(outlined_40, "x.pdf", {"skip_table_enrichment": True})
     assert type(raised.value) is ProviderUnavailableError
 
@@ -297,7 +300,7 @@ async def test_cap_zero_turns_page_ocr_off_on_the_service(outlined_40: bytes, mo
     assert "ocr_pages" not in result.metadata
 
 
-def _pool_error(error: BaseException, governor: object = None):  # noqa: ANN202
+def _pool_error(error: BaseException, governor: object = None) -> object:
     """Detection fails with *error*; *governor* is the pool's only while it does, so the layout parse that follows runs as usual."""
     real_submit = parse_pool.submit
     original = parse_pool._State.governor
@@ -342,7 +345,7 @@ async def test_detection_failures_follow_their_rules(small_12: bytes) -> None:
 @pytest.mark.asyncio
 async def test_blank_answers_raise_no_error_event(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
     """The model answers every textless page with nothing (drawings with no words): not a failure, so no ERROR alert."""
-    with _model({n: "" for n in range(1, 5)}), caplog.at_level(logging.INFO, logger=LOGGER.name):
+    with _model(dict.fromkeys(range(1, 5), "")), caplog.at_level(logging.INFO, logger=LOGGER.name):
         read = await _processor(_config()).parse_document_with_page_ocr("x.pdf", small_12)
     assert read.ocr_pages == [] and read.unread_pages == []
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

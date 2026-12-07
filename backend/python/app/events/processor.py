@@ -5,7 +5,17 @@ import json
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    cast,
+)
 
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
 from app.config.constants.arangodb import (
@@ -2758,7 +2768,7 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
-    async def _note_unreadable_pages(self, recordId: str, pages: list[int], note: Optional[str] = None) -> None:
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int], note: str | None = None) -> None:
         """Say on the record which pages OCR could not read whole (or *note*); marked fresh so the end of the run keeps it."""
         self.__dict__.setdefault("fallback_noted", set()).add(recordId)
         try:

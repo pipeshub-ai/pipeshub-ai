@@ -50,7 +50,10 @@ def test_the_planned_pages_of_the_large_fixtures_are_off_both_sample_sets() -> N
     generator whose own notion of "sampled" is wrong cannot pass.
     """
     from app.modules.parsers.pdf.untrusted_pdf import ocr_sample_pages
-    from app.services.parsing.providers.smart_pdf_parser import _OCR_SAMPLE_PAGES, _sample_page_indices
+    from app.services.parsing.providers.smart_pdf_parser import (
+        _OCR_SAMPLE_PAGES,
+        _sample_page_indices,
+    )
 
     for name, expected in (("image_100", 25), ("long_3000", 25), ("many_candidates_400", 200)):
         total, textless = fx.planned_big(name)
@@ -80,7 +83,7 @@ def _structure(content: bytes) -> list[tuple[int, int, float]]:
 
 
 @pytest.mark.parametrize(("name", "make"), [("outlined_40", fx.outlined_40), ("scanned_5", fx.scanned_5)])
-def test_committed_journey_fixtures_match_the_generator(name: str, make) -> None:  # noqa: ANN001
+def test_committed_journey_fixtures_match_the_generator(name: str, make) -> None:
     committed = (COMMITTED / f"{name}.pdf").read_bytes()
     assert _structure(committed) == _structure(make()), (
         f"{name}.pdf differs from the generator; rebuild with: "

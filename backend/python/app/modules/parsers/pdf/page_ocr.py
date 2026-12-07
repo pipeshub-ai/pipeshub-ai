@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.service import config_node_constants
@@ -24,7 +24,11 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     LayoutRegion,
     LayoutRegionType,
 )
-from app.modules.parsers.pdf.pdf_inspection import TextlessScan, extract_pages, textless_pages
+from app.modules.parsers.pdf.pdf_inspection import (
+    TextlessScan,
+    extract_pages,
+    textless_pages,
+)
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
 from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
@@ -132,7 +136,7 @@ def _with_ocr_text(regions: list[LayoutRegion], text_regions: list[LayoutRegion]
     return kept
 
 
-async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger) -> Optional[OCRHandler]:
+async def _vlm_ocr_handler(config: ConfigurationService, logger: logging.Logger) -> OCRHandler | None:
     """The VLM OCR handler the OCR route would use, or None when no OCR provider or multimodal model is set.
 
     It keeps reading the other pages when the model refuses one (``contain_page_refusals``).
@@ -168,11 +172,11 @@ class PageOcrPlan:
     """What detection decided, and the work left once the layout parse is done (``apply``)."""
 
     scan: TextlessScan
-    handler: Optional[OCRHandler]
+    handler: OCRHandler | None
     logger: logging.Logger
     detection_failed: bool = False
     # An error that ended the handler's construction without being one the caller deals with.
-    handler_error: Optional[BaseException] = None
+    handler_error: BaseException | None = None
 
     @property
     def active(self) -> bool:
@@ -194,7 +198,7 @@ class PageOcrPlan:
         unread(scan.over_cap, "over_cap")
         unread(scan.uninspectable, "uninspectable")
         replaced: list[int] = []
-        raised: Optional[BaseException] = None
+        raised: BaseException | None = None
         failure_classes: list[str] = []
         if extracted:
             if self.handler_error is not None:
