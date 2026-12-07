@@ -292,9 +292,13 @@ export function useAuthActions({
     if (ssoLoading) return;
     setSsoLoading(true);
     setError(null);
+    // Marked before the first await, so a form that goes while the PKCE pair is made starts nothing.
+    const attempt = { cancel: () => {} };
+    samlDesktopFlowRef.current = attempt;
     void (async () => {
       try {
         const { verifier, challenge } = await createPkcePair();
+        if (samlDesktopFlowRef.current !== attempt) return;
         const random = Array.from(window.crypto.getRandomValues(new Uint8Array(16)))
           .map((b) => b.toString(16).padStart(2, '0'))
           .join('');
@@ -308,7 +312,7 @@ export function useAuthActions({
           authUrl: samlSignInHref(),
           expectedState: state,
         });
-        samlDesktopFlowRef.current = flow;
+        attempt.cancel = flow.cancel;
         const result = await flow.promise;
 
         if (result.saml_error) {
@@ -321,7 +325,7 @@ export function useAuthActions({
 
         const response = await AuthApi.exchangeSamlDesktopCode(result.code, verifier);
         // Cancelling cannot stop an exchange already under way: the form may have gone meanwhile.
-        if (samlDesktopFlowRef.current !== flow) return;
+        if (samlDesktopFlowRef.current !== attempt) return;
         samlDesktopFlowRef.current = null;
         if (!response.accessToken || !response.refreshToken) {
           throw new Error('SSO sign-in did not return a session.');

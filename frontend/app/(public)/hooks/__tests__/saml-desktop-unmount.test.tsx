@@ -6,11 +6,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
-const { setTokens, push, exchange, runDesktopOAuth } = vi.hoisted(() => ({
+const { setTokens, push, exchange, runDesktopOAuth, createPkcePair } = vi.hoisted(() => ({
   setTokens: vi.fn(),
   push: vi.fn(),
   exchange: vi.fn(),
   runDesktopOAuth: vi.fn(),
+  createPkcePair: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
@@ -23,7 +24,7 @@ vi.mock('@/lib/store/toast-store', () => ({ toast: { error: vi.fn(), success: vi
 vi.mock('@/lib/auth/hydrate-user', () => ({ fetchAndSetCurrentUser: vi.fn().mockResolvedValue(true) }));
 vi.mock('@/lib/electron', () => ({ isElectron: () => true, desktopOAuthErrorMessage: () => null, getElectronApiBaseUrl: () => 'http://api.test', runDesktopOAuth }));
 vi.mock('@/lib/auth/desktop-oauth', () => ({
-  createPkcePair: () => Promise.resolve({ verifier: 'v', challenge: 'c' }),
+  createPkcePair,
   makeDesktopState: (random: string) => random,
 }));
 vi.mock('../../api', () => ({ AuthApi: { exchangeSamlDesktopCode: exchange } }));
@@ -41,6 +42,25 @@ function deferred<T>() {
 describe('desktop SAML sign-in when its form goes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    createPkcePair.mockResolvedValue({ verifier: 'v', challenge: 'c' });
+  });
+
+  it('starts nothing when the form goes while the PKCE pair is being made', async () => {
+    const pkce = deferred<{ verifier: string; challenge: string }>();
+    createPkcePair.mockReturnValue(pkce.promise);
+    const { result, unmount } = renderHook(() => useAuthActions({ email: 'asha@acme.example' }));
+    act(() => {
+      result.current.redirectToSSO();
+    });
+
+    unmount();
+    await act(async () => {
+      pkce.resolve({ verifier: 'v', challenge: 'c' });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(runDesktopOAuth).not.toHaveBeenCalled();
+    expect(setTokens).not.toHaveBeenCalled();
   });
 
   it('cancels the wait for the deep link', async () => {
