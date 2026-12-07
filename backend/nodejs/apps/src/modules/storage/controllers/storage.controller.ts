@@ -2396,6 +2396,13 @@ export class StorageController {
           'newPath must not be a descendant of oldPath',
         );
       }
+      // Body strings arrive trimmed, so a path ending in a space can equal its trimmed twin.
+      // Moving a tree onto itself moves nothing; trying would answer 404 when the folder on
+      // disk keeps the space.
+      if (newFullPath === oldFullPath) {
+        res.status(HTTP_STATUS.OK).json({ moved: 0 });
+        return;
+      }
 
       await this.withLocalStorageLock(req, orgId, async () => {
         // Org isolation comes from the "${orgId}/PipesHub/" prefix baked into
@@ -2554,9 +2561,6 @@ export class StorageController {
     if (!renamed && located.size === 0) {
       throw new StorageNotFoundError(
         'Source prefix does not exist in local storage',
-        {
-          src: oldFullPath,
-        },
       );
     }
 
