@@ -323,6 +323,42 @@ describe('MCP entity tools', () => {
         'Call pipeshub_find_records(action="by_person") again with the person\'s email.'],
       ['knowledgegraph__find_co_mentioned_entities()', 'pipeshub_entities(action="co_mentioned")'],
     ]
+    // The navigate and lookup answers name the agent's bare navigate(...) call.
+    const NAVIGATE_CASES: Array<[string, string]> = [
+      ['Next: navigate(node_id="x") to open a child',
+        'Next: pipeshub_get_record_content(mode="navigate", nodeId="x") to open a child'],
+      ['navigate(node_id="x", page=2) to go back',
+        'pipeshub_get_record_content(mode="navigate", nodeId="x", page=2) to go back'],
+      ['navigate(page=3) for more', 'pipeshub_get_record_content(mode="navigate", page=3) for more'],
+      ['use navigate() to browse', 'use pipeshub_get_record_content(mode="navigate") to browse'],
+      ['Next: knowledgegraph__fetch_record(record_ids=[r1]) to read the content | navigate(node_id="r2") to open a child',
+        'Next: pipeshub_get_record_content(mode="content", recordId=r1) to read the content | pipeshub_get_record_content(mode="navigate", nodeId="r2") to open a child'],
+    ]
+    for (const [from, to] of NAVIGATE_CASES) {
+      it(`rewrites ${from.slice(0, 60)}`, () => {
+        expect(rewriteGuidance(from)).to.equal(to)
+      })
+    }
+
+    it('turns a cursor hint into the next page, which the tool takes', () => {
+      expect(rewriteGuidance('Children 1-50 of 120:\n- a\n\nNext: navigate(node_id="x", cursor="eyJw") for more'))
+        .to.equal('Children 1-50 of 120:\n- a\n\nNext: pipeshub_get_record_content(mode="navigate", nodeId="x", page=2) for more')
+      expect(rewriteGuidance('Children 101-150 of 400:\n\nNext: navigate(node_id="x", cursor="abc") for more'))
+        .to.contain('page=4')
+      expect(rewriteGuidance('Next: navigate(cursor="abc") for more'))
+        .to.equal('Next: pipeshub_get_record_content(mode="navigate", page=2) for more')
+    })
+
+    it('does not rewrite what it already rewrote', () => {
+      for (const [from] of NAVIGATE_CASES) {
+        const once = rewriteGuidance(from)
+        expect(rewriteGuidance(once)).to.equal(once)
+      }
+    })
+
+    it('leaves a word that merely ends in navigate alone', () => {
+      expect(rewriteGuidance('Do not renavigate(x) or my.navigate(y).')).to.equal('Do not renavigate(x) or my.navigate(y).')
+    })
     for (const [from, to] of CASES) {
       it(`rewrites ${from.slice(0, 60)}`, () => {
         expect(rewriteGuidance(from)).to.equal(to)

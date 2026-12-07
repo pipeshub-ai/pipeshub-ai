@@ -10,6 +10,7 @@ import {
 import { ForbiddenError } from '../../../../src/libs/errors/http.errors'
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware'
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
+import { MCP_RELAY_HEADER, relayKey, signMcpRelay } from '../../../../src/libs/middlewares/mcp-relay'
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils'
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
 
@@ -1753,6 +1754,59 @@ describe('Connector Routes - handler coverage', () => {
       expect(exec.firstCall.args[0]).to.equal(
         'http://localhost:8088/api/v1/knowledge-graph/navigate',
       )
+    })
+
+    describe('guidance for /mcp calls', () => {
+      const agentText =
+        'Next: knowledgegraph__fetch_record(record_ids=[r1]) to read the content | navigate(node_id="r2") to open a child | navigate(node_id="r1", cursor="abc") for more'
+      const mcpText =
+        'Next: pipeshub_get_record_content(mode="content", recordId=r1) to read the content | pipeshub_get_record_content(mode="navigate", nodeId="r2") to open a child | pipeshub_get_record_content(mode="navigate", nodeId="r1", page=2) for more'
+      const relayHeaders = (bearer = 'tok') => ({
+        authorization: `Bearer ${bearer}`,
+        [MCP_RELAY_HEADER]: signMcpRelay(relayKey('test-secret'), 'tok'),
+      })
+      const answered = (res: any) => res.json.firstCall.args[0]
+
+      for (const [path, query] of [
+        ['/navigate', { nodeId: 'r1' }],
+        ['/record/lookup', { identifiers: ['r1'] }],
+      ] as Array<[string, any]>) {
+        it(`${path} names the /mcp tools in text for a call /mcp relays`, async () => {
+          sinon.stub(connectorUtils, 'executeConnectorCommand')
+            .resolves({ statusCode: 200, data: { rows: [], text: `Children 1-50 of 120:\n${agentText}` } })
+
+          const { res, error } = await runChain(path, query, relayHeaders())
+
+          expect(error).to.equal(null)
+          expect(answered(res)).to.deep.equal({ rows: [], text: `Children 1-50 of 120:\n${mcpText}` })
+        })
+
+        it(`${path} keeps the agent's wording for a plain REST call`, async () => {
+          sinon.stub(connectorUtils, 'executeConnectorCommand')
+            .resolves({ statusCode: 200, data: { rows: [], text: agentText } })
+
+          const { res } = await runChain(path, query, { authorization: 'Bearer tok' })
+
+          expect(answered(res)).to.deep.equal({ rows: [], text: agentText })
+        })
+
+        it(`${path} keeps the agent's wording when the relay header belongs to another token`, async () => {
+          sinon.stub(connectorUtils, 'executeConnectorCommand')
+            .resolves({ statusCode: 200, data: { rows: [], text: agentText } })
+
+          const { res } = await runChain(path, query, relayHeaders('other'))
+
+          expect(answered(res).text).to.equal(agentText)
+        })
+      }
+
+      it('passes an answer without text through for a call /mcp relays', async () => {
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: { rows: [] } })
+
+        const { res } = await runChain('/navigate', {}, relayHeaders())
+
+        expect(answered(res)).to.deep.equal({ rows: [] })
+      })
     })
 
     it('rejects a navigate limit below the navigator floor of 50', async () => {

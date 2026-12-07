@@ -195,6 +195,16 @@ const CALL_RENAMES: Array<[string, string]> = [
   ],
 ];
 
+const NAVIGATE_CALL = 'pipeshub_get_record_content(mode="navigate")';
+
+/** The page after the one a navigate answer shows: a cursor hint comes after a full page, "Children 51-100 of 120". */
+function nextPageOf(text: string): number {
+  const shown = /Children (\d+)-(\d+)/.exec(text);
+  if (!shown) return 2;
+  const [first, last] = [Number(shown[1]), Number(shown[2])];
+  return Math.ceil(last / (last - first + 1)) + 1;
+}
+
 export function rewriteGuidance(text: string): string {
   let out = text
     // Read a record: the agent's fetch takes a list, the MCP read one id at a time.
@@ -219,6 +229,15 @@ export function rewriteGuidance(text: string): string {
       /\bknowledgegraph__navigate\b/g,
       'pipeshub_get_record_content(mode="navigate")',
     )
+    // The agent's bare navigate(...) hints, snake_case arguments included.
+    .replace(/(?<![\w."])navigate\(([^)]*)\)/g, (_m, args: string) => {
+      const mapped = args
+        .replace(/\bnode_id=/g, 'nodeId=')
+        // The tool takes no cursor; a page number does the same job.
+        .replace(/\bcursor="[^"]*"/, `page=${String(nextPageOf(text))}`)
+        .trim();
+      return `${NAVIGATE_CALL.slice(0, -1)}${mapped !== '' ? `, ${mapped}` : ''})`;
+    })
     // pipeshub_search has no entity scope: what it can still do is search the words.
     .replace(
       /knowledgegraph__search\(([^)]*?),?\s*entity_ids=\[[^\]]*\]\)/g,
