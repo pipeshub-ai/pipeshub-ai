@@ -1411,6 +1411,14 @@ carry it.
   so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
+- `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its
+  stored twin) answers 200 `{moved: 0}` and touches nothing. A local move whose files are at neither path is a 404
+  `not_found` whose metadata holds no path.
+- The indexing writer's relocation of a stored copy (`blob_storage.py`, `_relocate_stored_copy`) writes `blob.relocate.end`
+  (INFO `success`; DEBUG `skipped` with `reason=nothing_at_source` when move-tree finds nothing at the source, a 404
+  included: the document was just written and reads go through its stored URL) or, when the storage service cannot be
+  reached or answers another error, WARNING `blob.relocate.failed` (`log_failure`, no error text) and the copy stays where
+  its row says. Both carry `virtual_record_id`, `record_id` and `document_id`, never a path: paths hold record names.
 
 ## Connector proxy (Node)
 
