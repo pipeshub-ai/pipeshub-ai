@@ -170,6 +170,19 @@ class TestCatchesMistakes(unittest.TestCase):
         strong_ok, _ = run(workflow=stronger, pytest_ini=pytest_ini)
         self.assertEqual(strong_ok, [])
 
+    def test_the_page_ocr_shard_runs_its_marker_exactly_once(self) -> None:
+        with_job = WORKFLOW.replace('"core"]', '"core","parsing_page_ocr"]')
+        core = '            core)         MARKERS="integration and not (alpha or beta or gamma){}" ;;\n'
+        case = '            parsing_page_ocr) MARKERS="parsing_page_ocr" ;;\n'
+
+        def step(*lines: str) -> str:
+            return '          case "$SHARD" in\n' + "".join(lines) + "          esac\n"
+
+        sound = with_job + step(core.format(" and not parsing_page_ocr"), case) * 2
+        self.assertEqual(run(workflow=sound)[0], [])
+        twice, _ = run(workflow=with_job + step(core.format(""), case) * 2)
+        self.assertTrue(any("run twice" in p for p in twice), twice)
+
     def test_the_demo_shard_runs_the_demo_exactly_once(self) -> None:
         with_job = WORKFLOW.replace('"core"]', '"core","demo"]')
         core = '            core)         MARKERS="integration and not (alpha or beta or gamma){}" ;;\n'

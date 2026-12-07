@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.events.processor import Processor
+from app.events.processor import Checkpoint, Processor
 from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.blocks import BlocksContainer
 from app.modules.parsers.json.json_parser import JSONParser
@@ -47,8 +47,9 @@ class TestLoadCheckpoint:
         blob = await _stored()
         loaded = await _processor(blob).load_checkpoint("v", "o", REV)
         assert loaded is not None
-        container, semantic = loaded
+        container, semantic, whole_document_ocr = loaded
         assert container.model_dump(mode="json") == blob["block_containers"] and semantic is None
+        assert whole_document_ocr is False
 
     @pytest.mark.parametrize("blob", [None, {}, {"block_containers": {}}, {"block_containers": {"blocks": [], "block_groups": []}},
                                       {"block_containers": {"blocks": [{"not": "a block"}]}}, {"block_containers": "zz"},
@@ -132,16 +133,16 @@ class TestResumeFromCheckpoint:
         processor._pipeline = MagicMock(return_value=pipeline)
         processor._create_transform_context = MagicMock(return_value="ctx")
 
-        events = [e.event async for e in processor.resume_from_checkpoint("rec-1", (container, None), "v", "newRecord", None)]
+        events = [e.event async for e in processor.resume_from_checkpoint("rec-1", Checkpoint(container, None, True), "v", "newRecord", None)]
 
         assert events == [IndexingEvent.PARSING_COMPLETE, IndexingEvent.INDEXING_COMPLETE]
         assert record.block_containers is container and record.virtual_record_id == "v"
-        processor._create_transform_context.assert_called_once_with(record, "newRecord", None)
+        processor._create_transform_context.assert_called_once_with(record, "newRecord", None, whole_document_ocr=True)
         pipeline.apply.assert_awaited_once_with("ctx")
 
     async def test_a_record_deleted_meanwhile_ends_the_attempt_as_a_deletion(self) -> None:
         processor = _processor()
         processor.graph_provider.get_document.return_value = None
         with pytest.raises(RecordDeletedError):
-            async for _ in processor.resume_from_checkpoint("rec-1", (BlocksContainer(), None), "v"):
+            async for _ in processor.resume_from_checkpoint("rec-1", Checkpoint(BlocksContainer(), None), "v"):
                 pass

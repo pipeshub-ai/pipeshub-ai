@@ -383,6 +383,34 @@ class TestIntegrationShards(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(shards(path), ALL_SHARDS)
 
+    def test_the_page_ocr_journeys_and_their_fake_model_run_only_the_page_ocr_shard(self) -> None:
+        for path in (
+            "integration-tests/parsers/test_parsing_service_page_ocr.py",
+            "integration-tests/parsers/fixtures/outlined_40.pdf",
+            "integration-tests/perf/fake_ai/server.py",
+            "deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(shards(path), {"parsing_page_ocr"})
+        # The rest of perf/ has a workflow of its own and starts no stack.
+        self.assertEqual(shards("integration-tests/perf/bench_costclass.py"), set())
+
+    def test_the_container_variant_of_the_page_ocr_shard_runs_only_nightly_and_on_dispatch(self) -> None:
+        """Parsing in its own container is the same journeys on a second stack: no path selects it (the page OCR shard
+        does), and the workflow adds the parsing overlay for it alone."""
+        for path in (
+            "integration-tests/parsers/test_parsing_service_page_ocr.py",
+            "backend/python/app/modules/parsers/pdf/page_ocr.py",
+            "deployment/docker-compose/integration/docker-compose.integration.parsing.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("parsing_page_ocr_container", shards(path))
+        text = (ROOT / ".github" / "workflows" / "integration-tests.yml").read_text()
+        self.assertIn("PARSING_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.parsing.yml", text)
+        self.assertEqual(text.count('parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;'), 2)
+        self.assertIn('"core","demo","parsing_page_ocr","parsing_page_ocr_container","ai_agents"]', text)
+        self.assertNotIn('"core","demo","parsing_page_ocr","parsing_page_ocr_container"]', text, "not an it-all shard")
+
     def test_a_connectors_tests_run_its_shard(self) -> None:
         self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})

@@ -74,6 +74,7 @@ from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 from app.utils.request_context import reset_admitted_in, set_admitted_in
 
 if TYPE_CHECKING:
@@ -1692,6 +1693,8 @@ class RequeueWithoutAttempt(Exception):
     # Whether the reason holds for the whole stage (a paused dependency), so a consumer that
     # can stop claiming does; False when only this message has to wait.
     pauses_consumer = True
+    # The reason shown on the record while it waits in the queue; None keeps the generic retry text.
+    queued_reason: str | None = None
 
     def __init__(self, message: str = "", *, delay_s: float | None = None, log_level: int = logging.WARNING) -> None:
         super().__init__(message)
@@ -1755,6 +1758,7 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
+        self.queued_reason = WAITING_FOR_PARSING_CAPACITY
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):

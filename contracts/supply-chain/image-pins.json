@@ -71,6 +71,7 @@
         "deployment/docker-compose/docker-compose.build.neo4j.yml",
         "deployment/docker-compose/integration/docker-compose.integration.arango.yml",
         "deployment/docker-compose/integration/docker-compose.integration.neo4j.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.parsing.yml",
         "deployment/docker-compose/hot-reload/docker-compose.dev.arango.yml",
         "deployment/docker-compose/hot-reload/docker-compose.dev.neo4j.yml"
       ],

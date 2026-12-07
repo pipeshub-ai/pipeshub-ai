@@ -3438,6 +3438,8 @@ class TestProcessedTwinAttachOrdering:
             "lastIndexTimestamp": 100,
             "extractionStatus": ProgressStatus.COMPLETED.value,
             "lastExtractionTimestamp": 100,
+            # The copy was read the way its twin was (the twin here carries no flag).
+            "isVLMOcrProcessed": False,
         }
 
     @pytest.mark.asyncio

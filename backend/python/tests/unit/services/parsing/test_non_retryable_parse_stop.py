@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.exceptions.non_retryable import NonRetryableError
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
 from app.services.parsing.interface import ParseError
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
@@ -43,7 +44,7 @@ def test_a_non_retryable_error_from_a_parser_is_a_422_not_a_500() -> None:
 
 def _plumber_refusing(stop: BaseException) -> PdfPlumberParser:
     processor = MagicMock()
-    processor.parse_document = AsyncMock(return_value={"pages": []})
+    processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
     processor.create_blocks = AsyncMock(side_effect=stop)
     return PdfPlumberParser(processor)
 
@@ -90,7 +91,7 @@ async def test_a_record_deleted_mid_parse_passes_through_the_pdfplumber_wrap_and
     from app.services.paid_cache.orphan import RecordGone
 
     processor = MagicMock()
-    processor.parse_document = AsyncMock(return_value=object())
+    processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
     processor.create_blocks = AsyncMock(side_effect=RecordGone("rec-1"))
     with pytest.raises(RecordGone):
         await PdfPlumberParser(processor).parse(b"%PDF", "a.pdf")

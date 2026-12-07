@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
+
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     MultimodalModelNotConfiguredError,
@@ -303,7 +305,7 @@ class TestPdfPlumberParser:
     @pytest.mark.asyncio
     async def test_parse_success(self):
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value={"parsed": "data"})
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages={"parsed": "data"}))
         mock_processor.create_blocks = AsyncMock(return_value=_make_block_container())
 
         parser = PdfPlumberParser(mock_processor)
@@ -312,24 +314,24 @@ class TestPdfPlumberParser:
         assert isinstance(result, ParseResult)
         assert result.provider_used == ParserProvider.DEFAULT
         assert result.metadata["record_name"] == "test.pdf"
-        mock_processor.parse_document.assert_called_once_with("test.pdf", b"pdf content")
+        mock_processor.parse_document_with_page_ocr.assert_called_once_with("test.pdf", b"pdf content")
         mock_processor.create_blocks.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_parse_adds_pdf_extension(self):
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value={"data": "value"})
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages={"data": "value"}))
         mock_processor.create_blocks = AsyncMock(return_value=_make_block_container())
 
         parser = PdfPlumberParser(mock_processor)
         await parser.parse(b"content", "document")
 
-        mock_processor.parse_document.assert_called_once_with("document.pdf", b"content")
+        mock_processor.parse_document_with_page_ocr.assert_called_once_with("document.pdf", b"content")
 
     @pytest.mark.asyncio
     async def test_parse_fails_when_create_blocks_returns_none(self):
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value={"data": "value"})
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages={"data": "value"}))
         mock_processor.create_blocks = AsyncMock(return_value=None)
 
         parser = PdfPlumberParser(mock_processor)
@@ -342,7 +344,7 @@ class TestPdfPlumberParser:
     @pytest.mark.asyncio
     async def test_processor_crash_becomes_parse_error_so_smart_parser_falls_back(self) -> None:
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(side_effect=ValueError("bad xref"))
+        mock_processor.parse_document_with_page_ocr = AsyncMock(side_effect=ValueError("bad xref"))
 
         parser = PdfPlumberParser(mock_processor)
         with pytest.raises(ParseError) as exc_info:
@@ -354,7 +356,7 @@ class TestPdfPlumberParser:
     @pytest.mark.asyncio
     async def test_skip_table_enrichment_skips_llm(self) -> None:
         mock_processor = MagicMock()
-        mock_processor.parse_document = AsyncMock(return_value=[])
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=_make_block_container())
 
         parser = PdfPlumberParser(mock_processor)

@@ -1,0 +1,82 @@
+"""Runs inside the parsing container for the page OCR cost job (``parsing-page-ocr-cost.yml``).
+
+Parses the PDFs it is given through the container's own ``/api/v1/parse`` with ``ParsingClient`` and the container's
+service token, and prints one JSON document of measurements on its last line:
+
+    python parsing_page_ocr_cost_driver.py <directory with image_100.pdf, long_3000.pdf, many_candidates_400.pdf> <concurrency>
+
+``test_parsing_page_ocr_cost.py`` (on the runner) reads that JSON and holds it to the budgets. Nothing here asserts.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+PORT = 8092
+CGROUP_PEAK = Path("/sys/fs/cgroup/memory.peak")
+CGROUP_MAX = Path("/sys/fs/cgroup/memory.max")
+
+
+def _read_int(path: Path) -> int | None:
+    try:
+        text = path.read_text().strip()
+        return None if text == "max" else int(text)
+    except (OSError, ValueError):
+        return None
+
+
+def _reset_peak() -> None:
+    try:
+        CGROUP_PEAK.write_text("0")
+    except OSError:
+        pass
+
+
+async def _client():  # noqa: ANN202
+    """A ParsingClient built from the parsing app's own container, so it carries the container's service token."""
+    from app.containers.parsing import ParsingAppContainer, initialize_container
+    from app.services.parsing.client import ParsingClient
+
+    container = ParsingAppContainer.init("parsing_page_ocr_cost")
+    await initialize_container(container)
+    return ParsingClient(service_url=f"http://localhost:{PORT}", config_service=container.config_service())
+
+
+async def _parse_once(client: object, path: Path) -> dict:
+    started = time.monotonic()
+    result = await client.parse(  # type: ignore[attr-defined]
+        file_content=path.read_bytes(), record_name=path.name, mime_type="application/pdf", extension="pdf",
+    )
+    metadata = result.metadata or {}
+    return {
+        "seconds": time.monotonic() - started,
+        "ocr_pages": metadata.get("ocr_pages") or [],
+        "ocr_provider": metadata.get("ocr_provider"),
+        "note": metadata.get("indexing_note"),
+        "page_count": metadata.get("page_count"),
+    }
+
+
+async def main(directory: Path, concurrency: int) -> dict:
+    client = await _client()
+    out: dict = {"memory_max": _read_int(CGROUP_MAX), "cases": {}}
+    for name in ("image_100", "long_3000", "many_candidates_400"):
+        path = directory / f"{name}.pdf"
+        _reset_peak()
+        started = time.monotonic()
+        n = concurrency if name == "image_100" else 1
+        runs = await asyncio.gather(*[_parse_once(client, path) for _ in range(n)])
+        out["cases"][name] = {
+            "parses": n,
+            "wall_seconds": time.monotonic() - started,
+            "memory_peak": _read_int(CGROUP_PEAK),
+            "runs": runs,
+        }
+    return out
+
+
+if __name__ == "__main__":
+    print(json.dumps(asyncio.run(main(Path(sys.argv[1]), int(sys.argv[2])))))

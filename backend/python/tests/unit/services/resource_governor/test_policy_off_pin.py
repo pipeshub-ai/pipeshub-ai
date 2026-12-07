@@ -48,6 +48,8 @@ EDITED = {
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
+        "RequeueWithoutAttempt.queued_reason",  # the text a handed-back record shows while queued; default None; reserves nothing (test_queued_reason_pins)
+        "ParseAdmissionTimeout.__init__",  # sets that text on the instance after the unchanged super().__init__; the wait and its accounting are as before (test_queued_reason_pins)
         "class ProgressRequeue", "ProgressRequeue.__init__", "ProgressRequeue.counts_toward_backstop",  # new exception, raised after the handler has unwound and its memory is released
         "class LeaseLost", "LeaseLost.give_up_label", "LeaseLost.pauses_consumer", "LeaseLost:Expr",  # new exception, raised after the handler is cancelled; reserves nothing
         "lease_guard_error",  # returns a LeaseLost (still a RuntimeError) instead of a bare RuntimeError
@@ -267,3 +269,25 @@ def test_governor_trace_ignores_downstream_feedback_left_by_other_tests(monkeypa
         value["lanes"] = {"mode": value["lanes"]["mode"]}
         value["keys"] = [k for k in value["keys"] if k != "admission"]
     assert now == RECORDED["governor"]
+
+
+def test_queued_reason_pins() -> None:
+    """The two allow-listed additions only label a hand-back: the exception's wait, message and accounting are unchanged."""
+    from app.services.messaging.consumer_concurrency import (
+        BigAdmissionTimeout,
+        ParseAdmissionTimeout,
+        RequeueWithoutAttempt,
+    )
+    from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
+
+    assert RequeueWithoutAttempt.queued_reason is None
+    assert RequeueWithoutAttempt("x").queued_reason is None
+    plain = RequeueWithoutAttempt("no parsing parse slot within 30s")
+    timeout = ParseAdmissionTimeout("parsing", 30.0)
+    assert timeout.queued_reason == WAITING_FOR_PARSING_CAPACITY
+    assert (timeout.pool, timeout.waited, str(timeout)) == ("parsing", 30.0, "no parsing parse slot within 30s")
+    assert (timeout.counts_toward_backstop, timeout.pauses_consumer, timeout.delay_s) == (
+        plain.counts_toward_backstop, plain.pauses_consumer, plain.delay_s,
+    )
+    big = BigAdmissionTimeout("big", 30.0)
+    assert big.queued_reason == WAITING_FOR_PARSING_CAPACITY and big.counts_toward_backstop is False

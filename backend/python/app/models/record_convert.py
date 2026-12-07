@@ -72,3 +72,11 @@ def convert_record_dict_to_record(record_dict: dict[str, Any]) -> Record:
         virtual_record_id=record_dict.get("virtualRecordId"),
         push_origin=record_dict.get(PUSH_ORIGIN_FIELD) is True,
     )
+
+
+def stamp_parse_outcome(record: Any, *, whole_document_ocr: bool) -> None:  # noqa: ANN401
+    """Set the record's ``isVLMOcrProcessed`` from the parse being indexed: True only when OCR read the whole document.
+
+    The one place indexing assigns the flag on a record. The sink writes it with the rest of the record's status.
+    """
+    record.is_vlm_ocr_processed = bool(whole_document_ocr)

@@ -162,12 +162,35 @@ PARSE_WORKER_KILLED_RETRYING = (
 )
 
 
+# Shown on a record handed back to the queue while it waits for a parsing slot.
+WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
+
+
+def _queued_reason_of(exc: BaseException | None) -> str | None:
+    """The first non-empty ``queued_reason`` that *exc* or an exception it was raised from (``__cause__``) carries.
+
+    ``__context__`` is not followed: a failure raised while a hand-back was being handled is not that hand-back.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        reason = getattr(exc, "queued_reason", None)
+        if isinstance(reason, str) and reason:
+            return reason
+        exc = exc.__cause__
+    return None
+
+
 def retry_reason(exc: BaseException | None) -> str:
     """The reason to store on a record that failed this time and is queued to run again.
 
-    A parse worker killed under memory pressure says so: the next delivery usually succeeds once the
-    other work has eased, and nobody needs to split the file yet. Any other failure is the generic text.
+    A hand-back that names its own reason (``queued_reason``, such as waiting for a parsing slot) shows it. A parse
+    worker killed under memory pressure says so: the next delivery usually succeeds once the other work has eased,
+    and nobody needs to split the file yet. Any other failure is the generic text.
     """
+    queued = _queued_reason_of(exc)
+    if queued:
+        return queued
     if is_retrying_death(exc):
         return PARSE_WORKER_KILLED_RETRYING
     return RETRY_SCHEDULED
@@ -248,6 +271,20 @@ def unreadable_pages_note(pages: list[int]) -> str:
     named = ", ".join(str(run[0]) if len(run) == 1 else f"{run[0]}–{run[-1]}" for run in runs)
     label = "page" if len(numbers) == 1 else "pages"
     return f"Text on {label} {named} {_UNREADABLE_PAGES_SUFFIX}"
+
+
+_PAGE_DETECTION_FAILED_NOTE = (
+    "Pages without a text layer could not be looked for, so any such pages in this file may be missing from search and chat."
+)
+
+
+def page_detection_failed_note() -> str:
+    """The note on a record whose search for pages without a text layer failed; a clean re-parse clears it."""
+    return _PAGE_DETECTION_FAILED_NOTE
+
+
+def is_page_detection_failed_note(value: object) -> bool:
+    return value == _PAGE_DETECTION_FAILED_NOTE
 
 
 def is_unreadable_pages_note(value: object) -> bool:

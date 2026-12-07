@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
+from app.events.processor import Checkpoint
 from app.models.blocks import BlocksContainer
 from app.modules.indexing.embed_resume import (
     DELIVERY_ID_KEY,
@@ -69,7 +70,7 @@ def _setup(
     gp.get_document.return_value = base
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
     processor.process_delimited_document = MagicMock(side_effect=_mock_processor_gen)
-    processor.load_checkpoint = AsyncMock(return_value=(BlocksContainer(), None))
+    processor.load_checkpoint = AsyncMock(return_value=Checkpoint(BlocksContainer(), None))
     processor.resume_from_checkpoint = MagicMock(side_effect=_mock_processor_gen)
     ep._spawn_abandoned_vrid_cleanup = MagicMock()
     ep._rewrite_or_delete_vrid_vectors = AsyncMock()
