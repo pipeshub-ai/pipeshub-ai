@@ -228,7 +228,7 @@ class PullRequestsSync:
             self.logger.info(
                 "Synced %s pull request(s) for %s across %s page(s)", processed, repo.full_name, page,
             )
-        reread = await self._reread_commented(repo, since_dt)
+        reread = await self._reread_commented(repo, since_dt, window_dt)
         if reread is None:
             return False  # the checkpoint stays put, so the next sync looks again
         watermark = max(watermark, reread)
@@ -240,7 +240,9 @@ class PullRequestsSync:
             await c.issues._write_checkpoint(group_id, cleared)
         return True
 
-    async def _reread_commented(self, repo: GhObject, since_dt: datetime | None) -> int | None:
+    async def _reread_commented(
+        self, repo: GhObject, since_dt: datetime | None, window_dt: datetime | None = None,
+    ) -> int | None:
         """Re-read the pull requests the ``/pulls`` walk stopped before; return the newest
         ``updated_at`` (ms) among them (0 for none), or None when it could not finish.
 
@@ -248,13 +250,16 @@ class PullRequestsSync:
         ``/pulls`` order, so the early stop can pass it and the checkpoint then moves past
         its change. ``/issues`` is filtered and ordered by ``updated_at`` and lists pull
         requests too: one call on a quiet repository. Each stub newer than the stored
-        revision (or not stored) costs one ``get_pull``.
+        revision (or not stored) costs one ``get_pull``. A pull request updated before the
+        sync window start (``window_dt``) is skipped, as the ``/pulls`` walk skips it.
         """
         c = self.c
         # No bound: the walk read every pull request. No issues: GitHub answers 410 to the listing.
         if since_dt is None or getattr(repo, "has_issues", True) is False:
             return 0
         owner, name = repo.owner.login, repo.name
+        # The listing starts a second early to recover the checkpoint's own second; the window start is a hard bound.
+        floor_ms = datetime_to_epoch_ms(window_dt) if window_dt else None
         stubs: dict[int, int] = {}  # pull request number -> updated_at in ms
         page, cursor = 1, None
         while True:
@@ -273,7 +278,9 @@ class PullRequestsSync:
             listed = res.data or []
             for item in listed:
                 if "/pull/" in (getattr(item, "html_url", "") or ""):
-                    stubs[item.number] = epoch_ms_or_now(item.updated_at)
+                    updated_ms = epoch_ms_or_now(item.updated_at)
+                    if floor_ms is None or updated_ms >= floor_ms:
+                        stubs[item.number] = updated_ms
             if len(listed) < ISSUE_PAGE_SIZE or (cursor is not None and res.next_cursor is None):
                 break
             if res.next_cursor is not None and res.next_cursor == cursor:

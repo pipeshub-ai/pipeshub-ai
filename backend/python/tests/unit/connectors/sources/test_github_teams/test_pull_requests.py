@@ -756,6 +756,19 @@ class TestCommentOnlyChanges:
         assert gh.calls.count("get_pull") == 1
         assert state["checkpoint"] == int((_T0 + timedelta(seconds=gh.prs[5]["updated"])).timestamp() * 1000)
 
+    async def test_the_reread_stores_no_pull_request_before_the_window_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The re-read lists from a second before the start; a sub-second window start leaves a pull
+        request updated in that second outside the window, and the ``/pulls`` walk skips it too."""
+        gh = _FakeGitHub(5)  # pull request 1 updated at _T0 + 1010 s
+        c, sync, state = self._setup(gh)
+        window = _T0 + timedelta(seconds=1010.5)
+        monkeypatch.setattr("app.connectors.sources.github_teams.pull_requests.sync_window_start", lambda _f: window)
+
+        assert await sync.fetch_prs_batched(make_repo(repo_id=10)) is True
+
+        assert "10/pull/1" not in state["stored"]
+        assert set(state["stored"]) == {f"10/pull/{n}" for n in range(2, 6)}
+
     async def test_a_quiet_run_costs_one_extra_call_and_no_get_pull(self) -> None:
         gh = _FakeGitHub(250, issues=3)
         c, sync, state = self._setup(gh)
