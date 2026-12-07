@@ -315,6 +315,7 @@ export const AiModeApi = {
     let outcome: AiModeApplyOutcome | null = null;
     let failure: Error | null = null;
     let idle = false;
+    let sent = false;
     const controller = new AbortController();
     const abortFromCaller = () => controller.abort();
     if (handlers.signal?.aborted) controller.abort();
@@ -331,6 +332,10 @@ export const AiModeApi = {
     await streamSSERequest(`${BASE}/ai-mode`, { ...request }, {
       method: 'PUT',
       signal: controller.signal,
+      // A request whose signal is already aborted is never sent.
+      onRequest: () => {
+        sent = !controller.signal.aborted;
+      },
       onResponse: stillAlive,
       onChunk: stillAlive,
       onError: (error) => {
@@ -363,6 +368,10 @@ export const AiModeApi = {
       invalidateModelConfig();
     });
     if (outcome) return outcome;
+    // Failed before the PUT went out (the session could not be refreshed, say): nothing can have been saved.
+    if (!sent) {
+      return { kind: 'refused', refusal: { code: 'unavailable', message: failure ? (failure as Error).message : null, reasons: [] } };
+    }
     if (idle) return { kind: 'interrupted', cause: 'idle', message: null };
     const refused = failure ? refusalFromStreamError(failure) : null;
     if (refused) return { kind: 'refused', refusal: refused };
