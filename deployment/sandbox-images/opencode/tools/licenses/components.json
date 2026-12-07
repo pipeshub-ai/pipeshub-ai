@@ -135,7 +135,7 @@
   },
   {
    "name": "pillow",
-   "version": "12.3.0",
+   "version": "13.0.0",
    "licence": "MIT-CMU",
    "ecosystem": "pypi"
   },
@@ -154,7 +154,7 @@
   },
   {
    "name": "pypdf",
-   "version": "6.19.0",
+   "version": "6.21.4",
    "licence": "BSD-3-Clause",
    "ecosystem": "pypi",
    "note": "SK-03, added 2026-10-30 for the pdf skill pack"

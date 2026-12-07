@@ -254,6 +254,17 @@ def test_it3_every_package_is_pinned_by_version_and_wheel_hash() -> None:
     assert {re.sub(r"[-_.]+", "-", name) for name, _version, _hashes in entries} == set(top) | set(deps)
 
 
+# The file parsers the tools image runs on documents a run hands it: no lower than these releases.
+PARSER_FLOORS = {"pillow": (13, 0, 0), "pypdf": (6, 21, 4)}
+
+
+def test_the_tools_lock_keeps_file_parsers_at_or_above_their_floor() -> None:
+    top, deps = cast("tuple[dict[str, str], dict[str, str]]", _runtime_note().read_lock(LOCK))  # type: ignore[attr-defined]
+    pins = {**top, **deps}
+    for name, floor in PARSER_FLOORS.items():
+        assert tuple(int(part) for part in pins[name].split(".")[:3]) >= floor, f"{name}=={pins[name]}"
+
+
 # SKILLPACKS (SK-03): the office skill packs' Node packages, one lock for every engine's tools image.
 def test_sk03_the_node_lock_pins_docx_and_exceljs_and_every_package_by_integrity() -> None:
     lock = json.loads(NODE_LOCK.read_text())
