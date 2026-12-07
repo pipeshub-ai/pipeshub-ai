@@ -144,7 +144,8 @@ def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Aw
         if not user.get("isOAuth", False) or kb_scope.value in user.get("oauthScopes", []):
             return
         kb_doc = await request.app.state.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
-        if _hidden_kb_follows_project_membership(kb_doc) and kb_doc.get("orgId") == user.get("orgId"):
+        kb_org = org_context.org_of(kb_doc)
+        if _hidden_kb_follows_project_membership(kb_doc) and kb_org is not None and kb_org == org_context.bound_org_id():
             return
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Insufficient scope. Required: {kb_scope.value}")
 
