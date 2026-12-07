@@ -118,6 +118,8 @@ class RepoScopeReconciler:
                         kept = True
                         hidden.append((name or external_id, delete_at))
                 elif answer is not False:
+                    if answer is True and missing is not None:
+                        missing.pop(external_id, None)  # it answered: a later 404 starts a new grace period
                     self._logger.warning(
                         "GitHub repository id=%s is missing from the scope listing but GitHub "
                         "still answers for it; keeping it this sync.", external_id,
@@ -133,10 +135,14 @@ class RepoScopeReconciler:
                 await self._save_missing(missing)
         if hidden and notify is not None:
             self.hidden_names = {n.lower() for n, _ in hidden}
-            date = datetime.fromtimestamp(min(d for _, d in hidden) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            by_date: dict[str, list[str]] = {}
+            for n, d in sorted(hidden, key=lambda h: h[1]):
+                by_date.setdefault(datetime.fromtimestamp(d / 1000, tz=timezone.utc).strftime("%Y-%m-%d"), []).append(n)
+            when = next(iter(by_date)) if len(by_date) == 1 else "; ".join(
+                f"{date} ({listed(names)})" for date, names in by_date.items())
             notify(
                 f"GitHub answers 404 for {listed([n for n, _ in hidden])} (deleted, or the connected account lost "
-                f"access). PipesHub hid them and will delete their records on {date} unless they come back."
+                f"access). PipesHub hid them and will delete their records on {when} unless they come back."
             )
         return not kept
 
@@ -152,20 +158,19 @@ class RepoScopeReconciler:
             if missing is not None:
                 missing.pop(repo_id, None)
             return None
-        if missing is None or repo_id not in missing:
-            # Everyone loses access now, as they did when this deleted at once; the records stay.
-            group = await self._processor.get_record_group_by_external_id(self._connector_id, repo_id)
-            if group is not None:
-                await self._processor.on_new_record_groups([(group, [])])
-            if missing is None:
-                await self._keep_through_full_sync(repo_id)
-                return now + MISSING_REPO_GRACE_MS
-            missing[repo_id] = now
-        delete_at = missing[repo_id] + MISSING_REPO_GRACE_MS
-        if now >= delete_at:
-            await self._remove_repo(repo_id)
-            del missing[repo_id]
-            return None
+        if missing is None:
+            delete_at = now + MISSING_REPO_GRACE_MS
+        else:
+            delete_at = missing.setdefault(repo_id, now) + MISSING_REPO_GRACE_MS
+            if now >= delete_at:
+                await self._remove_repo(repo_id)
+                del missing[repo_id]
+                return None
+        # Withdrawn on every pass, not only the first: a sync that ran while the marker could not be
+        # read or written may have restored the grants.
+        group = await self._processor.get_record_group_by_external_id(self._connector_id, repo_id)
+        if group is not None:
+            await self._processor.on_new_record_groups([(group, [])])
         await self._keep_through_full_sync(repo_id)
         date = datetime.fromtimestamp(delete_at / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
         self._logger.warning("GitHub repository id=%s answers 404; hidden until %s", repo_id, date)

@@ -179,14 +179,41 @@ class TestRepoScopeReconciler:
         p.on_new_record_groups.assert_not_awaited()  # already hidden
         sync_point.delete_sync_point.assert_any_await(ANY)  # the marker, after its checkpoints
 
-    async def test_it_stays_hidden_inside_the_grace_period_without_hiding_again(self) -> None:
+    async def test_it_stays_hidden_inside_the_grace_period_and_its_grants_are_withdrawn_again(self) -> None:
+        """A sync that ran while the marker could not be read may have restored the grants."""
         subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
-        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": get_epoch_timestamp_in_ms()})})
+        since = get_epoch_timestamp_in_ms()
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": since})})
         notes: list[str] = []
         assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append) is False
         remover.remove_group.assert_not_awaited()
-        p.on_new_record_groups.assert_not_awaited()
+        (_, grants), = p.on_new_record_groups.await_args.args[0]
+        assert grants == []
+        sync_point.update_sync_point.assert_not_awaited()  # its grace period keeps its start
         assert len(notes) == 1
+
+    async def test_a_repository_that_answers_on_the_recheck_ends_its_missing_interval(self) -> None:
+        """The org listing omitted it but GitHub answers for it by id: a later 404 starts a new grace period."""
+        subject, _, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": 5})})
+        assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=True)) is False
+        remover.remove_group.assert_not_awaited()
+        sync_point.delete_sync_point.assert_awaited_once()  # the marker, now empty
+
+    async def test_the_notice_gives_each_repository_its_own_deletion_date(self) -> None:
+        subject, _, _, sync_point = self._subject(
+            [{"externalGroupId": "1", "groupName": "acme/a"}, {"externalGroupId": "2", "groupName": "acme/b"}])
+        day = 24 * 3600 * 1000
+        now = get_epoch_timestamp_in_ms()
+        sync_point.read_sync_point = AsyncMock(return_value={"repos": json.dumps({"1": now - 3 * day})})
+        notes: list[str] = []
+        await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append)
+
+        def date(ms: int) -> str:
+            return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+
+        a_on, b_on = date(now - 3 * day + MISSING_REPO_GRACE_MS), date(now + MISSING_REPO_GRACE_MS)
+        assert f"{a_on} (acme/a)" in notes[0] and f"{b_on} (acme/b)" in notes[0], notes
 
     async def test_a_repository_that_answers_again_loses_its_marker(self) -> None:
         subject, _, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
@@ -511,6 +538,19 @@ class TestScopeResolution:
         await sync.sync_all_repos()
         c.repo_scope.remove_out_of_scope.assert_awaited_once_with(set(), sync._still_in_scope, c.run_state.note)
         c.repo_scope.remove_empty_orgs.assert_awaited_once_with(set())
+
+    async def test_a_hide_notice_from_an_earlier_run_does_not_silence_this_ones_gone_notice(self) -> None:
+        c = make_mock_connector()
+        sync = ProjectsSync(c)
+        c.repo_scope.hidden_names = {"acme/widgets"}  # hidden by the previous run
+
+        async def _resolve() -> tuple[list, bool]:
+            sync._gone_by_name.append("acme/widgets")
+            return [], False
+
+        sync.resolve_repo_scope = _resolve
+        await sync.sync_all_repos()
+        assert any("acme/widgets" in n and "no longer readable" in n for n in c.run_state.problems)
 
     async def test_a_failed_removal_still_syncs_the_repositories_in_scope(self) -> None:
         c = make_mock_connector()

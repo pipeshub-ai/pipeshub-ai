@@ -76,6 +76,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         self.failures = []
         self._unlistable_repos = []
         self._gone_by_name = []
+        c.repo_scope.hidden_names = set()  # a hide notice from an earlier run must not silence this one's
 
         repos, complete = await self.resolve_repo_scope()
         orgs_removable = complete
