@@ -350,6 +350,45 @@ class TestAStrictRequestWhoseReviewFails:
         assert result.review_notice is None
 
 
+class TestAnEmptySearch:
+    """A search that answered with no hits (``EMPTY_RESPONSE`` is a 200, also when it ran out of time)."""
+
+    @staticmethod
+    def _empty() -> World:
+        world = make_world()
+
+        async def nothing(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+            world.calls.append(kwargs)
+            return {"status_code": 200, "status": "EMPTY_RESPONSE", "searchResults": [], "virtual_to_record_map": {}}
+
+        world.search_with_filters = nothing  # type: ignore[method-assign]
+        return world
+
+    @pytest.mark.asyncio
+    async def test_a_strict_request_whose_review_cannot_run_gets_the_notice(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen = install(monkeypatch, None)
+        monkeypatch.setattr(edition_services, "review_budget", lambda context: None)
+        world = self._empty()
+        result = await prefetch(world, search_state(world, review_strict=True))
+        assert result.is_empty and result.review_notice == DEFAULT_REVIEW_NOTICE and seen == []
+
+    @pytest.mark.asyncio
+    async def test_a_strict_request_whose_review_accepts_it_stays_empty_without_a_notice(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        seen = install(monkeypatch, lambda r: RetrievalReview())
+        world = self._empty()
+        result = await prefetch(world, search_state(world, review_strict=True))
+        assert result.is_empty and result.review_notice is None and len(seen) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_is_not_strict_is_not_reviewed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen = install(monkeypatch, lambda r: RetrievalReview())
+        world = self._empty()
+        result = await prefetch(world, search_state(world))
+        assert result.is_empty and result.review_notice is None and seen == []
+
+
 class TestTheDefaultReviewChangesNothing:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", ["no state", "no review", "review returns None", "review keeps everything"])

@@ -31,6 +31,7 @@ from app.modules.retrieval.context.targeted import (
 )
 from app.modules.retrieval.context.units import unit_children
 from app.modules.retrieval.retrieved_review import (
+    REVIEW_STRICT_STATE_KEY,
     RetrievedResults,
     ReviewAdmission,
     keep_items,
@@ -254,7 +255,10 @@ async def prefetch_retrieval(
     virtual_to_record_map = result.get("virtual_to_record_map", {})
     review_notice: str | None = None
     not_kept: set[str] = set()
-    if review_admissions is not None and review_context is not None and search_results:
+    # A strict request reviews an empty search too, so a review that cannot run is told, not read as nothing found.
+    if review_admissions is not None and review_context is not None and (
+        search_results or review_context.get(REVIEW_STRICT_STATE_KEY)
+    ):
         call_id = uuid.uuid4().hex
         cited = {vrid: rid for vrid, record in virtual_to_record_map.items() if (rid := record_id_of(record))}
         review = await review_call(
