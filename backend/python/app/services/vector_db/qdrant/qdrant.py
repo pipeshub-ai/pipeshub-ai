@@ -74,6 +74,7 @@ from app.services.vector_db.filters import (
     is_missing,
     keep_org_in_overwrite,
     require_filter_org,
+    split_metadata_keys,
 )
 from app.services.vector_db.interface.vector_db import (
     IVectorDBService,
@@ -227,6 +228,12 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         turbo_bits=BALANCED_QUANTIZATION.turbo_bits,
         tiers=replace(config.tiers, quantized=BALANCED_QUANTIZATION.memory, hnsw=BALANCED_HNSW_MEMORY),
     )
+
+
+def _wal_capacity_mb(config: CollectionConfig) -> int:
+    """The operator's WAL capacity, lowered to what the collection says it needs at most."""
+    configured = int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
+    return min(configured, config.wal_capacity_mb) if config.wal_capacity_mb is not None else configured
 
 
 # How long a read server release is trusted: long enough that collection creates do not each ask, short enough that an
@@ -1047,7 +1054,9 @@ class QdrantService(IVectorDBService):
             if config.enable_sparse
             else None
         )
-        optimizers_config = OptimizersConfigDiff(default_segment_number=8)
+        # One optimization job per shard at a time: unlimited jobs on a big first load saturate the disk and stall
+        # every write. Reconcile moves older collections to the same value (_pending_storage_patches).
+        optimizers_config = OptimizersConfigDiff(default_segment_number=8, max_optimization_threads=1)
 
         hnsw_kwargs: dict = {
             "on_disk": _on_disk(tiers.hnsw, legacy=config.on_disk_hnsw),
@@ -1071,9 +1080,7 @@ class QdrantService(IVectorDBService):
             sparse_vectors_config=sparse_vectors_config,
             optimizers_config=optimizers_config,
             hnsw_config=hnsw_config,
-            wal_config=WalConfigDiff(
-                wal_capacity_mb=int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
-            ),
+            wal_config=WalConfigDiff(wal_capacity_mb=_wal_capacity_mb(config)),
         )
         if quantization_config is not None:
             create_kwargs["quantization_config"] = quantization_config
@@ -1763,15 +1770,20 @@ class QdrantService(IVectorDBService):
             return
         # A plain id list fails the whole call with a 404 if any id is missing;
         # an id filter skips those, as the interface requires.
-        await self.client.set_payload(  # type: ignore
-            collection_name=collection_name,
-            payload=payload,
-            points=FilterSelector(filter=Filter(must=[
-                HasIdCondition(has_id=list(point_ids)),
-                QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id)),
-            ])),
-            wait=True,
-        )
+        points = FilterSelector(filter=Filter(must=[
+            HasIdCondition(has_id=list(point_ids)),
+            QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id)),
+        ]))
+        top, nested = split_metadata_keys(payload)
+        if top:
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name, payload=top, points=points, wait=True,
+            )
+        if nested:
+            # Qdrant takes a dotted key literally; ``key`` merges into the nested object instead.
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name, payload=nested, points=points, key="metadata", wait=True,
+            )
 
     generation_fence = True
 

@@ -12,10 +12,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
-from app.models.entities import Priority, Status
+from app.models.entities import DeliveryStatus, Priority, Status
+from app.models.work_state import StateCategory
+
+if TYPE_CHECKING:
+    from app.modules.record_index.packs import PackRegistry
 
 
 class FieldKind(str, Enum):
@@ -34,6 +39,8 @@ class Store(str, Enum):
     RECORD = "record"  # the Record node
     TICKET = "ticket"  # the Ticket node the record IS_OF_TYPE
     DEAL = "deal"  # the Deals node the record IS_OF_TYPE
+    PROJECT = "project"  # the Project node the record IS_OF_TYPE
+    WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
     DERIVED = "derived"  # computed from other fields, never stored
 
@@ -47,19 +54,27 @@ class RecordField:
     record_types: frozenset[str] | None  # None: every record
     values: tuple[str, ...] = ()
     description: str = ""
+    # Several values a record (labels, releases): "in" matches when any of
+    # them is wanted, and a grouping counts the record under each.
+    multi: bool = False
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
 _TICKETS = frozenset({"TICKET", "CASE"})
 _DEALS = frozenset({"DEAL"})
+# Releases and iterations are stored as projects are and carry the same fields.
+_PROJECTS = frozenset({"PROJECT", "RELEASE", "ITERATION"})
+_WORK = _TICKETS | _PROJECTS | frozenset({"PULL_REQUEST"})
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
                 description="the system the record came from, e.g. JIRA, ZENDESK, SALESFORCE"),
     RecordField("record_type", FieldKind.VALUE, Store.RECORD, "recordType", None,
-                description="TICKET, CASE, DEAL, FILE, MAIL, MESSAGE, ..."),
+                description="TICKET (an issue, ticket, task or story from a tracker or help desk), CASE, DEAL, PROJECT, "
+                            "RELEASE (a version or milestone), ITERATION (a sprint or cycle), FILE, MAIL, MESSAGE, ..."),
     RecordField("container", FieldKind.RECORD, Store.RECORD, "recordGroupId", None,
-                description="a project, queue, channel, folder or account; nested ones included"),
+                description="a container: a Jira project, Linear team, queue, channel, folder or account; nested "
+                            "ones included. A Linear project is a PROJECT record, not a container"),
     RecordField("created", FieldKind.DATE, Store.RECORD, "sourceCreatedAtTimestamp", None),
     RecordField("updated", FieldKind.DATE, Store.RECORD, "sourceLastModifiedTimestamp", None),
     RecordField("status", FieldKind.VALUE, Store.TICKET, "status", _TICKETS, tuple(s.value for s in Status),
@@ -69,6 +84,37 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", _TICKETS, tuple(p.value for p in Priority)),
     RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", _TICKETS),
     RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", _TICKETS),
+    RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", _WORK,
+                tuple(c.value for c in StateCategory),
+                description="the source's status mapped to a category every source shares: "
+                            + ", ".join(c.value for c in StateCategory)),
+    # No fixed values: a connector may store its own type name, which a query must still reach.
+    RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", _TICKETS,
+                description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),
+    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", _TICKETS, multi=True),
+    RecordField("component", FieldKind.VALUE, Store.TICKET, "components", _TICKETS, multi=True,
+                description="the components the source files the item under"),
+    RecordField("release", FieldKind.VALUE, Store.TICKET, "fixVersions", _TICKETS, multi=True,
+                description="the fix versions or releases the source lists"),
+    RecordField("iteration", FieldKind.VALUE, Store.TICKET, "iterations", _TICKETS, multi=True,
+                description="the iterations the source lists (Jira sprints, Linear cycles, GitLab iterations)"),
+    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", _TICKETS,
+                description="the milestone the source sets"),
+    RecordField("points", FieldKind.NUMBER, Store.TICKET, "storyPoints", _TICKETS,
+                description="the story points the source stores"),
+    RecordField("project_status", FieldKind.TEXT, Store.PROJECT, "status", _PROJECTS,
+                description="a project's, release's or iteration's status as its source names it"),
+    RecordField("health", FieldKind.VALUE, Store.PROJECT, "health", _PROJECTS,
+                description="a project's health as its source reports it: "
+                            + ", ".join(d.value for d in DeliveryStatus if d is not DeliveryStatus.UNKNOWN)),
+    RecordField("progress", FieldKind.NUMBER, Store.PROJECT, "progress", _PROJECTS,
+                description="the share of a project's work done, 0 to 1"),
+    RecordField("start_date", FieldKind.DATE, Store.PROJECT, "startDateTimestamp", _PROJECTS,
+                description="when a project, release or iteration starts"),
+    RecordField("target_date", FieldKind.DATE, Store.PROJECT, "targetDateTimestamp", _PROJECTS,
+                description="the target date the source stores for a project, release or iteration"),
+    RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", _PROJECTS,
+                description="when a project, release or iteration finished"),
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", _DEALS),
     RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", _DEALS),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, _DEALS, DEAL_OUTCOMES,
@@ -82,6 +128,25 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("linked_to", FieldKind.RECORD, Store.EDGE, None, None,
                 description="another record this one links to, in either direction"),
 )}
+
+# Fields only an extension's resolution names, never offered to the model. They
+# are kept out of FIELDS, so the find_records description, describe, the record
+# index and domain-pack aliases never list them; only their exact name reaches them.
+INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
+    RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", _TICKETS, multi=True,
+                description="the external record ids of the ITERATION records a ticket's iterations name"),
+)}
+
+# Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
+# aliases (``app.modules.record_index.packs``); these always win over them.
+FIELD_ALIASES: dict[str, str] = {
+    "issue_type": "item_type", "label": "labels", "components": "component",
+    "fix_version": "release", "fix_versions": "release", "releases": "release",
+    "sprint": "iteration", "cycle": "iteration", "iterations": "iteration", "story_points": "points",
+}
+# ``story`` is not a record type, it is an item_type.
+RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
+LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record
@@ -109,10 +174,6 @@ SINGLE_PERSON_ROLES: frozenset[str] = frozenset(
 )
 # Other names a question may use for a role.
 ROLE_ALIASES: dict[str, str] = {"participant": "involved"}
-# Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
-# aliases (``app.modules.record_index.packs``); these always win over them.
-FIELD_ALIASES: dict[str, str] = {}
-RECORD_TYPE_ALIASES: dict[str, str] = {}
 # Edges stored person -> record (Slack threads, extracted mentions); every
 # other person edge is stored record -> person.
 EDGES_FROM_PERSON: frozenset[str] = frozenset({
@@ -125,11 +186,40 @@ ROLE_OF_EDGE: dict[str, str] = {edge: role for role, edges in ROLE_EDGES.items()
 ORGANIZATION_EDGES: tuple[str, ...] = (EntityRelations.FOR_ACCOUNT.value, EntityRelations.MENTIONS.value)
 
 
-def field(name: str) -> RecordField:
-    """The declared field ``name``; a ValueError names the fields there are."""
-    if name not in FIELDS:
+def canonical_field(name: str) -> str:
+    """``name`` as the registry names it (case and other names folded); a
+    ValueError names the fields there are."""
+    if name in INTERNAL_FIELDS:
+        return name
+    key = name.strip().lower()
+    if key in FIELD_ALIASES:
+        key = FIELD_ALIASES[key]
+    elif key not in FIELDS:
+        key = _pack_aliases().field_aliases().get(key, key)
+    if key not in FIELDS:
         raise ValueError(f"unknown field {name!r}; fields: {', '.join(sorted(FIELDS))}")
-    return FIELDS[name]
+    return key
+
+
+def field(name: str) -> RecordField:
+    """The declared field ``name`` (or another name of it); a ValueError names the fields there are."""
+    key = canonical_field(name)
+    return INTERNAL_FIELDS.get(key) or FIELDS[key]
+
+
+def canonical_record_type(value: str) -> str:
+    """A record type as stored: ``issue`` is ``TICKET``. The core's names win; then a domain pack's aliases."""
+    key = value.strip().upper().replace(" ", "_").replace("-", "_")
+    if key in RECORD_TYPE_ALIASES:
+        return RECORD_TYPE_ALIASES[key]
+    return _pack_aliases().record_type_aliases().get(key, key)
+
+
+def _pack_aliases() -> PackRegistry:
+    # Imported here: the pack contract imports this module for its core names.
+    from app.modules.record_index.packs import pack_registry
+
+    return pack_registry()
 
 
 def canonical_role(role: str) -> str:
@@ -154,6 +244,7 @@ __all__ = [
     "EDGES_FROM_PERSON",
     "FIELDS",
     "FIELD_ALIASES",
+    "LIST_FIELDS",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
     "PERSON_EDGES_FROM_PERSON",
@@ -165,6 +256,8 @@ __all__ = [
     "FieldKind",
     "RecordField",
     "Store",
+    "canonical_field",
+    "canonical_record_type",
     "canonical_role",
     "field",
     "role_edges",

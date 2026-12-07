@@ -3116,6 +3116,8 @@ class TestUpdateAgent:
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
         services["graph_provider"].get_edges_from_node = AsyncMock(return_value=[])
         services["graph_provider"].commit_transaction = AsyncMock()
+        # A knowledge source an agent is given must be one of the org's apps.
+        services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
         body = json.dumps({"knowledge": [{"connectorId": "google_drive", "filters": {}}]})
@@ -3284,6 +3286,8 @@ class TestCreateAgentWithToolsetsAndKnowledge:
         services["graph_provider"].batch_upsert_nodes = AsyncMock(return_value=True)
         services["graph_provider"].batch_create_edges = AsyncMock(return_value=True)
         services["graph_provider"].commit_transaction = AsyncMock()
+        # A knowledge source an agent is given must be one of the org's apps.
+        services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
         body = json.dumps({

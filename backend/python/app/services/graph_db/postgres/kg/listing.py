@@ -223,15 +223,27 @@ PAGE_RESTORE = ("/* pipeshub:kg.page_restore */ SELECT set_config('enable_sort',
                 "set_config('jit', $4, true)")
 
 
+_OTHER_SORT_KEYS = {"name_key", "name_sort", "size_bytes"}      # columns of COLS only a sort reads
+
+
+def page_cols(field_: str) -> str:
+    """:data:`COLS` less the sort keys of the other sorts (a window reads up to WINDOW_MAX rows a connector, each decoded on the event loop; the name keys are its widest
+    columns). The page's rows read their own sort's keys (the order, the cursor) and the dates (the row's ``createdAt`` and ``updatedAt``), never another sort's."""
+    keep = set(SORTS[field_])
+    return ", ".join(c for c in COLS.split(", ") if c[2:] in keep or c[2:] not in _OTHER_SORT_KEYS)
+
+
 def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
              *, mark: str | None = None, held_twice: bool = False) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
-    on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok`` of every row of the window, in the window's order. ``scopes`` replaces the connector's live
+    on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok``: only the rows it opens (within ``mark``, if given) and the window's
+    last row are returned, in the window's order, each with ``window_rows``, the rows the window read (:func:`window_size`). ``scopes`` replaces the connector's live
     rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children. ``mark``, when given, is a condition on
     ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
     o = order(field_, sort_dir, direction)
     base = [(ROWS, f"r.app_sk = $2 AND {LIVE}")] if scopes is None else scopes
-    cols = COLS if mark is None else f"{COLS}, ({mark}) AS hit"
+    cols = page_cols(field_)
+    cols = cols if mark is None else f"{cols}, ({mark}) AS hit"
     if held_twice:      # ``ambiguous``: :func:`held_elsewhere` of each row
         cols += f", {held_elsewhere('r')} AS ambiguous"
     reads = [f"(SELECT {cols} FROM {rows} WHERE r.org_id = $1 AND {sc}{where}{f' AND ({b})' if b else ''} ORDER BY {o} LIMIT $3)" for rows, sc in base for b in (branches or [None])]
@@ -241,7 +253,16 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
     if admit is None:
         return f"/* pipeshub:kg.listing_page */ {inner}"
     ow = order(field_, sort_dir, direction, "w")
-    return f"/* pipeshub:kg.listing_page_admitted */ SELECT w.*, ({admit}) AS ok FROM ({inner}) w ORDER BY {ow}"
+    # Only the rows the classes open (and within ``mark``) are returned, with the window's last row (its boundary) and, on every row, how many rows the window read
+    # (``window_rows``): the caller decodes each row on the event loop, and most of a window is rows the viewer may not see.
+    keep = "w.ok AND w.hit" if mark is not None else "w.ok"
+    return (f"/* pipeshub:kg.listing_page_admitted */ SELECT w.* FROM (SELECT w.*, ({admit}) AS ok, count(*) OVER () AS window_rows, row_number() OVER (ORDER BY {ow}) AS window_at "
+            f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {ow}")
+
+
+def window_size(got: list[Any], *, admitted: bool) -> int:
+    """The rows a window of :func:`page_sql` read: its rows, or for an admitted window (``admit`` given) the count it carries."""
+    return got[0]["window_rows"] if admitted and got else len(got)
 
 
 def scan_sql(where: str, last: str) -> str:
@@ -395,6 +416,17 @@ def browse_scopes(links: str | None) -> list[tuple[str, str]]:
     return scopes
 
 
+# Whether the connector's stored depths (kg_0035, ``kg.depth``) may be read: positive depth_ready, read in the page's snapshot with its rows.
+DEPTH_READY = "/* pipeshub:kg.listing_depth_ready */ SELECT coalesce((SELECT depth_ready > 0 FROM kg.projection_state WHERE org_id = $1 AND app_sk = $2), false)"
+
+
+def depth_scopes(depth: int) -> list[tuple[str, str]]:
+    """The live rows of the connector ``$2`` within ``depth`` hops by their stored depth, as :func:`page_sql`'s ``scopes``: one range of records_depth_name per depth, and the
+    rows the walk from the connector does not reach (0: a record the hierarchy does not place, which each row's way up decides) as one more. Every range is an equality on
+    the index, so no statistics can turn one into a read of the connector's order (as a range of NULLs did, with statistics from before the depths were written)."""
+    return [(ROWS, f"r.app_sk = $2 AND {LIVE} AND r.hdepth = {int(k)}") for k in (*range(1, depth + 1), 0)]
+
+
 def keyed_scope(keys: str) -> list[tuple[str, str]]:
     """The live rows of the connector ``$2`` among the sks ``keys``, as :func:`page_sql`'s ``scopes``: each read by its key in a subquery of its own (a LIMIT keeps the planner
     from flattening it into a join that reads the connector by an index of the order instead)."""
@@ -515,6 +547,11 @@ CHAIN_GRANTED = """/* pipeshub:kg.chain_granted */ SELECT r.sk, r.id, r.kind, r.
     CROSS JOIN LATERAL (SELECT n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = (CASE r.coll WHEN 2 THEN 'recordGroups' ELSE 'records' END) AND n.id = r.id LIMIT 1) n
     WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[]) AND r.app_sk = (SELECT a.sk FROM kg.node_keys a WHERE a.org_id = $1 AND a.coll = 1 AND a.id = $3)
       AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien AND coalesce(n.doc->>'accessRule', 'OPEN') = 'OPEN'"""
+# The rows among ids ``$2`` of the connector ``$3`` that ``CHAIN_GRANTED`` could return, with their sort keys and nothing of the graph: the root's bounded chain-top walk orders the
+# grants by them and decides them a window at a time (``KhBrowseMixin._kh_root_tops_walked``).
+CHAIN_ORDER = """/* pipeshub:kg.chain_order */ SELECT r.sk, r.id, r.name_key, r.name_sort, r.updated_ms, r.created_ms, r.size_bytes FROM kg.records r
+    WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[]) AND r.app_sk = (SELECT a.sk FROM kg.node_keys a WHERE a.org_id = $1 AND a.coll = 1 AND a.id = $3)
+      AND NOT r.deleted AND NOT r.placeholder AND NOT r.alien"""
 CHAIN_ROWS = """/* pipeshub:kg.chain_rows */ SELECT r.sk, r.id, r.kind, r.parent_sk, r.group_sk, r.deleted FROM kg.records r
     WHERE r.org_id = $1 AND r.coll = ANY('{2,3}'::smallint[]) AND r.id = ANY($2::text[])"""
 CHAIN_BY_SK = "/* pipeshub:kg.chain_by_sk */ SELECT r.sk, r.kind, r.parent_sk, r.deleted, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[])"

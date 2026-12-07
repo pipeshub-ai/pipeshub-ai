@@ -13,6 +13,9 @@ fields:
   assignee_source_timestamp:
     required: false
     type: integer
+  components:
+    required: false
+    type: array
   creator_email:
     required: false
     type: string
@@ -28,9 +31,18 @@ fields:
   due_date:
     required: false
     type: integer
+  fix_versions:
+    required: false
+    type: array
   is_email_hidden:
     required: false
     type: boolean
+  iteration_ids:
+    required: false
+    type: array
+  iterations:
+    required: false
+    type: array
   labels:
     required: false
     type: array
@@ -58,9 +70,15 @@ fields:
   source_status:
     required: false
     type: string
+  state_category:
+    required: false
+    type: string
   status:
     required: false
     type: string
+  story_points:
+    required: false
+    type: number
   type:
     required: false
     type: string
