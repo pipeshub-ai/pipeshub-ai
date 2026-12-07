@@ -39,6 +39,8 @@ import {
   AI_MODES,
   CONTRACT_VERSION,
   isPrivateMode,
+  REPOINT,
+  requiredModelTypes,
   validateOverrides,
   type AiMode,
   type Overrides,
@@ -192,9 +194,8 @@ function cardsFor(
   env: Env,
 ): Record<string, { state: CardState; reasons: string[] }> {
   const offered = privateModesAvailable(env);
-  // The advice is true only while a change would still move the language model to a local one, which the change
-  // health-checks first. Once calls already go to a local model (for instance after a switch whose check passed),
-  // no change checks it again, so the advice would mislead.
+  // The advice names a move: it is given only while a change would still move the language model to a local one
+  // (which the change health-checks first, as it does the local models it keeps).
   const llmCheckPending = !entryIsLocal('llm', defaultEntry(doc, 'llm'));
   const cards: Record<string, { state: CardState; reasons: string[] }> = {};
   for (const mode of AI_MODES) {
@@ -403,10 +404,26 @@ async function publishLlmConfigured(
   }
 }
 
-/** The models a diff moves something to, once each, with the type they are checked as. */
+const entryOf = (
+  doc: AIModelsConfig | null,
+  modelType: string,
+  modelKey: string,
+) =>
+  (
+    (doc as Record<string, unknown> | null)?.[
+      modelType
+    ] as AIModelsConfig['llm']
+  )?.find((m) => m?.modelKey === modelKey);
+
+/**
+ * The models a change must find answering, once each, with the type they are checked as: what the diff moves
+ * something to, and the models it keeps as a default or a role for each type the target mode requires and moves
+ * (a local model kept from an earlier switch may have gone away since).
+ */
 function checkTargets(
   doc: AIModelsConfig | null,
   diff: AiModeDiff,
+  mode: AiMode,
 ): Array<{ modelType: string; modelKey: string }> {
   const seen = new Set<string>();
   const out: Array<{ modelType: string; modelKey: string }> = [];
@@ -418,6 +435,23 @@ function checkTargets(
   for (const { modelType, to } of diff.defaults) add(modelType, to);
   for (const { role, to } of diff.roles)
     add(doc?.modelRoles?.[role]?.modelType, to);
+  const kept = requiredModelTypes(mode).filter((t) =>
+    REPOINT.targets.includes(t),
+  );
+  for (const modelType of kept) {
+    const current = defaultEntry(doc, modelType);
+    if (current && !diff.defaults.some((d) => d.modelType === modelType))
+      add(modelType, current.modelKey);
+  }
+  const movedRoles = new Set(diff.roles.map((r) => r.role));
+  for (const [role, assigned] of Object.entries(doc?.modelRoles ?? {})) {
+    if (
+      !movedRoles.has(role) &&
+      kept.includes(assigned?.modelType) &&
+      entryOf(doc, assigned.modelType, assigned.modelKey)
+    )
+      add(assigned.modelType, assigned.modelKey);
+  }
   return out;
 }
 
@@ -499,16 +533,12 @@ export const updateAiMode =
       };
 
       writeSse(res, 'progress', { step: 'validating' });
-      const targets = checkTargets(doc, diff);
+      const targets = checkTargets(doc, diff, body.mode);
       if (targets.length > 0)
         writeSse(res, 'progress', { step: 'health_check' });
       for (const { modelType, modelKey } of targets) {
         if (client.aborted) return;
-        const entry = (
-          (doc as Record<string, unknown> | null)?.[
-            modelType
-          ] as AIModelsConfig['llm']
-        )?.find((m) => m.modelKey === modelKey);
+        const entry = entryOf(doc, modelType, modelKey);
         let health: Awaited<ReturnType<typeof healthCheckModel>> | undefined;
         try {
           health =

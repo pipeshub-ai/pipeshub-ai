@@ -222,6 +222,44 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(kv.values.get(configPaths.aiModels)).to.equal(before)
   })
 
+  describe('the local models a change keeps', () => {
+    // A switch back to a Private mode re-points nothing when the local models were kept from an earlier switch, but
+    // one of them may have gone away since: the change checks every LLM it keeps as a default or a role.
+    const KEPT = () => ({
+      llm: [localEntry('mk-local', true, 'http://ollama-a.internal:11434'), localEntry('mk-role', false, 'http://ollama-b.internal:11434')],
+      embedding: [],
+      modelRoles: { indexing: { modelType: 'llm', modelKey: 'mk-role' } },
+      aiMode: { mode: 'cloud', overrides: {}, contractVersion: 1 },
+    })
+    const endpoints = () => backend.callsTo('POST', HEALTH).map((c) => (c.body as any).configuration.endpoint).sort()
+
+    it('checks the kept default and role once each before saving', async () => {
+      seedModels(kv, KEPT())
+      const p = await preview('cpu')
+      expect([p.diff.defaults, p.diff.roles]).to.deep.equal([[], []])
+      const r = await put('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)!.event, r.text).to.equal('done')
+      expect(endpoints()).to.deep.equal(['http://ollama-a.internal:11434', 'http://ollama-b.internal:11434'])
+    })
+
+    it('a kept model that fails its check ends the job with HEALTH_CHECK_FAILED and nothing written', async () => {
+      seedModels(kv, KEPT())
+      backend.on('POST', HEALTH, { status: 400, body: { message: 'model not found' } })
+      const before = kv.values.get(configPaths.aiModels)
+      const r = await put('cpu', (await preview('cpu')).diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'HEALTH_CHECK_FAILED', modelKey: 'mk-local' } })
+      expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+      expect(published()).to.deep.equal([])
+    })
+
+    it('a repeat of the stored mode still checks nothing', async () => {
+      seedModels(kv, { ...KEPT(), aiMode: { mode: 'cpu', overrides: {}, contractVersion: 1 } })
+      const r = await put('cpu', 'sha256:anything')
+      expect(sseEvents(r.text).map((e) => e.event)).to.deep.equal(['done'])
+      expect(backend.callsTo('POST', HEALTH)).to.have.length(0)
+    })
+  })
+
   it('a write that lands during the checks ends the job with AI_MODE_DIFF_CHANGED and keeps that write', async () => {
     const p = await preview('cpu')
     let concurrent = ''

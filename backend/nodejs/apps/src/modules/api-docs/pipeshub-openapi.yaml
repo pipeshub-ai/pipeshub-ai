@@ -83588,7 +83588,8 @@ paths:
         `text/event-stream` (see `AiModeJobEvent`): a request for the mode and overrides already stored,
         with nothing left to re-point, is one `done` event with `changed: false`, whatever the hash.
 
-        Otherwise the job health-checks each local model the change points a default or role to
+        Otherwise the job health-checks each local model the change points a default or role to, and,
+        for a Private mode, each language model it keeps as the default or a role
         (`AI_MODE_HEALTH_TIMEOUT_MS` per check, default 120000), then saves the mode and the re-points in
         one compare-and-set write, and tells the services to reload their models. A comment line
         (`: keep-alive`) is sent every 15 seconds while the job runs. A client that leaves before the save
