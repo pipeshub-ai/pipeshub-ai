@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 
 /** How long each hint of the empty composer shows before the next one. */
-export const HINT_INTERVAL_MS = 4000;
+export const HINT_INTERVAL_MS = 6000;
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 
