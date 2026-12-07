@@ -30,6 +30,16 @@ from tests.unit.agents.mcp.refresh_failures import (
 )
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
+_PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy")
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy in the developer's environment changes how a failed lookup is reported."""
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 

@@ -362,3 +362,17 @@ class TestAGuardRefusal:
 
     def test_a_refused_redirect_is_blocked_but_names_no_address(self) -> None:
         assert not mcp_failure.refused_address(MCPUrlBlockedError("redirected to a different host"))
+
+
+def test_a_bad_port_the_guard_refused_is_not_an_address_refusal() -> None:
+    from app.agents.mcp.errors import MCPUrlBlockedError
+    from app.agents.mcp.failure import refused_address
+    from app.utils.url_fetcher import BlockedAddressError, FetchError
+
+    bad_port = MCPUrlBlockedError("The MCP server URL is not allowed.")
+    bad_port.__cause__ = FetchError("URL has an invalid port")
+    assert refused_address(bad_port) is False
+
+    private = MCPUrlBlockedError("The MCP server URL is not allowed.")
+    private.__cause__ = BlockedAddressError("Blocked unsafe URL address: 10.0.0.5")
+    assert refused_address(private) is True

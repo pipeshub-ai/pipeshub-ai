@@ -30,7 +30,7 @@ from app.utils.credential_refresh_log import MISCONFIGURED_REPEAT_S, refresh_err
 from app.utils.logging_fields import log_event, log_once
 from app.utils.oauth_errors import is_transient_status
 from app.utils.public_http import UnsafeUrlError
-from app.utils.url_fetcher import FetchError, UnresolvableHostError
+from app.utils.url_fetcher import BlockedAddressError, UnresolvableHostError
 from mcp.shared.exceptions import MCPError
 
 
@@ -82,8 +82,7 @@ def refused_address(exc: BaseException) -> bool:
     refusal = _guard_refusal(exc)
     return (
         refusal is not None and not isinstance(refusal, ProxyNameRefusedError)
-        and isinstance(refusal.__cause__, (FetchError, UnsafeUrlError))
-        and not isinstance(refusal.__cause__, UnresolvableHostError)
+        and isinstance(refusal.__cause__, (BlockedAddressError, UnsafeUrlError))
     )
 
 

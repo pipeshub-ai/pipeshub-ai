@@ -1597,3 +1597,9 @@ class TestCheckHttpUrlWithoutResolving:
         with patch("socket.getaddrinfo", side_effect=AssertionError("a literal needs no lookup")):
             target = resolve_public_http_target("http://134744072/")  # 8.8.8.8
         assert target.addresses == (ipaddress.ip_address("8.8.8.8"),)
+
+
+def test_a_host_with_an_embedded_nul_is_no_address() -> None:
+    from app.utils.url_fetcher import literal_ip
+
+    assert literal_ip("example.com\x00") is None
