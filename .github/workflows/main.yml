@@ -187,6 +187,13 @@ jobs:
             echo "No Python files changed, skipping ruff."
           fi
 
+      # Shipped schema pins are append-only. A conflict resolved by taking the other side rewrites a ledger line and
+      # still passes the unit tests, so compare the ledger with the base branch's copy: it may only gain lines.
+      - name: Fail if a shipped schema pin was changed or removed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/check_schema_ledger_append_only.py "origin/$BASE_REF"
+
       # The log level already says what an emoji in a log line would (docs/logging.md).
       # Fails only on emoji log calls this pull request adds to backend/python/app.
       - name: Fail on new emoji in Python log calls

@@ -25,18 +25,24 @@ import {
   DEFAULT_GRACE_DAYS,
   DEVELOPMENT_SEATS,
   LICENSE_ENFORCED,
+  grantedFeatures,
   licenseGrants,
+  SSO_FEATURE,
   PERMISSION_SYNC_FEATURE,
   UPGRADE_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   AFFECTED_REPORT_SKEW_MS,
+  featureLicensed,
   INSTALL_AFFECTED_KEY,
+  installId,
   installLicense,
   LICENSE_FILES_KEY,
   licenseStatus,
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
+  setInstallId,
+  useRunningClockForTesting,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
@@ -98,6 +104,16 @@ const reasonOf = async (run: () => Promise<unknown>): Promise<string> => {
   } catch (error) {
     if (error instanceof LicenseError) return error.reason;
     return (error as Error).constructor.name;
+  }
+  return 'accepted';
+};
+
+const reasonOfSync = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof LicenseError) return error.reason;
+    throw error;
   }
   return 'accepted';
 };
@@ -182,18 +198,21 @@ describe('license check: features, install and the permission sync answer', () =
       }
     });
 
-    it('grants permission sync to a license without a list, and otherwise only when named', () => {
-      expect(licenseGrants({}, PERMISSION_SYNC_FEATURE)).to.equal(true);
-      expect(licenseGrants({}, 'laterFeature')).to.equal(false);
-      expect(licenseGrants({ features: [] }, PERMISSION_SYNC_FEATURE)).to.equal(
-        false,
-      );
+    it("grants the plan's features to a key without a list, and exactly its list otherwise", () => {
+      for (const type of ['trial', 'pro', 'development']) {
+        // The plan decides for a key that names nothing, SSO among its features.
+        expect(licenseGrants({ type }, PERMISSION_SYNC_FEATURE)).to.equal(true);
+        expect(licenseGrants({ type }, SSO_FEATURE)).to.equal(true);
+      }
+      // A special deal names its own: it can add a feature or leave one out.
+      expect(licenseGrants({ type: 'pro', features: ['permissionSync'] }, SSO_FEATURE)).to.equal(false);
+      expect(licenseGrants({ type: 'pro', features: [] }, PERMISSION_SYNC_FEATURE)).to.equal(false);
+      expect(licenseGrants({ type: 'pro' }, 'laterFeature')).to.equal(false);
       expect(
-        licenseGrants(
-          { features: ['permissionSync'] },
-          PERMISSION_SYNC_FEATURE,
-        ),
+        licenseGrants({ type: 'pro', features: ['sso', 'laterFeature'] }, 'laterFeature'),
       ).to.equal(true);
+      expect(grantedFeatures({ type: 'pro' })).to.deep.equal([PERMISSION_SYNC_FEATURE, SSO_FEATURE]);
+      expect(licenseGrants({ type: 'other' }, PERMISSION_SYNC_FEATURE)).to.equal(false);
     });
   });
 
@@ -366,10 +385,14 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('writes the answer only when it changes', async () => {
       await installLicense(store, signed(payload()), NOW);
-      const before = store.writes.length;
+      // The clock mark moves on every pass; the answer must not be rewritten.
+      const answerWrites = () =>
+        store.writes.filter((key) => key === PERMISSION_SYNC_LICENCE_KEY)
+          .length;
+      const before = answerWrites();
       await publishAt(at(NOW, 1000));
       await publishAt(at(NOW, 2000));
-      expect(store.writes.length).to.equal(before);
+      expect(answerWrites()).to.equal(before);
     });
   });
 
@@ -481,6 +504,155 @@ describe('license check: features, install and the permission sync answer', () =
       expect(
         files.licenses.map((file) => file.license.licenseId),
       ).to.deep.equal(['lic_check_test']);
+    });
+  });
+
+  describe('the install ID (billing-issued keys)', () => {
+    const HERE = '0b6f3a52-6c1e-4d8a-9f2b-3e7c1d5a4b90';
+    const ELSEWHERE = '7d2e9c14-1a3b-4c5d-8e6f-a0b1c2d3e4f5';
+    const bound = (id: string, overrides: Partial<LicensePayload> = {}) => {
+      const license = payload({ licenseId: 'lic_bound', installId: id, ...overrides });
+      if (license.url === undefined) delete license.url;
+      return signed(license);
+    };
+
+    it('stores the install ID and refuses anything that is not a lowercase UUID', async () => {
+      expect(await installId(store)).to.equal(null);
+      await setInstallId(store, HERE);
+      expect(await installId(store)).to.equal(HERE);
+      for (const bad of [HERE.toUpperCase(), 'install-1', '']) {
+        expect(
+          await reasonOf(() => setInstallId(store, bad)),
+        ).to.equal('TypeError');
+      }
+      expect(await installId(store)).to.equal(HERE);
+    });
+
+    it('refuses a key whose installId is not a lowercase UUID', () => {
+      expect(
+        reasonOfSync(() => checkLicense(bound(HERE.toUpperCase()), NOW)),
+      ).to.equal('MALFORMED');
+    });
+
+    it('runs a bound key only on the install it names, whatever its address', async () => {
+      // No address at all, and one that is not this server's: neither is checked for a bound key.
+      const noUrl = bound(HERE, { url: undefined });
+      expect(
+        await reasonOf(() => installLicense(store, noUrl, NOW)),
+      ).to.equal('WRONG_INSTALL');
+      await setInstallId(store, ELSEWHERE);
+      expect(
+        await reasonOf(() => installLicense(store, noUrl, NOW)),
+      ).to.equal('WRONG_INSTALL');
+
+      await setInstallId(store, HERE);
+      expect(await reasonOf(() => installLicense(store, noUrl, NOW))).to.equal(
+        'accepted',
+      );
+      expect(
+        await reasonOf(() =>
+          installLicense(
+            store,
+            bound(HERE, { licenseId: 'lic_bound_2', url: 'https://other.test' }),
+            NOW,
+          ),
+        ),
+      ).to.equal('accepted');
+      expect((await licenseStatus(store, NOW)).status).to.equal('active');
+
+      // Moved to another install, the stored keys stop counting.
+      await setInstallId(store, ELSEWHERE);
+      const moved = await licenseStatus(store, NOW);
+      expect(moved.status).to.equal('none');
+      expect(moved.ignored).to.equal(2);
+    });
+
+    it('keeps the address rule for a key without an installId', async () => {
+      await setInstallId(store, HERE);
+      const unbound = payload({ licenseId: 'lic_unbound' });
+      delete unbound.url;
+      expect(
+        await reasonOf(() => installLicense(store, signed(unbound), NOW)),
+      ).to.equal('ADDRESS_REQUIRED');
+      expect(
+        await reasonOf(() =>
+          installLicense(
+            store,
+            signed(payload({ licenseId: 'lic_unbound', url: 'https://other.test' })),
+            NOW,
+          ),
+        ),
+      ).to.equal('WRONG_ADDRESS');
+    });
+  });
+
+  describe('the clock mark', () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    // The process's running clock, which setting the system clock does not move.
+    let running = 0;
+    let restoreRunning: () => void;
+    const restart = () => {
+      restoreRunning();
+      restoreRunning = useRunningClockForTesting(() => running);
+    };
+
+    beforeEach(() => {
+      running = 0;
+      restoreRunning = useRunningClockForTesting(() => running);
+    });
+
+    afterEach(() => restoreRunning());
+
+    it('keeps a key that ended an hour ago ended when the clock is set back a month', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(await publishAt(at(GRACE_END, HOUR_MS))).to.deep.include({
+        allowed: false,
+      });
+      running += 5 * 60 * 1000;
+      const setBack = at(GRACE_END, HOUR_MS - 30 * DAY_MS);
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect(await featureLicensed(store, SSO_FEATURE, setBack)).to.equal(
+        false,
+      );
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+    });
+
+    for (const [how, offsetMs] of [
+      ['reset to the same time before every check', 0],
+      ['held back two hours', -2 * HOUR_MS],
+    ] as const) {
+      it(`moves time on while the clock is ${how}, so a live key ends on schedule`, async () => {
+        await installLicense(store, signed(payload()), NOW);
+        expect(await publishAt(NOW)).to.deep.include({ allowed: true });
+        const heldBack = at(NOW, offsetMs);
+        for (let day = 1; day <= 45; day += 1) {
+          running = day * DAY_MS;
+          await publishAt(heldBack);
+          if (day === 32) {
+            expect((await licenseStatus(store, heldBack)).status).to.equal(
+              'grace',
+            );
+          }
+        }
+        expect(await publishAt(heldBack)).to.deep.include({ allowed: false });
+        expect((await licenseStatus(store, heldBack)).status).to.equal(
+          'expired',
+        );
+      });
+    }
+
+    it('does not let a restart with the clock set back bring an ended key back', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      await publishAt(at(GRACE_END, HOUR_MS));
+      // Nothing survives a restart but the store; the running clock starts again.
+      restart();
+      const setBack = at(GRACE_END, -2 * HOUR_MS);
+      expect(await featureLicensed(store, SSO_FEATURE, setBack)).to.equal(
+        false,
+      );
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect(await publishAt(NOW)).to.deep.include({ allowed: false });
     });
   });
 
@@ -625,7 +797,7 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
-    const trial = (startOffsetMs: number) =>
+    const trial = (startOffsetMs: number, graceDays?: number) =>
       signed(
         payload({
           licenseId: `lic_trial_${String(startOffsetMs)}`,
@@ -633,21 +805,24 @@ describe('license check: features, install and the permission sync answer', () =
           startDate: at(NOW, startOffsetMs).toISOString(),
           issuedAt: at(NOW, startOffsetMs).toISOString(),
           endDate: at(NOW, startOffsetMs + 14 * DAY_MS).toISOString(),
+          ...(graceDays === undefined ? {} : { graceDays }),
         }),
       );
 
     it('when on, keeps the upgrade grace when a trial installed early in it ends first', async () => {
       await reportAffected(true);
       await enforcedAt(NOW);
-      await installLicense(store, trial(DAY_MS), at(NOW, DAY_MS));
-      // The trial (14 days and its grace) ends before the 21-day upgrade grace: the grace end wins.
+      // A trial with a short grace of its own: the 14 days and that grace end before the
+      // 21-day upgrade grace, so the grace end wins.
+      const trialGraceDays = 3;
+      await installLicense(store, trial(DAY_MS, trialGraceDays), at(NOW, DAY_MS));
       expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.equal({
         allowed: true,
         until: GRACE_END.toISOString(),
         status: 'active',
       });
       // The trial has lapsed inside the upgrade grace: still allowed until the grace end.
-      const afterTrial = at(NOW, (1 + 14 + DEFAULT_GRACE_DAYS + 1) * DAY_MS);
+      const afterTrial = at(NOW, (1 + 14 + trialGraceDays + 1) * DAY_MS);
       expect(afterTrial.getTime()).to.be.lessThan(GRACE_END.getTime());
       expect(await enforcedAt(afterTrial)).to.deep.equal({
         allowed: true,
@@ -742,7 +917,7 @@ describe('license check: features, install and the permission sync answer', () =
         seats: DEVELOPMENT_SEATS,
         url: null,
         notForProduction: true,
-        features: ['permissionSync'],
+        features: ['permissionSync', 'sso'],
       });
     });
 

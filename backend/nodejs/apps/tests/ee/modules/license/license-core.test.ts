@@ -190,6 +190,50 @@ describe('license core', () => {
     );
   });
 
+  it('verifies with Ed25519 only, whatever key it is handed', () => {
+    // Node's verify with no algorithm would accept RSA, ECDSA and Ed448 signatures under their own keys.
+    const pairs = {
+      // 1024 bits: a longer RSA signature is refused for its length before it is checked.
+      rsa: generateKeyPairSync('rsa', { modulusLength: 1024 }),
+      ec: generateKeyPairSync('ec', { namedCurve: 'P-256' }),
+      ed448: generateKeyPairSync('ed448'),
+    };
+    for (const [type, pair] of Object.entries(pairs)) {
+      const restore = useLicenseKeysForTesting([
+        pair.publicKey.export({ format: 'pem', type: 'spki' }),
+      ]);
+      try {
+        expect(
+          reasonOf(() => checkLicense(signed(payload(), pair.privateKey), NOW)),
+          type,
+        ).to.equal('BAD_SIGNATURE');
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it('trusts no key that is not Ed25519, built in or from env', () => {
+    const rsa = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+    }).publicKey.export({ format: 'pem', type: 'spki' }) as string;
+    const builtIn = resolveLicenseKeys({}, [rsa], false);
+    expect(builtIn.keys).to.have.length(0);
+    expect(builtIn.problems.join(' ')).to.include('not an Ed25519 public key');
+    expect(
+      resolveLicenseKeys({ [LICENSE_PUBLIC_KEY_ENV]: rsa }, [], true).keys,
+    ).to.have.length(0);
+  });
+
+  it('takes no algorithm from the file itself', () => {
+    const file = signed(payload());
+    for (const extra of [{ alg: 'none' }, { algorithm: 'RS256' }]) {
+      expect(reasonOf(() => checkLicense({ ...file, ...extra }, NOW))).to.equal(
+        'MALFORMED',
+      );
+    }
+  });
+
   it('refuses every file when no key is trusted', () => {
     const file = signed(payload());
     const restore = useLicenseKeysForTesting([]);

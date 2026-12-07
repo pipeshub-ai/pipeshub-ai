@@ -2991,7 +2991,9 @@
         "errorCreateTitle": "Failed to create application",
         "errorNameRequired": "App name is required.",
         "errorRedirectRequired": "At least one redirect URI is required.",
-        "errorRedirectInvalid": "Each redirect URI must be a valid http(s) URL.",
+        "errorRedirectInvalid": "Cada URI de redirección debe ser una URL válida.",
+        "errorRedirectInsecure": "Las URI de redirección deben usar https, salvo en localhost o 127.0.0.1.",
+        "errorRedirectFragment": "Las URI de redirección no pueden contener un fragmento (#).",
         "errorGrantRequired": "Select at least one grant type.",
         "errorScopeRequired": "Select at least one permission scope.",
         "errorOptionalUrlInvalid": "Optional URLs must be valid http(s) addresses when provided.",
@@ -3889,11 +3891,16 @@
       "panels": {
         "google": "Configure Google authentication",
         "microsoft": "Configure Microsoft authentication",
+        "samlSso": "Configure SAML SSO",
         "github": "Configurar la autenticación de GitHub"
       },
       "jit": {
         "title": "Enable just-in-time (JIT) provisioning",
         "description": "Automatically create user accounts when they sign in with {{providerName}} for the first time"
+      },
+      "xmlUpload": {
+        "parseError": "No se pudieron analizar los metadatos SAML de este archivo. Comprueba que se trata de un XML de metadatos de IdP válido.",
+        "readError": "No se pudo leer el archivo."
       },
       "riskDialog": {
         "title": "Confirmar cambios de autenticación",
@@ -6664,6 +6671,7 @@
     "viewCitations": "Ver las citas",
     "preview": "Vista previa",
     "fileDetails": "Detalles del archivo",
+    "recordDetails": "Detalles del registro",
     "openNamedInSource": "Abrir {{name}} en el origen"
   },
   "agentBuilder": {
@@ -7450,6 +7458,10 @@
       "emailVerifiedDescription": "Tu dirección de correo fue actualizada. Inicia sesión con tu nuevo correo.",
       "emailVerifyFailedTitle": "Error al verificar correo",
       "emailVerifyFailedDescription": "El enlace puede ser inválido o haber expirado.",
+      "samlErrorTitle": "Error al iniciar sesión con SAML",
+      "samlSignInFailedTitle": "Error al iniciar sesión",
+      "samlSignInFailedDescription": "SAML SSO no pudo completarse. Por favor, inténtalo de nuevo.",
+      "samlAccountChangedDescription": "Has iniciado sesión con una cuenta distinta del correo que introdujiste. Inicia sesión con la cuenta correspondiente o vuelve atrás e introduce el correo de esa cuenta.",
       "orgEmailVerifiedTitle": "Organización verificada",
       "orgEmailVerifiedDescription": "Tu organización ya está activa. Inicia sesión para continuar.",
       "orgEmailVerifyFailedTitle": "Verificación fallida",

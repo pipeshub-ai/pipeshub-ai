@@ -113,6 +113,7 @@ from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
+    packs_source_lines,
     reads_as_source_text,
 )
 from app.modules.parsers.text_decoding import decode_text
@@ -557,9 +558,6 @@ class EventProcessor:
         known = parser_identity.known_identity(record)
         return (known is not None and parser_identity.key_of(known) == key), None
 
-    def _source_text_key(self) -> str:
-        return f"{parser_identity.SOURCE_TEXT_ROUTE}@{parser_identity.PARSER_ROUTE_REV.get(parser_identity.SOURCE_TEXT_ROUTE, 1)}"
-
     async def _reads_as_source_text_now(self, record: Mapping[str, Any], record_id: str) -> bool:
         """Whether the record, as the graph holds it, is a repository file read as its own lines (a graph read only for those)."""
         if not is_repository_connector(record.get("connectorName")):
@@ -616,7 +614,7 @@ class EventProcessor:
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
                 return not parser_identity.is_source_text_key(twin_key)
-            return parser_identity.twin_may_share(self._source_text_key(), twin, None)
+            return parser_identity.twin_may_share(parser_identity.source_text_key(doc.get("recordName")), twin, None)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -3406,6 +3404,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    source_lines=packs_source_lines(record_name),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
