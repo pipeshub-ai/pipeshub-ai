@@ -72,18 +72,13 @@ WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
 _timeout_ms = timeout_to_ms
 
 
-# The connector gate in one statement (single-table seeks by key, as before; no plan depends on table statistics). ``ap`` reads each grantee's own edges to
-# apps on the primary key, with equalities on its prefix (edge kind, grantee, principal collection), then each app by its key. The key puts to_coll after to_id,
-# so a grantee's key range also holds its grants on records (an organization's holds every record shared with the whole org): a grantee holding fewer than
-# _GATE_RANGE_MAX edges of the kind is read by its range, one holding at least _GATE_RANGE_MAX by one seek per app of the org (``deg`` counts, at most that many; the bound stays
-# small because each counted entry may cost a heap visit where the visibility map is not set). Either side alone gives every edge to an app of the org.
-# Each of those reads asks for the key's own order after its equalities and the statement runs under kg.reader.seeks (no sorts), so only the primary key
-# serves them: by the statistics of a large org (millions of distinct targets) edges_by_target looks as cheap for a seek by app, and reads every grant on it. Read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users);
-# with two key columns as lists the planner reads every permission edge of the org, and with the apps joined freely it repeats every seek once per app.
-_GATE_RANGE_MAX = 16
-# Seeking each app costs one seek per app of the org, and an org can hold many (a personal connector is an app per user): past _GATE_APPS_MAX apps (``na``
-# counts, at most one more) every grantee is read by its range. Only an index of the edges to apps would bound an org with both many apps and many shares.
-_GATE_APPS_MAX = 64
+# The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_grantee (graph_0033: the edges to
+# apps by edge kind, holder, its collection, then ekey), one seek per grantee id, principal collection and kind, then each app by its key. Its predicate holds
+# ``from_id >= ''``, true of every row, which this statement states: a read that leaves the holder open cannot plan on the index (a read of an app's edges by
+# to_id took graph_0032's and walked every edge to apps of its kind in the org). The seek asks for
+# ekey's order, which the primary key (same leading columns) cannot give, and the statement runs under kg.reader.seeks (no sorts), so the planner takes this
+# index whatever the statistics say, stale ones included; the other arms' seeks by key can turn into reads by org and kind on stale statistics. The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
+# with the whole org); read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users).
 # Rows by kind:
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
 # ``link``: the source accounts the user authenticated as that are nodes of the graph, with their connector;
@@ -100,15 +95,9 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
     lk AS MATERIALIZED (SELECT e.to_id, e.doc->>'connectorId' AS cid, row_number() OVER () AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs'
         AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'users' AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = e.to_id)
         AND __USER_OF_ORG__),
-    na AS MATERIALIZED (SELECT count(*) AS n FROM (SELECT 1 FROM graph.nodes o WHERE o.org_id = $1 AND o.coll = 'apps' LIMIT __APPS_MAX__ + 1) o),
     ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
-        CROSS JOIN na CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM graph.edges d WHERE d.org_id = $1 AND d.coll = k.coll AND d.from_id = g.id AND d.from_coll = fc.c
-          ORDER BY d.to_id, d.to_coll, d.ekey LIMIT __RANGE_MAX__) d) deg
-        CROSS JOIN LATERAL ((SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e
-            WHERE (deg.n < __RANGE_MAX__ OR na.n > __APPS_MAX__) AND e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' ORDER BY e.to_id, e.to_coll, e.ekey OFFSET 0)
-          UNION ALL SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM (SELECT o.id FROM graph.nodes o WHERE deg.n >= __RANGE_MAX__ AND na.n <= __APPS_MAX__ AND o.org_id = $1 AND o.coll = 'apps') o
-            CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id
-              AND e.from_coll = fc.c AND e.to_id = o.id AND e.to_coll = 'apps' ORDER BY e.ekey OFFSET 0) e) e
+        CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e
+          WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' AND e.from_id >= '' ORDER BY e.ekey, e.to_id OFFSET 0) e
         CROSS JOIN LATERAL (SELECT a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = e.to_id OFFSET 0) a
         WHERE (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
@@ -124,7 +113,7 @@ UNION ALL SELECT 'link', 'users', to_id, cid, NULL, n FROM lk
 UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM lk JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = 'users'
         AND b.from_id = lk.to_id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
     WHERE lk.cid IN (SELECT id FROM ga) AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id)
-ORDER BY kind, n, id""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace("__RANGE_MAX__", str(_GATE_RANGE_MAX)).replace("__APPS_MAX__", str(_GATE_APPS_MAX)).replace(
+ORDER BY kind, n, id""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
     "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
     "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)", "$2"))
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``

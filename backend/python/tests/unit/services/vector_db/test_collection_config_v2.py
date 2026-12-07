@@ -744,3 +744,54 @@ class TestPgvector:
         with pytest.raises(UnsupportedStorageLayout):
             await svc.create_collection("c", config)
         catalog.create_collection.assert_not_awaited()
+
+
+# ---- the write-ahead log a collection needs ---------------------------------------------------------------------------------
+
+
+class TestWalCapacity:
+    def test_unset_by_default(self) -> None:
+        assert CollectionConfig().wal_capacity_mb is None
+        assert sl.new_collection_config(8, enable_sparse=True).wal_capacity_mb is None
+
+    @pytest.mark.parametrize("mb", [0, -1])
+    def test_less_than_one_mb_is_refused(self, mb) -> None:
+        with pytest.raises(ValueError):
+            CollectionConfig(wal_capacity_mb=mb)
+
+    @pytest.mark.parametrize("env, asked, sent", [
+        (None, 8, 8),      # the default 32 lowered to what the collection needs
+        ("4", 8, 4),       # the operator's smaller value stands
+        ("256", 8, 8),
+        (None, None, 32),  # guard: a collection that asks for nothing (records) keeps the operator's value
+        ("128", None, 128),
+    ])
+    async def test_qdrant_creates_the_smaller_of_the_two(self, monkeypatch, env, asked, sent) -> None:
+        if env is None:
+            monkeypatch.delenv(q.QDRANT_WAL_CAPACITY_MB_ENV, raising=False)
+        else:
+            monkeypatch.setenv(q.QDRANT_WAL_CAPACITY_MB_ENV, env)
+        svc = _qdrant()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=asked))
+        assert svc.client.create_collection.call_args.kwargs["wal_config"].wal_capacity_mb == sent
+
+    async def test_the_records_layout_keeps_32(self, monkeypatch) -> None:
+        monkeypatch.delenv(q.QDRANT_WAL_CAPACITY_MB_ENV, raising=False)
+        svc = _qdrant()
+        await svc.create_collection("records", sl.new_collection_config(8, enable_sparse=True))
+        assert svc.client.create_collection.call_args.kwargs["wal_config"].wal_capacity_mb == 32
+
+    async def test_opensearch_ignores_it(self) -> None:
+        svc = _opensearch()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=8))
+        svc.client.indices.create.assert_awaited_once()
+
+    async def test_redis_ignores_it(self) -> None:
+        svc = _redis()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=8))
+        assert [c for c in svc.client.execute_command.call_args_list if c.args[0] == "FT.CREATE"]
+
+    async def test_pgvector_ignores_it(self) -> None:
+        svc, catalog = _pgvector()
+        await svc.create_collection("c", CollectionConfig(embedding_size=8, wal_capacity_mb=8))
+        catalog.create_collection.assert_awaited_once()
