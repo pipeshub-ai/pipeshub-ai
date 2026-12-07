@@ -613,21 +613,21 @@ export const updateAiMode =
         overrides: body.overrides,
         contractVersion: CONTRACT_VERSION,
       };
-      let reconciled = false;
-      // The digest of what this job stored, taken from its own write: a read after the save could fail, or see a
-      // later writer's document, and the save has landed either way.
-      let savedDigest: string | null = null;
-      const recordingSave: AiModelsSave = async (...args) => {
-        const wrote = await save(...args);
-        if (wrote) savedDigest = aiModelsDocDigest(args[2]);
-        return wrote;
+      const changed = changedParts(diff);
+      // The digest of the last write this job tried, taken before the save, whose reply can be lost. Only the last
+      // can have landed: once one lands, the next attempt finds a document other than the confirmed one and stops.
+      const tried: { digest?: string } = {};
+      const recordingSave: AiModelsSave = (...args) => {
+        tried.digest = aiModelsDocDigest(args[2]);
+        return save(...args);
       };
+      let reconciled: { audited: boolean } | null = null;
       try {
         await aiModelsRepository(
           store,
           recordingSave,
           by,
-          changedParts(diff),
+          changed,
         ).mutateIfDigest(digest, (fresh) => {
           // The digest pins the document, so this is the diff that was confirmed and checked.
           const again = plan(fresh, body, env).diff;
@@ -644,23 +644,31 @@ export const updateAiMode =
           };
         });
       } catch (error) {
-        if (error instanceof AiModelsDocumentChanged) {
+        // The write may have landed even though the call failed (a store can apply a compare-and-set and lose its
+        // reply; etcd and PostgreSQL then answer false, and the retry finds this job's own document as a change):
+        // read what is stored before answering.
+        const reread = tried.digest
+          ? await repo.readWithDigest().catch(() => null)
+          : null;
+        const ours = !!reread && reread.digest === tried.digest;
+        const conflict = error instanceof AiModelsDocumentChanged;
+        if (conflict && !ours) {
           markRequestError(res, 'conflict');
           fail({ code: AI_MODE_ERROR_CODES.diffChanged });
           return;
         }
-        // The write may have landed even though the call failed: read what is stored before answering.
-        const reread = await repo.readWithDigest().catch(() => null);
         const after = reread?.config ?? null;
-        const landed = storedAiMode(after);
         const appliedHash = (
           after as {
             aiMode?: { appliedPreset?: { diffHash?: unknown } };
           } | null
         )?.aiMode?.appliedPreset?.diffHash;
-        if (!(
-          matchesTarget(landed, body) && appliedHash === body.confirmDiffHash
-        )) {
+        // A later writer may have kept this job's mode: the change landed under that writer's document.
+        const confirmed =
+          !conflict &&
+          matchesTarget(storedAiMode(after), body) &&
+          appliedHash === body.confirmDiffHash;
+        if (!reread || !(ours || confirmed)) {
           const errorClass = classifyRequestError(error, 500);
           markRequestError(res, errorClass);
           logger[levelFor(errorClass)]('ai_mode.save.failed', {
@@ -675,8 +683,25 @@ export const updateAiMode =
           });
           return;
         }
-        reconciled = true;
-        savedDigest = reread?.digest ?? null;
+        // The landed write's audit entry (and the deployment revision moved with it) went with the failed call:
+        // record them now through the same save, as a compare-and-set of the stored document onto itself.
+        const stored = reread.ciphertext as string;
+        let audited = false;
+        let failure: unknown;
+        try {
+          audited = await save(by, stored, stored, after, changed);
+        } catch (error) {
+          failure = error;
+        }
+        if (!audited) {
+          logger.error('ai_mode.save.unaudited', {
+            error_class:
+              failure === undefined
+                ? 'conflict'
+                : classifyRequestError(failure, 500),
+          });
+        }
+        reconciled = { audited };
       }
 
       writeSse(res, 'progress', { step: 'publishing' });
@@ -684,8 +709,9 @@ export const updateAiMode =
       writeSse(res, 'done', {
         changed: true,
         mode: body.mode,
-        docDigest: savedDigest ?? aiModelsDocDigest(null),
-        ...(reconciled ? { reconciled: true, audited: false } : {}),
+        // The digest of this job's own write, never of a reread: a later writer's document may be stored by now.
+        docDigest: tried.digest ?? aiModelsDocDigest(null),
+        ...(reconciled ? { reconciled: true, ...reconciled } : {}),
       });
       res.end();
     } catch (error) {

@@ -1245,6 +1245,8 @@ run. Each says why it failed on the request's lines:
   relayed 503 (`unavailableBeforeCheck`), not as a refused model. A document another write changed
   since the preview marks it `conflict`, with no line of its own. A save that failed, and did not land when the document is
   read again, is one `ai_mode.save.failed` at `levelFor(error_class)` with the error, and marks the access line with that class.
+  A save that landed although the call failed has its audit line written when the job records it again; when that fails
+  too, one ERROR `ai_mode.save.unaudited` with `error_class` (`conflict` when the settings changed again in between).
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its

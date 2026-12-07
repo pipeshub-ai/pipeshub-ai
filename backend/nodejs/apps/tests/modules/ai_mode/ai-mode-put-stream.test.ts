@@ -12,12 +12,14 @@ import * as edition from '../../../src/edition'
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
 import { getAiMode } from '../../../src/modules/ai_mode/ai-mode.controller'
 import { envGuard } from '../../helpers/env-guard'
+import { captureLogRecords, newRequestId, recordsOf, type LogRecord } from '../../helpers/log-capture'
 import { FakeBackend, buildConfig } from '../tokens_manager/routes/connectors-http-harness'
 import {
   ADMIN,
   MemoryKvStore,
   call,
   cloudLlm,
+  decrypt,
   encrypt,
   localEntry,
   seedModels,
@@ -330,20 +332,103 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(published()).to.deep.equal([])
   })
 
-  it('a save whose reply was lost after it landed ends done{reconciled:true, audited:false} and still publishes', async () => {
-    const p = await preview('cpu')
-    sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, _expected: unknown, next: unknown) => {
-      kv.values.set(key, next as string)
-      throw new Error('connection reset after the write')
+  describe('a save whose reply was lost', () => {
+    // A store can apply the compare-and-set and lose its reply: it throws, or (etcd, PostgreSQL) answers false, and
+    // the repository's retry then finds this job's own document. The job reads what is stored before answering.
+    const putAs = async (mode: string, confirmDiffHash: string) => {
+      const id = newRequestId('ai-mode')
+      const res = await fetch(`${s.origin}/api/v1/configurationManager/ai-mode`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-request-id': id },
+        body: JSON.stringify({ mode, overrides: {}, contractVersion: 1, confirmDiffHash }),
+      })
+      return { text: await res.text(), id }
+    }
+    const auditLines = (records: LogRecord[], id: string) =>
+      recordsOf(records, id).filter((r) => r.service === 'audit').map((r) => r.message)
+    /** The store's compare-and-set, with `first` in place of the first call. */
+    const firstCas = (first: (key: string, next: string) => Promise<boolean>) => {
+      let calls = 0
+      sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, expected: unknown, next: unknown) => {
+        calls += 1
+        if (calls === 1) return first(key, next as string)
+        return MemoryKvStore.prototype.compareAndSet.call(kv, key, expected as never, next as never)
+      })
+    }
+
+    for (const [how, lose] of [
+      ['throws', async () => { throw new Error('connection reset after the write') }],
+      ['answers false', async () => false],
+    ] as const) {
+      it(`one that ${how} ends done{reconciled:true, audited:true}, with its audit line, and still publishes`, async () => {
+        const records = captureLogRecords()
+        const p = await preview('cpu')
+        let ours = ''
+        firstCas(async (key, next) => {
+          kv.values.set(key, next)
+          ours = next
+          return lose()
+        })
+        const r = await putAs('cpu', p.diffHash)
+        const events = sseEvents(r.text)
+        expect(events.at(-1), r.text).to.deep.equal({
+          event: 'done',
+          data: { changed: true, mode: 'cpu', docDigest: docDigest(ours), reconciled: true, audited: true },
+        })
+        expect(kv.values.get(configPaths.aiModels)).to.equal(ours)
+        expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+        expect(auditLines(records, r.id)).to.deep.equal(['config.ai_models.update'])
+        expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+      })
+    }
+
+    it("reports the digest of its own write, not of a later writer's document that kept its mode", async () => {
+      const p = await preview('cpu')
+      let ours = ''
+      let later = ''
+      firstCas(async (key, next) => {
+        ours = next
+        const doc = decrypt(next)
+        later = encrypt({ ...doc, llm: [...doc.llm, localEntry('mk-added')] })
+        kv.values.set(key, later)
+        throw new Error('connection reset after the write')
+      })
+      const r = await put('cpu', p.diffHash)
+      const done = sseEvents(r.text).at(-1)!
+      expect(done.event, r.text).to.equal('done')
+      expect(done.data).to.include({ reconciled: true, docDigest: docDigest(ours) })
+      expect(done.data.docDigest).to.not.equal(docDigest(later))
     })
-    const r = await put('cpu', p.diffHash)
-    const events = sseEvents(r.text)
-    expect(events[events.length - 1]).to.deep.equal({
-      event: 'done',
-      data: { changed: true, mode: 'cpu', docDigest: docDigest(kv.values.get(configPaths.aiModels)), reconciled: true, audited: false },
+
+    it("one that lost to another writer's document still ends AI_MODE_DIFF_CHANGED and keeps that document", async () => {
+      const p = await preview('cpu')
+      const concurrent = encrypt({ ...SEED(), llm: [...SEED().llm, localEntry('mk-added')] })
+      firstCas(async (key) => {
+        kv.values.set(key, concurrent)
+        return false
+      })
+      const r = await put('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'AI_MODE_DIFF_CHANGED' } })
+      expect(kv.values.get(configPaths.aiModels)).to.equal(concurrent)
+      expect(published()).to.deep.equal([])
     })
-    expect(storedModels(kv).aiMode.mode).to.equal('cpu')
-    expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+
+    it('whose audit entry cannot then be recorded ends done{audited:false} with one ERROR line', async () => {
+      const records = captureLogRecords()
+      const p = await preview('cpu')
+      sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, _expected: unknown, next: unknown) => {
+        kv.values.set(key, next as string)
+        throw new Error('connection reset after the write')
+      })
+      const r = await putAs('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({
+        event: 'done',
+        data: { changed: true, mode: 'cpu', docDigest: docDigest(kv.values.get(configPaths.aiModels)), reconciled: true, audited: false },
+      })
+      expect(recordsOf(records, r.id).filter((x) => x.message === 'ai_mode.save.unaudited').map((x) => x.level)).to.deep.equal(['error'])
+      expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+      expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+    })
   })
 
   it('a store that fails to answer after the save landed still ends done, never AI_MODE_SAVE_FAILED', async () => {

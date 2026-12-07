@@ -169,10 +169,11 @@ export class AiModelsConfigRepository {
     return this.parse(ciphertext);
   }
 
-  /** The document (null when nothing has been saved) with the digest of the ciphertext it was read from. */
+  /** The document (null when nothing has been saved) with the ciphertext it was read from and its digest. */
   async readWithDigest(): Promise<{
     config: AIModelsConfig | null;
     digest: string;
+    ciphertext: string | null;
   }> {
     const ciphertext = await this.keyValueStore.get<string>(
       configPaths.aiModels,
@@ -180,6 +181,7 @@ export class AiModelsConfigRepository {
     return {
       config: ciphertext ? this.parse(ciphertext) : null,
       digest: aiModelsDocDigest(ciphertext),
+      ciphertext: ciphertext ?? null,
     };
   }
 

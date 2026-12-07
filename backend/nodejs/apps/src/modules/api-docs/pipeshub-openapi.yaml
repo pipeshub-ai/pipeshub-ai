@@ -2468,13 +2468,18 @@ components:
         keep-alive comments.
 
         - `progress` — `{ step }`: `validating`, `health_check`, `saving`, `publishing`. More steps may be added.
-        - `done` — `{ changed, mode, docDigest }`. `changed: false` when nothing needed changing. After a
-          save whose reply was lost but which landed, also `reconciled: true` and `audited: false`. The
-          stream closes after it.
+        - `done` — `{ changed, mode, docDigest }`. `changed: false` when nothing needed changing;
+          otherwise `docDigest` names the settings this job wrote. When the save's reply was lost, the job
+          reads the settings again, and answers `done` only when that read succeeds and shows the change
+          (this job's write, or its mode and confirmed `diffHash` under a later write): then also
+          `reconciled: true`, and `audited`, whether the change's audit entry could be recorded after
+          it. The stream closes after it.
         - `error` — `{ code }`, and `modelKey` for `HEALTH_CHECK_FAILED`. Codes: `HEALTH_CHECK_FAILED`
           (nothing saved), `AI_MODE_DIFF_CHANGED` (the settings changed during the job; nothing saved,
           preview again), `AI_MODE_SAVE_FAILED`, or the conflict code of a save that kept losing to other
-          writers. More codes may be added. When the AI service answers 503 before a model's check runs (it
+          writers. `AI_MODE_SAVE_FAILED` does not prove that nothing changed: the save may have landed
+          while the read after it failed. Read the settings (`GET /configurationManager/ai-mode`) before
+          treating the change as not made. More codes may be added. When the AI service answers 503 before a model's check runs (it
           could not confirm the caller), the job ends with `{ code: HTTP_SERVICE_UNAVAILABLE, status: 503,
           message, retryAfter?, modelKey }`, the same 503, sentence and `Retry-After` value the other
           health-check routes answer with: nothing is saved and the change can be retried as is.
