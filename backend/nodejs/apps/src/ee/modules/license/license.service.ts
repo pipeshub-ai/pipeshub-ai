@@ -125,12 +125,23 @@ export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
   return new Date(Date.parse(upgrade.upgradedAt) + UPGRADE_GRACE_MS);
 }
 
-/** What the licenses alone decide, or null while none has ever started here (none installed, or only one dated ahead). */
+/**
+ * What the licenses alone decide, or null while none has ever started here
+ * (none installed, or only valid ones dated ahead, with nothing stored). A
+ * pending evaluation after a license stopped counting (an installed file no
+ * longer verifies, or an answer is already stored, as when the file that
+ * stopped verifying was replaced under its id) denies sync rather than leaving
+ * that license's answer in place while its renewal waits.
+ */
 function licenseAnswer(
   evaluation: LicenseEvaluation,
   installed: number,
+  valid: number,
+  answerStored: boolean,
 ): PermissionSyncAnswer | null {
-  if (installed === 0 || evaluation.status === 'pending') return null;
+  if (installed === 0) return null;
+  if (evaluation.status === 'pending' && valid === installed && !answerStored)
+    return null;
   const license = evaluation.effective;
   if (!license || !licenseGrants(license.payload, PERMISSION_SYNC_FEATURE)) {
     return { allowed: false, until: null, status: evaluation.status };
@@ -155,10 +166,12 @@ function licenseAnswer(
 export function permissionSyncAnswer(
   evaluation: LicenseEvaluation,
   installed: number,
+  valid: number,
+  answerStored: boolean,
   upgrade: UpgradeRecord | null = null,
   now: Date = new Date(),
 ): PermissionSyncAnswer | null {
-  const byLicense = licenseAnswer(evaluation, installed);
+  const byLicense = licenseAnswer(evaluation, installed, valid, answerStored);
   if (!upgrade) return byLicense;
   const graceEnd = upgradeGraceEnd(upgrade);
   if (!graceEnd || now.getTime() >= graceEnd.getTime()) {
@@ -256,6 +269,8 @@ export async function licenseStatus(
     permissionSync: permissionSyncAnswer(
       evaluation,
       files.length,
+      valid.length,
+      isStored(await store.read(PERMISSION_SYNC_LICENCE_KEY)),
       upgrade,
       now,
     ),
@@ -269,6 +284,9 @@ export async function licenseStatus(
 
 const sameAnswer = (stored: unknown, answer: PermissionSyncAnswer): boolean =>
   JSON.stringify(stored) === JSON.stringify(answer);
+
+const isStored = (stored: unknown): boolean =>
+  stored !== null && stored !== undefined;
 
 let publishing: Promise<unknown> = Promise.resolve();
 
@@ -286,16 +304,16 @@ export function publishPermissionSync(
     const at = now();
     const { files, valid } = await loadLicenses(store, at);
     const upgrade = enforced ? await upgradeRecord(store, at) : null;
+    const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
     const answer = permissionSyncAnswer(
       evaluate(valid, at),
       files.length,
+      valid.length,
+      isStored(stored),
       upgrade,
       at,
     );
-    if (
-      answer &&
-      !sameAnswer(await store.read(PERMISSION_SYNC_LICENCE_KEY), answer)
-    ) {
+    if (answer && !sameAnswer(stored, answer)) {
       await store.write(PERMISSION_SYNC_LICENCE_KEY, answer);
     }
     return answer;
@@ -316,10 +334,23 @@ export interface InstallResult {
  * and a renewal dated ahead takes over when it starts. Refuses a file that
  * would never be in force. Publishes the connectors' answer at once.
  */
-export async function installLicense(
+let installing: Promise<unknown> = Promise.resolve();
+
+export function installLicense(
   store: LicenseStore,
   input: unknown,
   now: Date = new Date(),
+): Promise<InstallResult> {
+  // One install at a time in this process: each reads the stored files and writes them back with its own added.
+  const run = installing.then(() => installOne(store, input, now));
+  installing = run.catch(() => undefined);
+  return run;
+}
+
+async function installOne(
+  store: LicenseStore,
+  input: unknown,
+  now: Date,
 ): Promise<InstallResult> {
   const candidate = checkLicense(input, now, { purpose: 'stored' });
   const addressProblem = licenseAddressProblem(candidate.payload);
@@ -346,7 +377,8 @@ export async function installLicense(
     checkLicense(input, at);
     if (neverInForce(candidate, others, at))
       throw new LicenseError('NEVER_IN_FORCE');
-    // shortcut: read then write, so two installs at the same moment can lose one; installs are rare admin actions.
+    // shortcut: serialized in this process only, so two processes installing at the same moment can still lose
+    // one; installs are rare admin actions. Move to a compare-and-set on the store if they become frequent.
     await store.write(LICENSE_FILES_KEY, {
       licenses: [...files.filter((file) => file !== existing), candidate.file],
     });

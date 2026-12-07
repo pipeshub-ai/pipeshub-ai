@@ -41,7 +41,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.connectors.sources.atlassian.core.jira_issue_security import IssueSecurityContext, SchemeKnowledge
+from app.ee.permission_sync.jira_issue_security import IssueSecurityContext, SchemeKnowledge
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus, RecordRelations
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.jira_cloud.connector import (
@@ -49,11 +49,13 @@ from app.connectors.sources.atlassian.jira_cloud.connector import (
     BATCH_PROCESSING_SIZE,
     DEFAULT_MAX_RESULTS,
     GROUP_MEMBER_PAGE_SIZE,
-    GROUP_PAGE_SIZE,
     ISSUE_SEARCH_FIELDS,
     USER_PAGE_SIZE,
     IncompleteSyncError,
     JiraConnector,
+)
+from app.ee.permission_sync.jira_cloud import (
+    GROUP_PAGE_SIZE,
 )
 from app.models.entities import (
     AppRole,
@@ -68,6 +70,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.api_call import ApiCallError
 
 
 # ===========================================================================
@@ -89,6 +92,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_records_deleted_cascade = AsyncMock(return_value={
@@ -106,6 +110,9 @@ def _make_mock_deps():
     ])
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
     dep.get_record_by_issue_key = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.delete_records_and_relations = AsyncMock()
@@ -529,7 +536,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=_make_mock_response(500))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP 500"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -539,7 +546,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=None)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP No response"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio
@@ -551,7 +558,7 @@ class TestGetProjectOptions:
         mock_ds.search_projects = AsyncMock(return_value=resp)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        with pytest.raises(RuntimeError, match="Failed to fetch"):
+        with pytest.raises(RuntimeError, match="Failed to parse project search response"):
             await connector._get_project_options(page=1, limit=10, search=None)
 
     @pytest.mark.asyncio

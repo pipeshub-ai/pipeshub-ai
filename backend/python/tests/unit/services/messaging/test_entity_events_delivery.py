@@ -171,7 +171,7 @@ class InMemoryGraph:
 def broker() -> Iterator[FakeKafkaBroker]:
     broker = FakeKafkaBroker()
     with patch.object(consumer_module, "AIOKafkaConsumer", broker.consumer_factory()), \
-            patch.object(entity_module.ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None)):
+            patch("app.connectors.core.factory.connector_factory.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=None)):
         yield broker
 
 

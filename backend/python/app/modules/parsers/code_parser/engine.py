@@ -20,6 +20,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config import file_types
 from app.modules.parsers.code_parser import languages
 from app.modules.parsers.code_parser.lang_config import (
     COMMENT_NODE_TYPES,
@@ -43,7 +44,13 @@ if TYPE_CHECKING:
 
     from tree_sitter import Node, Parser
 
-__all__ = ["MAX_FILE_SIZE_BYTES", "decode_source", "parse_code"]
+__all__ = ["LINE_LANGUAGES", "LINE_SPAN_MAX_LINES", "MAX_FILE_SIZE_BYTES", "decode_source", "parse_code"]
+
+# Languages the registry reads as line spans because no grammar is installed for them.
+LINE_LANGUAGES: frozenset[str] = frozenset(file_types.CODE_LANGUAGE_BY_EXTENSION.values())
+# A span closes at the first blank line after this many lines, and never runs past the hard cap.
+LINE_SPAN_SOFT_LINES = 40
+LINE_SPAN_MAX_LINES = 80
 
 DEFAULT_MAX_FILE_SIZE_MB = 5
 
@@ -3176,9 +3183,45 @@ class _Walker:
         return bisect.bisect_right(self._line_starts, offset)
 
 
+def _line_spans(source: bytes, language: str) -> ParsedFile:
+    """Tile *source* with ``statements`` spans of whole lines, for a language with no grammar.
+
+    No symbol is found; the spans give ``read_code`` and ``outline`` the file's lines. They tile it
+    byte for byte, like the walker's filler spans. A line ends at ``\n`` only (a lone ``\r`` does
+    not end one), as the walker and ``read_code`` count them.
+    """
+    if len(source) > MAX_FILE_SIZE_BYTES:
+        return ParsedFile(language=language, skipped_reason="oversized")
+    src = decode_source(source)
+    parsed = ParsedFile(language=language)
+    size = len(src)
+    offset = 0
+    line = 1
+    while offset < size:
+        end = offset
+        count = 0
+        while end < size and count < LINE_SPAN_MAX_LINES:
+            line_start = end
+            newline = src.find(b"\n", end)
+            end = size if newline < 0 else newline + 1
+            count += 1
+            if count >= LINE_SPAN_SOFT_LINES and not src[line_start:end].strip():
+                break
+        chunk = src[offset:end]
+        parsed.symbols.append(ParsedSymbol(
+            kind="statements", name=None, start_line=line, end_line=line + count - 1,
+            start_byte=offset, end_byte=end, text=chunk.decode("utf-8", errors="replace"),
+        ))
+        line += count
+        offset = end
+    return parsed
+
+
 def parse_code(source: bytes, language: str) -> ParsedFile:
     """Parse *source* for *language* into spans that tile it exactly."""
     cfg = LANGUAGES.get(language)
+    if cfg is None and language in LINE_LANGUAGES:
+        return _line_spans(source, language)
     if cfg is None:
         return ParsedFile(language=language or "unknown")
     if len(source) > MAX_FILE_SIZE_BYTES:

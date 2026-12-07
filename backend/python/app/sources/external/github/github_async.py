@@ -135,6 +135,9 @@ def _resource_for(path: str) -> str:
         return "code_search"
     if path.startswith("/search/"):
         return "search"
+    if path == "/rate_limit":
+        # Free: "Calling this endpoint does not count against your primary rate limit".
+        return "rate_limit"
     return "core"
 
 
@@ -343,23 +346,39 @@ class GitHubAsyncRESTClient:
         else:
             self._budgets[resource] = seen
 
+    def _closed(self, resource: str, *, exempt: bool) -> tuple[int, int, int] | None:
+        """``(limit, remaining, reset)`` while ``resource``'s pool refuses requests, else None."""
+        budget = self._budgets.get(resource) if resource in _RESERVED_RESOURCES else None
+        if budget is None:
+            return None
+        limit, remaining, reset = budget
+        floor = 0 if exempt else math.ceil(limit * self._reserve_percent / 100)
+        if reset <= int(time.time()) or remaining > floor:
+            return None
+        return budget
+
     def _check_reserve(self, path: str) -> None:
         """Refuse to spend the last ``_reserve_percent`` of an hourly pool.
 
         Under ``rate_limit_reserve_exempt``, or with the reserve set to 0, only
         a spent pool is refused: GitHub would reject that request anyway.
         """
-        exempt = _reserve_exempt.get()
         resource = _resource_for(path)
-        budget = self._budgets.get(resource) if resource in _RESERVED_RESOURCES else None
-        if budget is None:
+        closed = self._closed(resource, exempt=_reserve_exempt.get())
+        if closed is None:
             return
-        limit, remaining, reset = budget
-        wait_seconds = reset - int(time.time())
-        floor = 0 if exempt else math.ceil(limit * self._reserve_percent / 100)
-        if wait_seconds <= 0 or remaining > floor:
-            return
-        raise GitHubRateLimitReserveError(resource, remaining, limit, wait_seconds)
+        limit, remaining, reset = closed
+        # At least a second: the clock may tick past the reset check above.
+        raise GitHubRateLimitReserveError(resource, remaining, limit, max(1, reset - int(time.time())))
+
+    def paused_until(self, resource: str = "core") -> int | None:
+        """The reset (epoch seconds) while ``resource``'s pool is spent or at the reserve, else None.
+
+        Until then every call that keeps the reserve is refused, whatever it asks
+        for: a real refusal with ``x-ratelimit-remaining: 0`` is recorded here too.
+        """
+        closed = self._closed(resource, exempt=False)
+        return None if closed is None else closed[2]
 
     async def get_json(
         self,
@@ -389,6 +408,10 @@ class GitHubAsyncDataSource:
 
     async def aclose(self) -> None:
         await self._rest.aclose()
+
+    def paused_until(self, resource: str = "core") -> int | None:
+        """See ``GitHubAsyncRESTClient.paused_until``."""
+        return self._rest.paused_until(resource)
 
     # ------------------------------------------------------------------
     # Repositories & discovery
@@ -605,6 +628,10 @@ class GitHubAsyncDataSource:
         return await self._listing(
             f"/repos/{owner}/{repo}/issues", params, per_page, page, after=after,
         )
+
+    async def list_milestones(self, owner: str, repo: str, state: str = "all") -> GitHubResponse:
+        """Every milestone of a repository, open and closed, in one paged read."""
+        return await self._listing(f"/repos/{owner}/{repo}/milestones", {"state": state}, None, None)
 
     async def get_issue(self, owner: str, repo: str, number: int) -> GitHubResponse:
         return await self._get_wrapped(f"/repos/{owner}/{repo}/issues/{number}")

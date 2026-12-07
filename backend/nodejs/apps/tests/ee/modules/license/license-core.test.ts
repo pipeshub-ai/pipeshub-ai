@@ -26,6 +26,7 @@ import {
 import {
   evaluateLicenses,
   licenseTime,
+  neverInForce,
 } from '../../../../src/ee/modules/license/license-state';
 import {
   LICENSE_FORMAT,
@@ -150,6 +151,28 @@ describe('license core', () => {
         'lic_a',
       );
     }
+  });
+
+  it('tells a license never in force from another record with the same id', () => {
+    const older = checkLicense(
+      signed(
+        payload({
+          licenseId: 'lic_dup',
+          seats: 10,
+          issuedAt: iso(-2 * DAY_MS),
+        }),
+      ),
+      NOW,
+    );
+    const newer = checkLicense(
+      signed(
+        payload({ licenseId: 'lic_dup', seats: 20, issuedAt: iso(-DAY_MS) }),
+      ),
+      NOW,
+    );
+    // The newer record wins every moment of the same term, so the older one is never in force.
+    expect(neverInForce(older, [newer], NOW)).to.equal(true);
+    expect(neverInForce(newer, [older], NOW)).to.equal(false);
   });
 
   it('refuses a file signed with a key this build does not trust', () => {

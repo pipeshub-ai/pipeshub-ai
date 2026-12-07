@@ -919,6 +919,24 @@ export class PgOAuthTokenRepository
     );
   }
 
+  hasGrantRowsSince(clientId: string, since: Date): Promise<boolean> {
+    return inKeyUnit(
+      () => clientOrg(clientId),
+      false,
+      false,
+      async (k) => {
+        const live = (table: string): string =>
+          `EXISTS (SELECT 1 FROM ${table} WHERE org_id = $1 AND client_id = $2 AND (expires_at > $3 OR created_at > $4))`;
+        const { rows } = await k.query<{ held: boolean }>(
+          `/* pipeshub:oauth.client_grant_rows_since */ SELECT ${live('oauth.access_tokens')} OR ${live('oauth.refresh_tokens')}
+             OR ${live('oauth.authorization_codes')} OR ${live('oauth.device_authorizations')} AS held`,
+          [k.orgId, clientId, new Date(), since],
+        );
+        return rows[0]?.held === true;
+      },
+    );
+  }
+
   // ---- device authorizations (the install's organisation) ------------------------------------------------------------------
   async createDevice(input: NewDeviceCode): Promise<void> {
     const i = stripNul(input, 'oauth-token', 'device');

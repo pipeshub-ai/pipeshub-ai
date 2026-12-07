@@ -7,6 +7,7 @@ import { Box, Button, Dialog, Flex, IconButton, Spinner, Text, Tooltip, Visually
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { getRecentErrors, installRecentErrorRecorder, type RecentError } from '@/lib/support/recent-errors';
 import { useFeedbackDialogStore } from '../../feedback/store';
@@ -241,11 +242,14 @@ function SupportDialog() {
       const status = isProcessedError(error) ? error.statusCode : undefined;
       if (status === 429) {
         setFinished({ kind: 'limit', mail: buildMail(null) });
-      } else if ((status === 400 || status === 413) && isProcessedError(error)) {
-        setSendError(error.message);
+      } else if (status === 400 || status === 413) {
+        // Something in the request to fix (a file too big, a missing field): the server says what.
+        setSendError(describeFailure(error, t('support.errors.send')));
       } else {
-        // The server could not take it at all: the person can still reach support by email.
-        setSendError(t('support.errors.send'));
+        // The server could not take it: say why when it said so for a reader, and offer email instead.
+        const reason = isProcessedError(error) ? describeFailure(error) : '';
+        const failed = t('support.errors.send');
+        setSendError(reason ? `${asSentence(failed)} ${reason}` : failed);
         setCanEmailInstead(true);
       }
     } finally {

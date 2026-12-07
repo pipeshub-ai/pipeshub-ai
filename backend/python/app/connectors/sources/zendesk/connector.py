@@ -114,6 +114,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
@@ -128,6 +129,7 @@ from app.sources.client.zendesk.zendesk import (
     redact_attachment_url,
 )
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.streaming import create_stream_record_response
@@ -169,6 +171,15 @@ CDN_FETCH_TIMEOUT_SECONDS = 60.0
 UNRELIABLE_MIME_TYPES = frozenset({"application/unknown", "application/octet-stream", "application/binary"})
 # Zendesk reports trashed tickets in the incremental export under this status.
 DELETED_TICKET_STATUS = "deleted"
+# Zendesk's six status categories; every custom status sits in one of them.
+TICKET_STATE_CATEGORIES = {
+    "new": StateCategory.NOT_STARTED,
+    "open": StateCategory.IN_PROGRESS,
+    "pending": StateCategory.IN_PROGRESS,
+    "hold": StateCategory.IN_PROGRESS,
+    "solved": StateCategory.DONE,
+    "closed": StateCategory.DONE,
+}
 # Admins and agents whose role grants ticket_access "all" read every ticket in Zendesk
 # whatever its group, so they cannot be derived from group membership.
 ALL_TICKETS_GROUP_ID = "role_all_tickets"
@@ -501,6 +512,8 @@ class ZendeskConnector(BaseConnector):
         self._skipped_this_sync.append(what)
         if left_unread:
             self._read_everything = False
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Zendesk unread unlinks nothing it did not write."""
@@ -2218,6 +2231,7 @@ class ZendeskConnector(BaseConnector):
             source_updated_at=updated_at,
             status=status,
             source_status=self._source_status(ticket_data),
+            state_category=TICKET_STATE_CATEGORIES.get(str(ticket_data.get("status") or "").lower()),
             priority=priority,
             type=item_type,
             reporter_email=requester.get("email"),
@@ -3792,9 +3806,8 @@ class ZendeskConnector(BaseConnector):
             )
         if not response.success:
             self.logger.error(f"Zendesk connection test failed: {response.error}")
-            raise ConnectorInitError(
-                f"Zendesk connection test failed (HTTP {response.status_code}): {response.error}"
-            )
+            message = f"Zendesk connection test failed (HTTP {response.status_code}): {response.error}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status_code)
 
         granted = set((response.data or {}).get("token", {}).get("scopes") or [])
         missing = [scope for scope in REQUIRED_OAUTH_SCOPES if scope not in granted]
