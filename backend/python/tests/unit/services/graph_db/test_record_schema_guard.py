@@ -87,8 +87,9 @@ class TestGeneration:
         assert server.puts == []
 
     @pytest.mark.parametrize("live", [11, 12, 13, 14])
-    async def test_a_database_stamped_by_an_earlier_build_of_the_owed_enrichment_change_takes_the_current_rule(self, live: int) -> None:
-        """Builds of the change stamped 12, 13 and 14 (each with the rule it then had); the current build is above them, so each is widened."""
+    async def test_a_database_stamped_below_the_current_generation_takes_the_current_rule(self, live: int) -> None:
+        """11 shipped on main; builds of the owed-enrichment change stamped 12, 13 and 14, each with the rule it then had. The current build is
+        above all of them, so each is widened."""
         assert RECORD_SCHEMA_GENERATION > 14
         server = FakeServer(live=live)
 
