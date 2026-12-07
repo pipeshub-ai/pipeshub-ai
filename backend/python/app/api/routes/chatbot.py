@@ -8,7 +8,6 @@ from concurrent.futures.process import BrokenProcessPool
 from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from uuid import uuid4
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -182,6 +181,7 @@ from app.utils.llm import (
 )
 from app.utils.streaming import create_sse_event
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import EXCEL_TOO_LARGE
 from app.utils.user_lookup import (
     await_or_503,
@@ -1060,7 +1060,7 @@ async def _upload_chat_attachments(
     stored: list[tuple[str, str]] = []
     late_writes: list[asyncio.Task[Any]] = []
     # Chosen up front so the marker written before the first store write already names every id the upload writes.
-    planned = [(str(uuid4()), str(uuid4())) for _ in payload.attachments]
+    planned = [(new_time_ordered_id(), new_time_ordered_id()) for _ in payload.attachments]
     marker: UploadMarker | None = None
     try:
         for item, (record_id, virtual_record_id) in zip(payload.attachments, planned, strict=True):
