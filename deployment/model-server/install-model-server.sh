@@ -91,7 +91,16 @@ if [[ ! -s "$KEY_FILE" ]]; then
   printf '%s\n' "$key" > "$KEY_FILE"
   unset key
 fi
-chmod 600 "$KEY_FILE"
+# The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
+# goes to that user, 0600; otherwise it stays the installer's, 0640, and the server runs with the installer's group.
+if [[ "$(id -u)" == 0 ]]; then
+  server_gid=10001
+  chown "10001:${server_gid}" "$KEY_FILE"
+  chmod 600 "$KEY_FILE"
+else
+  server_gid="$(id -g)"
+  chmod 640 "$KEY_FILE"
+fi
 
 cat > "$ENV_FILE" <<EOF
 # Written by install-model-server.sh --mode ${mode}. Edit and run docker compose up -d to change a value.
@@ -105,8 +114,7 @@ THREADS=${threads}
 REASONING=${reasoning}
 BIND_ADDRESS=${bind}
 PORT=${port}
-MODEL_SERVER_UID=$(id -u)
-MODEL_SERVER_GID=$(id -g)
+MODEL_SERVER_GID=${server_gid}
 EOF
 chmod 600 "$ENV_FILE"
 

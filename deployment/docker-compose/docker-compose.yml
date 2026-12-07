@@ -1798,9 +1798,13 @@ services:
     profiles: ["local-ai"]
     image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
     restart: always
-    user: "${LOCAL_LLM_UID:-1000}:${LOCAL_LLM_GID:-1000}"
+    # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install.sh gives the key file
+    # to that user (as root, 0600) or makes it readable by LOCAL_LLM_GID, the installer's group (0640).
+    user: "10001:${LOCAL_LLM_GID:-10001}"
+    # A larger CPU weight than every other service (1024), so chat keeps ahead of indexing when the box is busy. It
+    # needs no capability, unlike a process priority the non-root server could not raise.
+    cpu_shares: 4096
     # The key is required: without it any container on the network could call the server around the app's checks.
-    # The key file is 0600, owned by LOCAL_LLM_UID, which the server runs as.
     entrypoint: ["/bin/sh", "-c", 'test -s /run/secrets/local_llm_api_key || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
     command:
       - "-m"

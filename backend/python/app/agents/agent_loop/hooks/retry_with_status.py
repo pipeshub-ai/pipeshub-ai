@@ -73,6 +73,7 @@ def retry_with_status(
     wait_frames: WaitFrames = _legacy_status,
     clock: Clock | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    resend_timeouts: bool = True,
 ) -> "WrapMiddleware[ModelResponse]":
     """Returns a `PRE_MODEL_CALL` wrap-middleware: retries `TransportError`s
     flagged `retryable=True` with exponential backoff + jitter (same policy
@@ -86,6 +87,9 @@ def retry_with_status(
     ``wait_frames(retry_at, message)`` shapes the wait for the request's protocol (``ProtocolFormatter.provider_wait``:
     on AG-UI the durable path's ``waiting_provider`` snapshot, ERR-UX2). A 429 that names its wait (``Retry-After``)
     is retried after it, capped; otherwise the backoff applies.
+
+    ``resend_timeouts=False`` (a Private AI mode's local model) ends the call on a timeout instead of sending it
+    again: the server is still working on the first send, so a resend only doubles its load.
 
     Each attempt runs with `attempt` (1-based) bound, so the `llm_call.end`
     line of that model call carries it; each retry logs one WARN `llm_call.retry`.
@@ -103,6 +107,8 @@ def retry_with_status(
                     return await next_fn()
             except TransportError as exc:
                 if not _is_retryable(exc, cfg) or attempt >= cfg.max_retries:
+                    raise
+                if not resend_timeouts and llm_error_class(exc) == "timeout":
                     raise
                 last_exc = exc
                 started = now()

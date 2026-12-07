@@ -845,3 +845,30 @@ def test_the_base_files_capabilities_let_the_init_stop_the_service(service: str)
     assert (code, "forwarding signal" in logs) == (0, False), logs
     code, logs = _stop_exit(caps - {"KILL"})
     assert code == 1 and "Unexpected error when forwarding signal" in logs, logs
+
+
+MODEL_SERVER = REPO / "deployment" / "model-server" / "docker-compose.yml"
+
+
+def _llama_services() -> dict[str, dict[str, Any]]:
+    services = {f"model-server/{name}": svc for name, svc in _services(MODEL_SERVER).items()}
+    services["local-llm"] = _services(COMPOSE_DIR / "docker-compose.yml")["local-llm"]
+    return services
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_server_adds_back_no_capability_and_asks_for_no_priority(name: str) -> None:
+    """The server runs as its own non-root user, which holds no capability: every one stays dropped, and it asks for
+    no process priority it could not raise."""
+    svc = _llama_services()[name]
+    assert [str(c).upper() for c in svc.get("cap_drop") or []] == ["ALL"]
+    assert _cap_set(svc) == set()
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "--prio" not in command
+
+
+def test_on_one_box_the_local_model_server_outweighs_the_other_services() -> None:
+    """The same-host server keeps chat ahead with a CPU weight; the standalone package, alone on its machine, has none."""
+    services = _llama_services()
+    assert services["local-llm"].get("cpu_shares") == 4096
+    assert all("cpu_shares" not in svc for name, svc in services.items() if name.startswith("model-server/"))

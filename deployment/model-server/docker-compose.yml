@@ -19,8 +19,9 @@ x-llama: &llama
   read_only: true
   tmpfs:
     - /tmp:size=64m,mode=1777
-  # The installing user, so the server reads the key file the installer wrote 0600.
-  user: "${MODEL_SERVER_UID:-1000}:${MODEL_SERVER_GID:-1000}"
+  # Its own user, not a login user's: a user's `pkill llama-server` cannot stop it. install-model-server.sh gives the
+  # key file to that user (as root, 0600) or makes it readable by MODEL_SERVER_GID, the installer's group (0640).
+  user: "10001:${MODEL_SERVER_GID:-10001}"
   ports:
     - "${BIND_ADDRESS:?run install-model-server.sh: BIND_ADDRESS is not set}:${PORT:-8080}:8080"
   volumes:

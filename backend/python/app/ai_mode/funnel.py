@@ -27,6 +27,16 @@ class ModelNotLocalError(ModelNotAllowedError):
     conversation salt. Nothing was sent. Never retried; its message is the reason shown."""
 
     code = AI_MODE_PLACEMENT_REFUSED
+    # Why, without who is told: an admin's settings check words it for the setting, not for a chat or a file.
+    reason: str = ""
+
+    @classmethod
+    def because(cls, reason: str, what: str) -> ModelNotLocalError:
+        from app.utils.llm import placement_refusal_message
+
+        error = cls(placement_refusal_message(reason, what))
+        error.reason = reason
+        return error
 
 
 def _entry(provider: str, config: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -48,7 +58,6 @@ async def require_local_in_private_mode(
     """Raise ``ModelNotAllowedError`` when the org runs a Private mode and this model is not local. Raises the
     caller's mode error (``errors.for_chat`` or ``errors.for_indexing``) when the mode cannot be decided."""
     from app.ai_mode.errors import AiModeUnavailable, for_chat, for_indexing
-    from app.utils.llm import placement_refusal_message
 
     try:
         resolved = await runtime.resolve_for_call(config_service, org_id)
@@ -57,8 +66,8 @@ async def require_local_in_private_mode(
     if not resolved.private:
         return
     if not entry_is_local(model_type, _entry(provider, config)):
-        raise ModelNotLocalError(placement_refusal_message(NOT_LOCAL_REASON.format(what=what), what))
+        raise ModelNotLocalError.because(NOT_LOCAL_REASON.format(what=what), what)
     from app.ai_mode.guard import secret_available
 
     if not secret_available():
-        raise ModelNotLocalError(placement_refusal_message(NO_SECRET_REASON, what))
+        raise ModelNotLocalError.because(NO_SECRET_REASON, what)

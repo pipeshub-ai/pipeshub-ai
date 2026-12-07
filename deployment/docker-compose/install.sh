@@ -848,6 +848,9 @@ fi
 
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
 # the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
+# The local model server's own user and group: not a login user's, so no user's `pkill` can stop it.
+LOCAL_LLM_SERVER_UID=10001
+
 apply_ai_mode() {
   [[ -n "$CLI_AI_MODE" ]] || return 0
   PIPESHUB_AI_MODE="$(ai_mode_floor)"
@@ -877,7 +880,7 @@ apply_ai_mode() {
     success "AI mode: ${CLI_AI_MODE}. Add your GPU model server in Workspace -> AI Models, declared local."
     return 0
   fi
-  local key threads cpus key_file uid gid
+  local key threads cpus key_file gid
   # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
   # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
   key_file="${SCRIPT_DIR}/local-ai/api-key"
@@ -887,11 +890,17 @@ apply_ai_mode() {
   [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   mkdir -p "${SCRIPT_DIR}/local-ai"
   (umask 077 && printf '%s\n' "$key" > "$key_file")
-  chmod 600 "$key_file"
-  # The server runs as the file's owner, so it can read it. Under sudo the file goes to uid 1000, not root.
-  uid="$(id -u)"; gid="$(id -g)"
-  if [[ "$uid" == 0 ]]; then uid=1000; gid=1000; chown "${uid}:${gid}" "$key_file"; fi
-  persist_env_var LOCAL_LLM_UID "$uid"
+  # The server runs as its own user (LOCAL_LLM_SERVER_UID), never a login user, whose shell could signal it. As root
+  # the key file goes to that user, 0600; otherwise (no chown) it stays the installer's, 0640, and the server runs
+  # with the installer's group to read it.
+  if [[ "$(id -u)" == 0 ]]; then
+    gid="$LOCAL_LLM_SERVER_UID"
+    chown "${LOCAL_LLM_SERVER_UID}:${gid}" "$key_file"
+    chmod 600 "$key_file"
+  else
+    gid="$(id -g)"
+    chmod 640 "$key_file"
+  fi
   persist_env_var LOCAL_LLM_GID "$gid"
   cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
   threads=$(( cpus > 16 ? 16 : cpus ))

@@ -2495,8 +2495,11 @@ echo "== The Qdrant walk runs after image verification and before anything start
   check_exact "a second run keeps the server key" "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)" "$key"
   check_exact "the server reads the same key from its file" "$(cat "$work/local-ai/api-key")" "$key"
   key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
-  check_exact "the key file is 0600" "$key_mode" "600"
-  check "the server runs as the key file's owner" "$(cat "$work/.env")" "LOCAL_LLM_UID=$(id -u)"
+  check_exact "the key file is the installer's, readable by its group (0640) when not installed as root" "$key_mode" "640"
+  check "the server reads it with the installer's group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
+  [[ "$(cat "$work/.env")" != *"LOCAL_LLM_UID="* ]] && pass "the server's user is not the installer's" \
+    || fail "the server's user is not the installer's"
+  check "the local model server runs as its own user" "$(cat "$work/docker-compose.yml")" 'user: "10001:${LOCAL_LLM_GID:-10001}"'
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     cmd="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(" ".join(s["command"]), "|", s.get("ports"), "|", s["image"])')"
@@ -2525,6 +2528,24 @@ echo "== The Qdrant walk runs after image verification and before anything start
     && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
   out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
   check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+)
+
+# --ai-mode cpu as root: the key file goes to the model server's own user (10001), 0600, and the server runs with
+# that user's group. Shims stand in for `id` (root) and `chown` (recorded, not run).
+(
+  work="$TMP_ROOT/ai-mode-root"; mkdir -p "$work/scripts" "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  printf '#!/bin/sh\ncase "$1" in -u|-g) echo 0 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$work/bin/id"
+  printf '#!/bin/sh\necho "chown $*" >> "%s/chown.log"\n' "$work" >"$work/bin/chown"
+  chmod +x "$work/scripts/local-ai-model.sh" "$work/bin/id" "$work/bin/chown"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1)
+  check "as root the key file goes to the server's own user" "$(cat "$work/chown.log" 2>/dev/null)" "chown 10001:10001 "
+  key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
+  check_exact "as root the key file is 0600" "$key_mode" "600"
+  check "as root the server runs with its own group" "$(cat "$work/.env")" "LOCAL_LLM_GID=10001"
 )
 
 # The model server on another machine (--model-url): only a private address is accepted, before anything is

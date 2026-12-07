@@ -56,7 +56,9 @@ copy() {
   key="$(cat "$dir/secrets/api-key")"
   [[ ${#key} -ge 32 ]] && pass "a key is generated" || fail "a key is generated"
   mode="$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")"
-  check "the key file is 0600" "$mode" "600"
+  check "the key file is the installer's, readable by its group (0640) when not installed as root" "$mode" "640"
+  check "the server reads it with the installer's group" "$env_text" "MODEL_SERVER_GID=$(id -g)"
+  refute "the server's user is not the installer's" "$env_text" "MODEL_SERVER_UID="
   env_mode="$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")"
   check ".env is 0600" "$env_mode" "600"
   check "the URL is printed" "$out" "http://10.0.0.5:8080/v1"
@@ -65,6 +67,20 @@ copy() {
   refute "the key itself is never printed" "$out" "$key"
   bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1
   [[ "$(cat "$dir/secrets/api-key")" == "$key" ]] && pass "a second run keeps the key" || fail "a second run keeps the key"
+)
+
+# As root: the key file goes to the server's own user (10001), 0600. Shims stand in for `id` and `chown`.
+(
+  dir="$(copy root)"
+  mkdir -p "$TMP_ROOT/root-bin"
+  printf '#!/bin/sh\ncase "$1" in -u|-g) echo 0 ;; *) exec /usr/bin/id "$@" ;; esac\n' >"$TMP_ROOT/root-bin/id"
+  printf '#!/bin/sh\necho "chown $*" >> "%s/chown.log"\n' "$TMP_ROOT" >"$TMP_ROOT/root-bin/chown"
+  chmod +x "$TMP_ROOT/root-bin/id" "$TMP_ROOT/root-bin/chown"
+  PATH="$TMP_ROOT/root-bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1
+  check "as root the key file goes to the server's own user" "$(cat "$TMP_ROOT/chown.log" 2>/dev/null)" "chown 10001:10001 "
+  mode="$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")"
+  check "as root the key file is 0600" "$mode" "600"
+  check "as root the server runs with its own group" "$(cat "$dir/.env")" "MODEL_SERVER_GID=10001"
 )
 
 # GPU modes.
@@ -105,6 +121,7 @@ copy() {
   file="$(cat "$SERVER_DIR/docker-compose.yml")"
   check "the cpu image is pinned by digest" "$file" "ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373"
   check "the gpu image is pinned by digest" "$file" "ghcr.io/ggml-org/llama.cpp@sha256:748b8561f64c23e7314af553d51d072831822e4856c75abac3647e5988fdb366"
+  check "the server runs as its own user" "$file" 'user: "10001:${MODEL_SERVER_GID:-10001}"'
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     dir="$(copy compose)"
     bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1

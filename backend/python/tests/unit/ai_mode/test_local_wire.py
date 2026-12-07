@@ -310,3 +310,96 @@ async def test_a_retry_within_the_time_limit_is_still_sent(monkeypatch: pytest.M
     with bind_call_context(_ctx("u1", "x")):
         await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q"}])
     assert sends == 2
+
+
+async def test_a_health_check_cannot_poison_the_shared_prefix_boundary(caplog: pytest.LogCaptureFixture) -> None:
+    """The tripwire learns what a call new to its slot may reuse (the shared prefix) from conversation calls with that
+    prefix only. A health check (no conversation, its own short prompt) reusing one token is not a lower bound, or
+    every later chat call that reuses the static prefix would be flagged."""
+    server = FakeLlama(total_slots=2)
+    _, client = await _world("cpu", server)
+    caplog.set_level(logging.WARNING, logger="app.ai_mode.local_wire")
+    question = [STATIC, {"role": "user", "content": " ".join(f"word{i}" for i in range(60))}]
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, question)
+    await _ask(client, [{"role": "user", "content": "hi"}], max_tokens=1)  # the model check: no conversation
+    for user, conversation in (("u2", "y"), ("u3", "z"), ("u4", "w")):
+        with bind_call_context(_ctx(user, conversation)):
+            await _ask(client, question)
+    assert not local_wire.suspect_endpoints()
+    assert not any(r.getMessage() == "ai_mode.cache_reuse_suspect" for r in caplog.records)
+
+
+async def _warmed() -> None:
+    while warming := [t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-warm"]:
+        await asyncio.gather(*warming)
+
+
+async def test_after_a_server_restart_every_slot_is_warmed_again(caplog: pytest.LogCaptureFixture) -> None:
+    """A restart drops every slot's cache. The first call that finds its slot cold pays the shared prefix once; the
+    warm-up then refills every slot, those used by conversations included, so no later new conversation pays it."""
+    server = FakeLlama(total_slots=3)
+    _, client = await _world("cpu", server)
+    caplog.set_level(logging.INFO, logger="app.ai_mode.local_wire")
+    prefix = server.static_prefix_tokens({"messages": [STATIC], "tools": TOOLS})
+    question = [STATIC, {"role": "user", "content": "what is the policy?"}]
+    for user, conversation in (("u1", "a"), ("u2", "b"), ("u3", "c")):
+        with bind_call_context(_ctx(user, conversation)):
+            await _ask(client, question)
+        await _warmed()
+    server.slots = [[] for _ in range(server.total_slots)]  # the server restarted: every cache is gone
+    with bind_call_context(_ctx("u1", "a")):
+        first = await _ask(client, question)
+    assert first.json()["timings"]["cache_n"] == 0  # the call that finds out
+    await _warmed()
+    reuse = []
+    for user, conversation in (("u4", "d"), ("u5", "e"), ("u2", "b")):
+        with bind_call_context(_ctx(user, conversation)):
+            reuse.append((await _ask(client, question)).json()["timings"]["cache_n"])
+        await _warmed()
+    assert all(n >= prefix for n in reuse), reuse
+
+
+async def test_a_probe_after_a_restart_does_not_hide_the_cold_slots() -> None:
+    """A model check probes the server again after it was recreated. That probe may not forget which slots were
+    warm: the first new conversation on a cold slot must still find out, so the rest are warmed before they pay."""
+    server = FakeLlama(total_slots=3)
+    config, client = await _world("cpu", server)
+    prefix = server.static_prefix_tokens({"messages": [STATIC], "tools": TOOLS})
+    question = [STATIC, {"role": "user", "content": "what is the policy?"}]
+    for user, conversation in (("u1", "a"), ("u2", "b"), ("u3", "c")):
+        with bind_call_context(_ctx(user, conversation)):
+            await _ask(client, question)
+        await _warmed()
+    server.slots = [[] for _ in range(server.total_slots)]  # the server was recreated
+    caps = await CapsStore(config).get(ENDPOINT)
+    assert caps is not None
+    await local_wire.warm_endpoint(ENDPOINT, None, caps)  # the probe after the model check
+    await _warmed()
+    paid = 0
+    for user, conversation in (("u4", "d"), ("u5", "e"), ("u6", "f"), ("u7", "g")):
+        with bind_call_context(_ctx(user, conversation)):
+            paid += (await _ask(client, question)).json()["timings"]["cache_n"] < prefix
+        await _warmed()
+    assert paid <= 1, f"{paid} new conversations paid the shared prefix after the restart"
+
+
+async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A warm-up already running (after a probe) must not swallow the restart a call just found: the restart pass,
+    which also refills the slots conversations used, runs after it."""
+    calls: list[bool] = []
+    hold = asyncio.Event()
+
+    async def warm(key: str, *, restarted: bool = False) -> int:
+        calls.append(restarted)
+        if len(calls) == 1:
+            await hold.wait()
+        return 0
+
+    monkeypatch.setattr(local_wire, "_warm", warm)
+    local_wire._schedule_warm("http://llm.internal:8080")
+    await asyncio.sleep(0)
+    local_wire._schedule_warm("http://llm.internal:8080", restarted=True)
+    hold.set()
+    await _warmed()
+    assert calls == [False, True]

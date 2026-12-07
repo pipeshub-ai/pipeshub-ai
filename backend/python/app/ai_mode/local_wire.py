@@ -294,8 +294,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        if llama and salted:
-            self._remember_prefix(body, request.headers)
+        prefix_digest = self._remember_prefix(body, request.headers) if llama and salted else None
 
         released = False
 
@@ -306,7 +305,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             released = True
             if lease_pool is not None and lease is not None:
                 lease_pool.release(lease)
-            self._observe(plan, lease, timings, started)
+            self._observe(plan, lease, timings, started, prefix_digest)
 
         try:
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
@@ -324,7 +323,10 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         response.stream = _CallStream(response.stream, done, deadline)
         return response
 
-    def _observe(self, plan: CallPlan, lease: Any, timings: dict[str, Any] | None, started: float) -> None:  # noqa: ANN401
+    def _observe(
+        self, plan: CallPlan, lease: Any, timings: dict[str, Any] | None, started: float,  # noqa: ANN401
+        prefix_digest: str | None = None,
+    ) -> None:
         cache_n = timings.get("cache_n") if timings else None
         prompt_n = timings.get("prompt_n") if timings else None
         logger.info(
@@ -348,9 +350,21 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                 # A slot that held the shared prefix has nothing cached: the server restarted. Warm every slot again.
                 prefix.warmed.clear()
                 cold = True
+            carries_prefix = prefix is not None and prefix_digest == prefix.digest
+            held_prefix = prefix is not None and lease.slot in prefix.warmed
             if prefix is not None:
-                prefix.warmed.add(lease.slot)
-            suspect = prefix is not None and lease.fresh and _note_fresh_reuse(prefix, cache_n)
+                # The slot now holds this call's prompt: the shared prefix only if the call carried it.
+                if carries_prefix:
+                    prefix.warmed.add(lease.slot)
+                else:
+                    prefix.warmed.discard(lease.slot)
+            # Only a conversation's call that carries the shared prefix, on a slot that held it, measures the prefix:
+            # anything else (a model check, another prompt, a slot holding other text) reuses less, and would set the
+            # boundary below the prefix every chat call reuses.
+            suspect = (
+                carries_prefix and held_prefix and lease.fresh and plan.conversation_id is not None
+                and _note_fresh_reuse(prefix, cache_n)
+            )
         if suspect:
             _SUSPECT.add(self._key)
             logger.warning(
@@ -361,10 +375,11 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if cold:
             _schedule_warm(self._key, restarted=True)
 
-    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers) -> None:
+    def _remember_prefix(self, body: dict[str, Any], headers: httpx.Headers) -> str | None:
+        """The digest of this request's shared prefix, remembered for warm-up; None when it has none."""
         static = cache_params.static_prefix_messages(body.get("messages") or [])
         if not static:
-            return
+            return None
         template = {
             k: v for k, v in body.items()
             if k not in ("messages", "stream", "stream_options", "max_tokens", "max_completion_tokens", "id_slot",
@@ -376,9 +391,10 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         with _prefix_lock:
             current = _prefixes.get(self._key)
             if current is not None and current.digest == digest:
-                return
+                return digest
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
+        return digest
 
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):
@@ -472,6 +488,7 @@ async def _warm(key: str, *, restarted: bool = False) -> int:
 
 
 _warming: set[str] = set()
+_restart_pending: set[str] = set()
 
 
 def _schedule_warm(key: str, *, restarted: bool = False) -> None:
@@ -479,12 +496,22 @@ def _schedule_warm(key: str, *, restarted: bool = False) -> None:
     from app.utils import error_class
 
     if key in _warming:
+        if restarted:
+            # A restart found while a warm-up runs: run again after it, over every slot.
+            _restart_pending.add(key)
         return
     _warming.add(key)
 
     async def run() -> None:
+        again = restarted
         try:
-            await _warm(key, restarted=restarted)
+            while True:
+                await _warm(key, restarted=again)
+                with _prefix_lock:
+                    if key not in _restart_pending:
+                        break
+                    _restart_pending.discard(key)
+                again = True
         except Exception as exc:
             error_class.log_failure(logger, "ai_mode.slot_warm_failed", exc, include_error_text=False)
         finally:
@@ -504,8 +531,8 @@ async def warm_endpoint(url: str, api_key: str | None, caps: EndpointCaps) -> in
     key = endpoint_key(url)
     with _prefix_lock:
         prefix = _prefixes.get(key)
-        if prefix is not None:
-            prefix.warmed.clear()
+    # The warmed set is kept: a probe cannot tell a restart, and a slot a conversation used is not warmed again here.
+    # Forgetting it would hide a cold slot from the first call that finds one, which is what warms every slot again.
     return await _warm(key) if prefix is not None else 0
 
 
@@ -544,3 +571,4 @@ def reset_for_tests() -> None:
         _prefixes.clear()
         _SUSPECT.clear()
     _warming.clear()
+    _restart_pending.clear()

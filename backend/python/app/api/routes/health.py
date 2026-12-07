@@ -852,13 +852,24 @@ async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse |
             config_service, model_type, str(config.get("provider") or ""), config, what="model"
         )
     except ModelNotAllowedError as refused:
-        return _ai_mode_refusal(400, str(refused), "AI_MODE_MODEL_NOT_LOCAL")
+        return _ai_mode_refusal(400, _settings_wording(refused), "AI_MODE_MODEL_NOT_LOCAL")
     except (LLMUnavailableError, LLMNotConfiguredError, AISettingsUnavailableError):
         return _ai_mode_refusal(
             503, "This workspace's AI mode could not be read just now, so nothing was sent to the model. Try again.",
             "AI_MODE_UNREADABLE",
         )
     return None
+
+
+def _settings_wording(refused: Exception) -> str:
+    """The refusal as the admin saving the model reads it: about this setting, never about a file or a chat."""
+    reason = getattr(refused, "reason", "")
+    if not reason:
+        return str(refused)
+    return (
+        f"This model can't be used here, because {reason}. If it runs on this network, mark it local; "
+        "otherwise choose a model that does."
+    )
 
 
 def _ai_mode_refusal(status: int, message: str, code: str) -> JSONResponse:
