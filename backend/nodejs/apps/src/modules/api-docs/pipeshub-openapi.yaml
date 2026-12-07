@@ -39144,6 +39144,8 @@ paths:
             - Requester is not admin and is trying to update a different user
             - Promoting to admin would exceed the organization limit of 5 admins
             - Demoting the last remaining admin
+            - Making a service account an admin (`A service account cannot be an administrator`)
+            - Changing a person's email to an address at `service.pipeshub.internal`
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:  
@@ -39878,7 +39880,9 @@ paths:
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
         found whatever the letter case. Every address must pass the handler's own check
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
-        `Invalid emails are found` before anything is created. Body fields other than `emails`,
+        `Invalid emails are found` before anything is created. An address at
+        `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
+        way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
 
         **Middleware chain:**
@@ -40010,6 +40014,7 @@ paths:
             - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
               `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
+            - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
@@ -75582,6 +75587,10 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:read` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the deployment's URL guard refused the server's address (a private, loopback, link-local or
+              cloud metadata address: "This MCP server's address points to a private or internal network and
+              is blocked. Ask an admin to change the server URL."), or its token endpoint's, or its
+              local-command policy refused the server. The address itself is never named.
           content:
             application/json:
               schema:
@@ -75615,12 +75624,18 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached or answered with an error other than a sign-in request,
-            or a sign-in that couldn't be renewed because its provider is down, rate-limiting or busy
-            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction). `error.reasonCode` says why:
-            `unreachable`, `timeout`, `blocked` (this deployment's URL guard or local-command policy) or
-            `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub, not the MCP server's.
+            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
+            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
+            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
+            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
+            PipesHub or, during a token refresh, at the server's sign-in provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -76190,6 +76205,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:read` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the sign-in provider's registration endpoint is on an address the deployment's URL guard refuses
+              (private, loopback, link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -76214,7 +76231,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected failure in the gateway or in the connectors service, including a failed dynamic client registration with the OAuth provider.
+            Unexpected failure in the gateway or in the connectors service.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -76223,8 +76240,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            The MCP server could not be reached or refused the connection (`HTTP_BAD_GATEWAY`; see Relayed
-            failures in the introduction).
+            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -76278,6 +76296,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:write` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the token endpoint is on an address the deployment's URL guard refuses (private, loopback,
+              link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -76305,8 +76325,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached or that answered with an error other than a rejected
-            refresh token (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction).
+            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
+            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
+            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -77118,6 +77139,8 @@ paths:
             - the OAuth token lacks the `agent:write` scope
             - no edit access to the agent
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the sign-in provider's registration endpoint is on an address the deployment's URL guard refuses
+              (private, loopback, link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -77143,9 +77166,18 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected failure in the gateway or in the connectors service, including a failed dynamic client registration with the OAuth provider.
+            Unexpected failure in the gateway or in the connectors service.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:

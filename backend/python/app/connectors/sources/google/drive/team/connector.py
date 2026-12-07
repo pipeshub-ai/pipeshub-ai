@@ -527,6 +527,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Batch processing configuration
         self.batch_size = 100
         self._sync_ledger = FullSyncLedger()
+        # The My Drive root of every user this run syncs: only its owner can read one (see _sweep_placeholder_records).
+        self._my_drive_root_ids: set[str] = set()
         # Guards the read-modify-write of the undecided lists' key index across concurrent user tasks.
         self._undecided_keys_lock = asyncio.Lock()
         # The undecided lists this run checked again; the rest are checked after every user's run.
@@ -818,6 +820,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         the connector's owners in words they can act on (DriveRunReport).
         """
         self._sync_ledger = FullSyncLedger()
+        self._my_drive_root_ids = set()
         self._run_report = self._new_run_report()
         try:
             await self._run_sync_steps()
@@ -2356,6 +2359,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                     detail=f"Failed to get drive ID for user {user.email}"
                 )
+            self._my_drive_root_ids.add(drive_id)
 
             # Create a record group for user's personal drive
             my_drive_record_group = RecordGroup(
@@ -4536,6 +4540,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         On a full sync under the folder filter, ancestors an earlier sweep already made
         real are walked too: the listing skips them, so unless they are rewritten here
         the stale-record cleanup deletes them and the selected folders lose their path.
+
+        A stub with no record group is tried by every user, except another user's My Drive
+        root: only its owner can read it, and the owner's own drive ids include it. Every
+        other such stub is read by every user, because Drive answers 404 to a caller who
+        cannot see a file, so one user's 404 says nothing about the next user.
         """
         if not synced_drive_ids:
             return
@@ -4561,8 +4570,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         # get_placeholder_records scopes by the internal record group key, but a
         # connector only knows external Drive ids, hence the client-side narrowing.
+        other_roots = self._my_drive_root_ids - synced_drive_ids
         seeds_by_drive: Dict[str, List[Record]] = {}
         for seed in seeds:
+            if not seed.external_record_group_id and seed.external_record_id in other_roots:
+                continue
             # A stub above a shared-with-me item has no record group; it is reached, if at
             # all, through this user's own view, and _process_drive_item files it correctly.
             group_id = seed.external_record_group_id or personal_drive_id
@@ -4578,6 +4590,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 is_shared_drive=group_id != personal_drive_id,
                 seeds=group_seeds,
                 rewrite_real_ancestors=rewrite_real_ancestors,
+                skip_groupless_ids=other_roots,
             )
 
     async def _relink_seeds_with_new_parents(
@@ -4643,6 +4656,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         *,
         is_shared_drive: bool,
         rewrite_real_ancestors: bool = False,
+        skip_groupless_ids: frozenset[str] | set[str] = frozenset(),
     ) -> None:
         """Walk one record group's stubs up to their real ancestors.
 
@@ -4658,9 +4672,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         Reconciliation is keyed by external id and idempotent, so an interrupted sweep
         is completed by the next sync's sweep. With ``rewrite_real_ancestors``, real
-        ancestors this run has not listed are walked as well.
+        ancestors this run has not listed are walked as well. Group-less stubs in
+        ``skip_groupless_ids`` (other users' My Drive roots) are not walked.
         """
         def needs_backfill(record: Record) -> bool:
+            if not record.external_record_group_id and record.external_record_id in skip_groupless_ids:
+                return False
             if record.is_placeholder:
                 return True
             return rewrite_real_ancestors and record.external_record_id not in self._sync_ledger.seen

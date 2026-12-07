@@ -417,11 +417,11 @@ class StorageCleanupHelper:
             move["recordGroupId"] = owner["recordGroupId"]
         if not await self._relocate(org_id, from_connector, [move]):
             raise StorageHandoverError(
-                f"storage did not move VRID {virtual_record_id} to {owner_path}"
+                f"storage did not move VRID {virtual_record_id} to its new holder's folder"
             )
         self.logger.info(
-            "Shared copy of VRID %s handed over after a record delete: %s -> %s (holder %s)",
-            virtual_record_id, current, owner_path, owner.get("id"),
+            "Shared copy of VRID %s handed over after a record delete (holder %s)",
+            virtual_record_id, owner.get("id"),
         )
         return True
 
@@ -640,5 +640,5 @@ class StorageCleanupHelper:
             await self._get_session(), nodejs_endpoint, headers, old_path, new_path,
             virtual_record_id=virtual_record_id, virtual_record_ids=virtual_record_ids,
         )
-        self.logger.info("✅ Moved storage tree %s -> %s", old_path, new_path)
+        self.logger.info("Moved storage tree", extra={"moved": result.get("moved")})
         return result
