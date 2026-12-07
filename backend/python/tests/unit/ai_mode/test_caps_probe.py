@@ -204,6 +204,22 @@ async def test_the_background_probe_never_dials_a_local_name_that_resolves_publi
     assert dialled == [], f"the background probe dialled {dialled}"
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [None, {"provider": "openAI", "configuration": {"model": "gpt", "apiKey": "k"}}],
+    ids=["no-entry", "cloud-entry"],
+)
+async def test_the_probe_client_is_refused_for_anything_but_a_local_model(
+    monkeypatch: pytest.MonkeyPatch, entry: dict | None,
+) -> None:
+    """The client carries the entry's key, so it is built only when the locality guard marked it as a local model's."""
+    from app.ai_mode.guard import LocalityRefused
+
+    _private_world(monkeypatch)
+    with pytest.raises(LocalityRefused):
+        probe_module._probe_client("http://10.0.0.5:8080/v1", entry)
+
+
 async def test_the_probe_never_goes_through_an_environment_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     config = _private_world(monkeypatch)
     for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
