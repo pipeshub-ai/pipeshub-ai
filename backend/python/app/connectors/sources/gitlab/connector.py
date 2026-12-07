@@ -73,7 +73,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
+from app.connectors.core.constants import CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO
 from app.connectors.sources.gitlab.common.apps import GitLabApp
 from app.models.entities import Record
 from app.sources.client.gitlab.gitlab import GitLabClient
@@ -97,6 +97,7 @@ from .runtime import RuntimeHelper
 from .scope import ScopeHelper
 from .streaming import StreamingHelper
 from .users import UsersSync
+from .work_periods import WorkPeriodsSync
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.source_user_listing import SourceUserListing
@@ -192,7 +193,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError):
             ),
         ]
     )
-    .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)
+    .with_info(CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO)
     .configure(
         lambda builder: builder
         .with_icon(IconPaths.connector_icon(Connectors.GITLAB.value))
@@ -339,6 +340,7 @@ class GitLabConnector(BaseConnector):
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
         self.issues = IssuesSync(self)
+        self.work_periods = WorkPeriodsSync(self)
         self.merge_requests = MergeRequestsSync(self)
         self.comments = CommentsHelper(self)
         self.attachments = AttachmentsHelper(self)

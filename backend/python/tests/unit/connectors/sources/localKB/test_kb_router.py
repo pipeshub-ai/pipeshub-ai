@@ -1092,6 +1092,27 @@ class TestUpdateRecord:
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
 
+    def test_the_person_is_read_in_the_org_the_request_is_bound_to(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The org comes from the request's bound context, not from a field of its user payload."""
+        app, kb_svc, _ = _make_app()
+        kb_svc.update_record = AsyncMock(return_value={
+            "success": True, "recordId": "r1",
+            "updatedRecord": {"id": "r1", "name": "new"},
+            "timestamp": 1234567890,
+        })
+        monkeypatch.setattr("app.connectors.sources.localKB.api.kb_router._bound_org_id", lambda: "org-bound")
+        gp = app.state.graph_provider
+        gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        gp.get_knowledge_base = AsyncMock(return_value={"id": "kb1", "name": "KB"})
+        gp.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+
+        resp = TestClient(app).put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
+
+        assert resp.status_code == 200
+        gp.get_user_by_user_id.assert_awaited_once_with("user1", org_id="org-bound", raise_on_error=True)
+
     def test_a_failed_user_read_leaves_the_role_unknown(self) -> None:
         """The update went through; a store failure while reloading the person is not a revoked role."""
         app, kb_svc, _ = _make_app()

@@ -1338,3 +1338,25 @@ class TestSyncContentPermissionsByTitles:
 
         with pytest.raises(ValueError, match="Failed to sync"):
             await connector._sync_content_permissions_by_titles(["Fail"])
+
+
+
+class TestRevisionWithoutALicence:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("gated", "saved"), [(False, "7"), (True, "3")])
+    async def test_a_record_whose_access_was_not_read_keeps_its_stored_revision(self, gated: bool, saved: str) -> None:
+        """Without a licence key its access is not read: saved with the source's version, the next licensed read
+        (a placeholder sweep's included) would take it as unchanged and never read that access."""
+        connector = _make_connector()
+        connector.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
+
+        def page(revision: str) -> WebpageRecord:
+            return WebpageRecord(
+                record_name="page-B", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="B", version=1,
+                origin="CONNECTOR", connector_name=Connectors.CONFLUENCE, connector_id="conn-conf-1",
+                is_placeholder=True, external_revision_id=revision,
+            )
+
+        connector._check_and_fetch_updated_page = AsyncMock(return_value=(page("7"), []))
+        record, _ = await connector._check_and_fetch_updated_record("org-conf-1", page("3"))
+        assert record.external_revision_id == saved

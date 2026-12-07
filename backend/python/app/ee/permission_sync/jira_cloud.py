@@ -886,7 +886,7 @@ class JiraCloudPermissionsMixin:
                     self._role_ids[role_name] = role_id
 
                     role_response = await self._call_with_retry(
-                        lambda ds: ds.get_project_role(
+                        lambda ds, role_id=role_id: ds.get_project_role(
                             projectIdOrKey=project_key,
                             id=int(role_id),
                             excludeInactiveUsers=True,

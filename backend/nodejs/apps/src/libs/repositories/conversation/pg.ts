@@ -128,7 +128,7 @@ const LIVE = CONVERSATION_STATUS.INPROGRESS;
 const SESSION_COLS = `s.id, s.session_type, s.user_id, s.initiator, s.title, s.is_shared, s.share_link, s.is_deleted, s.deleted_by,
   s.is_archived, s.archived_by, s.last_activity_at, s.status, s.fail_reason, s.next_seq, s.model_info, s.conversation_errors, s.metadata,
   s.agent_key, s.conversation_source, s.compacted_summary, s.compacted_at_turn_index, s.compacted_at_timestamp, s.project_id,
-  s.project_visibility, s.version, s.nulls, s.is_pinned, s.rev, s.created_at, s.updated_at`;
+  s.project_visibility, s.version, s.nulls, s.is_pinned, s.rev, s.is_temporary, s.expires_at, s.created_at, s.updated_at`;
 const SHARED_WITH = `COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', m.user_id, 'accessLevel', m.access_level, '_id', m.entry_id) ORDER BY m.pos)
   FROM conversation.chat_session_members m WHERE m.org_id = $1 AND m.session_id = s.id), '[]'::jsonb) AS shared_with`;
 
@@ -377,6 +377,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     common.push(
       `s.is_archived AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))`,
     );
+  if (!(q.id && q.includeTemporary)) common.push('NOT s.is_temporary');
   const projects = oidsOf(q.accessibleProjectIds ?? []);
   const plan: Plan = {
     common: common.join(' AND '),
@@ -518,24 +519,43 @@ async function citationDocs(
   return out;
 }
 
-/** One citation row, in the org the unit runs as (the `orgId` inside its metadata is data from the answering service and is kept as given). */
+/** A record id as the document schema casts it to text (a number or a flag as its text); none when it cannot. */
+const citationRecordIdOf = (v: unknown): string | undefined => {
+  if (typeof v === 'string') return v === '' ? undefined : v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  return undefined;
+};
+
+/**
+ * One citation row, in the org the unit runs as (the `orgId` inside its metadata is data from the answering service and
+ * is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
+ * MongoDB schema refuses it: the answer that names the id could not find a row stored under another one.
+ */
 export async function insertCitation(
   k: PgKernelTx,
   raw: NewCitation,
 ): Promise<CitationDto> {
   const c = stripNul(raw, 'conversation', 'citation');
   const metadata = storedCitationMetadata(c);
+  const named = c.id !== undefined ? oidOf(c.id) : undefined;
+  if (c.id !== undefined && named === undefined) {
+    throw new BadRequestError('Invalid citation id');
+  }
+  const recordId = citationRecordIdOf(metadata.recordId);
+  if (recordId === undefined) {
+    throw new BadRequestError('A citation needs a record id');
+  }
   const { rows } = await k.query<CitationSqlRow>(
     SQL(`/* pipeshub:conversation.create_citation */ INSERT INTO conversation.citations AS c
       (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $9) RETURNING @{C}`),
     [
       k.orgId,
-      (c.id !== undefined ? oidOf(c.id) : undefined) ?? newObjectId(),
+      named ?? newObjectId(),
       c.content,
       c.chunkIndex,
       c.citationType,
-      String(metadata.recordId),
+      recordId,
       typeof metadata.recordName === 'string' ? metadata.recordName : null,
       JSON.stringify(metadata),
       new Date(),
@@ -836,8 +856,8 @@ export class PgConversationRepository
     const { rows } = await k.query<SessionRow>(
       SQL(`/* pipeshub:conversation.open_session */ INSERT INTO conversation.chat_sessions AS s
         (org_id, id, session_type, user_id, initiator, title, last_activity_at, status, model_info, agent_key, conversation_source,
-         project_id, project_visibility, metadata, created_at, updated_at, harness_version, harness_ledger)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $15, $16, $17::jsonb)
+         project_id, project_visibility, metadata, is_temporary, expires_at, created_at, updated_at, harness_version, harness_ledger)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $17, $18, $19::jsonb)
         ON CONFLICT (org_id, id) DO NOTHING
         RETURNING @{S}`),
       [
@@ -855,6 +875,8 @@ export class PgConversationRepository
         fields.projectId ?? null,
         fields.projectVisibility ?? null,
         fields.metadata ? JSON.stringify(fields.metadata) : null,
+        fields.isTemporary === true,
+        fields.expiresAt ?? null,
         now,
         fields.harnessVersion ?? null,
         fields.harnessLedger
@@ -1233,7 +1255,7 @@ export class PgConversationRepository
       const { rows } = await k.query<SessionRow>(
         SQL(
           `/* pipeshub:conversation.agent_shared_with_me */ SELECT @{SC} FROM conversation.chat_sessions s
-            WHERE s.org_id = $1 AND s.session_type = 'agent' AND s.agent_key = $3 AND NOT s.is_deleted AND s.is_shared AND NOT s.is_archived
+            WHERE s.org_id = $1 AND s.session_type = 'agent' AND s.agent_key = $3 AND NOT s.is_deleted AND s.is_shared AND NOT s.is_archived AND NOT s.is_temporary
               AND ($4::text IS NULL OR s.status = $4)
               AND EXISTS (SELECT 1 FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $2::text)
             ORDER BY @{ORDER} OFFSET $5 LIMIT $6`,
@@ -1259,7 +1281,7 @@ export class PgConversationRepository
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, q.orgId);
       const m = {
-        BASE: `s.org_id = $1 AND NOT s.is_deleted AND s.is_archived AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))
+        BASE: `s.org_id = $1 AND NOT s.is_deleted AND s.is_archived AND NOT s.is_temporary AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))
           AND (s.title ILIKE $3 OR s.id = ANY($4::text[]))`,
         CHATS: `(s.session_type = 'chat' AND (s.user_id = $2::text OR (s.is_shared AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
           WHERE w.org_id = $1 AND w.session_id = s.id AND w.user_id = $2::text))))`,
@@ -1500,7 +1522,7 @@ export class PgConversationRepository
       assertOrg(k, q.orgId);
       const m = {
         WHERE: `s.org_id = $1 AND s.user_id = $2::text AND s.is_archived AND (s.archived_by IS NOT NULL OR 'archived_by' = ANY(s.nulls))
-          AND NOT s.is_deleted AND s.session_type = 'agent' AND ($3::text[] IS NULL OR NOT COALESCE(s.agent_key = ANY($3::text[]), false))`,
+          AND NOT s.is_deleted AND NOT s.is_temporary AND s.session_type = 'agent' AND ($3::text[] IS NULL OR NOT COALESCE(s.agent_key = ANY($3::text[]), false))`,
       };
       const [total, groups] = await Promise.all([
         k.query<{ n: number }>(
@@ -1640,7 +1662,7 @@ export class PgConversationRepository
         is_archived: boolean;
       }>(
         `/* pipeshub:conversation.visible_summaries */ SELECT s.id, s.title, s.session_type, s.agent_key, s.project_id, s.is_archived FROM conversation.chat_sessions s
-          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND NOT s.is_deleted AND NOT s.is_temporary
             AND ($7::text IS NULL OR s.session_type = $7) AND ($8::text IS NULL OR s.agent_key = $8)
             AND (($5::boolean AND s.user_id = $3::text)
               OR ($6::boolean AND s.is_shared
@@ -1686,7 +1708,7 @@ export class PgConversationRepository
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, q.orgId);
       const m = {
-        WHERE: `s.org_id = $1 AND s.project_id = $2::text AND NOT s.is_deleted AND (s.user_id = $3::text OR s.project_visibility = 'project')`,
+        WHERE: `s.org_id = $1 AND s.project_id = $2::text AND NOT s.is_deleted AND NOT s.is_temporary AND (s.user_id = $3::text OR s.project_visibility = 'project')`,
       };
       const [rows, total] = await Promise.all([
         k.query<SessionRow>(
@@ -1733,7 +1755,7 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ project_id: string; n: number }>(
         `/* pipeshub:conversation.count_by_projects */ SELECT s.project_id, count(*)::int AS n FROM conversation.chat_sessions s
-          WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted
+          WHERE s.org_id = $1 AND s.project_id = ANY($2::text[]) AND NOT s.is_deleted AND NOT s.is_temporary
             AND ($6::text IS NULL OR s.session_type = $6) AND ($7::text IS NULL OR s.agent_key = $7)
             AND (($4::boolean AND s.user_id = $3)
               OR ($5::boolean AND s.is_shared AND NOT (s.is_archived AND s.session_type = 'agent') AND EXISTS (SELECT 1 FROM conversation.chat_session_members w
@@ -2069,12 +2091,16 @@ export class PgConversationRepository
     if (!oid) return { sessions: 0, messages: 0 };
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      if (opts.onlyDeleted) {
-        const held = await k.query(
-          '/* pipeshub:conversation.discard_session_deleted */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text AND is_deleted FOR UPDATE',
-          [k.orgId, oid],
-        );
-        if (!held.rows.length) return { sessions: 0, messages: 0 };
+      // The session first, then its messages: a write that takes the chat's stamp locks the session before it writes a
+      // message, so taking them in the other order could deadlock with it. A purge (`onlyDeleted`) takes only a deleted one.
+      const held = await k.query(
+        opts.onlyDeleted
+          ? '/* pipeshub:conversation.discard_session_deleted */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text AND is_deleted FOR UPDATE'
+          : '/* pipeshub:conversation.discard_session_lock */ SELECT 1 FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text FOR UPDATE',
+        [k.orgId, oid],
+      );
+      if (opts.onlyDeleted && !held.rows.length) {
+        return { sessions: 0, messages: 0 };
       }
       const messages = await k.query<Pick<MessageSqlRow, 'citations'>>(
         '/* pipeshub:conversation.discard_session_messages */ DELETE FROM conversation.chat_messages WHERE org_id = $1 AND session_id = $2::text RETURNING citations',
@@ -2091,6 +2117,76 @@ export class PgConversationRepository
         messages: messages.rowCount ?? 0,
       };
     });
+  }
+
+  async hardDeleteTemporary(
+    id: string,
+    actor: SessionActor,
+    tx?: Tx,
+  ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null> {
+    const oid = oidOf(id);
+    if (!oid) return null;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, actor.orgId);
+      const session = await this.one(
+        k,
+        SQL(
+          `/* pipeshub:conversation.find_temporary */ SELECT @{S} FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.id = $2::text AND s.user_id = $3::text AND s.is_temporary AND NOT s.is_deleted`,
+        ),
+        [k.orgId, oid, actor.userId],
+        DOC_SHAPE,
+      );
+      if (!session) return null;
+      const { rows } = await k.query<{
+        citations: Array<{ citationId?: string }>;
+      }>(
+        `/* pipeshub:conversation.temporary_citations */ SELECT m.citations FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text`,
+        [k.orgId, oid],
+      );
+      const citationIds = rows
+        .flatMap((r) => r.citations.map((c) => c.citationId))
+        .filter((x): x is string => !!x);
+      if (citationIds.length) {
+        await k.query(
+          '/* pipeshub:conversation.delete_temporary_citations */ DELETE FROM conversation.citations WHERE org_id = $1 AND id = ANY($2::text[])',
+          [k.orgId, citationIds],
+        );
+      }
+      await k.query(
+        '/* pipeshub:conversation.hard_delete_temporary */ DELETE FROM conversation.chat_sessions WHERE org_id = $1 AND id = $2::text',
+        [k.orgId, oid],
+      );
+      return { session, citationIds };
+    });
+  }
+
+  async listExpiredTemporary(
+    now: Date,
+    limit: number,
+  ): Promise<Array<{ id: string; orgId: string; userId: string }>> {
+    // Jobs role, every org: the sweeper has no request org, and a normal
+    // unit would throw MissingOrgContext or see only one tenant.
+    return system('ttl-sweeper', () =>
+      withJobsUow({ write: false }, async (k) => {
+        const { rows } = await k.query<{
+          id: string;
+          org_id: string;
+          user_id: string;
+        }>(
+          `/* pipeshub:conversation.expired_temporary */ SELECT s.id, s.org_id, s.user_id FROM conversation.chat_sessions s
+            WHERE s.is_temporary AND s.expires_at IS NOT NULL AND s.expires_at <= $1
+            ORDER BY s.expires_at LIMIT $2`,
+          [now, Math.max(1, limit)],
+        );
+        return rows.map((r) => ({
+          id: r.id,
+          orgId: r.org_id,
+          userId: r.user_id,
+        }));
+      }),
+    );
   }
 
   async setPinned(
@@ -2885,9 +2981,15 @@ export class PgConversationRepository
     closures: AnswerClosureDoc[],
   ): Promise<void> {
     // Only a closure of one of the org's chats is kept: it goes with its chat. One without is made again when read.
-    const kept = closures.filter(
-      (c) => c.orgId === orgId && c.sessionId && oidOf(c.sessionId),
-    );
+    // One entry per key (the last): a batch that names a key twice would otherwise fail the whole upsert, as one
+    // statement may not update the same row twice.
+    const kept = [
+      ...new Map(
+        closures
+          .filter((c) => c.orgId === orgId && c.sessionId && oidOf(c.sessionId))
+          .map((c) => [c._id, c] as const),
+      ).values(),
+    ];
     if (!kept.length) return;
     // A cache: written in a unit of its own, so a failed write never fails the read that made it. A chat that is not
     // there (yet, or any more) keeps none.

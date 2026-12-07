@@ -1357,12 +1357,12 @@ async def update_record(
             user_key = user_id
             # The person's record in this org (a person in two orgs has one in each); no org reads no record.
             user = await graph_provider.get_user_by_user_id(
-                user_id, org_id=request.state.user.get("orgId") or "", raise_on_error=True,
+                user_id, org_id=_bound_org_id() or "", raise_on_error=True,
             )  # a failed read ends in the fallback below (role unknown), not in "NONE"
             if user:
                 user_key = user.get("_key") or user.get("id") or user_id
 
-            user_permission = await graph_provider.get_user_kb_permission(kb_id, user_key)
+            user_permission = await graph_provider.get_user_kb_permission(kb_id, user_key, org_id=_bound_org_id())
             if not user_permission:
                 user_permission = "NONE"
 

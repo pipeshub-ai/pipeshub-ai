@@ -2524,7 +2524,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         True when any share is still open to someone. False when a read finds the file in the trash (for everyone),
         or when every share answered a definite "cannot open" (not found, a known refusal). Otherwise None: a share
         could not be decided (a failed read, an unlistable group, an audience nobody answered for), which is never
-        taken as "nobody can"."""
+        taken as "nobody can". Unlicensed, the file's shares were not read, so it is None too."""
+        if await self._copies_no_source_access():
+            return None
         by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
         synced = await self._synced_user_emails()
         sources: dict[str, GoogleDriveDataSource] = {}
@@ -3367,7 +3369,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Once per shared drive, every member lists it from the start. An earlier version gave a reader an item's
         permission list did not name a grant of their own on it, standing in for their drive membership, and that
         grant outlasted a limit or a removal from the drive. Read again, each item gets its exact list, and the
-        limited folders found are checked below (_clear_cut_out_grants_below_limited_folders)."""
+        limited folders found are checked below (_clear_cut_out_grants_below_limited_folders). Not while unlicensed:
+        that cleanup is skipped, so the drives would be listed in full on every run; the first licensed run does it."""
+        if await self._copies_no_source_access():
+            return
         marker = await self.drive_delta_sync_point.read_sync_point(STAND_IN_CLEANUP_SYNC_POINT_KEY) or {}
         done = set(marker.get(STAND_IN_CLEANED_DRIVES) or [])
         for drive_id in sorted(self._synced_drive_ids - done):

@@ -658,7 +658,8 @@ async def test_sharepoint_run_reads_no_group_while_the_disabled_set_is_unknown(s
 
     c, _ = _sharepoint(["a", "b"], [_app_user("a")], complete=False)
     _sharepoint_sync_point(c, sync_point)
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._reset_permission_caches = MagicMock()
     c._get_all_sites = AsyncMock(return_value=[])
@@ -723,7 +724,8 @@ async def test_sharepoint_a_run_that_reads_no_group_cannot_grant_from_an_earlier
     c._site_groups_read = {"s"}
     c._org_wide_site_groups = {"s": {"1": {"everyone"}}}
     c._unreadable_site_groups = {"s": {"2"}}
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._get_all_sites = AsyncMock(return_value=[])
     c._sync_user_groups = AsyncMock()
@@ -779,7 +781,8 @@ async def test_sharepoint_a_run_that_withheld_a_direct_grant_has_every_item_read
 
     c, _ = _sharepoint(["a", "b"], [_app_user("a")], complete=False)
     _sharepoint_sync_point(c, None)
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._reset_permission_caches = MagicMock()
     c._withheld_unknown_user = True
@@ -799,7 +802,8 @@ async def test_sharepoint_every_item_is_marked_for_reading_again_before_any_site
 
     c, _ = _sharepoint(["a", "b"], [_app_user("a")], complete=False)
     _sharepoint_sync_point(c, None)
-    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out"):
+    for name in ("_reinitialize_credential_if_needed", "_report_missing_graph_permission", "_remove_deleted_sites", "_remove_filtered_out",
+                 "_prepare_created_by"):  # its KV mark is not what these tests are about
         setattr(c, name, AsyncMock())
     c._reset_permission_caches = MagicMock()
     order: list[str] = []

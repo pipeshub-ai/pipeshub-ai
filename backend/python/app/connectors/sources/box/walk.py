@@ -329,6 +329,7 @@ class BoxWalk:
                         at_root.add(item_id)
                     if not item_id or owner_of(entry) in self.c._hidden_owners:
                         continue
+                    self.c._note_chosen_met(entry)
                     self.entries.setdefault(item_id, entry)
                     self._owner_of.setdefault(item_id, owner_of(entry))
                     seers = self.seers.setdefault(item_id, [])
@@ -727,6 +728,8 @@ class BoxWalk:
         if not item_id or owner in self.c._hidden_owners:
             return True, None
         scope = self.c._scope
+        # Read through a held folder filter: a folder not stored is not written, but a chosen folder may be under it.
+        read_through = False
         if not scope.is_everything:
             check = scope.check(entry.get("owned_by"), place)
             if not check.outcome.in_scope and not check.walk_through:
@@ -734,6 +737,7 @@ class BoxWalk:
                 return True, None
             if check.outcome.in_scope:
                 self.c._saw(entry, place)
+            read_through = check.walk_through and bool(scope.folders.missing)
         if owner:
             self._owner_of[item_id] = owner
         if entry.get("type") == "folder":
@@ -754,7 +758,7 @@ class BoxWalk:
         if acl is None:
             return False, None
         if not await self._write(entry, parent, lister, acl=acl, place=place):
-            return True, None
+            return True, descend if read_through else None
         if kept and self.placed.get(item_id):
             self.kept_place[item_id] = (self.placed[item_id], entry, lister)
         if acl.complete:
@@ -780,7 +784,7 @@ class BoxWalk:
                 readers.append(reader)
         if await self.c._copies_no_source_access():
             # Without a licence key no collaborator is read; the processor keeps what is stored (``BoxPermissionsMixin``).
-            return AclRead.none_listed()
+            return AclRead.not_read_without_licence()
         last = AclRead(AclStatus.REFUSED)
         for n, reader in enumerate(readers):
             if n and not self._budget_left():

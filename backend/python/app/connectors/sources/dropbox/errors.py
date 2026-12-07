@@ -14,6 +14,10 @@ failure is only in that text. One job: tell apart the failures the connector mus
 
 from __future__ import annotations
 
+import logging
+
+from app.utils import error_class
+
 _AUTH_MARKERS = ("AuthError", "invalid_access_token", "expired_access_token", "invalid_grant", "missing_scope")
 _RESET_MARKERS = ("'reset'", "ListFolderContinueError('reset'", "bad_cursor", "invalid_cursor", "reset/")
 
@@ -39,3 +43,37 @@ def missing_scope(error: object) -> str | None:
     if "missing_scope" not in text or marker not in text:
         return None
     return text.split(marker, 1)[1].split("'", 1)[0]
+
+
+def error_kind(error: object) -> str:
+    """What a failed Dropbox call says, without its text, which can quote a member's email (docs/logging.md, "Personal
+    data"): one word from a fixed set, for a log line, a skipped part of a sync or an exception's message."""
+    if isinstance(error, BaseException):
+        return type(error).__name__
+    if error is None or error == "":
+        return "unknown"
+    if is_member_suspended(error):
+        return "user_suspended"
+    if missing_scope(error):
+        return "missing_scope"
+    if is_auth_error(error):
+        return "auth_error"
+    if is_cursor_reset(error):
+        return "cursor_reset"
+    text = str(error)
+    if "RateLimitError" in text or "too_many_" in text:
+        return "rate_limited"
+    # Tags, never class names: SharedFolderAccessError('invalid_id') is a missing folder, not a refusal.
+    if "not_found" in text or "invalid_id" in text or "invalid_file" in text:
+        return "not_found"
+    if "access_denied" in text or "no_permission" in text:
+        return "access_denied"
+    return "dropbox_error"
+
+
+def log_unexpected(logger: logging.Logger, what: str, exc: BaseException, *, level: int = logging.ERROR) -> None:
+    """``what`` failed unexpectedly: logged with the error's type and its stack frames, never its text, which can quote a
+    member's email. ``what`` carries no email either."""
+    error_class.log_failure(
+        logger, "dropbox.step.failed", exc, level=level, include_error_text=False, step=what, stacklevel=2,
+    )

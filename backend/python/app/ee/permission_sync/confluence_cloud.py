@@ -1006,6 +1006,7 @@ class ConfluenceCloudPermissionsMixin:
         principal_type: str,
         principal_id: str,
         permission_type: PermissionType,
+        *,
         create_pseudo_group_if_missing: bool = False
     ) -> Permission | None:
         """
