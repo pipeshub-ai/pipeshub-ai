@@ -78,6 +78,11 @@ class TestDecisions(unittest.TestCase):
         self.assertIn("node_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
 
+    def test_the_key_value_access_map_test_runs_the_python_unit_job_that_runs_it(self) -> None:
+        checks = runs("backend/db/tests/test_kv_access_map.py")
+        self.assertIn("python_unit", checks)
+        self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)
@@ -358,7 +363,7 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertNotIn("integration_helpers", runs("backend/python/tests/unit/x.py"))
 
     def test_a_connectors_own_code_runs_its_shard_and_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-4", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-1", "connectors-4", "core"})
         # The demo connector reads Zendesk's status tables, so its suite runs too.
         self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "core", "demo"})
         self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})

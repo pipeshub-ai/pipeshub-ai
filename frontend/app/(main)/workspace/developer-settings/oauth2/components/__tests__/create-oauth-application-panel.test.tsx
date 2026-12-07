@@ -175,12 +175,24 @@ describe('CreateOAuthApplicationPanel General tab validation (one pattern for cr
     await renderGeneral();
     const uri = screen.getByPlaceholderText('https://yourapp.com/callback');
     fireEvent.change(uri, { target: { value: 'not a url' } });
-    expect(screen.queryByText('Each redirect URI must be a valid http(s) URL.')).toBeNull();
+    expect(screen.queryByText('Each redirect URI must be a valid URL.')).toBeNull();
     fireEvent.blur(uri);
-    const alert = screen.getByText('Each redirect URI must be a valid http(s) URL.');
+    const alert = screen.getByText('Each redirect URI must be a valid URL.');
     expect(alert.getAttribute('role')).toBe('alert');
     expect(uri.getAttribute('aria-invalid')).toBe('true');
     expect(uri.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(next().disabled).toBe(true);
+  });
+
+  it.each([
+    ['http://example.com/cb', 'Redirect URIs must use https, except on localhost or 127.0.0.1.'],
+    ['https://example.com/cb#frag', 'Redirect URIs cannot contain a fragment (#).'],
+  ])('names why %s is refused', async (value, message) => {
+    await renderGeneral();
+    const uri = screen.getByPlaceholderText('https://yourapp.com/callback');
+    fireEvent.change(uri, { target: { value } });
+    fireEvent.blur(uri);
+    expect(screen.getByText(message).getAttribute('role')).toBe('alert');
     expect(next().disabled).toBe(true);
   });
 
