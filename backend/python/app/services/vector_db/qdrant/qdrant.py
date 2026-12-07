@@ -6,6 +6,7 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 
 import asyncio
 import contextlib
+import logging
 import os
 import threading
 import time
@@ -127,6 +128,7 @@ from app.services.vector_db.qdrant.utils import (
 )
 from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -850,7 +852,7 @@ class QdrantService(IVectorDBService):
                 try:
                     await old.close()
                 except Exception as e:
-                    logger.warning(f"Error closing a replaced Qdrant client: {type(e).__name__}")
+                    log_failure(logger, "qdrant.replaced_client_close_failed", e, level=logging.WARNING, include_error_text=False)
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
                 f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
@@ -1211,31 +1213,39 @@ class QdrantService(IVectorDBService):
         with self._replication_lock():  # the copy and the swap are one step: a concurrent drop is not overwritten
             self.__dict__["_replication_factors"] = {k: v for k, v in self._replication_cache().items() if k != collection_name}
 
-    async def _replication_factor(self, collection_name: str) -> int:
+    async def _replication_factor(self, collection_name: str, client: AsyncQdrantClient | None = None) -> int:
         """The collection's replication factor, kept for ``_REPLICATION_CACHE_SECONDS`` or until it is created or deleted through
         this service (another process may change it, hence the expiry).
 
         A failed read raises and is not cached, so a caller that needs the answer never reads as if there were one replica.
         An answer read while the cache was dropped or the collection forgotten (a recreate, a new client) may describe the
         old collection, so it is read again; if that keeps happening the read fails rather than guess.
+
+        ``client`` is the client the caller will send its request through: the factor is read through it, so the two agree.
+        If it is no longer the service's client when the answer arrives, the answer is right for that request and is not cached.
         """
         for _ in range(_REPLICATION_READ_ATTEMPTS):
             cache = self._replication_cache()
             known = cache.get(collection_name)
             if known is not None and time.monotonic() < known[0]:
                 return known[1]
-            raw = await self.get_collection(collection_name)
+            if client is None:
+                raw = await self.get_collection(collection_name)
+            else:
+                raw = await client.get_collection(collection_name)
             factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
             with self._replication_lock():
+                if client is not None and client is not self.client:
+                    return factor
                 if self._replication_cache() is cache:
                     cache[collection_name] = (time.monotonic() + _REPLICATION_CACHE_SECONDS, factor)
                     return factor
         raise RuntimeError("the replication factor changed under the read; retry")
 
-    async def _read_options(self, collection_name: str) -> dict:
+    async def _read_options(self, collection_name: str, client: AsyncQdrantClient | None = None) -> dict:
         """``consistency=ALL`` for an id read inside ``strong_reads()`` on a replicated collection; nothing otherwise, so a
         read outside the block sends today's request byte for byte."""
-        if strong_reads_active() and await self._replication_factor(collection_name) > 1:
+        if strong_reads_active() and await self._replication_factor(collection_name, client) > 1:
             return {"consistency": ReadConsistencyType.ALL}
         return {}
 
@@ -1532,12 +1542,14 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         if not ids:
             return []
-        raw_points = await self.client.retrieve(  # type: ignore
+        client = self.client  # the one that sends, and the one the replication factor is read through
+        options = await self._read_options(collection_name, client)
+        raw_points = await client.retrieve(  # type: ignore
             collection_name=collection_name,
             ids=list(ids),
             with_payload=True,
             with_vectors=False,
-            **await self._read_options(collection_name),
+            **options,
         )
         return [VectorPoint(id=str(p.id), payload=p.payload or {}) for p in raw_points]
 
@@ -1545,12 +1557,14 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         if not ids:
             return set()
-        raw_points = await self.client.retrieve(  # type: ignore
+        client = self.client  # the one that sends, and the one the replication factor is read through
+        options = await self._read_options(collection_name, client)
+        raw_points = await client.retrieve(  # type: ignore
             collection_name=collection_name,
             ids=list(ids),
             with_payload=False,
             with_vectors=False,
-            **await self._read_options(collection_name),
+            **options,
         )
         return {str(p.id) for p in raw_points}
 

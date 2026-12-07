@@ -247,8 +247,9 @@ class _ByteGate:
                 loop.call_soon_threadsafe(self._deliver, future, n)
             except RuntimeError:
                 with self._lock:
-                    self._pending.pop(future, None)
-                self._give(n)  # that waiter's loop has closed; it will never resume
+                    owned = self._pending.pop(future, None) is not None  # a sweep may have taken it back already
+                if owned:
+                    self._give(n)  # that waiter's loop has closed; it will never resume
         if granted and left:
             self._on_grants_left_waiters()
 

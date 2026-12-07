@@ -317,13 +317,39 @@ def test_a_grant_whose_loop_closed_before_the_delivery_ran_is_taken_back() -> No
     main = asyncio.new_event_loop()
     try:
         held = main.run_until_complete(b.reserve(100))
-        task = loop.create_task(b.reserve(10))
+        loop.create_task(b.reserve(10))
         loop.run_until_complete(_waiting(b, 1))
         held.release()  # decides the grant and schedules the delivery on a loop that is not running
         assert b.held == 10
-        task.cancel()
-        loop.close()  # closes without running the delivery
+        loop.close()  # the waiter is still queued on a loop that will never run again  # closes without running the delivery
         main.run_until_complete(settle(b.reserve(100))).release()  # would wait for ever if the 10 bytes stayed charged
+        assert b.held == 0
+    finally:
+        main.close()
+
+
+def test_a_grant_already_taken_back_by_a_sweep_is_not_given_back_twice() -> None:
+    """Another thread's sweep takes back the grant between the grant and the failed scheduling: one refund, not two."""
+    b = ByteBudget(100)
+    loop = asyncio.new_event_loop()
+    main = asyncio.new_event_loop()
+    try:
+        held = main.run_until_complete(b.reserve(100))
+        loop.create_task(b.reserve(10))
+        loop.run_until_complete(_waiting(b, 1))
+        loop.close()  # the waiter is still queued on a loop that will never run again
+        real = loop.call_soon_threadsafe
+
+        def sweep_then_fail(callback: Callable[..., object], *args: object) -> object:
+            b._reclaim_closed()  # the other thread, in the window before the scheduling is reported as failed
+            return real(callback, *args)  # raises: the loop is closed
+
+        loop.call_soon_threadsafe = sweep_then_fail  # type: ignore[method-assign]
+        held.release()
+        assert b.held == 0, f"the 10 bytes were refunded twice: held={b.held}"
+        r = main.run_until_complete(settle(b.reserve(100)))
+        assert b.held == 100
+        r.release()
         assert b.held == 0
     finally:
         main.close()
