@@ -126,6 +126,7 @@ def test_a_pause_does_not_carry_a_waiter_past_the_admission_deadline(monkeypatch
         t0 = loop.time()
         with pytest.raises(EmbeddingRateLimited):
             await b.admit(rb.Cost(1, 100), allowance=rb.AdmitAllowance(limit_s=120))
+        # wall-clock-ok: loop.time() is the virtual-time loop's own clock, not the host's
         assert loop.time() - t0 <= 5.5, loop.time() - t0
 
     run_virtual(main)
@@ -156,6 +157,7 @@ def test_the_returned_ticket_is_due_now() -> None:
         loop = asyncio.get_running_loop()
         t0 = loop.time()
         ticket = await b.admit(rb.Cost(1, 100))
+        # wall-clock-ok: loop.time() is the virtual-time loop's own clock, not the host's
         assert 5 <= loop.time() - t0 < 5.5 and ticket.wait_s == 0
 
     run_virtual(main)
@@ -210,9 +212,9 @@ def test_drain_returns_when_a_write_has_just_finished() -> None:
     async def main() -> None:
         store = FakeStore()
         b = make_bucket(store, "p0", LIMITS)
-        b.writes.settle(0.0, 50.0, ok=True, epoch=0)
-        await _until(lambda: store.calls_by_op.get("SETTLE") == 1)
+        finished = asyncio.create_task(asyncio.sleep(0))
+        await finished
+        b.writes._tasks.add(finished)  # finished, and its removal callback never runs: a drain that waits on it never returns
         await b.drain()
-        assert store.calls_by_op["SETTLE"] == 1
 
     run_virtual(main)

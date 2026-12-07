@@ -120,9 +120,10 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/control_plane",
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_[!b]*.py",
     ),
-    # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
-    # services/messaging in connectors-b.
-    "core": (UNIT_ROOT, "tests/unit/modules/parse_engine"),
+    # Top-level test files, sources, models and the rest, the parser engine's suite, which makes room for
+    # services/messaging in connectors-b, and the shared rate bucket's suites (about 200 CPU-seconds under coverage,
+    # which kept services at its time limit on a slow runner).
+    "core": (UNIT_ROOT, "tests/unit/modules/parse_engine", "tests/unit/services/llm_gateway/test_rate_bucket*.py"),
 }
 
 # A marker expression a shard adds. The harness's `slow` modules are gate runs (quiet-host benchmarks, crash and
