@@ -1,4 +1,4 @@
-"""graph_0032: the vetted read of a connector's waiting records and its partial index (the recovery pass's stranded-record sweep)."""
+"""graph_0033: the vetted read of a connector's waiting records and its partial index (the recovery pass's stranded-record sweep)."""
 from .conftest import run_migrate
 from .test_integration import connect
 
