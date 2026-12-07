@@ -38859,6 +38859,8 @@ paths:
             - Requester is not admin and is trying to update a different user
             - Promoting to admin would exceed the organization limit of 5 admins
             - Demoting the last remaining admin
+            - Making a service account an admin (`A service account cannot be an administrator`)
+            - Changing a person's email to an address at `service.pipeshub.internal`
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:  
@@ -39593,7 +39595,9 @@ paths:
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
         found whatever the letter case. Every address must pass the handler's own check
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
-        `Invalid emails are found` before anything is created. Body fields other than `emails`,
+        `Invalid emails are found` before anything is created. An address at
+        `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
+        way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
 
         **Middleware chain:**
@@ -39725,6 +39729,7 @@ paths:
             - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
               `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
+            - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
