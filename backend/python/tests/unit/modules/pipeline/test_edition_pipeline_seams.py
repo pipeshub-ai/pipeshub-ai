@@ -4,7 +4,8 @@
 - An added stage is registered after the built-in ones, gets its own IO and limit, and a stage with no limit is
   refused when it is registered, naming the stage, rather than as a KeyError when its consumer starts.
 - A stage off for an org (``enabled_for``) writes no stage state and publishes no job for that org on any path:
-  dispatch after a prerequisite, redrive, redrive of a revision, the sweep, and a job already queued.
+  dispatch after a prerequisite, redrive, redrive of a revision, the sweep, and a job already queued. The sweep
+  keeps a state left from before the turn-off in its status and only restamps it, so it never holds newer jobs out.
 """
 from __future__ import annotations
 
@@ -170,6 +171,21 @@ class TestOffForAnOrg:
         assert world.writes() == {f"{VRID}:{REV}:added": ProgressStatus.SKIPPED}
 
     @pytest.mark.asyncio
+    async def test_a_stage_turned_off_while_its_prerequisites_are_read_is_not_recorded_for_the_org(self) -> None:
+        on = {"value": True}
+        world = _World(_spec(enabled_for=lambda org: on["value"]))
+        read = world.states.get_many
+
+        async def turned_off_while_reading(virtual_record_id: str, rev: str) -> dict[str, StageState]:
+            on["value"] = False
+            return await read(virtual_record_id, rev)
+
+        world.states.get_many = turned_off_while_reading  # type: ignore[method-assign]
+        world.states.put(StageState.from_job(_job(ON, "embed"), ProgressStatus.COMPLETED, world.clock()))
+        assert await world.coordinator.on_external_done("embed", _view(ON), priority=Priority.BULK, trigger="t") == []
+        assert world.writes() == {} and world.producer.sent == []
+
+    @pytest.mark.asyncio
     async def test_redrive_and_redrive_revision_write_nothing(self) -> None:
         world = _World(_spec())
         assert await world.coordinator.redrive(_view(OFF), "added", priority=Priority.BULK, force=True) is None
@@ -191,6 +207,46 @@ class TestOffForAnOrg:
         )
         assert (report.republished, report.reclaimed) == (0, 0)
         assert world.writes() == {f"{VRID}:{REV}:added": status} and world.producer.sent == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [ProgressStatus.QUEUED, ProgressStatus.PAUSED, ProgressStatus.IN_PROGRESS])
+    async def test_its_older_states_never_hold_an_org_it_is_on_for_out_of_the_sweep(
+        self, status: ProgressStatus
+    ) -> None:
+        """More states of an org it is off for than the sweep reads at once, all older than one of an org it is on
+        for: each pass moves the ones it read behind the rest, so the next pass reaches the on org's job."""
+        world = _World(_spec())
+        for n in range(3):
+            world.states.put(StageState.from_job(
+                make_job(stage="added", org_id=OFF, virtual_record_id=f"off-{n}", rev=REV), status, world.clock()
+            ))
+            world.clock.advance(1)
+        on_job = make_job(stage="added", org_id=ON, virtual_record_id="on-1", rev=REV)
+        world.states.put(StageState.from_job(on_job, status, world.clock()))
+        world.clock.advance(10_000_000)
+
+        for _ in range(4):
+            await world.coordinator.sweep(
+                queued_older_than_ms=1, limit=2, republish_after_ms=1, in_progress_older_than_ms=1,
+            )
+            world.clock.advance(1)
+
+        assert {job["virtualRecordId"] for job in world.producer.jobs()} == {"on-1"}
+        assert {k: v for k, v in world.writes().items() if k.startswith("off-")} == {
+            f"off-{n}:{REV}:added": status for n in range(3)
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_state_the_sweep_moved_back_is_republished_once_the_stage_is_turned_on(self) -> None:
+        on = {"value": False}
+        world = _World(_spec(enabled_for=lambda org: on["value"]))
+        world.states.put(StageState.from_job(_job(ON), ProgressStatus.QUEUED, world.clock()))
+        world.clock.advance(10_000_000)
+        await world.coordinator.sweep(queued_older_than_ms=100, limit=10, republish_after_ms=1)
+        on["value"] = True
+        world.clock.advance(101)
+        report = await world.coordinator.sweep(queued_older_than_ms=100, limit=10, republish_after_ms=1)
+        assert report.republished == 1 and [job["orgId"] for job in world.producer.jobs()] == [ON]
 
     @pytest.mark.asyncio
     async def test_a_failed_job_a_provider_hold_owes_stays_owed_until_the_stage_is_turned_on(self) -> None:

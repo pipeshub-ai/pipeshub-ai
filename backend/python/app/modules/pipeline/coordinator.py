@@ -318,6 +318,7 @@ class Coordinator:
             if not self._registry.has(state.stage) or not has_org(state):
                 continue
             if not self._stage_enabled(state.stage, state.org_id):
+                await self._move_back(state, ProgressStatus.QUEUED)
                 continue
             if state.published_at_ms is not None and now - state.published_at_ms < republish_after_ms:
                 # On the broker, waiting its turn behind the backlog.
@@ -337,6 +338,7 @@ class Coordinator:
             if not self._registry.has(state.stage) or not has_org(state):
                 continue
             if not self._stage_enabled(state.stage, state.org_id):
+                await self._move_back(state, ProgressStatus.PAUSED)
                 continue
             job = state.to_job()
             with for_org(state.org_id, job="stage_sweep"):
@@ -356,6 +358,7 @@ class Coordinator:
                 if not self._registry.has(state.stage) or not has_org(state):
                     continue
                 if not self._stage_enabled(state.stage, state.org_id):
+                    await self._move_back(state, ProgressStatus.IN_PROGRESS)
                     continue
                 job = state.to_job()
                 if is_job_active is not None:
@@ -377,6 +380,13 @@ class Coordinator:
             scanned=scanned, republished=republished, reclaimed=reclaimed, skipped_no_org=skipped_no_org
         )
 
+    async def _move_back(self, state: StageState, status: ProgressStatus) -> None:
+        """Keep a state of a stage turned off for its org in ``status``, for the sweep to take up again once the stage
+        is back on, but stamp it now: the scan reads the oldest states first, so one left as it was would hold every
+        newer job, of any org, out of each pass once there are ``limit`` of them."""
+        with for_org(state.org_id, job="stage_sweep"):
+            _ = await self._states.cas(state.key, expected=status, new=status)
+
     async def _dispatch_after(
         self,
         upstream: str,
@@ -396,10 +406,11 @@ class Coordinator:
             for stage in self._registry.successors(done):
                 if stage.name in evaluated:
                     continue
+                states = await self._states.get_many(view.virtual_record_id, view.rev)
+                # Asked after the read, so a stage turned off while it ran is not recorded SKIPPED for the org.
                 if not self._stage_enabled(stage.name, view.org_id):
                     evaluated.add(stage.name)
                     continue
-                states = await self._states.get_many(view.virtual_record_id, view.rev)
                 if not all(req in states and states[req].status in _DONE for req in stage.requires):
                     # The last prerequisite to finish dispatches it.
                     continue
