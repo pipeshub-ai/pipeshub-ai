@@ -19614,8 +19614,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             SET n.{OWED_SINCE_FIELD} = CASE WHEN NOT $keep AND n.{other} IS NULL THEN null ELSE n.{OWED_SINCE_FIELD} END
             RETURN n.id AS id
             """,
-            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": _owned(fields), "expected_due": expected_due_ms, "fence_due": fence_due,
-             "keep": keep_marker},
+            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": with_parked_flag(_owned(fields)), "expected_due": expected_due_ms,
+             "fence_due": fence_due, "keep": keep_marker},
         )
         return bool(rows)
 

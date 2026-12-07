@@ -4698,7 +4698,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         IN @@collection OPTIONS {{ keepNull: false }}
                     RETURN 1
                 """,
-                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": fields, "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due,
+                {"key": record_id, "org": current_org_id(), "rev": rev, "fields": waiting_marked(CollectionNames.RECORDS.value, fields), "removed": removed, "expected_due": expected_due_ms, "fence_due": fence_due,
                  "keep": keep_marker},
             ), None)
         except ArangoQueryError as exc:

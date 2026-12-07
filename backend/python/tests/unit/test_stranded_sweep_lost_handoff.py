@@ -20,6 +20,7 @@ import pytest
 import app.indexing_main as indexing_main
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.indexing_main import _republish_stranded_records
+from app.services.graph_db.interface.graph_db_provider import WaitingRecordPage
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -69,6 +70,24 @@ class FakeGraph:
                      or (kind == "deferred" and d.get("extractionStatus") == "NOT_STARTED" and d.get("extractionDeferred") is True))]
         rows.sort(key=lambda d: d["_key"])
         return rows[:limit]
+
+    async def get_waiting_record_page(self, org_id, connector_id, status, after_key, limit, *, count_foreign=True) -> list[dict]:
+        """The keyset read of the stranded sweep: the connector's records in ``status`` after the cursor, in key order."""
+        await asyncio.sleep(0)  # a real read yields: concurrent sweeps all scan before any of them sends
+        self.record_reads.append({"connectorId": connector_id, "indexingStatus": status})
+        rows = sorted((d for d in self.records.values()
+                       if d.get("connectorId") == connector_id and d.get("indexingStatus") == status and (not after_key or d["_key"] > after_key)),
+                      key=lambda d: d["_key"])
+        docs = [dict(d) for d in rows[:limit]]
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1]["_key"] if docs else None)
+
+    async def update_node_fields_if_match(self, key, collection, updates, expected, *_args, **_kwargs) -> bool:
+        """The compare-and-set the stores run: the fields apply only while every ``expected`` field still holds (``None`` is absent)."""
+        record = self.records.get(key)
+        if record is None or any(record.get(name) != value for name, value in expected.items()):
+            return False
+        record.update(updates)
+        return True
 
     async def update_node(self, key, collection, updates, transaction=None) -> bool:
         self.records[key].update(updates)
@@ -452,6 +471,26 @@ async def test_concurrent_sweeps_send_a_lost_handoff_once(callers: int) -> None:
     graph.records["t"] = _twin("t", _old())
     # each pod has its own walk store here: none sees another's place
     sent = await asyncio.gather(*(_sweep(graph, producer, ingress, leases=leases, store=indexing_main._MemoryWalkStore({})) for _ in range(callers)))
+    assert sum(sent) == 1 and len(producer.sent) == 1
+    assert graph.records["t"]["republishCount"] == 1
+
+
+class RacyGraph(FakeGraph):
+    """A graph whose re-read of a record yields after reading it, so every sweep holds its copy before any of them claims."""
+
+    async def get_document(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        doc = await super().get_document(key, collection, transaction, raise_on_error=raise_on_error)
+        await asyncio.sleep(0)
+        return doc
+
+
+@pytest.mark.parametrize("callers", [2, 16])
+async def test_sweeps_that_all_read_before_any_claims_send_a_lost_handoff_once_through_the_compare_and_set(callers: int) -> None:
+    """No lease holds the sweeps apart here, so only the claim does: every sweep read the record before the first one claimed it, and the
+    claim holds only while the row is as the scan read it."""
+    graph, producer, ingress = RacyGraph(), Producer(), Ingress()
+    graph.records["t"] = _twin("t", _old())
+    sent = await asyncio.gather(*(_sweep(graph, producer, ingress, store=indexing_main._MemoryWalkStore({})) for _ in range(callers)))
     assert sum(sent) == 1 and len(producer.sent) == 1
     assert graph.records["t"]["republishCount"] == 1
 
