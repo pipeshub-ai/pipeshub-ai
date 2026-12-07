@@ -172,6 +172,10 @@ export class OAuthAuthMiddleware {
 
       const token = authHeader.substring(7);
       const payload = await this.oauthTokenService.verifyAccessToken(token);
+      // Audience-bound tokens (RFC 8707) are only issued for /mcp, and this middleware guards no /mcp route.
+      if (payload.aud !== undefined) {
+        throw new InvalidTokenError('This token is only valid at /mcp');
+      }
       const scopes = parseScopeString(payload.scope);
       if (scopes.length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
