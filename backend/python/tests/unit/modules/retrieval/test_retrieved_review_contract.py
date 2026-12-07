@@ -451,7 +451,8 @@ class TestTheChosenCopyIsCited:
         assert review.cite_docs == {}
 
     @pytest.mark.asyncio
-    async def test_naming_the_copy_already_cited_reads_nothing(self, seam: Seam) -> None:
+    async def test_naming_the_copy_already_cited_reads_nothing_and_keeps_the_choice(self, seam: Seam) -> None:
+        """No read, and the choice stands: a call holding other copies of the record cites this one everywhere."""
         world = make_world()
 
         async def own_copy(context: Any, results: Any) -> RetrievalReview:  # noqa: ANN401
@@ -464,7 +465,7 @@ class TestTheChosenCopyIsCited:
                 raise AssertionError("no read expected")
 
         review = await call_review({"graph_provider": NoGraph()}, "c", results_for(world), records={"va": world.doc("va")})
-        assert review.cite_docs == {} and not review.dropped and rr.review_failures() == {}
+        assert review.cite_docs == {"va": world.doc("va")} and not review.dropped and rr.review_failures() == {}
 
     @pytest.mark.asyncio
     async def test_a_chosen_copy_that_cannot_be_read_back_is_an_invalid_answer(self, seam: Seam) -> None:

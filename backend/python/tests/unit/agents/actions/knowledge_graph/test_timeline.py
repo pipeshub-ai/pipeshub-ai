@@ -990,3 +990,103 @@ class TestACitedCopyIsFiledByItsOwnDate:
     async def test_a_copy_dated_outside_the_span_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
         text = await self._cited(monkeypatch, "r-b-jul")
         assert "r-b-" not in text and "Record ID: r-a" in text
+
+    @pytest.mark.asyncio
+    async def test_the_copy_the_second_review_chose_is_cited_and_filed_by_its_date(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The first review keeps the record (its January copy cited) and asks for it again; the second review of the
+        narrowed search chooses its March copy. The hit is cited as that copy and filed in March, never left on the
+        January copy the first search found."""
+        from app import edition_services
+        from app.modules.retrieval.retrieved_review import RetrievalReview
+        from tests.support.retrieved_review_world import (
+            Rec,
+            Rendering,
+            World,
+            ms,
+            search_state,
+        )
+        from tests.support.review_seam import stamped
+
+        dates = {"r-b-mar": "2026-03-10"}
+
+        class Dated(World):
+            def doc(self, vrid: str, record_id: str | None = None) -> dict[str, Any]:
+                doc = super().doc(vrid, record_id)
+                if doc["_key"] in dates:
+                    doc["sourceCreatedAtTimestamp"] = doc["sourceLastModifiedTimestamp"] = ms(dates[doc["_key"]])
+                return doc
+
+        world = Dated({
+            "va": Rec("va", ("r-a",), created="2026-01-10", score=0.9),
+            "vb": Rec("vb", ("r-b-jan", "r-b-mar"), created="2026-01-12", score=0.8),
+        })
+        reviews: list[Any] = []
+
+        async def review(context: Any, call_id: str, results: Any) -> RetrievalReview:  # noqa: ANN401
+            reviews.append(results)
+            await results.admission.admit(["vb"])
+            if len(reviews) == 1:
+                return RetrievalReview(requery_record_ids=("r-b-jan",))
+            return RetrievalReview(cite_as={"vb": "r-b-mar"})
+
+        monkeypatch.setattr(edition_services, "review_retrieved", stamped(review))
+        with Rendering():
+            text = await timeline.execute_timeline_search(search_state(world), "q", start="2026-01-01", end="2026-03-31")
+        assert isinstance(text, str)
+        assert len(reviews) == 2
+        assert "Record ID: r-b-mar" in self._period(text, "March 2026")
+        january = self._period(text, "January 2026")
+        assert "Record ID: r-a" in january and "r-b-" not in january
+
+    @pytest.mark.asyncio
+    async def test_a_copy_the_review_chose_explicitly_is_cited_in_every_period_that_holds_the_record(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """January's search finds the record as its January copy and February's as its February copy; the review
+        explicitly chooses the January one, the copy the call already names for the record. February's hit is
+        cited as that copy too and filed by its date, never left on the copy the review did not choose."""
+        from app import edition_services
+        from app.modules.retrieval.retrieved_review import RetrievalReview
+        from tests.support.retrieved_review_world import (
+            Rec,
+            Rendering,
+            World,
+            ms,
+            search_state,
+        )
+        from tests.support.review_seam import stamped
+
+        dates = {"r-b-a": "2026-01-12", "r-b-b": "2026-02-12"}
+
+        class Dated(World):
+            def doc(self, vrid: str, record_id: str | None = None) -> dict[str, Any]:
+                doc = super().doc(vrid, record_id)
+                if doc["_key"] in dates:
+                    doc["sourceCreatedAtTimestamp"] = doc["sourceLastModifiedTimestamp"] = ms(dates[doc["_key"]])
+                return doc
+
+            async def search_with_filters(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+                found = await super().search_with_filters(**kwargs)
+                after = [v for k, v in (kwargs.get("time_range") or {}).items() if k.endswith("after_ms")]
+                records = found.get("virtual_to_record_map") or {}
+                if "vb" in records and after and ms("2026-02-01") <= max(after) < ms("2026-03-01"):
+                    records["vb"] = self.doc("vb", "r-b-b")
+                return found
+
+        world = Dated({
+            "va": Rec("va", ("r-a",), created="2026-01-10", score=0.9),
+            "vb": Rec("vb", ("r-b-a", "r-b-b"), created="2026-02-12", score=0.8),
+        })
+
+        async def review(context: Any, call_id: str, results: Any) -> RetrievalReview:  # noqa: ANN401
+            await results.admission.admit(["vb"])
+            return RetrievalReview(cite_as={"vb": "r-b-a"})
+
+        monkeypatch.setattr(edition_services, "review_retrieved", stamped(review))
+        with Rendering():
+            text = await timeline.execute_timeline_search(search_state(world), "q", start="2026-01-01", end="2026-03-31")
+        assert isinstance(text, str)
+        assert "Record ID: r-b-a" in self._period(text, "January 2026")
+        assert "r-b-" not in self._period(text, "February 2026")

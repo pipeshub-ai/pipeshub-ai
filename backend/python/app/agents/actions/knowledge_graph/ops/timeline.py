@@ -118,7 +118,6 @@ from app.modules.retrieval.retrieved_review import (
     review_deadline,
     reviewing,
     vrids_of,
-    with_cited_docs,
 )
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.services.graph_db.dated_scope import shared_dated_scope
@@ -633,9 +632,13 @@ async def _review_timeline(
         return collected, picked, None, dropped_result(review)
     if review.keep is None and not review.cite_docs and not review.requery_vrids:
         return collected, picked, None, None
+    again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
+    # The copy either review chose is cited in every period that holds the record, not only where it was found.
+    chosen = {**review.cite_docs, **again.cited}
     kept = [
         dataclasses.replace(
-            bucket, results=keep_items(review, bucket.results), records=with_cited_docs(review, bucket.records),
+            bucket, results=keep_items(review, bucket.results),
+            records={vrid: chosen.get(vrid, record) for vrid, record in bucket.records.items() if review.keeps(vrid)},
         )
         for bucket in buckets
     ]
@@ -643,7 +646,7 @@ async def _review_timeline(
     moved_hits: list[dict[str, Any]] = []
     moved_records: dict[str, Any] = {}
     for bucket in kept:
-        for vrid, doc in review.cite_docs.items():
+        for vrid, doc in chosen.items():
             if vrid not in bucket.records:
                 continue
             date, period = record_date_ms(doc, date_field), bucket.period
@@ -656,11 +659,10 @@ async def _review_timeline(
             bucket.results = [hit for hit in bucket.results if _hit_key(hit)[0] != vrid]
     kept = [bucket for bucket in kept if bucket.period is not None or bucket.results]
     picked = [
-        dataclasses.replace(o, record=review.cite_docs[o.virtual_record_id], record_id=record_id_of(review.cite_docs[o.virtual_record_id]) or o.record_id)
-        if o.virtual_record_id in review.cite_docs else o
+        dataclasses.replace(o, record=chosen[o.virtual_record_id], record_id=record_id_of(chosen[o.virtual_record_id]) or o.record_id)
+        if o.virtual_record_id in chosen else o
         for o in keep_items(review, picked, key=lambda o: o.virtual_record_id)
     ]
-    again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
     if again.hits or moved_hits:
         periodic = [b for b in kept if b.period is not None]
         undated = next((b for b in kept if b.period is None), None) or _PeriodHits(None, [], {})

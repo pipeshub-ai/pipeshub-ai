@@ -556,7 +556,9 @@ def _checked(
         if not isinstance(vrid, str) or not isinstance(record_id, str) or vrid not in present:
             raise ReviewInvalidError("cite_as")
         if record_id_of(records.get(vrid)) == record_id:
-            continue  # the record the call cites already
+            # Kept although the call cites it already: a call holding other copies too (a timeline's periods) cites it everywhere.
+            cite_docs[vrid] = records[vrid]
+            continue
         doc = admission.cited_doc(vrid, record_id)
         if doc is None:
             raise ReviewInvalidError("cite_as names a record the review did not read as a copy admitted for it")
