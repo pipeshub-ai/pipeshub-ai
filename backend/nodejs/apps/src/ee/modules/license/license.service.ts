@@ -4,17 +4,19 @@
 // a PipesHub licence key.
 
 import { ConflictError } from '../../../libs/errors/http.errors';
-import { licenseAddressProblem } from './license-binding';
+import { licenseBindingProblem } from './license-binding';
 import { checkLicense, LicenseError } from './license-codec';
 import {
   grantedFeatures,
   LICENSE_ENFORCED,
   licenseGrants,
+  CLOCK_SET_BACK_LIMIT_MS,
   PERMISSION_SYNC_FEATURE,
   UPGRADE_GRACE_MS,
 } from './license-policy';
 import { evaluateLicenses, licenseTime, neverInForce } from './license-state';
 import {
+  INSTALL_ID,
   type LicenseEvaluation,
   type LicensePayload,
   type LicenseStatus,
@@ -30,6 +32,10 @@ export const PERMISSION_SYNC_LICENCE_KEY = '/services/licence/permissionSync';
 export const UPGRADE_KEY = '/services/licence/upgrade';
 /** Written by the Python connectors at start-up (`permission_sync_gate.install_affected`): `{ affected: boolean, ... }`. */
 export const INSTALL_AFFECTED_KEY = '/services/licence/affected';
+/** This install's ID, as the billing service issued it at registration: a string. */
+export const INSTALL_ID_KEY = '/services/licence/installId';
+/** The latest server clock reading any licence check saw: `{ latestSeen: string }`. */
+export const CLOCK_KEY = '/services/licence/clock';
 
 /**
  * Saved at the first start with enforcement on. `affected` is the first
@@ -84,10 +90,53 @@ export interface LicenseStatusView {
   upcoming: LicenseView | null;
   /** Null while no license has ever started here: the connectors then behave as before licenses existed. */
   permissionSync: PermissionSyncAnswer | null;
-  /** Installed files that do not count here: the signature, the trusted key or the web address does not match. */
+  /** Installed files that do not count here: the signature, the trusted key, the install or the web address does not match. */
   ignored: number;
   /** Set once enforcement is on: when the upgrade grace ends (null when none is given), and whether the install needed it. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
+}
+
+/** Stores the install ID the billing service issued; refuses anything that is not one. */
+export async function setInstallId(
+  store: LicenseStore,
+  id: string,
+): Promise<void> {
+  if (!INSTALL_ID.test(id))
+    throw new TypeError('an install ID is a lowercase UUID');
+  await store.write(INSTALL_ID_KEY, id);
+}
+
+/** This install's ID, or null while it has none (not registered with the billing service). */
+export async function installId(store: LicenseStore): Promise<string | null> {
+  const stored = await store.read(INSTALL_ID_KEY);
+  return typeof stored === 'string' && INSTALL_ID.test(stored) ? stored : null;
+}
+
+const latestSeen = async (store: LicenseStore): Promise<number> => {
+  const stored = (await store.read(CLOCK_KEY)) as {
+    latestSeen?: unknown;
+  } | null;
+  const at =
+    typeof stored?.latestSeen === 'string'
+      ? Date.parse(stored.latestSeen)
+      : Number.NaN;
+  return Number.isNaN(at) ? Number.NEGATIVE_INFINITY : at;
+};
+
+/**
+ * The time licence decisions are made at: the server clock, but never more than
+ * CLOCK_SET_BACK_LIMIT_MS before the latest time a check saw, so a clock set back,
+ * even across a restart, cannot bring an ended key back.
+ */
+async function trustedNow(store: LicenseStore, clock: Date): Promise<Date> {
+  const floor = (await latestSeen(store)) - CLOCK_SET_BACK_LIMIT_MS;
+  return new Date(Math.max(clock.getTime(), floor));
+}
+
+/** Saves `clock` as the latest time seen when it is later than the saved one. */
+async function recordClock(store: LicenseStore, clock: Date): Promise<void> {
+  if (clock.getTime() > (await latestSeen(store)))
+    await store.write(CLOCK_KEY, { latestSeen: clock.toISOString() });
 }
 
 /** A stored entry as read back: written by this module, but the store is not trusted to keep it whole. */
@@ -105,10 +154,11 @@ async function loadLicenses(store: LicenseStore, now: Date): Promise<Loaded> {
   const files = Array.isArray(raw?.licenses)
     ? (raw.licenses as StoredFile[])
     : [];
+  const here = await installId(store);
   const valid = files.flatMap((file) => {
     try {
       const verified = checkLicense(file, now, { purpose: 'stored' });
-      return licenseAddressProblem(verified.payload) ? [] : [verified];
+      return licenseBindingProblem(verified.payload, here) ? [] : [verified];
     } catch {
       return [];
     }
@@ -116,15 +166,16 @@ async function loadLicenses(store: LicenseStore, now: Date): Promise<Loaded> {
   return { files, valid };
 }
 
+// `now` has been through trustedNow; licenseTime adds the floor of the newest issue date.
 const evaluate = (valid: VerifiedLicense[], now: Date): LicenseEvaluation =>
-  // shortcut: no saved clock mark, so a clock set back counts only down to the newest issue date; add one if that matters.
   evaluateLicenses(valid, licenseTime(now, null, valid));
 
 /** The `seats` of the license in force (active, expiring or in grace), or null when none is. */
 export async function seatsInForce(
   store: LicenseStore,
-  now: Date,
+  clock: Date,
 ): Promise<LicensePayload['seats'] | null> {
+  const now = await trustedNow(store, clock);
   const { valid } = await loadLicenses(store, now);
   return evaluate(valid, now).effective?.payload.seats ?? null;
 }
@@ -137,8 +188,9 @@ export async function seatsInForce(
 export async function featureLicensed(
   store: LicenseStore,
   feature: string,
-  now: Date = new Date(),
+  clock: Date = new Date(),
 ): Promise<boolean> {
+  const now = await trustedNow(store, clock);
   const { valid } = await loadLicenses(store, now);
   const license = evaluate(valid, now).effective;
   return license !== null && licenseGrants(license.payload, feature);
@@ -281,8 +333,9 @@ async function upgradeRecord(
 
 export async function licenseStatus(
   store: LicenseStore,
-  now: Date = new Date(),
+  clock: Date = new Date(),
 ): Promise<LicenseStatusView> {
+  const now = await trustedNow(store, clock);
   const { files, valid } = await loadLicenses(store, now);
   const evaluation = evaluate(valid, now);
   // Only enforcement writes the record, so with it off this is null.
@@ -326,8 +379,11 @@ export function publishPermissionSync(
   enforced: boolean = LICENSE_ENFORCED,
 ): Promise<PermissionSyncAnswer | null> {
   const pass = publishing.then(async () => {
-    const at = now();
-    const { files, valid } = await loadLicenses(store, at);
+    const clock = now();
+    const { files, valid } = await loadLicenses(store, clock);
+    // Only once a key is installed: an install that never had one writes nothing.
+    if (files.length > 0) await recordClock(store, clock);
+    const at = await trustedNow(store, clock);
     const upgrade = enforced ? await upgradeRecord(store, at) : null;
     const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
     const answer = permissionSyncAnswer(
@@ -375,11 +431,15 @@ export function installLicense(
 async function installOne(
   store: LicenseStore,
   input: unknown,
-  now: Date,
+  clock: Date,
 ): Promise<InstallResult> {
+  const now = await trustedNow(store, clock);
   const candidate = checkLicense(input, now, { purpose: 'stored' });
-  const addressProblem = licenseAddressProblem(candidate.payload);
-  if (addressProblem) throw addressProblem;
+  const bindingProblem = licenseBindingProblem(
+    candidate.payload,
+    await installId(store),
+  );
+  if (bindingProblem) throw bindingProblem;
 
   const { files, valid } = await loadLicenses(store, now);
   const existing = files.find(
@@ -408,10 +468,10 @@ async function installOne(
       licenses: [...files.filter((file) => file !== existing), candidate.file],
     });
   }
-  await publishPermissionSync(store, () => now);
+  await publishPermissionSync(store, () => clock);
   return {
     installed: !alreadyInstalled,
     alreadyInstalled,
-    status: await licenseStatus(store, now),
+    status: await licenseStatus(store, clock),
   };
 }

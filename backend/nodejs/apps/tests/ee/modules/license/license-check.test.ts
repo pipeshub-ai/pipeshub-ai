@@ -33,12 +33,15 @@ import {
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   AFFECTED_REPORT_SKEW_MS,
+  featureLicensed,
   INSTALL_AFFECTED_KEY,
+  installId,
   installLicense,
   LICENSE_FILES_KEY,
   licenseStatus,
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
+  setInstallId,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
@@ -100,6 +103,16 @@ const reasonOf = async (run: () => Promise<unknown>): Promise<string> => {
   } catch (error) {
     if (error instanceof LicenseError) return error.reason;
     return (error as Error).constructor.name;
+  }
+  return 'accepted';
+};
+
+const reasonOfSync = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof LicenseError) return error.reason;
+    throw error;
   }
   return 'accepted';
 };
@@ -371,10 +384,14 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('writes the answer only when it changes', async () => {
       await installLicense(store, signed(payload()), NOW);
-      const before = store.writes.length;
+      // The clock mark moves on every pass; the answer must not be rewritten.
+      const answerWrites = () =>
+        store.writes.filter((key) => key === PERMISSION_SYNC_LICENCE_KEY)
+          .length;
+      const before = answerWrites();
       await publishAt(at(NOW, 1000));
       await publishAt(at(NOW, 2000));
-      expect(store.writes.length).to.equal(before);
+      expect(answerWrites()).to.equal(before);
     });
   });
 
@@ -486,6 +503,110 @@ describe('license check: features, install and the permission sync answer', () =
       expect(
         files.licenses.map((file) => file.license.licenseId),
       ).to.deep.equal(['lic_check_test']);
+    });
+  });
+
+  describe('the install ID (billing-issued keys)', () => {
+    const HERE = '0b6f3a52-6c1e-4d8a-9f2b-3e7c1d5a4b90';
+    const ELSEWHERE = '7d2e9c14-1a3b-4c5d-8e6f-a0b1c2d3e4f5';
+    const bound = (id: string, overrides: Partial<LicensePayload> = {}) => {
+      const license = payload({ licenseId: 'lic_bound', installId: id, ...overrides });
+      if (license.url === undefined) delete license.url;
+      return signed(license);
+    };
+
+    it('stores the install ID and refuses anything that is not a lowercase UUID', async () => {
+      expect(await installId(store)).to.equal(null);
+      await setInstallId(store, HERE);
+      expect(await installId(store)).to.equal(HERE);
+      for (const bad of [HERE.toUpperCase(), 'install-1', '']) {
+        expect(
+          await reasonOf(() => setInstallId(store, bad)),
+        ).to.equal('TypeError');
+      }
+      expect(await installId(store)).to.equal(HERE);
+    });
+
+    it('refuses a key whose installId is not a lowercase UUID', () => {
+      expect(
+        reasonOfSync(() => checkLicense(bound(HERE.toUpperCase()), NOW)),
+      ).to.equal('MALFORMED');
+    });
+
+    it('runs a bound key only on the install it names, whatever its address', async () => {
+      // No address at all, and one that is not this server's: neither is checked for a bound key.
+      const noUrl = bound(HERE, { url: undefined });
+      expect(
+        await reasonOf(() => installLicense(store, noUrl, NOW)),
+      ).to.equal('WRONG_INSTALL');
+      await setInstallId(store, ELSEWHERE);
+      expect(
+        await reasonOf(() => installLicense(store, noUrl, NOW)),
+      ).to.equal('WRONG_INSTALL');
+
+      await setInstallId(store, HERE);
+      expect(await reasonOf(() => installLicense(store, noUrl, NOW))).to.equal(
+        'accepted',
+      );
+      expect(
+        await reasonOf(() =>
+          installLicense(
+            store,
+            bound(HERE, { licenseId: 'lic_bound_2', url: 'https://other.test' }),
+            NOW,
+          ),
+        ),
+      ).to.equal('accepted');
+      expect((await licenseStatus(store, NOW)).status).to.equal('active');
+
+      // Moved to another install, the stored keys stop counting.
+      await setInstallId(store, ELSEWHERE);
+      const moved = await licenseStatus(store, NOW);
+      expect(moved.status).to.equal('none');
+      expect(moved.ignored).to.equal(2);
+    });
+
+    it('keeps the address rule for a key without an installId', async () => {
+      await setInstallId(store, HERE);
+      const unbound = payload({ licenseId: 'lic_unbound' });
+      delete unbound.url;
+      expect(
+        await reasonOf(() => installLicense(store, signed(unbound), NOW)),
+      ).to.equal('ADDRESS_REQUIRED');
+      expect(
+        await reasonOf(() =>
+          installLicense(
+            store,
+            signed(payload({ licenseId: 'lic_unbound', url: 'https://other.test' })),
+            NOW,
+          ),
+        ),
+      ).to.equal('WRONG_ADDRESS');
+    });
+  });
+
+  describe('the clock mark', () => {
+    it('does not let a clock set back across a restart extend a key', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      // Checked once past the key's grace, then the clock is set back a month and the server restarts:
+      // nothing survives a restart but the store.
+      expect(await publishAt(at(GRACE_END, DAY_MS))).to.deep.include({
+        allowed: false,
+      });
+      expect(await featureLicensed(store, SSO_FEATURE, NOW)).to.equal(false);
+      expect((await licenseStatus(store, NOW)).status).to.equal('expired');
+      expect(await publishAt(NOW)).to.deep.include({ allowed: false });
+    });
+
+    it('believes a clock up to a day behind the latest time seen', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      await publishAt(at(END, 23 * 60 * 60 * 1000));
+      expect((await licenseStatus(store, at(END, -30 * 60 * 1000))).status).to.equal(
+        'expiring',
+      );
+      // Further back than that, the time is held at the latest seen less a day: in the key's grace.
+      await publishAt(at(END, 2 * DAY_MS));
+      expect((await licenseStatus(store, NOW)).status).to.equal('grace');
     });
   });
 

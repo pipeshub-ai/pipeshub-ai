@@ -23,6 +23,9 @@ export const ISSUED_AT_LEEWAY_MS = DAY_MS;
 /** A clock further behind the last license check than this counts as set back: license time then counts on from that check. */
 export const CLOCK_ROLLBACK_TOLERANCE_MS = 60 * 60 * 1000;
 
+/** How far before the latest time any licence check saw the clock may read and still be believed (time sync, a fixed mistake). */
+export const CLOCK_SET_BACK_LIMIT_MS = DAY_MS;
+
 export const MAX_LICENSE_SEATS = 100_000;
 /** The most seats a `development` license may hold. */
 export const DEVELOPMENT_SEATS = 10;
