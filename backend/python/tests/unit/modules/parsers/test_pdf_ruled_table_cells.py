@@ -10,6 +10,7 @@ The PDFs are generated here with reportlab; nothing is read from disk.
 """
 from __future__ import annotations
 
+import re
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -660,8 +661,42 @@ def test_a_box_shifted_down_over_a_ruled_table_never_merges_records_or_takes_the
         assert tables
         for t in tables:
             for row in norm(t.table_grid):
-                assert sum(1 for c in row if c.startswith("K")) <= 1 and not any("K0 K1" in c for c in row)
+                # every record key in the row, wherever it sits: a cell "K2 K3" is two records merged
+                assert len(re.findall(r"\bK\d\b", " ".join(row))) <= 1, row
                 assert not any("NOTELINE" in c for c in row)
+    finally:
+        pdf.close()
+
+
+def test_a_drawn_row_the_box_cuts_through_is_a_record_of_its_own_with_its_own_span() -> None:
+    def draw(c: canvas.Canvas) -> list[Fixture]:
+        fx = draw_ruled_table(c, 36, 240, names=[f"K{i}" for i in range(6)], prose=SHORT_ROWS, style="stroke", rule_w=0.5)
+        return [fx]
+
+    pdf, page, fx = make_page(draw)
+    try:
+        x0, y0, x1, y1 = fx[0].bbox
+        # the box starts inside the second drawn row (K1): pdfplumber's table in the crop starts at K2
+        grid, own, spans = ola._reextract_table(page, (x0, y0 + 25, x1, y1 + 25), PAGE_W, PAGE_H)
+        assert grid is not None and own is not None and own[1] > y0 + 25
+        assert norm(grid) == [[f"K{i}", f"Value {i} of the row"] for i in range(1, 6)]
+        assert spans is not None and len(spans) == len(grid)
+        assert spans[0][1] <= own[1] < spans[1][1], "the cut row cites its own lines, above the found table"
+    finally:
+        pdf.close()
+
+
+def test_a_caption_above_a_ruled_table_still_goes_to_its_header() -> None:
+    def draw(c: canvas.Canvas) -> list[Fixture]:
+        c.setFont("Helvetica", 9)
+        c.drawString(40, _top(232), "CAPTIONLINE")
+        return [draw_ruled_table(c, 36, 240, names=[f"K{i}" for i in range(6)], prose=SHORT_ROWS, style="stroke", rule_w=0.5)]
+
+    pdf, page, fx = make_page(draw)
+    try:
+        x0, y0, x1, y1 = fx[0].bbox
+        grid, _, _ = ola._reextract_table(page, (x0, y0 - 14, x1, y1), PAGE_W, PAGE_H)
+        assert grid is not None and len(grid) == 6 and "CAPTIONLINE" in (grid[0][0] or "")
     finally:
         pdf.close()
 

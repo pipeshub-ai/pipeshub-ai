@@ -3309,6 +3309,8 @@ def _table_grid_by_words(
 
 # The row extents ``_table_grid_and_band`` measured for each table, read by ``_table_row_spans``.
 _ROW_EXTENTS: "weakref.WeakKeyDictionary[Table, list[tuple[float, float]]]" = weakref.WeakKeyDictionary()
+# The extent of the cut row ``_table_grid_and_band`` put first in a table's band, read by ``_table_row_spans_of``.
+_CUT_ROW_EXTENTS: "weakref.WeakKeyDictionary[Table, tuple[float, float]]" = weakref.WeakKeyDictionary()
 
 
 def _table_grid_and_band(
@@ -3347,6 +3349,7 @@ def _table_grid_and_band(
     ``split_rows`` breaks that alignment, so only callers that read the whole
     grid pass it, and ``row_of`` maps its rows back.
     """
+    cut_row: list[dict[str, Any]] = []
     try:
         if region is None:
             region = _crop(table.page, table.bbox)
@@ -3372,6 +3375,12 @@ def _table_grid_and_band(
                         and (float(w["top"]) + float(w["bottom"])) / 2.0 < tb[1])
                 )
             ]
+            above = [w for w in words if (float(w["top"]) + float(w["bottom"])) / 2.0 < tb[1]]
+            if above and _column_rules_run_through(region, table, above):
+                # The box cut through a drawn row: its rows' rules continue above the table pdfplumber found, so
+                # the lines above are a record of the table, not its caption, and are not folded into row 0.
+                cut_row = above
+                words = [w for w in words if not any(w is a for a in above)]
     except Exception:
         # A targeted read cannot be limited to its target without the words: no grid, so the caller tries
         # its next strategy instead of taking text from outside the target.
@@ -3446,7 +3455,61 @@ def _table_grid_and_band(
         return [], grid
     # The header rows are prepended; what follows is row-aligned.
     added = len(banded) - len(grid)
-    return banded[:added], banded[added:]
+    band = banded[:added]
+    _CUT_ROW_EXTENTS.pop(table, None)
+    if cut_row:
+        band = [_cut_row_cells(rows[0], cut_row, page_order), *band]
+        _CUT_ROW_EXTENTS[table] = (
+            min(float(w["top"]) for w in cut_row), max(float(w["bottom"]) for w in cut_row),
+        )
+    return band, banded[added:]
+
+
+def _column_rules_run_through(region: "Page", table: "Table", above: list[dict[str, Any]]) -> bool:
+    """True when every column boundary of the table's first row is a vertical rule that the page draws on up
+    through the lines ``above`` the table: they sit in a drawn row whose top rule lies outside ``region``. A
+    caption or title above a table has no column rules through it."""
+    first = [c for c in table.rows[0].cells if c is not None]
+    bounds = [float(c[2]) for c in first[:-1]]
+    if not bounds:
+        return False
+    top = min(float(w["top"]) for w in above)
+    bottom = float(table.bbox[1])
+    try:
+        # the whole page's rules: a crop keeps only the objects inside it, and the cut row's rules start above it
+        page = getattr(region, "root_page", None) or region
+        edges = [e for e in page.vertical_edges if float(e["top"]) < bottom and float(e["bottom"]) > top]
+    except Exception:
+        return False
+    return all(
+        any(
+            abs(float(e["x0"]) - x) <= _RULE_TOLERANCE
+            and float(e["top"]) <= top + _RULE_TOLERANCE and float(e["bottom"]) >= bottom - _RULE_TOLERANCE
+            for e in edges
+        )
+        for x in bounds
+    )
+
+
+def _cut_row_cells(
+    row: Any, words: list[dict[str, Any]], page_order: dict[int, int],
+) -> list[Optional[str]]:
+    """The cells of a drawn row cut by the box: its words placed in the columns of ``row`` by their centre."""
+    cells = list(row.cells)
+    present = [i for i, c in enumerate(cells) if c is not None]
+    chars: list[list[dict[str, Any]]] = [[] for _ in cells]
+    for w in words:
+        cx = (float(w["x0"]) + float(w["x1"])) / 2.0
+        i = next((i for i in present if cells[i][0] <= cx < cells[i][2]), None)
+        if i is None:
+            i = min(present, key=lambda i: min(abs(cx - cells[i][0]), abs(cx - cells[i][2])))
+        chars[i].extend(w["chars"])
+    return [
+        None if cell is None else (
+            pdfplumber_utils.extract_text(sorted(cs, key=lambda c: page_order.get(id(c), 0))) if cs else ""
+        )
+        for cell, cs in zip(cells, chars)
+    ]
 
 
 _MONTH_WORDS = frozenset(
@@ -3801,7 +3864,11 @@ def _table_row_spans_of(
     spans = _ROW_EXTENTS.get(table) or [(float(r.bbox[1]), float(r.bbox[3])) for r in table.rows]
     if any(not 0 <= i < len(spans) for i in row_of):
         return None
-    return [spans[i] for i in row_of]
+    out = [spans[i] for i in row_of]
+    cut = _CUT_ROW_EXTENTS.get(table)
+    if cut is not None:
+        out[0] = cut
+    return out
 
 
 def _remember_row_spans(
