@@ -28,7 +28,10 @@ import {
 } from '../../../libs/errors/http.errors';
 import { withCause } from '../../../libs/errors/base.error';
 import { REASON_CODE_PATTERN } from '../../../libs/errors/backend-error';
-import { markClientSafe } from '../../../libs/errors/reader-friendly';
+import {
+  isReaderWritten,
+  markClientSafe,
+} from '../../../libs/errors/reader-friendly';
 import { ConnectorServiceResponse } from '../../../libs/commands/connector_service/connector.service.command';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -127,9 +130,9 @@ export const MCP_PROXY_TIMEOUT_MS = 90_000;
 
 /**
  * Python's MCP routes answer 502 when an MCP server or its sign-in provider failed and 504 when
- * one timed out, each with a sentence written for the reader (`mcp_servers.py`), as a string or
- * as `{reasonCode, message}`. The shared mapping replaces a 5xx's words with a sentence about
- * PipesHub itself, which is not what happened.
+ * one timed out. The status is kept (the shared mapping would make it a 500 about PipesHub
+ * itself); the words are passed on only when they are on the reader-written allowlist, as for
+ * any upstream 5xx, and otherwise replaced by a fixed sentence.
  */
 function mcpServerFailure(
   response: ConnectorServiceResponse<unknown>,
@@ -144,7 +147,7 @@ function mcpServerFailure(
       : undefined;
   const text = coded ? coded.message : detail;
   const message =
-    typeof text === 'string' && text.trim() !== ''
+    typeof text === 'string' && isReaderWritten(text)
       ? text
       : `The MCP server didn't answer while PipesHub tried to ${action.charAt(0).toLowerCase()}${action.slice(1)}. Please try again in a moment.`;
   const reasonCode = coded?.reasonCode;

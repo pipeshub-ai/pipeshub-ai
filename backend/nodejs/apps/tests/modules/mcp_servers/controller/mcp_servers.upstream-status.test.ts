@@ -39,7 +39,7 @@ describe('mcp_servers controller: what an upstream failure reaches the browser a
   afterEach(() => sinon.restore())
 
   it('passes a 502 (the MCP server failed) on as a 502 with its reason', async () => {
-    const detail = "We couldn't load this MCP server's tools. Please try again."
+    const detail = "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin."
     const { status, body } = await answerFor({ statusCode: 502, data: { detail } })
 
     expect(status).to.equal(502)
@@ -47,7 +47,7 @@ describe('mcp_servers controller: what an upstream failure reaches the browser a
   })
 
   it('passes a coded 502 on with its message and its reasonCode', async () => {
-    const message = "We couldn't load this MCP server's tools. Please try again."
+    const message = "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin."
     const { status, body } = await answerFor({ statusCode: 502, data: { detail: { reasonCode: 'unreachable', message } } })
 
     expect(status).to.equal(502)
@@ -55,12 +55,20 @@ describe('mcp_servers controller: what an upstream failure reaches the browser a
     expect(body.error.reasonCode).to.equal('unreachable')
   })
 
-  it('passes a 504 (the MCP server timed out) on as a 504 with its reason', async () => {
-    const detail = "The MCP server didn't answer in time."
-    const { status, body } = await answerFor({ statusCode: 504, data: { detail } })
+  it('passes a 504 (the MCP server timed out) on as a 504', async () => {
+    const { status, body } = await answerFor({ statusCode: 504, data: { detail: "The MCP server didn't answer in time." } })
 
     expect(status).to.equal(504)
-    expect(body.error.message).to.equal(detail)
+    expect(body.error.message).to.match(/MCP server/)
+  })
+
+  // Only reader-written sentences reach the browser; any other upstream text is replaced.
+  it('keeps the 502 but not words that are not on the reader-written allowlist', async () => {
+    const { status, body } = await answerFor({ statusCode: 502, data: { detail: 'MCP runner refused: runner_unpinned' } })
+
+    expect(status).to.equal(502)
+    expect(body.error.message).to.not.include('runner_unpinned')
+    expect(body.error.message).to.match(/MCP server/)
   })
 
   it('passes a 403 for a blocked address on with its reason', async () => {

@@ -376,3 +376,10 @@ def test_a_bad_port_the_guard_refused_is_not_an_address_refusal() -> None:
     private = MCPUrlBlockedError("The MCP server URL is not allowed.")
     private.__cause__ = BlockedAddressError("Blocked unsafe URL address: 10.0.0.5")
     assert refused_address(private) is True
+
+
+@pytest.fixture(autouse=True)
+def _no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy in the developer's environment changes how a failed lookup is reported."""
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)

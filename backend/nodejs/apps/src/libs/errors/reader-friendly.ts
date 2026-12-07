@@ -40,6 +40,14 @@ export const isClientSafeError = (error: Error): boolean =>
  * a failing test here rather than as a mystery.
  */
 const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
+  // backend/python/app/agents/mcp/url_guard.py (_HOST_NOT_FOUND) and
+  // backend/python/app/api/routes/mcp_servers.py — the MCP routes' fixed 502
+  // sentences, which the MCP proxy passes on with the 502.
+  "The MCP server's host name couldn't be looked up. Check the server URL; if it is right, try again in a moment.",
+  "The MCP server couldn't be reached. An administrator can see the details.",
+  "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin.",
+  "The server's sign-in address is not a web address, so it can't be opened.",
+  "The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
   // backend/python/app/api/middlewares/auth.py — the 503 when Node can't be
   // reached to check an access token.
   "We couldn't confirm your sign-in just now. Please try again in a few seconds.",

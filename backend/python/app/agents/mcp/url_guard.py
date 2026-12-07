@@ -43,6 +43,7 @@ from app.harness.mcp_hub.ssrf import address_rule
 from app.utils.env_utils import env_bool
 from app.utils.public_http import UnsafeUrlError, plan_hop
 from app.utils.url_fetcher import (
+    BlockedAddressError,
     FetchError,
     PublicTarget,
     UnresolvableHostError,
@@ -222,7 +223,7 @@ async def assert_mcp_url_allowed(url: str, *, allow_private: bool) -> PublicTarg
     rule = address_rule()
     if rule.pinned and (refused := next((ip for ip in target.addresses if rule.refuses(ip)), None)) is not None:
         # A refused address like the static check's: `refused_address` reads the cause to say so.
-        raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private]) from FetchError(
+        raise _blocked(url, f"{refused} is refused with MCP_HUB on", _ADDRESS_NOT_ALLOWED[allow_private]) from BlockedAddressError(
             f"Blocked unsafe URL address: {refused}",
         )
     return target
