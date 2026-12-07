@@ -296,7 +296,7 @@
       },
       "aiMode": {
         "title": "Modo de IA",
-        "description": "Elige dónde se ejecutan las llamadas de IA"
+        "description": "Elige el modo de IA"
       }
     },
     "systemConfig": "Configuración del sistema",
@@ -378,8 +378,8 @@
       "completedDescription": "Ya está todo listo. Si quiere saber más, consulte la <docs>documentación</docs>."
     },
     "stepAiMode": {
-      "title": "¿Dónde deben ejecutarse las llamadas de IA?",
-      "intro": "Se siguen usando los modelos en la nube salvo que cambies a un modo privado. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
+      "title": "Elige un modo de IA",
+      "intro": "El modo predeterminado es el de modelos en la nube, salvo que esta implementación fije un modo privado. Al elegir un modo privado, se guarda, tus asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
     }
   },
   "nav": {
@@ -3264,7 +3264,7 @@
         "loadFailed": "No se pudo cargar el modo de IA.",
         "retry": "Reintentar",
         "effective": "Modo actual: {{mode}}",
-        "degraded": "No se pudo leer la configuración de IA en este momento, así que se usa el último modo conocido.",
+        "degraded": "Esta versión no puede leer el modo de IA guardado. Elige un modo para sustituirlo.",
         "degradedBadge": "Degradado",
         "clampedFrom": "Guardado como {{mode}}; se aplica en su lugar la configuración de la implementación.",
         "floor": "Esta implementación requiere como mínimo {{mode}}.",
@@ -3272,7 +3272,7 @@
         "advanced": "Avanzado",
         "use": "Usar este modo",
         "propagation": "Se aplica a las nuevas solicitudes en 30 segundos.",
-        "privateGuarantee": "Cada llamada de IA se queda en los modelos que marques como locales. Búsqueda web desactivada de forma predeterminada.",
+        "privateGuarantee": "Al elegirlo se guarda el modo, las asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos.",
         "modes": {
           "cloud": {
             "name": "Modelos en la nube",
@@ -3337,7 +3337,7 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} no superó su comprobación de estado. No se cambió nada.",
           "LOCALITY_NOT_PRIVATE": "Un modelo marcado como local usa una dirección pública.",
           "unavailable": "No se pudo cambiar el modo de IA. Inténtalo de nuevo.",
-          "AI_MODE_SAVE_FAILED": "No se pudo guardar el modo de IA. No se cambió nada; inténtalo de nuevo."
+          "AI_MODE_SAVE_FAILED": "No se sabe si el modo de IA se guardó; puede que sí. Comprueba el modo actual antes de volver a intentarlo."
         },
         "values": {
           "on": "Activado",
@@ -3392,9 +3392,9 @@
           "loading": "Calculando qué cambia…",
           "roles": "Roles movidos a modelos locales",
           "defaults": "Valores predeterminados movidos a modelos locales",
-          "blocked": "Modelos que no se usarán en este modo",
-          "policy": "Cambios de comportamiento",
-          "unresolved": "Roles sin modelo local (desactivados en este modo)",
+          "blocked": "Modelos no marcados como locales (el modo todavía no impide su uso)",
+          "policy": "Ajustes que cambian con el modo",
+          "unresolved": "Roles sin modelo local (se quedan como están)",
           "noChanges": "No cambia nada más.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Aplicar",
@@ -3449,7 +3449,7 @@
       },
       "locality": {
         "label": "Se ejecuta en esta red (local)",
-        "hint": "Los modos de IA privados solo usan modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
+        "hint": "Los modos de IA privados pasan las asignaciones de modelos a modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
         "notPrivate": "Este endpoint tiene una dirección pública, así que el modelo no se puede marcar como local. Usa un nombre de host de loopback, privado o interno.",
         "chip": "Local",
         "removed": "El endpoint de este modelo no está en una dirección local, así que ya no está marcado como local."

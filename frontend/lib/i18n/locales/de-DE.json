@@ -287,7 +287,7 @@
       },
       "aiMode": {
         "title": "KI-Modus",
-        "description": "Festlegen, wo KI-Aufrufe laufen"
+        "description": "KI-Modus auswählen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -369,8 +369,8 @@
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
     },
     "stepAiMode": {
-      "title": "Wo sollen KI-Aufrufe laufen?",
-      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern Sie nicht zu einem privaten Modus wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "title": "KI-Modus auswählen",
+      "intro": "Standard sind Cloud-Modelle, sofern diese Bereitstellung keinen privaten Modus vorgibt. Wenn Sie einen privaten Modus wählen, wird er gespeichert, Ihre Modellzuweisungen werden auf als lokal markierte Modelle verlegt und diese Modelle werden geprüft. Modellaufrufe werden durch den Modus noch nicht eingeschränkt. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -3209,7 +3209,7 @@
         "loadFailed": "Der KI-Modus konnte nicht geladen werden.",
         "retry": "Erneut versuchen",
         "effective": "Aktueller Modus: {{mode}}",
-        "degraded": "Die KI-Einstellungen konnten gerade nicht gelesen werden, daher gilt der zuletzt bekannte Modus.",
+        "degraded": "Der gespeicherte KI-Modus kann von dieser Version nicht gelesen werden. Wählen Sie einen Modus, der ihn ersetzt.",
         "degradedBadge": "Eingeschränkt",
         "clampedFrom": "Gespeichert als {{mode}}; stattdessen gilt die Einstellung der Bereitstellung.",
         "floor": "Diese Bereitstellung erfordert mindestens {{mode}}.",
@@ -3217,7 +3217,7 @@
         "advanced": "Erweitert",
         "use": "Diesen Modus verwenden",
         "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
-        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren. Websuche standardmäßig aus.",
+        "privateGuarantee": "Die Auswahl speichert den Modus, verlegt Modellzuweisungen auf als lokal markierte Modelle und prüft diese. Modellaufrufe werden durch den Modus noch nicht eingeschränkt.",
         "modes": {
           "cloud": {
             "name": "Cloud-Modelle",
@@ -3282,7 +3282,7 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
           "LOCALITY_NOT_PRIVATE": "Ein als lokal markiertes Modell verwendet eine öffentliche Adresse.",
           "unavailable": "Der KI-Modus konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
-          "AI_MODE_SAVE_FAILED": "Der KI-Modus konnte nicht gespeichert werden. Es wurde nichts geändert; versuchen Sie es erneut."
+          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen."
         },
         "values": {
           "on": "An",
@@ -3337,9 +3337,9 @@
           "loading": "Änderungen werden ermittelt…",
           "roles": "Auf lokale Modelle verschobene Rollen",
           "defaults": "Auf lokale Modelle verschobene Standards",
-          "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
-          "policy": "Verhaltensänderungen",
-          "unresolved": "Rollen ohne lokales Modell (in diesem Modus aus)",
+          "blocked": "Nicht als lokal markierte Modelle (der Modus verhindert ihre Nutzung noch nicht)",
+          "policy": "Einstellungen, die sich mit dem Modus ändern",
+          "unresolved": "Rollen ohne lokales Modell (bleiben unverändert)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Anwenden",
@@ -3394,7 +3394,7 @@
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
-        "hint": "Private KI-Modi verwenden nur als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "hint": "Private KI-Modi verlegen Modellzuweisungen auf als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
         "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
         "chip": "Lokal",
         "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
