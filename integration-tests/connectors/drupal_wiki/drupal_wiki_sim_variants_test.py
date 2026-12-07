@@ -86,12 +86,18 @@ class TestDrupalWikiSimVariants:
         assert succeeded(await w.start())
         before = await w.holdings()
         w.knobs(graphql_mode="refuse_pat")
-        w.mutate(("page_create", {"space": PEOPLE_SPACE, "title": "Added while members are refused"}),
-                 ("member", {"space": LEADERSHIP_SPACE, "principal_type": "user", "principal_id": ALICE}),
-                 ("member", {"space": PEOPLE_SPACE, "principal_type": "user", "principal_id": BOB, "add": False}))
+        created, *_ = w.mutate(("page_create", {"space": PEOPLE_SPACE, "title": "Added while members are refused"}),
+                               ("member", {"space": LEADERSHIP_SPACE, "principal_type": "user", "principal_id": ALICE}),
+                               ("member", {"space": PEOPLE_SPACE, "principal_type": "user", "principal_id": BOB,
+                                           "add": False}))
+        new_page = f"page:{created['page']}"
         await w.sync()
         after = await w.assert_kept_not_overshared(before, "after the member query was refused")
-        assert any("page:10" in e or e.startswith("page:1") for e in after["records"])
+        assert new_page in after["records"], f"{new_page}, added while members were refused, was not stored"
+        # It inherits the space's kept access: whoever read People Ops before reads it too.
+        space_readers = {who for who in before if who != "records" and "page:301" in before[who]}
+        assert space_readers and all(new_page in after[who] for who in space_readers), (
+            f"{new_page} is not readable by the space's confirmed readers {sorted(space_readers)}")
         assert GRAPHQL_ACTION in _action_codes(w), f"the admin was not told ({_action_codes(w)})"
         # The access stored for the private spaces still applies: Alice was not given Leadership, Bob was not taken
         # out of People Ops (the wiki's rule for a refused member query: keep what was confirmed).

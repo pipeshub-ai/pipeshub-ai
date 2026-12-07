@@ -163,6 +163,17 @@ def test_a_record_a_full_sync_unlinked_is_a_removed_record() -> None:
     assert compare(ORACLE, scope, [*_records(scope), gone], readable) == []
     assert _types(compare(ORACLE, scope, [*_records(scope), dict(gone, linked=True)], readable)) == {
         "STALE": {("page:9", "")}}
+    # Unlinked is not hidden: someone still reading it is a leak.
+    readable["ann@example.com"].add("r9")
+    assert _types(compare(ORACLE, scope, [*_records(scope), gone], readable)) == {
+        "LEAK:stale-record": {("page:9", "ann@example.com")}}
+
+
+def test_a_wanted_record_a_full_sync_unlinked_is_missing() -> None:
+    scope = Scope()
+    records = [dict(r, linked=False) if r["externalRecordId"] == "page:1" else r for r in _records(scope)]
+    found = compare(ORACLE, scope, records, _faithful(scope))
+    assert {"type": "MISSING", "kind": "page", "record": "page:1", "space": "10"} in found
 
 
 def test_the_parent_is_not_asked_of_pages_when_the_tree_cannot_be_read() -> None:

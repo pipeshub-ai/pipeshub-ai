@@ -945,7 +945,12 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # Only once the grants read from the member list are written.
             for space_id in confirmed:
                 await self._confirm_space_access(space_id)
-            if _listing_over(payload, "the list of spaces"):
+            try:
+                if _listing_over(payload, "the list of spaces"):
+                    break
+            except DrupalWikiSyncError as e:
+                # The spaces read so far still get their pages; the failure keeps coverage incomplete and fails the run.
+                self._fail(str(e))
                 break
             page += 1
 
@@ -1120,33 +1125,39 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         newest_seen: int | None = None
 
         parents = await self._fetch_space_tree(space_id, space_name)
-        async for page in self._fetch_pages(space_id, modified_after):
-            try:
-                records = await self._build_page_records(page, parents)
-            except (DrupalWikiSyncError, DrupalWikiAuthError):
-                raise
-            except Exception as e:
-                # The rest of the space still syncs, but its checkpoint stays put so
-                # the next run retries this page. Nothing else would: there is no
-                # second pass to backfill it.
-                self.logger.error(
-                    "Drupal Wiki: could not read page %s in space %s: %s",
-                    page.get("id"), space_id, describe_exception(e), exc_info=True,
-                )
-                self._failures.append(
-                    f"Could not read the Drupal Wiki page "
-                    f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
-                    f"It will be tried again on the next sync."
-                )
-                continue
-            batch.extend(records)
-            synced += 1
-            last_modified = _as_int(page.get("lastModified"))
-            if last_modified is not None and (newest_seen is None or last_modified > newest_seen):
-                newest_seen = last_modified
-            if len(batch) >= RECORD_BATCH_SIZE:
+        try:
+            async for page in self._fetch_pages(space_id, modified_after):
+                try:
+                    records = await self._build_page_records(page, parents)
+                except (DrupalWikiSyncError, DrupalWikiAuthError):
+                    raise
+                except Exception as e:
+                    # The rest of the space still syncs, but its checkpoint stays put so
+                    # the next run retries this page. Nothing else would: there is no
+                    # second pass to backfill it.
+                    self.logger.error(
+                        "Drupal Wiki: could not read page %s in space %s: %s",
+                        page.get("id"), space_id, describe_exception(e), exc_info=True,
+                    )
+                    self._failures.append(
+                        f"Could not read the Drupal Wiki page "
+                        f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
+                        f"It will be tried again on the next sync."
+                    )
+                    continue
+                batch.extend(records)
+                synced += 1
+                last_modified = _as_int(page.get("lastModified"))
+                if last_modified is not None and (newest_seen is None or last_modified > newest_seen):
+                    newest_seen = last_modified
+                if len(batch) >= RECORD_BATCH_SIZE:
+                    await self.data_entities_processor.on_new_records(batch)
+                    batch = []
+        except DrupalWikiSyncError:
+            # Pages already read are still written; re-raising keeps this space's checkpoint where it was.
+            if batch:
                 await self.data_entities_processor.on_new_records(batch)
-                batch = []
+            raise
 
         if batch:
             await self.data_entities_processor.on_new_records(batch)

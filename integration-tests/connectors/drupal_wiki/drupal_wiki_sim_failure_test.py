@@ -80,7 +80,8 @@ def rule(endpoint: str, kind: str, *, after_n: int | None = None, first_n: int |
          max_times: int = KEEPS_FAILING) -> dict:
     trigger: dict = {"max_times": max_times}
     if endpoint == "graphql_members":
-        trigger["first_n"] = PRIVATE_SPACES * ATTEMPTS
+        # GraphQL is a POST: only a 429 (refused, so never processed) is sent again; any other fault is one request.
+        trigger["first_n"] = PRIVATE_SPACES * (ATTEMPTS if kind == "429" else 1)
         trigger.pop("max_times")
     elif endpoint == "graphql_tree":
         trigger["after_n"] = PRIVATE_SPACES
@@ -217,5 +218,6 @@ class TestDrupalWikiSimFailure:
         outcome = await w.sync()
         w.clear_faults()
         assert succeeded(outcome), "a page listing that never says `last` (it ends on an empty page) failed the sync"
+        await w.assert_matches_source("after a page listing that never says last")
         assert succeeded(await w.sync())
         await w.assert_matches_source("after the wiki answered again")

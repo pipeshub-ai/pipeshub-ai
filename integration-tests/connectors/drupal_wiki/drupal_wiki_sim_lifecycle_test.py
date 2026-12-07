@@ -12,7 +12,11 @@ Drupal Wiki on the simulator – turning the connector off and on, deleting it, 
                      and the result matches the wiki
 """
 
+import asyncio
+import time
+
 import pytest
+from app.config.constants.arangodb import AppStatus
 from pipeshub_client import PipeshubClientError
 from connectors.drupal_wiki.sim_world import DrupalWorld, succeeded
 
@@ -75,16 +79,30 @@ class TestDrupalWikiSimLifecycle:
         assert succeeded(await w.start())
         w.mutate(("page_edit", {"id": 104, "body_extra": "<p>one</p>"}))
         before = w.connector().get("lastSyncFinishedAtTimestamp") or 0
+        # The first sync is held on the wiki's user listing, so the other two requests surely arrive while it runs.
+        w.faults({"match": {"path_regex": r"^/api/rest/scope/api/user$"}, "effect": {"type": "latency", "ms": 20000},
+                  "trigger": {"max_times": 1}})
         answers = []
-        for _ in range(3):
+
+        def request() -> None:
             try:
                 w.client.resync_connector(w.connector_id, full_sync=False, connector_name="Drupal Wiki")
                 answers.append("started")
             except PipeshubClientError as exc:
                 assert "409" in str(exc), f"a sync requested while one runs failed in another way: {exc}"
                 answers.append("refused")
-        assert answers[0] == "started", answers
+
+        request()
+        running = {AppStatus.SYNCING.value, AppStatus.QUEUED.value}
+        deadline = time.monotonic() + 15
+        while w.connector().get("status") not in running:
+            assert time.monotonic() < deadline, "the first sync never showed as running"
+            await asyncio.sleep(0.5)
+        request()
+        request()
+        assert answers == ["started", "refused", "refused"], answers
         await w._wait_idle()
+        w.clear_faults()
         assert (w.connector().get("lastSyncFinishedAtTimestamp") or 0) > before
         await w.assert_matches_source("after three syncs were requested together")
         assert len(await w.records(parents=False)) == len({r["externalRecordId"] for r in await w.records(parents=False)})

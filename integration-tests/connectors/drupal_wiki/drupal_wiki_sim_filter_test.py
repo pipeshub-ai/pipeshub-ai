@@ -104,5 +104,7 @@ class TestDrupalWikiSimFilter:
         second = w.client.get_filter_options(w.connector_id, "space_ids", page=2, limit=3)
         assert len(first["options"]) == 3 and first.get("hasMore", True)
         assert {o["id"] for o in first["options"]}.isdisjoint({o["id"] for o in second["options"]})
+        assert len(second["options"]) == min(3, len(everything["options"]) - 3), "the second page is short"
+        assert {o["id"] for o in first["options"] + second["options"]} <= {o["id"] for o in everything["options"]}
         found = w.client.get_filter_options(w.connector_id, "space_ids", page=1, limit=20, search="People")
         assert [o["label"] for o in found["options"]] == ["People Ops"]

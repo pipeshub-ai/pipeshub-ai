@@ -261,7 +261,8 @@ def compare(expected: dict[str, Any], scope: Scope, records: list[dict[str, Any]
         by_ext[str(record["externalRecordId"])].append(record)
     problems: list[dict[str, Any]] = []
     for ext, want in wanted.items():
-        found = by_ext.get(ext, [])
+        # A record a full sync unlinked is removed, so it does not count as present.
+        found = [r for r in by_ext.get(ext, []) if r.get("linked") is not False]
         if not found:
             problems.append({"type": "MISSING", "kind": want.kind, "record": ext, "space": want.group})
             continue
@@ -284,11 +285,9 @@ def compare(expected: dict[str, Any], scope: Scope, records: list[dict[str, Any]
     for ext, found in by_ext.items():
         if ext in wanted:
             continue
-        found = [r for r in found if r.get("linked") is not False]
-        if not found:
-            continue
+        # An unlinked record is removed, so it is not STALE; it must still be read by nobody.
         problems += [{"type": "STALE", "record": ext, "name": r.get("recordName"),
-                      "space": r.get("externalGroupId")} for r in found]
+                      "space": r.get("externalGroupId")} for r in found if r.get("linked") is not False]
         # Something the wiki no longer has, or outside the sync's scope, is read by nobody.
         ids = {r["id"] for r in found}
         problems += [{"type": "LEAK:stale-record", "record": ext, "name": found[0].get("recordName"), "user": email,

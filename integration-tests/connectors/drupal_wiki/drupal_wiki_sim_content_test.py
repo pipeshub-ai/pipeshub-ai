@@ -22,6 +22,7 @@ read from the simulator's own REST API with the same token, never from what the 
   TC-DWSIM-CONT-007  Reindex after access changed in the wiki: it changes nobody's access (only a sync does)
 """
 
+import asyncio
 import html
 
 import pytest
@@ -62,6 +63,21 @@ def _admin_reads_everything(w: DrupalWorld) -> None:
     admin, = (r["user"] for r in w.mutate(("user_create", {"email": ADMIN_EMAIL, "first_name": "IT Admin"})))
     w.mutate(("member", {"space": PEOPLE_SPACE, "principal_type": "user", "principal_id": admin}),
              ("member", {"space": LEADERSHIP_SPACE, "principal_type": "user", "principal_id": admin}))
+
+
+async def _reindex(w: DrupalWorld, *record_ids: str) -> None:
+    """Reindex is queued, so wait until the connector has read each page back from the wiki, then give the handler a
+    moment to write: checking right after the request would miss a change the reindex makes later."""
+    from helper.graph_provider_utils import async_poll_until
+    w.sim.call("POST", "/_sim/calls/reset")
+    for record_id in record_ids:
+        w.client.reindex_record(record_id)
+
+    async def read_back() -> bool:
+        return w.sim.calls()["endpoints"].get(f"GET {API}/page/{{page_id}}", {}).get("count", 0) >= len(record_ids)
+
+    await async_poll_until(read_back, timeout=120, interval=2, description="the reindex to read the pages back")
+    await asyncio.sleep(5)
 
 
 async def _start(w: DrupalWorld, **kwargs) -> None:
@@ -155,8 +171,7 @@ class TestDrupalWikiSimContent:
         await _start(w)
         page = await w.record_for("page:109")
         w.mutate(("page_delete", {"id": 109}))
-        w.client.reindex_record(page["id"])
-        w.sim.call("GET", "/_sim/calls")
+        await _reindex(w, page["id"])
         assert await w.record_for("page:109") is not None, "a reindex of a page gone at the source removed it"
         w.mutate(("page_edit", {"id": 101, "body_extra": "<p>still syncing</p>"}))
         assert succeeded(await w.sync())
@@ -180,8 +195,7 @@ class TestDrupalWikiSimContent:
         await _start(w)
         before = await w.holdings()
         w.mutate(("member", {"space": LEADERSHIP_SPACE, "principal_type": "user", "principal_id": ALICE}))
-        w.client.reindex_record((await w.record_for("page:501"))["id"])
-        w.client.reindex_record((await w.record_for("page:301"))["id"])
+        await _reindex(w, (await w.record_for("page:501"))["id"], (await w.record_for("page:301"))["id"])
         await w.assert_holdings_kept(before, "after reindexing while a role was added in the wiki")
         assert succeeded(await w.sync())
         await w.assert_matches_source("after the sync")

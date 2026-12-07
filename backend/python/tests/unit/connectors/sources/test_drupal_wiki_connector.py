@@ -1114,11 +1114,14 @@ class TestRunSync:
         connector.notify = AsyncMock()
         connector._sync_users = AsyncMock(return_value={})
         connector._sync_groups = AsyncMock()
-        connector._sync_spaces = AsyncMock(return_value={})
-        connector._report_space_problem(TREE_UNREADABLE, "'Team'")
+        # Reported during the run: run_sync clears problems left from an earlier one.
+        connector._sync_spaces = AsyncMock(
+            side_effect=lambda: connector._report_space_problem(TREE_UNREADABLE, "'Team'") or {}
+        )
 
         await run_with_no_filters(connector)
 
+        assert connector._space_problems
         assert not connector._failures
 
     @pytest.mark.asyncio
@@ -1145,10 +1148,23 @@ class TestListingWithoutLast:
             await connector._sync_groups({})
 
     @pytest.mark.asyncio
-    async def test_the_space_listing_fails(self, connector: DrupalWikiConnector) -> None:
+    async def test_the_space_listing_fails_but_keeps_the_spaces_it_read(self, connector: DrupalWikiConnector) -> None:
+        # The spaces already read still get their pages; the recorded failure fails the run and keeps coverage partial.
         connector.data_source.list_spaces = AsyncMock(return_value=response({"content": [{"id": 12}]}))
-        with pytest.raises(DrupalWikiSyncError, match="list of spaces"):
-            await connector._sync_spaces()
+        assert set(await connector._sync_spaces()) == {12}
+        assert len(connector._failures) == 1 and "list of spaces" in connector._failures[0]
+        assert not connector.full_sync_coverage().complete
+
+    @pytest.mark.asyncio
+    async def test_the_page_listing_still_writes_the_pages_it_read(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        connector.data_source.list_pages = AsyncMock(return_value=response({"content": [page_payload(1)]}))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([]))
+        with pytest.raises(DrupalWikiSyncError, match="pages of space 12"):
+            await connector._sync_space_pages(12, "Team")
+        assert processor.on_new_records.await_count == 1
+        connector.record_sync_point.update_sync_point.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_page_listing_fails_after_the_window_it_could_not_place(self, connector: DrupalWikiConnector) -> None:
