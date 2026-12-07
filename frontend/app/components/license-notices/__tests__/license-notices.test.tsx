@@ -271,4 +271,16 @@ describe('ConnectorLicenseBadge', () => {
     const member = show(<ConnectorLicenseBadge connectorId="b" />);
     expect(member.container.textContent).toBe('');
   });
+
+  it('stands in for the fallback badge on a listed connector, and shows the fallback otherwise', () => {
+    as('admin');
+    served.notice = notice({ connectors: { limited: 1, restoring: 1, items } });
+    // One limit badge per card: the card passes its own limit badge as the fallback.
+    show(<ConnectorLicenseBadge connectorId="b" fallback={<span>card limit badge</span>} />);
+    expect(screen.getAllByText('Limited')).toHaveLength(1);
+    expect(screen.queryByText('card limit badge')).toBeNull();
+    cleanup();
+    show(<ConnectorLicenseBadge connectorId="s3" fallback={<span>card limit badge</span>} />);
+    expect(screen.getByText('card limit badge')).toBeTruthy();
+  });
 });

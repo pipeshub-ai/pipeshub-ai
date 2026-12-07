@@ -108,6 +108,15 @@ class FakeConfigStore:
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [key for key in self.store if key.startswith(prefix)]
 
+    async def create_config_if_absent(self, key: str, value: object, **_: object) -> bool:
+        if key in self.store:
+            return False
+        self.store[key] = copy.deepcopy(value)
+        return True
+
+    async def delete_config(self, key: str) -> bool:
+        return self.store.pop(key, None) is not None
+
 
 def events(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
     """Every captured record with this event name, from any logger."""

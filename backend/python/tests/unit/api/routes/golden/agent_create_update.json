@@ -2112,6 +2112,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -2574,8 +2581,8 @@
      [
       {
        "agentKey": "<uuid-1>",
-       "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": \"high\", \"description\": \"d\", \"instructions\": \"ins\", \"knowledge\": [{\"_key\": \"<uuid-11>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{\\\"recordGroups\\\": [\\\"g1\\\"]}\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-12>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-7>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-8>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_gh_t1\", \"name\": \"t1\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-9>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"gh.t2\", \"name\": \"t2\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-10>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Linear X\", \"instanceId\": \"mi-2\", \"name\": \"linear_x\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m1_gpt-x\", \"m2\"], \"name\": \"Full\", \"sendUserContext\": false, \"serviceAccountUserId\": null, \"skills\": [{\"name\": \"mine\"}], \"startMessage\": \"hi\", \"systemPrompt\": \"sp\", \"tags\": [\"t1\", \"t2\"], \"toolsets\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira Cloud\", \"instanceId\": \"i-1\", \"instanceName\": \"Main\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"find\", \"fullName\": \"jira.search\", \"name\": \"search\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.get\", \"name\": \"get\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-6>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"webSearch\": \"tavily\"}",
-       "digest": "sha256:1747c79c5efcdd3681d9c5e87a21c6554fd595761d4b1388f26a4ec4b72677e7",
+       "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": \"high\", \"description\": \"d\", \"instructions\": \"ins\", \"knowledge\": [{\"_key\": \"<uuid-11>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c1\", \"filters\": \"{\\\"recordGroups\\\": [\\\"g1\\\"]}\", \"name\": \"c1\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-12>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c2\", \"filters\": \"{}\", \"name\": \"c2\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-7>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-8>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_gh_t1\", \"name\": \"t1\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-9>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"gh.t2\", \"name\": \"t2\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-10>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Linear X\", \"instanceId\": \"mi-2\", \"name\": \"linear_x\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m1_gpt-x\", \"m2\"], \"name\": \"Full\", \"sendUserContext\": false, \"serviceAccountUserId\": null, \"skills\": [{\"name\": \"mine\"}], \"startMessage\": \"hi\", \"systemPrompt\": \"sp\", \"tags\": [\"t1\", \"t2\"], \"toolsets\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira Cloud\", \"instanceId\": \"i-1\", \"instanceName\": \"Main\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"find\", \"fullName\": \"jira.search\", \"name\": \"search\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.get\", \"name\": \"get\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-6>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"webSearch\": \"tavily\"}",
+       "digest": "sha256:9c908e11f0952746474dac660ec9f6f08d4cde66c272540aa1c410319ea5f7aa",
        "id": "<uuid-1>-v1",
        "note": null,
        "orgId": "org-1",
@@ -2926,8 +2933,8 @@
     "<uuid-1>-v1": {
      "_key": "<uuid-1>-v1",
      "agentKey": "<uuid-1>",
-     "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": \"high\", \"description\": \"d\", \"instructions\": \"ins\", \"knowledge\": [{\"_key\": \"<uuid-11>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{\\\"recordGroups\\\": [\\\"g1\\\"]}\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-12>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-7>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-8>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_gh_t1\", \"name\": \"t1\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-9>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"gh.t2\", \"name\": \"t2\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-10>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Linear X\", \"instanceId\": \"mi-2\", \"name\": \"linear_x\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m1_gpt-x\", \"m2\"], \"name\": \"Full\", \"sendUserContext\": false, \"serviceAccountUserId\": null, \"skills\": [{\"name\": \"mine\"}], \"startMessage\": \"hi\", \"systemPrompt\": \"sp\", \"tags\": [\"t1\", \"t2\"], \"toolsets\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira Cloud\", \"instanceId\": \"i-1\", \"instanceName\": \"Main\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"find\", \"fullName\": \"jira.search\", \"name\": \"search\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.get\", \"name\": \"get\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-6>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"webSearch\": \"tavily\"}",
-     "digest": "sha256:1747c79c5efcdd3681d9c5e87a21c6554fd595761d4b1388f26a4ec4b72677e7",
+     "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": \"high\", \"description\": \"d\", \"instructions\": \"ins\", \"knowledge\": [{\"_key\": \"<uuid-11>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c1\", \"filters\": \"{\\\"recordGroups\\\": [\\\"g1\\\"]}\", \"name\": \"c1\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-12>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c2\", \"filters\": \"{}\", \"name\": \"c2\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-7>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-8>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_gh_t1\", \"name\": \"t1\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-9>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"gh.t2\", \"name\": \"t2\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-10>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Linear X\", \"instanceId\": \"mi-2\", \"name\": \"linear_x\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m1_gpt-x\", \"m2\"], \"name\": \"Full\", \"sendUserContext\": false, \"serviceAccountUserId\": null, \"skills\": [{\"name\": \"mine\"}], \"startMessage\": \"hi\", \"systemPrompt\": \"sp\", \"tags\": [\"t1\", \"t2\"], \"toolsets\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira Cloud\", \"instanceId\": \"i-1\", \"instanceName\": \"Main\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"find\", \"fullName\": \"jira.search\", \"name\": \"search\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.get\", \"name\": \"get\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-6>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"webSearch\": \"tavily\"}",
+     "digest": "sha256:9c908e11f0952746474dac660ec9f6f08d4cde66c272540aa1c410319ea5f7aa",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-13>",
@@ -3029,6 +3036,13 @@
     "get_user_by_user_id",
     [
      "u-bob"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
     ],
     {}
    ],
@@ -3152,8 +3166,8 @@
      [
       {
        "agentKey": "<uuid-1>",
-       "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": null, \"description\": \"AI agent for task automation\", \"instructions\": null, \"knowledge\": [{\"_key\": \"<uuid-2>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-bob\", \"filters\": \"{\\\"x\\\": 1}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [], \"models\": [], \"name\": \"K\", \"sendUserContext\": true, \"serviceAccountUserId\": null, \"skills\": [], \"startMessage\": \"Hello! How can I help you today?\", \"systemPrompt\": \"You are a workplace productivity assistant. Help users with their connected work tools.\", \"tags\": [], \"toolsets\": [], \"webSearch\": null}",
-       "digest": "sha256:4d6594b4e7ac5e2b6b092d4518aac7827a569ea3ce63deccf5b182bfa6ec7567",
+       "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": null, \"description\": \"AI agent for task automation\", \"instructions\": null, \"knowledge\": [{\"_key\": \"<uuid-2>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-bob\", \"displayName\": \"c1\", \"filters\": \"{\\\"x\\\": 1}\", \"name\": \"c1\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [], \"models\": [], \"name\": \"K\", \"sendUserContext\": true, \"serviceAccountUserId\": null, \"skills\": [], \"startMessage\": \"Hello! How can I help you today?\", \"systemPrompt\": \"You are a workplace productivity assistant. Help users with their connected work tools.\", \"tags\": [], \"toolsets\": [], \"webSearch\": null}",
+       "digest": "sha256:5cb51cf502cdacb1c4fe80250dd395e1ec693b1680c5d19f17c5837f52b79a59",
        "id": "<uuid-1>-v1",
        "note": null,
        "orgId": "org-1",
@@ -3304,8 +3318,8 @@
     "<uuid-1>-v1": {
      "_key": "<uuid-1>-v1",
      "agentKey": "<uuid-1>",
-     "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": null, \"description\": \"AI agent for task automation\", \"instructions\": null, \"knowledge\": [{\"_key\": \"<uuid-2>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-bob\", \"filters\": \"{\\\"x\\\": 1}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [], \"models\": [], \"name\": \"K\", \"sendUserContext\": true, \"serviceAccountUserId\": null, \"skills\": [], \"startMessage\": \"Hello! How can I help you today?\", \"systemPrompt\": \"You are a workplace productivity assistant. Help users with their connected work tools.\", \"tags\": [], \"toolsets\": [], \"webSearch\": null}",
-     "digest": "sha256:4d6594b4e7ac5e2b6b092d4518aac7827a569ea3ce63deccf5b182bfa6ec7567",
+     "definition": "{\"apiToolsetTools\": [], \"defaultReasoningEffort\": null, \"description\": \"AI agent for task automation\", \"instructions\": null, \"knowledge\": [{\"_key\": \"<uuid-2>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-bob\", \"displayName\": \"c1\", \"filters\": \"{\\\"x\\\": 1}\", \"name\": \"c1\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [], \"models\": [], \"name\": \"K\", \"sendUserContext\": true, \"serviceAccountUserId\": null, \"skills\": [], \"startMessage\": \"Hello! How can I help you today?\", \"systemPrompt\": \"You are a workplace productivity assistant. Help users with their connected work tools.\", \"tags\": [], \"toolsets\": [], \"webSearch\": null}",
+     "digest": "sha256:5cb51cf502cdacb1c4fe80250dd395e1ec693b1680c5d19f17c5837f52b79a59",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-3>",
@@ -4395,6 +4409,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -4785,6 +4806,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "begin_transaction",
     [
      "<collections>"
@@ -5034,6 +5062,13 @@
     "get_user_by_user_id",
     [
      "u-alice"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
+     "org-1"
     ],
     {}
    ],
@@ -7898,7 +7933,7 @@
    "status": "success",
    "version": {
     "agentKey": "private",
-    "digest": "sha256:45d571974da44d67812a366028eafa170952f2499b823bb41b257c260efb9389",
+    "digest": "sha256:9805db97698a6a8aac06aca38e8189c7e892263708adb7ed006d37ed56c20e23",
     "note": null,
     "publishedAtTimestamp": "<ts>",
     "publishedBy": "u-alice",
@@ -7928,6 +7963,13 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
      "org-1"
     ],
     {}
@@ -8363,8 +8405,8 @@
      [
       {
        "agentKey": "private",
-       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-4>\", \"connectorId\": \"c9\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-3>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Gh\", \"instanceId\": \"mi\", \"name\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m_n\"], \"name\": \"All\", \"skills\": [{\"name\": \"mine\"}], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
-       "digest": "sha256:45d571974da44d67812a366028eafa170952f2499b823bb41b257c260efb9389",
+       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-4>\", \"connectorId\": \"c9\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c9\", \"filters\": \"{}\", \"name\": \"c9\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-3>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Gh\", \"instanceId\": \"mi\", \"name\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m_n\"], \"name\": \"All\", \"skills\": [{\"name\": \"mine\"}], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
+       "digest": "sha256:9805db97698a6a8aac06aca38e8189c7e892263708adb7ed006d37ed56c20e23",
        "id": "private-v1",
        "note": null,
        "orgId": "org-1",
@@ -8565,8 +8607,8 @@
     "private-v1": {
      "_key": "private-v1",
      "agentKey": "private",
-     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-4>\", \"connectorId\": \"c9\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-3>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Gh\", \"instanceId\": \"mi\", \"name\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m_n\"], \"name\": \"All\", \"skills\": [{\"name\": \"mine\"}], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
-     "digest": "sha256:45d571974da44d67812a366028eafa170952f2499b823bb41b257c260efb9389",
+     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-4>\", \"connectorId\": \"c9\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c9\", \"filters\": \"{}\", \"name\": \"c9\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"<uuid-3>\", \"allTools\": true, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Gh\", \"instanceId\": \"mi\", \"name\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [\"m_n\"], \"name\": \"All\", \"skills\": [{\"name\": \"mine\"}], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
+     "digest": "sha256:9805db97698a6a8aac06aca38e8189c7e892263708adb7ed006d37ed56c20e23",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-5>",
@@ -9282,6 +9324,13 @@
     {}
    ],
    [
+    "get_org_apps",
+    [
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9559,6 +9608,13 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
      "org-1"
     ],
     {}
@@ -9845,7 +9901,7 @@
    "status": "success",
    "version": {
     "agentKey": "private",
-    "digest": "sha256:acfaf92d1d6dc4a59ce76c6f107836b6ed335189af407e7f3cd93ef97e3d451c",
+    "digest": "sha256:226a0cc324dfb55e6deec66d7fe8befa75c929240a2c310d9a2d8cdeb3d157d8",
     "note": null,
     "publishedAtTimestamp": "<ts>",
     "publishedBy": "u-alice",
@@ -9875,6 +9931,13 @@
     "get_agent",
     [
      "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
+    "get_org_apps",
+    [
      "org-1"
     ],
     {}
@@ -10021,8 +10084,8 @@
      [
       {
        "agentKey": "private",
-       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-1>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{\\\"a\\\": 1}\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-2>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
-       "digest": "sha256:acfaf92d1d6dc4a59ce76c6f107836b6ed335189af407e7f3cd93ef97e3d451c",
+       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-1>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c1\", \"filters\": \"{\\\"a\\\": 1}\", \"name\": \"c1\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-2>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c2\", \"filters\": \"{}\", \"name\": \"c2\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
+       "digest": "sha256:226a0cc324dfb55e6deec66d7fe8befa75c929240a2c310d9a2d8cdeb3d157d8",
        "id": "private-v1",
        "note": null,
        "orgId": "org-1",
@@ -10194,8 +10257,8 @@
     "private-v1": {
      "_key": "private-v1",
      "agentKey": "private",
-     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-1>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{\\\"a\\\": 1}\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-2>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"filters\": \"{}\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
-     "digest": "sha256:acfaf92d1d6dc4a59ce76c6f107836b6ed335189af407e7f3cd93ef97e3d451c",
+     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"<uuid-1>\", \"connectorId\": \"c1\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c1\", \"filters\": \"{\\\"a\\\": 1}\", \"name\": \"c1\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-2>\", \"connectorId\": \"c2\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"c2\", \"filters\": \"{}\", \"name\": \"c2\", \"type\": \"APP\", \"updatedAtTimestamp\": \"<ts>\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
+     "digest": "sha256:226a0cc324dfb55e6deec66d7fe8befa75c929240a2c310d9a2d8cdeb3d157d8",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-3>",
@@ -10258,7 +10321,7 @@
    "status": "success",
    "version": {
     "agentKey": "private",
-    "digest": "sha256:79c25afa591ce4e5f991f93c6e9c90e70366c81f2bdddce3b81ebd146ec8d59d",
+    "digest": "sha256:a931a055bb0a6b89fe5da82e7d6628bdbd6743df2986b5012b9d82305fcfffca",
     "note": null,
     "publishedAtTimestamp": "<ts>",
     "publishedBy": "u-alice",
@@ -10386,8 +10449,8 @@
      [
       {
        "agentKey": "private",
-       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
-       "digest": "sha256:79c25afa591ce4e5f991f93c6e9c90e70366c81f2bdddce3b81ebd146ec8d59d",
+       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
+       "digest": "sha256:a931a055bb0a6b89fe5da82e7d6628bdbd6743df2986b5012b9d82305fcfffca",
        "id": "private-v1",
        "note": null,
        "orgId": "org-1",
@@ -10530,8 +10593,8 @@
     "private-v1": {
      "_key": "private-v1",
      "agentKey": "private",
-     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
-     "digest": "sha256:79c25afa591ce4e5f991f93c6e9c90e70366c81f2bdddce3b81ebd146ec8d59d",
+     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
+     "digest": "sha256:a931a055bb0a6b89fe5da82e7d6628bdbd6743df2986b5012b9d82305fcfffca",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-1>",
@@ -11423,7 +11486,7 @@
    "status": "success",
    "version": {
     "agentKey": "private",
-    "digest": "sha256:339b9ea527543303e0f77886e77731203ab4ed773f02a514b8cf8b83baa3fc7d",
+    "digest": "sha256:ac4d51a3c3c1acbec49e88ae7b313fbb5ccfb4ac637925597eb7b6a58d4d5e9e",
     "note": null,
     "publishedAtTimestamp": "<ts>",
     "publishedBy": "u-alice",
@@ -11631,8 +11694,8 @@
      [
       {
        "agentKey": "private",
-       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [{\"_key\": \"<uuid-1>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_github_t\", \"name\": \"t\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
-       "digest": "sha256:339b9ea527543303e0f77886e77731203ab4ed773f02a514b8cf8b83baa3fc7d",
+       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [{\"_key\": \"<uuid-1>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_github_t\", \"name\": \"t\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
+       "digest": "sha256:ac4d51a3c3c1acbec49e88ae7b313fbb5ccfb4ac637925597eb7b6a58d4d5e9e",
        "id": "private-v1",
        "note": null,
        "orgId": "org-1",
@@ -11813,8 +11876,8 @@
     "private-v1": {
      "_key": "private-v1",
      "agentKey": "private",
-     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [{\"_key\": \"<uuid-1>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_github_t\", \"name\": \"t\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
-     "digest": "sha256:339b9ea527543303e0f77886e77731203ab4ed773f02a514b8cf8b83baa3fc7d",
+     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [{\"_key\": \"<uuid-1>\", \"allTools\": false, \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Github\", \"instanceId\": \"mi-1\", \"name\": \"github\", \"tools\": [{\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"mcp_github_t\", \"name\": \"t\", \"toolsetName\": \"github\", \"updatedAtTimestamp\": \"<ts>\"}], \"typeId\": \"gh\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"ts-old\", \"name\": \"jira\", \"tools\": [{\"_key\": \"tool-old\", \"fullName\": \"jira.search\", \"name\": \"search\"}]}]}",
+     "digest": "sha256:ac4d51a3c3c1acbec49e88ae7b313fbb5ccfb4ac637925597eb7b6a58d4d5e9e",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-3>",
@@ -15740,7 +15803,7 @@
    "status": "success",
    "version": {
     "agentKey": "private",
-    "digest": "sha256:aaf2e6e03cd17b9ecc3e942e9825a9903814d7f1c9ba020ce0899f473ab62f7e",
+    "digest": "sha256:b05abe6c93d39926b8ccaad585c467c07255a79bf4c997b2cae1aec24448529d",
     "note": null,
     "publishedAtTimestamp": "<ts>",
     "publishedBy": "u-alice",
@@ -15886,8 +15949,8 @@
      [
       {
        "agentKey": "private",
-       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": []}",
-       "digest": "sha256:aaf2e6e03cd17b9ecc3e942e9825a9903814d7f1c9ba020ce0899f473ab62f7e",
+       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": []}",
+       "digest": "sha256:b05abe6c93d39926b8ccaad585c467c07255a79bf4c997b2cae1aec24448529d",
        "id": "private-v1",
        "note": null,
        "orgId": "org-1",
@@ -16019,8 +16082,8 @@
     "private-v1": {
      "_key": "private-v1",
      "agentKey": "private",
-     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": []}",
-     "digest": "sha256:aaf2e6e03cd17b9ecc3e942e9825a9903814d7f1c9ba020ce0899f473ab62f7e",
+     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": []}",
+     "digest": "sha256:b05abe6c93d39926b8ccaad585c467c07255a79bf4c997b2cae1aec24448529d",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-1>",
@@ -16717,7 +16780,7 @@
    "status": "success",
    "version": {
     "agentKey": "private",
-    "digest": "sha256:f17a2551e3dea197549b7f2bdb4b4df33d6f2a882919990aff411f8ea871c373",
+    "digest": "sha256:125aaafc6ff77f55bd2a8842cb409b63d8c8cc3784aa77de9e7ed868b5ad10c9",
     "note": null,
     "publishedAtTimestamp": "<ts>",
     "publishedBy": "u-alice",
@@ -17003,8 +17066,8 @@
      [
       {
        "agentKey": "private",
-       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"instanceId\": \"inst-1\", \"instanceName\": \"S\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.b\", \"name\": \"b\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
-       "digest": "sha256:f17a2551e3dea197549b7f2bdb4b4df33d6f2a882919990aff411f8ea871c373",
+       "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"instanceId\": \"inst-1\", \"instanceName\": \"S\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.b\", \"name\": \"b\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
+       "digest": "sha256:125aaafc6ff77f55bd2a8842cb409b63d8c8cc3784aa77de9e7ed868b5ad10c9",
        "id": "private-v1",
        "note": null,
        "orgId": "org-1",
@@ -17222,8 +17285,8 @@
     "private-v1": {
      "_key": "private-v1",
      "agentKey": "private",
-     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"filters\": \"{}\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"instanceId\": \"inst-1\", \"instanceName\": \"S\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.b\", \"name\": \"b\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
-     "digest": "sha256:f17a2551e3dea197549b7f2bdb4b4df33d6f2a882919990aff411f8ea871c373",
+     "definition": "{\"description\": \"alice only\", \"knowledge\": [{\"_key\": \"k-old\", \"connectorId\": \"c-old\", \"displayName\": \"c-old\", \"filters\": \"{}\", \"name\": \"c-old\", \"type\": \"UNKNOWN\"}], \"mcpServers\": [{\"_key\": \"mcp-old\", \"instanceId\": \"old\"}], \"models\": [], \"name\": \"Agent private\", \"skills\": [], \"systemPrompt\": \"old prompt\", \"tags\": [\"a\"], \"toolsets\": [{\"_key\": \"<uuid-1>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Slack\", \"instanceId\": \"inst-1\", \"instanceName\": \"S\", \"name\": \"slack\", \"tools\": [{\"_key\": \"<uuid-3>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"slack.send\", \"name\": \"send\", \"toolsetName\": \"slack\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}, {\"_key\": \"<uuid-2>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"displayName\": \"Jira\", \"name\": \"jira\", \"tools\": [{\"_key\": \"<uuid-4>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.a\", \"name\": \"a\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}, {\"_key\": \"<uuid-5>\", \"createdAtTimestamp\": \"<ts>\", \"createdBy\": \"k-alice\", \"description\": \"\", \"fullName\": \"jira.b\", \"name\": \"b\", \"toolsetName\": \"jira\", \"updatedAtTimestamp\": \"<ts>\"}], \"type\": \"app\", \"updatedAtTimestamp\": \"<ts>\", \"userId\": \"u-alice\"}]}",
+     "digest": "sha256:125aaafc6ff77f55bd2a8842cb409b63d8c8cc3784aa77de9e7ed868b5ad10c9",
      "note": null,
      "orgId": "org-1",
      "publishId": "<publish-6>",
