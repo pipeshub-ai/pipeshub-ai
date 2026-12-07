@@ -1,4 +1,5 @@
-"""The AI mode of a test whose configuration service is a mock: cloud, as a store with no ``aiMode`` saved reads.
+"""The AI mode of a test whose configuration service is a mock or a placeholder: cloud, as a store with no ``aiMode``
+saved reads.
 
 The model funnel and every model client's request hook resolve the org's AI mode (``app/ai_mode/runtime.py``). A
 mock configuration service is not a store the resolver can read (its change-feed clock is a mock), and an unreadable
@@ -20,7 +21,8 @@ def _ai_mode_of_a_mock_config_is_cloud(monkeypatch):  # noqa: ANN202
     real = runtime.resolve_for_call
 
     async def resolve_for_call(config_service, org_id=None):  # noqa: ANN202
-        if isinstance(config_service, NonCallableMock):
+        # A mock, or a placeholder a test passes where no configuration is read (it has no get_config).
+        if isinstance(config_service, NonCallableMock) or not hasattr(config_service, "get_config"):
             from app.ai_mode.contract import CLOUD, load_contract
             from app.ai_mode.resolver import ResolvedMode
 
