@@ -2755,8 +2755,11 @@ apply_requested_image_source() {
     die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
   fi
   # A local build is tagged "local", which no registry has: pulling it would fail and start the cached build again.
-  if [[ "$requested" == prebuilt && "${CLI_VERSION:-${PIPESHUB_VERSION:-${IMAGE_TAG:-}}}" == local ]]; then
-    die "This install's image tag is \"local\", which only a build makes. Pass --version with the release to pull, e.g. --version latest."
+  # Only --upgrade applies --version to a reused .env, so elsewhere the saved tag is the one that would be pulled.
+  local tag="${IMAGE_TAG:-}"
+  if $FLAG_UPGRADE; then tag="${CLI_VERSION:-${PIPESHUB_VERSION:-$tag}}"; fi
+  if [[ "$requested" == prebuilt && "$tag" == local ]]; then
+    die "This install's image tag is \"local\", which only a build makes. Pass --upgrade --version with the release to pull, e.g. --upgrade --version latest."
   fi
   info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
   IMAGE_SOURCE="$requested"
