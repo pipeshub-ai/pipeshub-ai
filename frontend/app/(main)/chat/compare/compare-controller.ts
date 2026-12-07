@@ -269,8 +269,16 @@ export function discardCompare(slotId: string): void {
 
 /** Sending the next message without choosing keeps the primary and drops the branch first. */
 export function settleBeforeSend(slotId: string): Promise<void> | null {
-  return !turnOf(slotId) ? null : dropCompare(slotId, { cancelPrimary: false });
+  // dropCompare forgets the turn before the server has the choice, so a second send must wait on the same promise.
+  const pending = settlingBySlot.get(slotId);
+  if (pending) return pending;
+  if (!turnOf(slotId)) return null;
+  const settling = dropCompare(slotId, { cancelPrimary: false }).finally(() => settlingBySlot.delete(slotId));
+  settlingBySlot.set(slotId, settling);
+  return settling;
 }
+
+const settlingBySlot = new Map<string, Promise<void>>();
 
 async function reloadPrimary(slotId: string, convId: string): Promise<void> {
   try {

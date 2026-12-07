@@ -507,8 +507,12 @@ describe('leaving the comparison', () => {
     expect(queueSend(primarySlotId, { query: 'And Q4?' })).toBe(true);
 
     expect(sendNextQueued(primarySlotId)).toBe(false);
+    // Asked again while the choice is still on its way: it waits too.
+    expect(sendNextQueued(primarySlotId)).toBe(false);
+    expect(slotOf(primarySlotId).queue).toHaveLength(1);
 
     await vi.waitFor(() => expect(events).toContain(`stream ${PRIMARY}`));
+    expect(events).toContain('choose primary');
     expect(events.indexOf('choose primary')).toBeLessThan(events.indexOf(`stream ${PRIMARY}`));
     expect(turn()).toBeUndefined();
   });
