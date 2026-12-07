@@ -355,6 +355,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       ],
       default: undefined,
     },
+    // Text typed after a card: whether it answered the card or was a request of its own, decided when it was stored.
+    openCardReply: { type: Boolean, default: undefined },
     // `bot_response`: a block of answer choices (ids and the label only; titles are resolved when a reader opens the message).
     answerChoices: {
       type: new Schema(

@@ -93,13 +93,22 @@ def any_card_shown(previous_conversations: list[dict[str, Any]] | None) -> bool:
     return any(_turn_showed_card(turn) for turn in previous_conversations or [])
 
 
+#: A typed message's history turn field: whether it answered the card it followed, as decided when it was stored.
+OPEN_CARD_REPLY_FIELD = "openCardReply"
+
+
 def _is_card_reply(turns: list[dict[str, Any]], index: int) -> bool:
     """A user message that answers a card: tapped answers to a card shown before it, or text typed
-    while the card was open. Answers with no card before them were run as a request of their own."""
+    while the card was open. Answers with no card before them were run as a request of their own.
+    Text typed after a card is read as the server decided when it stored the message (``openCardReply``),
+    never against the clock of a later read; a message stored before that was decided is the card's reply."""
     content = str(turns[index].get("content") or "")
     if is_ask_user_question_resume_query(content):
         return any_card_shown(turns[:index])
-    return index > 0 and _turn_showed_card(turns[index - 1])
+    if not (index > 0 and _turn_showed_card(turns[index - 1])):
+        return False
+    decided = turns[index].get(OPEN_CARD_REPLY_FIELD)
+    return decided if isinstance(decided, bool) else True
 
 
 def _card_expired(turn: Any, now: datetime | None = None) -> bool:  # noqa: ANN401
@@ -128,15 +137,20 @@ def _card_expired(turn: Any, now: datetime | None = None) -> bool:  # noqa: ANN4
 
 def is_open_card_reply(
     previous_conversations: list[dict[str, Any]] | None, query: str | None, *, now: datetime | None = None,
+    open_card_reply: bool | None = None,
 ) -> bool:
     """Whether `query`, typed rather than tapped, answers the card the last reply ended on. A card past its expiry
-    is no longer open: what is typed after it is a request of its own."""
+    is no longer open: what is typed after it is a request of its own. `open_card_reply`: what the server decided
+    when it stored the message (`OPEN_CARD_REPLY_FIELD`), which every later read of the history keeps; the clock
+    (`now`) decides only when it sent none."""
     if not isinstance(query, str) or not query.strip():
         return False
     if is_ask_user_question_resume_query(query) or is_tool_approval_resume_query(query):
         return False
     if not previous_conversations or not _turn_showed_card(previous_conversations[-1]):
         return False
+    if open_card_reply is not None:
+        return open_card_reply
     return not _card_expired(previous_conversations[-1], now)
 
 
@@ -316,10 +330,12 @@ def resolve_card_resume(
     conversation_id: str | None = None,
     run_id: str | None = None,
     question_uuids: set[str] | None = None,
+    open_card_reply: bool | None = None,
 ) -> tuple[str | None, str]:
     """`(answers, goal query)` for a chat with one person. The answers are the tapped selections,
     or the text typed while a card was open (no resume prefix then). `question_uuids`: the checked
-    ids a tapped reply carried, which find the card it answers."""
+    ids a tapped reply carried, which find the card it answers. `open_card_reply`: whether typed text
+    answers the open card, as decided when the message was stored (`is_open_card_reply`)."""
     answers = query if is_ask_user_question_resume_query(query) else None
     # Answers with no card in the history to answer (sent by hand, or the card's turn is not in
     # this requester's history) are an ordinary message: resuming would drop their text and
@@ -329,7 +345,7 @@ def resolve_card_resume(
         answers = None
     # Typing instead of tapping answers the open card, as when a chat asks in text. A message
     # that carries files answers it too: every later reader of the history counts it so.
-    typed = answers is None and is_open_card_reply(previous_conversations, query)
+    typed = answers is None and is_open_card_reply(previous_conversations, query, open_card_reply=open_card_reply)
     if typed:
         answers = query
     if answers or approval_resume:

@@ -313,6 +313,11 @@ export interface IMessage {
   command?: RunCommand;
   /** `user_query` replying to a question card: the options it picked, by id, beside the `User selections:` text. */
   answers?: ICardAnswer[];
+  /**
+   * Text typed after a card: whether it answered the card (true) or was a request of its own once the card had expired
+   * (false), decided when it was stored (`openCardReply`). Absent on any other message, and on one stored before.
+   */
+  openCardReply?: boolean;
   /** `bot_response`: choices offered under the answer, as ids and a label (never shown to a reader who does not own the chat). */
   answerChoices?: IAnswerChoices;
   // Reference data for follow-up queries (IDs from tool responses)

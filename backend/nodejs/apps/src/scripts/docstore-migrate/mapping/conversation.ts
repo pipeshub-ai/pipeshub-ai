@@ -92,6 +92,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'sourcesRead',
   'answers',
   'answerChoices',
+  'openCardReply',
 ];
 
 const jsonArray = (col: string, path: string): FieldMap => ({

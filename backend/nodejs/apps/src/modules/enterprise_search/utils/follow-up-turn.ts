@@ -74,6 +74,8 @@ export interface FollowUpBody extends Partial<IAIModel>, TurnBody {
   resume?: { toolCallMessageId: string };
   /** A card reply's option ids; kept only as far as they check against the conversation's saved cards. */
   answers?: ICardAnswer[];
+  /** Set by the server (`keptCardReply`): whether text typed after a card answers it. Never taken from the client. */
+  openCardReply?: boolean;
   [field: string]: unknown;
 }
 
@@ -131,7 +133,12 @@ export async function appendPlainFollowUp(
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    {
+      authorUserId,
+      ...(body.openCardReply !== undefined && {
+        openCardReply: body.openCardReply,
+      }),
+    },
     // Checked against the conversation's saved cards before any extension appends (`appendFollowUpQuery`).
     body.answers,
   );
@@ -299,6 +306,10 @@ const keepCardReply = async (input: FollowUpAppendInput): Promise<void> => {
   );
   body.query = reply.query;
   setCardAnswers(body, reply.answers);
+  // Decided here, from the saved card, whatever the client sent: stored with the message and sent to the AI backend.
+  if (reply.openCardReply === undefined)
+    Reflect.deleteProperty(body, 'openCardReply');
+  else body.openCardReply = reply.openCardReply;
 };
 
 /** What the AI backend is told about a follow-up, through the turn extension. */

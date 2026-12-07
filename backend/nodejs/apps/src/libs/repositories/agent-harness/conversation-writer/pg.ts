@@ -81,7 +81,9 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
           typeof buildUserQueryMessage
         >[3],
         turn.command,
-        undefined,
+        turn.openCardReply !== undefined
+          ? { openCardReply: turn.openCardReply }
+          : undefined,
         turn.answers,
       ),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),

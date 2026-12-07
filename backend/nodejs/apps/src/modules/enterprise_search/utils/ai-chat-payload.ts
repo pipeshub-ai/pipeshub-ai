@@ -180,6 +180,10 @@ const assignCardAnswersToPayload = (
   if (Array.isArray(body.answers) && body.answers.length > 0) {
     payload.answers = body.answers;
   }
+  // Whether text typed after a card answers it, as the server decided when it stored the message (`keptCardReply`).
+  if (typeof body.openCardReply === 'boolean') {
+    payload.openCardReply = body.openCardReply;
+  }
 };
 
 /**

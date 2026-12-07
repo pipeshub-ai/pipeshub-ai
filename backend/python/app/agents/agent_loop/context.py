@@ -275,6 +275,9 @@ class AgentContext(BaseModel):
     # A card reply's option ids (`card_answers.CardAnswer`), as sent; the build keeps them only once they check
     # against a card the history showed.
     card_answers: tuple[Any, ...] = ()
+    # Whether text typed after a card answers it, as the server decided when it stored the message; None: not decided
+    # (the card's expiry is read against the clock).
+    open_card_reply: bool | None = None
     # The pick that started this turn (`answer_choices.ChosenAnswerChoice`): the turn answers the question again
     # with that choice applied, and only read-only tools may run.
     answer_choice: Any = None
@@ -657,6 +660,7 @@ class AgentContext(BaseModel):
             chat_streaming=state.get("chat_streaming", True) is not False,
             tool_approval=_tool_approval_answer(state.get("tool_approval")),
             card_answers=_card_answers(state.get("card_answers")),
+            open_card_reply=state.get("open_card_reply") if isinstance(state.get("open_card_reply"), bool) else None,
             answer_choice=_answer_choice(state.get("answer_choice")),
             schedule_firing_id=firing_id if isinstance(firing_id, str) else None,
             ask_deadline=ask_deadline,

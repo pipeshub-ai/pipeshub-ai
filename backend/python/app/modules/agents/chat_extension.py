@@ -140,6 +140,7 @@ class ChatExtension:
             query, context.previous_conversations, approval_resume=approval_resume,
             conversation_id=context.conversation_id, run_id=context.run_id,
             question_uuids=answer_uuids(getattr(context, "card_answers", ()) or ()) or None,
+            open_card_reply=getattr(context, "open_card_reply", None),
         )
 
     def install_run_hooks(

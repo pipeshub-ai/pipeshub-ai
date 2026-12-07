@@ -433,7 +433,11 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
     };
 
     /** A durable turn that ends on the card, saved by the durable writer, then the reply admitted with `answers`. */
-    const replied = async (answers: Array<{ questionUuid: string; optionIds: string[] }>, card: unknown = CARD) => {
+    const replied = async (
+      answers: Array<{ questionUuid: string; optionIds: string[] }> | undefined,
+      card: unknown = CARD,
+      query = REPLY,
+    ) => {
       const h = harness();
       await (h as ContractHarness & { availability: WorkerFeatureAvailability }).availability.observe(['card_answers']);
       const first = await h.admit(ask('Which policy applies to travel?'));
@@ -455,11 +459,33 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       });
       const second = await h.admit({
         sessionId: first.sessionId,
-        input: { ...ask(REPLY).input, cardAnswers: answers },
+        input: { ...ask(query).input, ...(answers !== undefined ? { cardAnswers: answers } : {}) },
       });
       const messages = await sessionMessages(first.sessionId);
       const claimedReply = await h.claim(second.run);
-      return { messages, reply: messages.filter((m) => m.messageType === 'user_query').at(-1), input: claimedReply.input };
+      /** The reply's run answers, and the person sends `next`: the claim of that later run. */
+      const admitNext = async (next: string) => {
+        await h.service.commit({
+          commandId: `${second.run.runId}:answer`,
+          orgId: second.run.orgId,
+          runId: second.run.runId,
+          workerId: 'worker-a',
+          attemptId: 'attempt-worker-a',
+          fence: claimedReply.fence,
+          events: [workerEvent('x.pipeshub.answer.finalized', { outcome: 'answered', answer: 'Here it is.', partTexts: ['Here it is.'], citations: [], confidence: null }, { critical: false })],
+          legacyEvents: [],
+          transition: { status: 'completed', outcome: 'answer' },
+          outbox: [],
+        });
+        const third = await h.admit({ sessionId: first.sessionId, ...ask(next) });
+        return await h.claim(third.run);
+      };
+      return {
+        messages,
+        reply: messages.filter((m) => m.messageType === 'user_query').at(-1),
+        input: claimedReply.input,
+        session: { admitNext },
+      };
     };
 
     it('the run gets the checked ids and the reply\'s saved message keeps them, text disagreeing', async () => {
@@ -471,6 +497,30 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       expect(reply?.content).to.equal(REPLY);
       expect(reply?.answers).to.deep.equal(ids);
       expect(input?.cardAnswers).to.deep.equal(ids);
+    });
+
+    describe('typed rather than tapped', () => {
+      it('while the card is open, the text answers it, and the saved message keeps that', async () => {
+        const { reply } = await replied(undefined, CARD, 'the travel one');
+        expect(reply?.openCardReply).to.equal(true);
+      });
+
+      it('once the card has expired, the text is a request of its own, and every later run reads it so', async () => {
+        // Before the harness clock's start (`START`), so expired when the reply is admitted.
+        const expired = { ...CARD, expiresAt: '1970-01-01T00:00:00.000Z' };
+        const { reply, session } = await replied(undefined, expired, 'Summarise the expense policy');
+        expect(reply?.openCardReply).to.equal(false);
+        const later = await session.admitNext('And the travel one?');
+        const typed = (later.input?.previousConversations ?? []).find(
+          (turn: Record<string, unknown>) => turn['content'] === 'Summarise the expense policy',
+        );
+        expect(typed).to.include({ role: 'user_query', openCardReply: false });
+      });
+
+      it('a tapped reply is not decided: its ids say what it answers', async () => {
+        const { reply } = await replied([{ questionUuid: 'q-policy', optionIds: ['opt_expense_policy'] }]);
+        expect(reply).to.not.have.property('openCardReply');
+      });
     });
 
     describe('on a card of records', () => {

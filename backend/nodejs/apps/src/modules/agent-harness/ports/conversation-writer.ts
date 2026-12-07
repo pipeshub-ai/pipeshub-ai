@@ -19,6 +19,8 @@ export interface UserTurn {
   command?: RunCommand;
   /** A card reply's option ids, already checked against the cards its conversation showed. */
   answers?: Array<{ questionUuid: string; optionIds: string[]; text?: string }>;
+  /** Text typed after a card: whether it answers the card, decided at admission (`historyOpenCardReply`). */
+  openCardReply?: boolean;
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';

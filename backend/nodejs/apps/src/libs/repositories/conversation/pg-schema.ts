@@ -72,6 +72,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'limits',
     'earlierResults',
     'sourcesRead',
+    'openCardReply',
   ]);
   const v = isObj(m) ? m : {};
   if (isObj(v.errorStop))

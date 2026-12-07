@@ -13,6 +13,7 @@ import {
 import mongoose, { ClientSession, Types } from 'mongoose';
 import {
   checkedHistoryCardAnswers,
+  historyOpenCardReply,
   STORED_CARD_OPTIONS,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
@@ -566,6 +567,14 @@ export class MongoRunAdmissionStore
           input = { ...input, query: replyText };
           turn = { ...turn, query: replyText };
         }
+        // Text typed after a card is the card's answer or a request of its own as of now, the run's admission: kept with
+        // the message, so every later read agrees with the run (which decides it as of the same time).
+        const open = historyOpenCardReply(
+          previousConversations,
+          input.query,
+          now,
+        );
+        if (open !== undefined) turn = { ...turn, openCardReply: open };
 
         if (command.sessionId !== null && sessionCounter?.compactRequest) {
           // The person's /compact waiting on the session (SLASH2 C2): this run takes it, in this transaction.

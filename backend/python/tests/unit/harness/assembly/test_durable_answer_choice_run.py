@@ -223,3 +223,22 @@ def test_the_run_reads_a_reply_as_its_ids_say_when_the_text_names_another_option
 def test_a_reply_whose_ids_do_not_check_keeps_its_text() -> None:
     assert _run(_ids("u-policy", "opt-made-up"), query=POLICY_TEXT, previous=POLICY_HISTORY).query == POLICY_TEXT
     assert _run(query=POLICY_TEXT, previous=POLICY_HISTORY).query == POLICY_TEXT
+
+
+def _admitted(at_ms: int, query: str) -> RunContext:
+    expiring = (HISTORY[0], {**HISTORY[1], "tool_results": [
+        {**row, "result": {**row["result"], "expiresAt": "2026-01-02T00:00:00.000Z"}} for row in HISTORY[1]["tool_results"]
+    ]})
+    spec = w.pinned_spec(**_full_grant(w.agent_doc()))
+    claim = w.claim(spec, query=query, previous=list(expiring))
+    return RunContext.from_claim(dataclasses.replace(claim, run=claim.run.model_copy(update={"created_at": at_ms})))  # type: ignore[union-attr]
+
+
+def test_text_typed_after_a_card_is_read_as_of_the_runs_admission_not_its_claim() -> None:
+    """Node decided the message when it admitted the run (and keeps that decision in the history); the run decides it
+    the same way however long it waited for a worker, so the run and every later read agree."""
+    before, after = 1767225600000, 1767398400000  # 2026-01-01, 2026-01-03 (the card expires 2026-01-02)
+    assert _admitted(before, "the second handbook").open_card_reply is True
+    assert _admitted(after, "the second handbook").open_card_reply is False
+    # A tapped reply is not text typed at the card.
+    assert _admitted(before, TEXT).open_card_reply is False

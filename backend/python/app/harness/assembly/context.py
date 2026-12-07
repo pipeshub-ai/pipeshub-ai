@@ -255,6 +255,9 @@ class RunContext(_Frozen):
     # A card reply's option ids that check against a card the conversation saved (``card_answers.checked_card_answers``),
     # as ``{questionUuid, optionIds, text?}``; ``()``: none sent, or they did not check (the reply's text is read).
     card_answers: tuple[dict[str, JsonValue], ...] = ()
+    # Whether the run's text, typed after a card, answers it: decided at the run's admission, when Node stored the
+    # message and decided it the same way, so this run and every later read of the history agree.
+    open_card_reply: bool = False
     # The pick that started this run (``{blockId, options: [{id, recordId?}]}``, resolved by the server from the block
     # it saved): the run answers the block's question again, and only read-only tools may run. ``None``: not a pick.
     answer_choice: dict[str, JsonValue] | None = None
@@ -434,6 +437,7 @@ class RunContext(_Frozen):
             previous_conversations=history,
             history_answers_only=ext.history is not None,
             card_answers=checked_answers,
+            open_card_reply=_open_card_reply(history, claim.input_text, run.created_at if run is not None else None),
             answer_choice=_answer_choice(snapshot),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
@@ -541,6 +545,14 @@ def _checked_card_answers(
         {"questionUuid": a.question_uuid, "optionIds": list(a.option_ids), **({"text": a.text} if a.text else {})}
         for a in checked_card_answers(history, sent)
     )
+
+
+def _open_card_reply(history: Sequence[Mapping[str, JsonValue]], text: str, admitted_at: int | None) -> bool:
+    """Whether ``text``, typed after a card, answers it, as of the run's admission (``admitted_at``, epoch ms)."""
+    from app.agents.agent_loop.resume import is_open_card_reply
+
+    at = datetime.fromtimestamp(admitted_at / 1000, tz=UTC) if admitted_at is not None else None
+    return is_open_card_reply([dict(turn) for turn in history], text, now=at)
 
 
 def _reply_as_its_ids_say(

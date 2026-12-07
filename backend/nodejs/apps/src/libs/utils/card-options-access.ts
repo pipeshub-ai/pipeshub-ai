@@ -586,6 +586,54 @@ export const isCardReply = (
   );
 };
 
+/** How a tapped reply or an approval's answer starts, after the whitespace Python's `str.lstrip()` removes. */
+// eslint-disable-next-line no-control-regex -- Python's str.lstrip() strips \x1c-\x1f too
+const ANSWER_PREFIX = /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:)/u;
+
+/**
+ * Whether `query`, typed after `rows` (the turn it follows, as `rowsBefore` gives it), answers the card that turn
+ * showed, as of `nowMs`. Undefined when there is nothing to decide: no text, a tapped reply or an approval's answer, or
+ * no card in the turn. True while a card of the turn is open (its expiry missing, unreadable or still to come); false
+ * once every card has expired, so the text is a request of its own. Decided once, when the message is stored, and kept
+ * with it (`openCardReply`): a later read never compares it with its own clock. Python's `is_open_card_reply` decides
+ * the same way.
+ */
+export const openCardReply = (
+  rows: readonly CardMessage[],
+  query: string,
+  nowMs: number,
+): boolean | undefined => {
+  if (query.trim() === '' || ANSWER_PREFIX.test(query)) return undefined;
+  const results = rows.flatMap((row) => [
+    ...(row.tools ?? []).filter(isCardTool).map((tool) => tool.toolResult),
+    ...(row.parts ?? []).filter(isCardPart).map((part) => part.resultPreview),
+  ]);
+  if (results.length === 0) return undefined;
+  return results.some((result) => {
+    const expiresAt = cardPayload(result)?.expiresAt;
+    const at =
+      typeof expiresAt === 'string' && TIME.test(expiresAt)
+        ? Date.parse(expiresAt)
+        : Number.NaN;
+    return Number.isNaN(at) || at > nowMs;
+  });
+};
+
+/**
+ * `openCardReply` for a message sent after a history (`previousConversations` turns, as a run reads them): the turn it
+ * follows is the history's last.
+ */
+export const historyOpenCardReply = (
+  turns: ReadonlyArray<Record<string, unknown>>,
+  query: string,
+  nowMs: number,
+): boolean | undefined => {
+  const last = historyMessages(turns.slice(-1))[0];
+  return last?.messageType === 'bot_response'
+    ? openCardReply([last], query, nowMs)
+    : undefined;
+};
+
 /** A card reply as a reader who does not own the conversation sees it: no text and no option ids. */
 export const hiddenCardReply = <M extends CardMessage>(message: M): M => {
   const { answers: _answers, ...rest } = message;

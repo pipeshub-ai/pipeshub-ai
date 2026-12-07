@@ -309,6 +309,45 @@ class TestTheHistoryAsSent:
         assert is_open_card_reply(_SENT_HISTORY, "Europe", now=datetime(2026, 1, 1, tzinfo=timezone.utc))
         assert not is_open_card_reply(_SENT_HISTORY, "Europe", now=datetime(2026, 1, 3, tzinfo=timezone.utc))
 
+    def test_a_request_typed_after_the_card_expired_stays_a_request_when_read_later(self) -> None:
+        """Card A expired, the person typed a new request (stored as one), that request asked card B, and the person
+        answered B: the answer resumes the new request, whatever the clock says when the history is read."""
+        from app.agents.agent_loop.resume import (
+            last_real_user_query,
+            resolve_card_resume,
+        )
+
+        card_b = {**_SAVED_CARD, "questions": [{**_SAVED_CARD["questions"][0], "uuid": "uuid-5",
+                                                "question": "Which quarter?"}]}
+        history = [
+            *_SENT_HISTORY,
+            {"role": "user_query", "content": "Summarise the travel policy", "openCardReply": False},
+            {"role": "bot_response", "content": "", "tool_results": [{**_SENT_HISTORY[1]["tool_results"][0],
+                                                                       "result": json.dumps(card_b)}]},
+        ]
+        reply = 'User selections:\n1. "Which quarter?" → Europe'
+        _, goal = resolve_card_resume(reply, history, question_uuids={"uuid-5"})
+        assert goal == "Summarise the travel policy"
+        assert last_real_user_query(history, "") == "Summarise the travel policy"
+
+    def test_a_typed_reply_stored_as_the_cards_answer_stays_one_after_the_card_expires(self) -> None:
+        from app.agents.agent_loop.factory import last_real_user_query
+
+        history = [*_SENT_HISTORY, {"role": "user_query", "content": "Europe", "openCardReply": True},
+                   {"role": "bot_response", "content": "Here is the report"}]
+        assert last_real_user_query(history, "") == "Make the report"
+
+    def test_the_decision_stored_with_the_message_wins_over_the_clock(self) -> None:
+        from datetime import datetime, timezone
+
+        from app.agents.agent_loop.factory import is_open_card_reply
+
+        before, after = datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc)
+        assert is_open_card_reply(_SENT_HISTORY, "Europe", now=after, open_card_reply=True)
+        assert not is_open_card_reply(_SENT_HISTORY, "Europe", now=before, open_card_reply=False)
+        # Not decided (an older server): the clock decides, as before.
+        assert is_open_card_reply(_SENT_HISTORY, "Europe", now=before, open_card_reply=None)
+
     def test_it_is_already_answered_by_question_id(self) -> None:
         reply = {"role": "user_query", "content": _EUROPE}
         history = [*_SENT_HISTORY, reply, {"role": "bot_response", "content": "done"}]

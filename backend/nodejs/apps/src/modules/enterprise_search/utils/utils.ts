@@ -2,8 +2,10 @@ import { answerChoicesOf } from '../../../libs/utils/answer-choices';
 import {
   type CardOptionAccess,
   checkedCardAnswers,
+  openCardReply,
   readableCardReply,
   readableHistoryToolResults,
+  rowsBefore,
   storedCardForm,
   storedCardReply,
 } from '../../../libs/utils/card-options-access';
@@ -210,7 +212,11 @@ export const keptCardReply = async (
   query: string,
   answers: ICardAnswer[] | undefined,
   tx?: Tx | null,
-): Promise<{ answers: ICardAnswer[] | undefined; query: string }> => {
+): Promise<{
+  answers: ICardAnswer[] | undefined;
+  query: string;
+  openCardReply: boolean | undefined;
+}> => {
   const messages = await getMessages(sessionId, { orgId }, tx);
   const kept =
     answers === undefined || answers.length === 0
@@ -219,6 +225,11 @@ export const keptCardReply = async (
   return {
     answers: kept,
     query: storedCardReply(messages, query, kept),
+    openCardReply: openCardReply(
+      rowsBefore(messages, messages.length).rows,
+      query,
+      Date.now(),
+    ),
   };
 };
 
@@ -1534,6 +1545,7 @@ export type HistoryTurn = {
   attachments?: NonNullable<IMessage['attachments']>;
   referenceData?: NonNullable<IMessage['referenceData']>;
   answers?: NonNullable<IMessage['answers']>;
+  openCardReply?: boolean;
   tool_results?: PreviousToolResult[];
   status?: HistoryTurnStatus;
   modelKey?: string;
@@ -1573,6 +1585,11 @@ const historyTurn = (
     ...(msg.messageType === 'user_query' &&
       msg.answers &&
       msg.answers.length > 0 && { answers: msg.answers }),
+    // Whether text typed after a card answered it, as decided when the message was stored (`openCardReply`).
+    ...(msg.messageType === 'user_query' &&
+      typeof msg.openCardReply === 'boolean' && {
+        openCardReply: msg.openCardReply,
+      }),
     // Include referenceData for follow-up queries (IDs from tool responses)
     ...(msg.referenceData &&
       msg.referenceData.length > 0 && {
