@@ -418,10 +418,13 @@ def browse_scopes(links: str | None) -> list[tuple[str, str]]:
 
 # Whether the connector's stored depths (kg_0035, ``kg.depth``) may be read: positive depth_ready, read in the page's snapshot with its rows.
 DEPTH_READY = "/* pipeshub:kg.listing_depth_ready */ SELECT coalesce((SELECT depth_ready > 0 FROM kg.projection_state WHERE org_id = $1 AND app_sk = $2), false)"
+# The orders a depth-bounded listing reads by stored depth: the one each index of depth then order holds (records_depth_updated, kg_0036). updatedAt desc is the default
+# order, the one navigation sends; another order reads the connector's order and tests each row's way up.
+DEPTH_SORTS = frozenset({("updatedAt", "DESC")})
 
 
 def depth_scopes(depth: int) -> list[tuple[str, str]]:
-    """The live rows of the connector ``$2`` within ``depth`` hops by their stored depth, as :func:`page_sql`'s ``scopes``: one range of records_depth_name per depth, and the
+    """The live rows of the connector ``$2`` within ``depth`` hops by their stored depth, as :func:`page_sql`'s ``scopes``: one range of records_depth_updated per depth, and the
     rows the walk from the connector does not reach (0: a record the hierarchy does not place, which each row's way up decides) as one more. Every range is an equality on
     the index, so no statistics can turn one into a read of the connector's order (as a range of NULLs did, with statistics from before the depths were written)."""
     return [(ROWS, f"r.app_sk = $2 AND {LIVE} AND r.hdepth = {int(k)}") for k in (*range(1, depth + 1), 0)]

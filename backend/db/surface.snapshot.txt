@@ -2755,8 +2755,8 @@ index kg.records_children_name_asc on kg.records unique=false exclusion=false va
 index kg.records_children_name_desc on kg.records unique=false exclusion=false valid=true def=7f9672dee90fb95483eb67efbbed96d4
 index kg.records_children_updated_asc on kg.records unique=false exclusion=false valid=true def=84cf4379c58cd3c42b788447233e2769
 index kg.records_children_updated_desc on kg.records unique=false exclusion=false valid=true def=fc59ac81553df71071705201bc0ddbbb
-index kg.records_depth_name on kg.records unique=false exclusion=false valid=true def=66647f8d8067a46248c4171f2b1e34b7
 index kg.records_depth_pending on kg.records unique=false exclusion=false valid=true def=33407156d6234be21b896a547443c55b
+index kg.records_depth_updated on kg.records unique=false exclusion=false valid=true def=78e42036276f4b345964f82b03dce120
 index kg.records_fence on kg.records unique=false exclusion=false valid=true def=acd966d0d85df5042518c2d4790ed800
 index kg.records_group on kg.records unique=false exclusion=false valid=true def=f09dd2a84fcfd376871782231a60ea03
 index kg.records_hiders on kg.records unique=false exclusion=false valid=true def=01992b7650c083b1b083b168d9d1c2e5

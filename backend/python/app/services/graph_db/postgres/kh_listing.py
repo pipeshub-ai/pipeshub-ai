@@ -510,7 +510,7 @@ class KhListingMixin(PgBase):
         # bound) and marks the ones that do (``hit``), so no statement reads further than its window and the scan budget below holds between windows.
         within = kgl.within_sql(pbase, app_id, *deep) if deep is not None else name_mark
         scopes = None
-        if snapshot and deep is not None and max_depth <= DEPTH_SCOPES_MAX and sort_field == "name" and order == "ASC" and await self._kq(
+        if snapshot and deep is not None and max_depth <= DEPTH_SCOPES_MAX and (sort_field, order) in kgl.DEPTH_SORTS and await self._kq(
                 lambda tx: tx.fetchval(kgl.DEPTH_READY, org, app_sk), transaction):
             # The connector's stored depths are current in this snapshot (``kg.depth``): its rows are read by depth, one range per depth within the bound, and the rows of
             # depth 0 (not reached from the connector) as a range of their own, which each row's way up still decides (the mark). No row deeper than the bound is read. Only in the page's own
