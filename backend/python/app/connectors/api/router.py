@@ -4194,7 +4194,7 @@ async def _connector_schedule_state(
         try:
             org_id = await org_id_from_app_edge(graph_provider, connector_id, raise_on_error=True)
         except Exception as e:
-            logger.warning("Failed to read the org of connector %s: %s", connector_id, e)
+            log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
     item: dict[str, Any] = {
         "connectorId": connector_id,
