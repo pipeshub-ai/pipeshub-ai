@@ -177,6 +177,33 @@ async def test_a_user_list_cut_short_withdraws_nobody(world: World, status: int)
     assert world.directory.withdrawals == []
 
 
+async def test_a_user_page_answered_with_no_body_withdraws_nobody(world: World) -> None:
+    """A 200 with no body is no page of users, not the end of the list: read as the end, everyone on the pages
+    after it would be taken for gone and lose their group and role memberships."""
+    groups_before = {gid: set(m) for gid, m in world.directory.group_members.items()}
+    world.zammad.users[7]["active"] = False
+    world.zammad.remove_user(42)
+    world.zammad.users_page_bodyless.add(2)
+
+    parts = await world.sync_incomplete()
+
+    assert any(p.startswith("the user list") for p in parts), parts
+    assert world.linked() == EVERYONE
+    assert world.directory.withdrawals == []
+    assert world.directory.group_members == groups_before
+
+
+async def test_an_absent_account_answered_with_no_body_keeps_the_connector(world: World) -> None:
+    """A 200 with no body confirms nothing about the account: it keeps the connector and the sync is not done."""
+    world.zammad.remove_user(42)
+    world.zammad.user_read_bodyless.add(42)
+
+    assert await world.sync_incomplete() == ["user 42"]
+
+    assert world.linked() == EVERYONE
+    assert world.directory.withdrawals == []
+
+
 async def test_a_user_list_that_gets_no_answer_withdraws_nobody(world: World) -> None:
     world.zammad.remove_user(42)
     world.zammad.users_page_unanswered.add(1)

@@ -68,7 +68,7 @@ class FakeHttpResponse:
         self._body = body
 
     def text(self) -> str:
-        return json.dumps(self._body)
+        return "" if self._body is None else json.dumps(self._body)  # None: an answer with no body
 
     def json(self) -> object:
         return self._body
@@ -466,6 +466,8 @@ class FakeZammadPeople:
         # page number -> HTTP status answered instead of that page of users
         self.users_page_status: dict[int, int] = {}
         self.users_page_unanswered: set[int] = set()
+        # pages answered 200 with no body
+        self.users_page_bodyless: set[int] = set()
         # page number -> HTTP status answered instead of that page of roles
         self.roles_page_status: dict[int, int] = {}
         self.roles_page_unanswered: set[int] = set()
@@ -481,6 +483,8 @@ class FakeZammadPeople:
         self.lists_everyone = True
         # user id -> HTTP status answered instead of GET /users/{id}
         self.user_read_status: dict[int, int] = {}
+        # user ids whose GET /users/{id} is answered 200 with no body
+        self.user_read_bodyless: set[int] = set()
 
     def add_user(self, user_id: int, groups: tuple[int, ...] = (1,), roles: tuple[int, ...] = (AGENT_ROLE_ID,),
                  access: tuple[str, ...] = ("full",), *, active: bool = True) -> None:
@@ -519,12 +523,16 @@ class FakeZammadPeople:
                 raise ConnectionError("connection reset by peer")
             if page in self.users_page_status:
                 return FakeHttpResponse(self.users_page_status[page], {"error": "not now"})
+            if page in self.users_page_bodyless:
+                return FakeHttpResponse(200, None)
             rows = [self.users[uid] for uid in sorted(self.users) if self.lists_everyone or uid == self.me]
             return FakeHttpResponse(200, rows[(page - 1) * per_page:page * per_page])
         if user_id := re.fullmatch(r"/api/v1/users/(\d+)", path):
             uid = int(user_id.group(1))
             if uid in self.user_read_status:
                 return FakeHttpResponse(self.user_read_status[uid], {"error": "not now"})
+            if uid in self.user_read_bodyless:
+                return FakeHttpResponse(200, None)
             if uid not in self.users:
                 return FakeHttpResponse(404, {"error": f"Couldn't find User with 'id'={uid}"})
             return FakeHttpResponse(200, self.users[uid])

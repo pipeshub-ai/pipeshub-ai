@@ -831,6 +831,12 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 break
 
             users_data = response.data
+            if users_data is None:
+                # A 200 with no body is no page, not the end of the list: read as the end, everyone on the
+                # pages after it would be taken for gone.
+                self.logger.warning(f"Zammad answered page {page} of the user list with no body")
+                outcome = ReadOutcome.INTERRUPTED
+                break
             if not users_data:
                 self.logger.debug(f"Empty users list for page {page}")
                 break
@@ -978,10 +984,11 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 response.success and isinstance(response.data, dict) and response.data.get("active") is False
             ):
                 gone.append(link)
-            elif not response.success:
+            elif not response.success or not isinstance(response.data, dict):
+                # A 200 with no account in it confirms nothing either way.
                 self.logger.warning(
                     f"Could not read Zammad user {link.source_user_id} (HTTP {response.status_code}: "
-                    f"{response.error or response.message}); they keep access this sync"
+                    f"{response.error or response.message or 'no account in the answer'}); they keep access this sync"
                 )
                 self._incomplete.append(f"user {link.source_user_id}")
         if not gone:
