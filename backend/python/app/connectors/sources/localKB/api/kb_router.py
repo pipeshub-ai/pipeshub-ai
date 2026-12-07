@@ -1,6 +1,7 @@
 # router.py fixes - Add return type annotations
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
@@ -134,7 +135,7 @@ async def get_kafka_service(request: Request) -> KafkaService:
     return container.kafka_service()
 
 
-def kb_scope_or_project_kb(kb_scope: OAuthScopes):
+def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Awaitable[None]]:
     """Dependency for a route that also admits a project scope: an OAuth/PAT token without
     ``kb_scope`` reaches only a project's linked (hidden) KB of its own org."""
 

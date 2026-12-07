@@ -464,7 +464,7 @@ class TestDeleteKnowledgeBase:
         assert resp.status_code == 500
 
 
-def _oauth(*scopes):
+def _oauth(*scopes: str) -> dict:
     return {"userId": "user1", "orgId": "org1", "isOAuth": True, "oauthScopes": list(scopes)}
 
 
@@ -485,7 +485,7 @@ class TestProjectScopeOnlyOnProjectKb:
          "remove_kb_permission", "project:write", "kb:delete"),
     ]
 
-    def _call(self, user, kb_doc, method, path, body, service_method):
+    def _call(self, user, kb_doc, method, path, body, service_method) -> tuple:
         app, kb_svc, _ = _make_app(user=user)
         app.state.graph_provider.get_document = AsyncMock(return_value=kb_doc)
         setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
@@ -493,7 +493,7 @@ class TestProjectScopeOnlyOnProjectKb:
         return resp, getattr(kb_svc, service_method)
 
     @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
-    def test_project_scope_reaches_project_linked_kb(self, method, path, body, service_method, project_scope, _):
+    def test_project_scope_reaches_project_linked_kb(self, method, path, body, service_method, project_scope, _) -> None:
         kb_doc = {"id": "kb1", "orgId": "org1", "isHidden": True}
         resp, called = self._call(_oauth(project_scope), kb_doc, method, path, body, service_method)
         assert resp.status_code == 200
@@ -506,13 +506,13 @@ class TestProjectScopeOnlyOnProjectKb:
         None,
     ])
     @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
-    def test_project_scope_refused_on_any_other_kb(self, kb_doc, method, path, body, service_method, project_scope, _):
+    def test_project_scope_refused_on_any_other_kb(self, kb_doc, method, path, body, service_method, project_scope, _) -> None:
         resp, called = self._call(_oauth(project_scope), kb_doc, method, path, body, service_method)
         assert resp.status_code == 403
         called.assert_not_awaited()
 
     @pytest.mark.parametrize("method,path,body,service_method,_,kb_scope", CALLS)
-    def test_kb_scope_unchanged_and_skips_the_lookup(self, method, path, body, service_method, _, kb_scope):
+    def test_kb_scope_unchanged_and_skips_the_lookup(self, method, path, body, service_method, _, kb_scope) -> None:
         app, kb_svc, _k = _make_app(user=_oauth(kb_scope))
         setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
         resp = TestClient(app).request(method, path, json=body)
@@ -520,7 +520,7 @@ class TestProjectScopeOnlyOnProjectKb:
         app.state.graph_provider.get_document.assert_not_awaited()
 
     @pytest.mark.parametrize("method,path,body,service_method,_,__", CALLS)
-    def test_token_with_neither_scope_refused(self, method, path, body, service_method, _, __):
+    def test_token_with_neither_scope_refused(self, method, path, body, service_method, _, __) -> None:
         resp, called = self._call(_oauth("kb:read"), {"orgId": "org1", "isHidden": True}, method, path, body, service_method)
         assert resp.status_code == 403
         called.assert_not_awaited()
