@@ -1102,7 +1102,7 @@ class TestIndexingFlags:
             {"type": "pdf", "href": "https://github.com/user-attachments/files/1/x.pdf", "filename": "x.pdf"},
         ]))
 
-        updates = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_issue(number=1)])
+        updates, _ = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_issue(number=1)])
 
         assert updates[0].record.indexing_status == "AUTO_INDEX_OFF"
         attachment_updates = updates[1:]
@@ -1120,7 +1120,7 @@ class TestIndexingFlags:
             def title(self) -> str:
                 raise RuntimeError("bad title")
 
-        updates = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_BadIssue()])
+        updates, _ = await IssuesSync(c)._build_issue_records(make_repo(repo_id=1), [_BadIssue()])
         assert updates == []
 
 
@@ -1154,7 +1154,9 @@ class TestBlockingLinksReadFailure:
         assert await sync.fetch_issues_batched(make_repo(repo_id=1007)) is False
 
         saved = self._saved(c)
-        assert saved["1007/issues/10"] is None  # None: the processor keeps the stored edges
+        # Left as stored (links and update time), so the next listing and the removed-issue check read it again;
+        # the rest of the repository's issues still sync.
+        assert "1007/issues/10" not in saved
         assert saved["1007/issues/11"] == []
         writes = [call.args[1] for call in sync._write_checkpoint.await_args_list]
         assert not any("last_sync_time" in w for w in writes), "the watermark moved past the issue"
@@ -1184,6 +1186,8 @@ class TestBlockingLinksReadFailure:
         c.data_entities_processor.on_new_records = AsyncMock()
 
         assert await sync._store_missed_issues(make_repo(repo_id=1007), [_issue(number=10, blocking=1)]) is False
+        saved = [r for call in c.data_entities_processor.on_new_records.await_args_list for r in call.args[0]]
+        assert saved == [], "a missed issue saved with unread links would count as current and not be read again"
 
 
 class TestRelatedAndParentEdges:

@@ -171,13 +171,6 @@ def _state_category_from_issue(issue: object) -> StateCategory | None:
     return _CATEGORY_BY_CLOSE_REASON.get(reason)
 
 
-def _links_unread(updates: list[RecordUpdate]) -> bool:
-    """True when a ticket's blocking links failed to read (``None``, unlike ``[]``)."""
-    return any(
-        isinstance(ru.record, TicketRecord) and ru.record.related_external_records is None for ru in updates
-    )
-
-
 def _updated_before(item: object, bound: datetime | None) -> bool:
     """Whether ``item`` was last updated before ``bound`` (never, without one)."""
     updated_at = getattr(item, "updated_at", None)
@@ -294,6 +287,7 @@ class IssuesSync:
         created: set[int] = set()  # issues created since the last sync
         created_before = 0  # counted by the interrupted listing this one reads on from
         processed = 0
+        links_unread = False  # an issue left as stored: the watermark stays, so the next sync lists it again
         watermarks: dict[str, int] = {}
         stored_page = 0  # the place this listing reads on from, if any
         resume = resume_point(checkpoint, since_ms, rolling)
@@ -365,19 +359,13 @@ class IssuesSync:
             # The page IS the batch: one build, one persist call, one
             # transaction. Re-chunking by a constant only split it into a
             # full batch plus an under-filled one.
-            record_updates = await self._build_issue_records(repo, items)
+            record_updates, unread = await self._build_issue_records(repo, items)
+            links_unread = links_unread or unread
             if not await self.process_new_records(record_updates, watermarks):
                 self.logger.warning(
                     "Issue batch failed for %s (page %s); stopping here so the checkpoint "
                     "stays behind the failure instead of skipping past it.",
                     repo.full_name, page,
-                )
-                await save_place()
-                return False
-            if _links_unread(record_updates):
-                self.logger.warning(
-                    "Blocking links of an issue in %s (page %s) could not be read; stopping here so "
-                    "the next sync reads it again.", repo.full_name, page,
                 )
                 await save_place()
                 return False
@@ -417,6 +405,11 @@ class IssuesSync:
             self.logger.info(
                 "Synced %s issue(s) for %s across %s page(s)", processed, repo.full_name, page,
             )
+        if links_unread:
+            self.logger.warning(
+                "Blocking links of some issues in %s could not be read; they were left as stored and the "
+                "checkpoint was not advanced, so the next sync reads them again.", repo.full_name,
+            )
         if checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value) is None:
             # A full sync (its sync points are gone) or the first sync of this version.
             await c.comments.settle_stored_attachments(group_id)
@@ -431,7 +424,7 @@ class IssuesSync:
         )
         # The watermark moves only with the total: the next count check adds the issues
         # created since the watermark to the stored total, so the two must stay paired.
-        if ok and watermarks.get(group_id):
+        if ok and not links_unread and watermarks.get(group_id):
             new_checkpoint[GitHubLiterals.LAST_SYNC_TIME.value] = watermarks[group_id]
         if total is not None:
             new_checkpoint[GitHubLiterals.ISSUE_TOTAL.value] = total
@@ -443,7 +436,7 @@ class IssuesSync:
         # cleared place in ``checkpoint``, so the equality alone would leave this run's place behind.
         if new_checkpoint != checkpoint or (ok and saved_place):
             await self._write_checkpoint(group_id, new_checkpoint)
-        return ok
+        return ok and not links_unread
 
     async def _reconcile_removed_issues(
         self, repo: GhObject, group_id: str, previous_total: int | None, created: int,
@@ -473,16 +466,24 @@ class IssuesSync:
     async def _store_missed_issues(self, repo: GhObject, issues: list[Any]) -> bool:
         """Store issues the listing skipped. The checkpoint is not moved: these are
         older than what the listing already committed."""
-        updates = await self._build_issue_records(repo, issues)
-        return await self.process_new_records(updates, {}) and not _links_unread(updates)
+        updates, unread = await self._build_issue_records(repo, issues)
+        return await self.process_new_records(updates, {}) and not unread
 
     # ------------------------------------------------------------------
     # Record building (split issues vs PRs)
     # ------------------------------------------------------------------
 
-    async def _build_issue_records(self, repo: GhObject, issue_batch: list[Any]) -> list[RecordUpdate]:
+    async def _build_issue_records(
+        self, repo: GhObject, issue_batch: list[Any]
+    ) -> tuple[list[RecordUpdate], bool]:
+        """The batch's records, and whether an issue was left out because its blocking links could not be read.
+
+        Such an issue is left as stored, attachments included: saving it would stamp it current, so neither the
+        next listing (its checkpoint) nor the removed-issue check (its update time) would read it again.
+        """
         c = self.c
         record_updates: list[RecordUpdate] = []
+        links_unread = False
         issues_enabled = self._issues_indexing_enabled()
 
         for issue in issue_batch:
@@ -499,6 +500,9 @@ class IssuesSync:
 
             if not record_update:
                 continue
+            if record_update.record.related_external_records is None:
+                links_unread = True
+                continue
             record_updates.append(record_update)
 
             markdown_raw: str = getattr(issue, "body", "") or ""
@@ -510,7 +514,7 @@ class IssuesSync:
                 file_updates = await c.comments.make_file_records_from_list(attachments, record_update.record)
                 record_updates.extend(file_updates)
 
-        return record_updates
+        return record_updates, links_unread
 
     # ------------------------------------------------------------------
     # Issue -> TicketRecord
@@ -642,8 +646,8 @@ class IssuesSync:
         IssueDependenciesSummary), so a link to a closed issue is still read.
         Each returned item embeds ``repository.id``, so cross-repo targets map
         to ``{repo_id}/issues/{n}`` with no extra lookup. A failed read returns
-        ``None``: the processor then keeps the stored links instead of deleting
-        them, and the sync stops before the checkpoint passes the issue.
+        ``None``: the issue is then left as stored (links included), and the
+        checkpoint does not pass it.
         """
         if not isinstance(summary, dict) or not (summary.get("total_blocking") or summary.get("blocking")):
             return []
