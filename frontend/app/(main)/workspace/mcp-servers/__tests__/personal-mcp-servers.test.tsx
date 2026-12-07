@@ -819,6 +819,24 @@ describe('McpServerPage', () => {
       expect(handlers.onDisconnect).toHaveBeenCalled();
     });
 
+    it('lets an admin disconnect a shared credential, and warns that it stops for everyone', async () => {
+      const handlers = renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }));
+      openMenu();
+
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Disconnect/ }));
+      expect(await screen.findByText('The shared sign-in is deleted')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+      expect(handlers.onDisconnect).toHaveBeenCalled();
+    });
+
+    it('never offers a member Disconnect on a shared credential', async () => {
+      renderPage(entry({ createdBy: '', authMode: 'api_token', useAdminAuth: true, isAuthenticated: true }), { isAdmin: false });
+      openMenu();
+
+      expect(await screen.findByRole('menuitem', { name: /Delete server/ })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: /Disconnect/ })).toBeNull();
+    });
+
     it('removes the server through the page', async () => {
       const handlers = renderPage(entry({ createdBy: '' }));
       openMenu();
