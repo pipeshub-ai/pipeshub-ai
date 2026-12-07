@@ -22,7 +22,7 @@ PROXY_PAGE = "<!DOCTYPE html><title>collector.example | 520: Web server is retur
 
 
 @pytest.fixture(autouse=True)
-def _fresh_log_once():
+def _fresh_log_once() -> None:
     for key in [k for k in logging_fields._log_once_last if k.startswith("telemetry.pusher:")]:
         del logging_fields._log_once_last[key]
 
@@ -357,7 +357,7 @@ class TestPush:
         backend_mock.reset.assert_not_called()
         assert [r.levelno for r in caplog.records] == [logging.WARNING]
 
-    async def test_rejection_line_carries_status_not_body(self, caplog):
+    async def test_rejection_line_carries_status_not_body(self, caplog) -> None:
         pusher = make_pusher()
         real_logger(pusher)
 
@@ -393,7 +393,7 @@ class TestShipEvents:
 
         session_mock.assert_not_called()
 
-    async def test_rejection_counts_dropped_events_without_body(self, caplog):
+    async def test_rejection_counts_dropped_events_without_body(self, caplog) -> None:
         event_buffer.drain()
         event_buffer.enqueue({"event": "search_performed"})
         event_buffer.enqueue({"event": "agent_run"})
