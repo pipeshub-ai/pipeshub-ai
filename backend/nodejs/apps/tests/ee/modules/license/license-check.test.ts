@@ -705,6 +705,18 @@ describe('license check: features, install and the permission sync answer', () =
       expect((await licenseStatus(store, setBack)).status).to.equal('expired');
     });
 
+    it('follows the clock again once the mark is removed, after a clock read far ahead', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      // A clock read a year ahead is saved as the mark; the key looks ended.
+      await publishAt(at(NOW, 365 * DAY_MS));
+      expect((await licenseStatus(store, NOW)).status).to.equal('expired');
+      // The operator removes the mark; the next check at the real clock saves a mark from it.
+      await store.write(CLOCK_KEY, null);
+      await publishAt(NOW);
+      expect((await licenseStatus(store, NOW)).status).to.equal('active');
+      expect(await publishAt(NOW)).to.deep.include({ allowed: true });
+    });
+
     it('keeps a later mark another replica saved between this check reading it and writing', async () => {
       const later = {
         at: at(NOW, HOUR_MS).toISOString(),
