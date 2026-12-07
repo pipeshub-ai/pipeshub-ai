@@ -221,6 +221,8 @@ class Sources(unittest.TestCase):
         self.assertIn("--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null", note)
         self.assertIn("an upgrade that passes no values keeps the previous release's own values", note)
         self.assertNotIn("Without `--reuse-values` nothing needs to change", note)
+        self.assertIn("Adding any `--set` turns that copying off", note)
+        self.assertIn("pass your previous values again (`-f values.yaml`)", note)
 
 
 class KindSmokeStep(unittest.TestCase):

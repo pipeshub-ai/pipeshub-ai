@@ -831,8 +831,10 @@ string `""` in the field the budget uses, or an integer above 2147483647. The pa
 puts the old value back), so at `replicaCount: 1` the upgrade is refused. Use
 `--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null` (Helm 3.14 or later) to take the new default
 and keep your other values. Without `--reuse-values`, an upgrade that passes no values keeps the previous release's
-own values, so a release that set `minAvailable: 1` itself keeps it and is refused the same way; add
-`--set podDisruptionBudget.minAvailable=null` to take the new default. Otherwise nothing needs to change. A
+own values, so a release that set `minAvailable: 1` itself keeps it and is refused the same way. Adding any
+`--set` turns that copying off (Helm then uses only the values you pass), so do not add
+`--set podDisruptionBudget.minAvailable=null` alone: use `--reset-then-reuse-values` as above, or on Helm 3.11 to 3.13
+pass your previous values again (`-f values.yaml`) together with the null override. Otherwise nothing needs to change. A
 `minAvailable` you set yourself is refused only where it would allow no disruption. An empty string in the field
 the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
 now refused.
