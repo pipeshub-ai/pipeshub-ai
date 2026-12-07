@@ -33,7 +33,11 @@ from app.harness.approvals import flow_guarded, layer_ask_answers
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
-from app.harness.assembly.code_task import offers_code_task, read_only_for_a_pick, with_code_task
+from app.harness.assembly.code_task import (
+    offers_code_task,
+    read_only_for_a_pick,
+    with_code_task,
+)
 from app.harness.assembly.context import RunContext
 from app.harness.assembly.context_compiler import (
     auto_compact_enabled,

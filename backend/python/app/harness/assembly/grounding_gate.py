@@ -307,7 +307,10 @@ class GroundingGate:
         name = next((n for n in PROBE_TOOLS if n in self._offered), None)
         if name is None or self._registry is None or not self._registry.has(name):
             return None
-        from app.modules.retrieval.retrieved_review import mark_review_notice_due, review_notice_due
+        from app.modules.retrieval.retrieved_review import (
+            mark_review_notice_due,
+            review_notice_due,
+        )
 
         state = self._context.tool_state
         saved = _snapshot(state)

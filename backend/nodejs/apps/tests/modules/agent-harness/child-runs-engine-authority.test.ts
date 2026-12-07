@@ -166,7 +166,8 @@ describe('CPS NO-6: a loop parent grants an engine child no more than its agent 
       readClaimSubject: async (orgId: string, runId: string) => {
         const subject = await withAgentLayer.readClaimSubject(orgId, runId);
         if (subject === null) return null;
-        const { answerChoice: _plain, ...rest } = subject.run.input as unknown as Record<string, unknown>;
+        const rest = { ...(subject.run.input as unknown as Record<string, unknown>) };
+        Reflect.deleteProperty(rest, 'answerChoice');
         return { ...subject, run: { ...subject.run, input: { ...rest, choiceSealed: sealedPick } as unknown as typeof subject.run.input } };
       },
     };

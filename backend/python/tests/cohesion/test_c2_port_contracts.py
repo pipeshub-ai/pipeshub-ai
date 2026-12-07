@@ -770,6 +770,12 @@ EXEMPT: dict[str, str] = {
 # (port, production class) -> why the class is not run by the port's contract. Only for a class that matches the
 # port's shape without being its adapter, or one whose contract run is impossible here; never "no time yet".
 NOT_UNDER_CONTRACT: dict[tuple[str, str], str] = {
+    ("harness_core.kernel.durable.delegation.DelegationTools", "app.harness.assembly.code_task.ReadOnlyDelegation"): (
+        "a pick's re-answer decorator: it refuses every delegating call (a pick may only read), so the contract's "
+        "'decide gives a child request' cannot hold by design, and forwards every other call to the delegation it "
+        "wraps (which runs the contract); test_ctl6_code_task.py test_a_pick_from_answer_choices_starts_no_child_run "
+        "tests it"
+    ),
     ("harness_core.workspace.ports.KeyProvider", "app.harness.workspace.node_store.LeasedKeys"): (
         "the base each attempt-leased key extends, with no route of its own (``_suffix`` is a subclass's); "
         "NodeKeyProvider runs KeyProviderContract"
