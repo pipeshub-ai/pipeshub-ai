@@ -1,0 +1,80 @@
+"""The two startup lines that switch the stop-notice re-send on are pinned: removing either one fails here.
+
+The notice is installed by the parsing service's startup, and the retry tracker is bound to the event processor by the
+indexing service's consumer startup. Everything else about the feature is tested against the pieces themselves; these
+tests pin that the pieces are connected.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.services.messaging.config import MessageBrokerType
+
+
+class _Stop(Exception):
+    """Raised by a stub to end a startup right after the line under test."""
+
+
+@pytest.mark.asyncio
+async def test_the_parsing_startup_installs_the_stop_notice() -> None:
+    from app.parsing_main import lifespan
+
+    installed = MagicMock()
+    with (
+        patch("app.parsing_main.install_drain_notice", installed),
+        patch("app.parsing_main._get_initialized_container", new=AsyncMock(side_effect=_Stop)),
+        pytest.raises(_Stop),
+    ):
+        async with lifespan(MagicMock()):
+            pass
+    installed.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_the_indexing_startup_binds_the_tracker_to_its_retry_manager() -> None:
+    from app.indexing_main import start_kafka_consumers
+
+    retry_manager = MagicMock(initialize=AsyncMock(), close=AsyncMock())
+    bound = AsyncMock()
+    container = MagicMock()
+    with (
+        patch("app.indexing_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
+        patch("app.indexing_main.MessagingUtils._get_redis_config", new=AsyncMock(return_value=MagicMock())),
+        patch("app.indexing_main.MessagingFactory.create_retry_manager", return_value=retry_manager),
+        patch(
+            "app.indexing_main.MessagingUtils.create_record_consumer_config",
+            new=AsyncMock(return_value=SimpleNamespace(group_id="g", topics=["t"])),
+        ),
+        patch("app.indexing_main._bind_drain_requeue_tracker", bound),
+        patch("app.indexing_main._bind_fleet_state", new=AsyncMock(side_effect=_Stop)),
+        pytest.raises(_Stop),
+    ):
+        await start_kafka_consumers(container)
+    bound.assert_awaited_once()
+    assert bound.await_args.args[1] is retry_manager
+
+
+@pytest.mark.asyncio
+async def test_the_binding_gives_the_event_processor_the_tracker() -> None:
+    from app.indexing_main import _bind_drain_requeue_tracker
+
+    processor = SimpleNamespace(drain_requeue_tracker=None)
+    tracker = object()
+    container = SimpleNamespace(_event_processor=None, event_processor=AsyncMock(return_value=processor))
+    await _bind_drain_requeue_tracker(container, tracker, logging.getLogger("t"))
+    assert processor.drain_requeue_tracker is tracker
+
+
+@pytest.mark.asyncio
+async def test_a_failed_binding_is_logged_without_the_error_text(caplog: pytest.LogCaptureFixture) -> None:
+    from app.indexing_main import _bind_drain_requeue_tracker
+
+    container = SimpleNamespace(_event_processor=None, event_processor=MagicMock(side_effect=RuntimeError("secret-detail")))
+    with caplog.at_level(logging.WARNING):
+        await _bind_drain_requeue_tracker(container, object(), logging.getLogger("t"))
+    assert "RuntimeError" in caplog.text and "secret-detail" not in caplog.text

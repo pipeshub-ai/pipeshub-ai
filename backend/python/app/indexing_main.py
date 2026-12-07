@@ -3309,6 +3309,24 @@ def _indexing_groups(record_config: Any, priority_topic: str, registry: Any) -> 
     }
 
 
+async def _bind_drain_requeue_tracker(
+    app_container: IndexingAppContainer,
+    retry_manager: Any,  # noqa: ANN401
+    logger: logging.Logger,
+) -> None:
+    """Give the event processor the retry tracker that counts parses the parsing service cut by stopping. Without it
+    such a cut is counted as an attempt, so a failure here only costs that."""
+    try:
+        event_processor = getattr(app_container, "_event_processor", None)
+        if not event_processor:
+            event_processor = app_container.event_processor()
+            if inspect.isawaitable(event_processor):
+                event_processor = await event_processor
+        event_processor.drain_requeue_tracker = retry_manager
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Parses cut by the parsing service stopping will be counted as attempts: %s", type(exc).__name__)
+
+
 async def start_kafka_consumers(
     app_container: IndexingAppContainer,
     governor: ResourceGovernor | None = None,
@@ -3333,6 +3351,7 @@ async def start_kafka_consumers(
         retry_manager = MessagingFactory.create_retry_manager(logger, redis_config)
         await retry_manager.initialize()
         logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
+        await _bind_drain_requeue_tracker(app_container, retry_manager, logger)
         await _bind_fleet_state(app_container, logger)
 
         if _distributed_leases_wanted():

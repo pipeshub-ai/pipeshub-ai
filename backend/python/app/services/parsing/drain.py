@@ -1,0 +1,165 @@
+"""The parsing service's own stopping, as a request can see it.
+
+uvicorn drains the requests in flight when the process gets SIGTERM, and the kubelet kills it at the end of the grace
+period. A parse still running then is cut with no answer, which the caller cannot tell from a file that killed the
+process. This module lets the service answer instead: it records when the stop began, and the parse route answers a
+parse still running at a deadline (``PARSING_DRAIN_ANSWER_SECONDS`` after it began) with a 503 marked
+``X-Parsing-Draining: 1``, which the indexing side sends again to another pod without counting a failure.
+
+``install_drain_notice`` wraps the handlers uvicorn installed; uvicorn stays the only owner of the shutdown.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import signal
+import time
+from collections.abc import Coroutine
+from typing import Any
+
+from fastapi import status
+from fastapi.responses import JSONResponse
+
+from app.services.parsing.interface import DRAIN_MARK_HEADER, ParseErrorCode
+from app.utils.logging_fields import log_event
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DRAIN_ANSWER_SECONDS = 60.0
+_WRAPPED = "_parsing_drain_wrapped"
+
+
+class DrainNotice:
+    """Whether this process was told to stop, and when (monotonic)."""
+
+    def __init__(self) -> None:
+        self._event: asyncio.Event | None = None
+        self._set_at: float | None = None
+
+    @property
+    def is_set(self) -> bool:
+        return self._set_at is not None
+
+    @property
+    def set_at(self) -> float | None:
+        return self._set_at
+
+    def set(self) -> None:
+        """Record the stop (once). Runs on the event loop."""
+        if self._set_at is None:
+            self._set_at = time.monotonic()
+        if self._event is not None:
+            self._event.set()
+
+    async def wait(self) -> None:
+        """Return once the stop has begun."""
+        if self._event is None:
+            self._event = asyncio.Event()
+            if self._set_at is not None:
+                self._event.set()
+        await self._event.wait()
+
+    def seconds_until_answer(self) -> float | None:
+        """Seconds left until a parse still running must be answered; None before the stop began."""
+        if self._set_at is None:
+            return None
+        return max(0.0, self._set_at + drain_answer_seconds() - time.monotonic())
+
+
+_notice = DrainNotice()
+
+
+def get_drain_notice() -> DrainNotice:
+    return _notice
+
+
+def reset_drain_notice() -> DrainNotice:
+    """A fresh notice (tests)."""
+    global _notice  # noqa: PLW0603
+    _notice = DrainNotice()
+    return _notice
+
+
+def drain_answer_seconds() -> float:
+    """How long after the stop began a parse still running is answered (``PARSING_DRAIN_ANSWER_SECONDS``, default 60)."""
+    raw = os.getenv("PARSING_DRAIN_ANSWER_SECONDS", "")
+    try:
+        value = float(raw) if raw.strip() else DEFAULT_DRAIN_ANSWER_SECONDS
+    except ValueError:
+        return DEFAULT_DRAIN_ANSWER_SECONDS
+    return value if value >= 0 else DEFAULT_DRAIN_ANSWER_SECONDS
+
+
+def install_drain_notice(notice: DrainNotice | None = None) -> DrainNotice:
+    """Wrap the SIGTERM and SIGINT handlers in place so that they also set the notice, then call the original.
+
+    Call it from the app's startup, once uvicorn has installed its own handlers. A signal with no Python handler
+    installed (or a thread that cannot set one) is left alone: the parse is then cut without a mark, which is counted.
+    """
+    notice = notice or get_drain_notice()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        original = signal.getsignal(signum)
+        if not callable(original) or getattr(original, _WRAPPED, False):
+            continue
+
+        def wrapper(received: int, frame: Any, _original: Any = original) -> None:  # noqa: ANN401
+            loop.call_soon_threadsafe(notice.set)
+            _original(received, frame)
+
+        setattr(wrapper, _WRAPPED, True)
+        try:
+            signal.signal(signum, wrapper)
+        except ValueError:
+            logger.warning("The stop notice could not be installed for %s: not the main thread", signum.name)
+    return notice
+
+
+def draining_response() -> JSONResponse:
+    """The marked 503: the service is stopping, send the parse again."""
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={DRAIN_MARK_HEADER: "1", "Retry-After": "1", "Connection": "close"},
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.PARSE_DRAINING.value,
+                "message": "The parsing service is stopping; send the file again.",
+                "details": {},
+            },
+        },
+    )
+
+
+async def until_drain_deadline(parse: Coroutine[Any, Any, JSONResponse]) -> JSONResponse:
+    """Run *parse*, unless this process is stopping: then answer it with the marked 503 (``draining_response``).
+
+    A request that arrives once the stop has begun is answered at once, before any parse work. One already running when
+    it begins is let run until ``PARSING_DRAIN_ANSWER_SECONDS`` after it, then cancelled (its paid-output manifest is
+    abandoned as for any failed parse) and answered, so the caller hears of the cut instead of seeing the connection die.
+    """
+    notice = get_drain_notice()
+    if notice.is_set:
+        parse.close()
+        log_event(logger, "parse.drain_answered", level=logging.INFO, outcome="refused_while_stopping")
+        return draining_response()
+    loop = asyncio.get_running_loop()
+    deadline = asyncio.timeout(None)
+
+    async def move_deadline() -> None:
+        await notice.wait()
+        deadline.reschedule(loop.time() + (notice.seconds_until_answer() or 0.0))
+
+    watcher = asyncio.create_task(move_deadline())
+    try:
+        async with deadline:
+            return await parse
+    except TimeoutError:
+        # Only the deadline set here: a timeout raised inside the parse is the parse's own.
+        if not deadline.expired():
+            raise
+        log_event(logger, "parse.drain_answered", level=logging.WARNING, outcome="drained", answer_seconds=drain_answer_seconds())
+        return draining_response()
+    finally:
+        watcher.cancel()

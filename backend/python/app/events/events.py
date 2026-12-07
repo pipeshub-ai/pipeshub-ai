@@ -9,6 +9,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from bs4 import BeautifulSoup
 
 from app.config import file_types
@@ -124,7 +125,7 @@ from app.modules.pipeline.ingress import StageIngress
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
-from app.services.base_client import ServiceUnavailableError
+from app.services.base_client import ServiceUnavailableError, drained_error, is_drained
 from app.services.cache.invalidation_hooks import notify_record_indexed
 from app.services.docling.client import (
     MAX_PAGES_ENV,
@@ -141,6 +142,7 @@ from app.services.graph_db.common.record_visibility import (
     indexed_copy_fields,
     is_live_record,
 )
+from app.services.distributed.interface import IRetryTracker
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
@@ -149,12 +151,14 @@ from app.services.messaging.config import (
     PipelineEventData,
     messaging_env,
 )
+from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.paid_cache.access import abandon_run, complete_run, start_run
 from app.services.paid_cache.run import current_run as current_paid_run
 from app.services.paid_cache.run import refresh_requested
 from app.services.parsing.client import ParsingClient
-from app.services.parsing.interface import ParserProvider, UnsupportedFormatError
+from app.services.parsing.handback import ParseDrained
+from app.services.parsing.interface import ParseResult, ParserProvider, UnsupportedFormatError
 from app.services.parsing.text_fallback import (
     INDEXING_NOTE_KEY,
     is_clearable_parse_note,
@@ -354,6 +358,70 @@ class EventProcessor:
         # Pure/synchronous — only used to compare "does this duplicate resolve
         # to the same collection as the record being processed", never for I/O.
         self.collection_strategy = collection_strategy or SingleCollectionStrategy()
+        # Counts the hand-backs of parses the parsing service cut by stopping (an ``IRetryTracker``). Assigned by the
+        # indexing service once its retry tracker exists; until then, and whenever it is None, such a cut is counted.
+        self.drain_requeue_tracker: IRetryTracker | None = None
+
+    async def _drained_handback(
+        self, exc: BaseException, *, org_id: str, record_id: str, revision: str
+    ) -> ParseDrained | None:
+        """The uncounted hand-back for a parse cut by the parsing service stopping, or None when this revision has had
+        its ``PARSE_DRAIN_REQUEUE_LIMIT`` of them, or no tracker counts them (the cut is then counted, as any other)."""
+        tracker = self.drain_requeue_tracker
+        drained = drained_error(exc)
+        if tracker is None or drained is None:
+            return None
+        limit = messaging_env.parse_drain_requeue_limit
+        key = f"parse-drain:{org_id}:{record_id}:{revision}"
+        try:
+            count, _ = await tracker.increment_and_check(key, max(limit, 1))
+        except Exception as counter_exc:  # noqa: BLE001
+            self.logger.warning("Could not count a drained parse of %s (%s); it is counted as an attempt", record_id, type(counter_exc).__name__)
+            return None
+        if count > limit:
+            self.logger.info("Parse of %s was cut by the parsing service stopping %d times; counted as an attempt", record_id, count)
+            return None
+        # The call's last failure: a refused or timed-out connection means no pod was listening; read off the drained
+        # error itself, which carries a cause only when marked answers were followed by nothing but such failures.
+        no_pod = isinstance(drained.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        return ParseDrained(
+            "The parsing service stopped while it was parsing this file; the file is parsed again without an attempt",
+            no_pod_listening=no_pod,
+        )
+
+    async def _parse_or_hand_back(
+        self,
+        *,
+        record_id: str,
+        org_id: str,
+        record_name: str,
+        mime_type: str,
+        extension: str,
+        file_content: bytes,
+        provider: ParserProvider,
+        file_path: str | None,
+    ) -> ParseResult:
+        """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
+        is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
+        a cut past the limit, is raised unchanged."""
+        try:
+            return await self.parsing_client.parse(
+                file_content=file_content,
+                record_name=record_name,
+                mime_type=mime_type,
+                extension=extension,
+                org_id=org_id,
+                provider=provider,
+                file_path=file_path,
+            )
+        except Exception as exc:
+            if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
+                handback = await self._drained_handback(
+                    exc, org_id=org_id, record_id=record_id, revision=content_revision(bytes(file_content))
+                )
+                if handback is not None:
+                    raise handback from exc
+            raise
 
     def _indexing_pipeline(self):
         """The single owner of vector-membership writes.
@@ -1236,12 +1304,13 @@ class EventProcessor:
         provider = ParserProvider(os.getenv("PARSER_BACKEND") or ParserProvider.DEFAULT.value)
         # What the paid calls of this revision use is listed in its manifest, for retention by reference.
         paid_run = start_run(content_revision(bytes(file_content)), "index")
-        parse_result = await self.parsing_client.parse(
-            file_content=file_content,
+        parse_result = await self._parse_or_hand_back(
+            record_id=record_id,
+            org_id=org_id,
             record_name=record_name,
             mime_type=mime_type,
             extension=extension,
-            org_id=org_id,
+            file_content=file_content,
             provider=provider,
             file_path=file_path,
         )

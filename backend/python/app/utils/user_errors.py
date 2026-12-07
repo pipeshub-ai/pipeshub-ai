@@ -53,6 +53,8 @@ RETRIES_EXHAUSTED = (
 TEMPORARY_PROBLEM = (
     "PipesHub had a temporary problem while indexing this file. Try Reindex in a few minutes."
 )
+# Shown while a record waits for the parsing service to have room; indexing continues by itself.
+WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
 RETRY_SCHEDULED = "Indexing hit a temporary problem and will retry automatically."
 UNREADABLE_FILE = (
     "We couldn't read this file. It may be damaged or in a format we can't open. "
