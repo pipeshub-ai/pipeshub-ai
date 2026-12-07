@@ -258,12 +258,11 @@ def seed_durable() -> None:
         # A new (or re-seeded, E2E_SEED_HEAL) server: the agents seeded before it take it, once the grants succeed.
         state["mcpGrantsPending"] = True
         save_state(state)
-    if not state.get("mcpApproved"):
-        # Marked only once an approval went through (not on a build without one, which a later run may meet with it),
-        # so a run that failed in it, or ran before the capability was on, is retried by the next one.
-        if approve_mcp_tools(token, state["mcpInstanceId"]):
-            state["mcpApproved"] = True
-            save_state(state)
+    # Marked only once an approval went through (not on a build without one, which a later run may meet with it), so a
+    # run that failed in it, or ran before the capability was on, is retried by the next one.
+    if not state.get("mcpApproved") and approve_mcp_tools(token, state["mcpInstanceId"]):
+        state["mcpApproved"] = True
+        save_state(state)
     if state.get("mcpGrantsPending"):
         # grant_mcp replaces an agent's MCP attachments, so only a server this seed made is granted, never one that
         # an earlier run granted (an existing state without the marker keeps its agents' attachments).
