@@ -319,11 +319,16 @@ def leg_problems(collected: dict[str, list[str]]) -> list[str]:
 
 
 def runner_speed(measured: dict[str, float], reference: dict[str, float]) -> float:
-    """How many times the committed seconds this runner took: the median ratio over the cases the reference holds as slow."""
-    ratios = [measured[i] / ref for i, ref in reference.items() if ref >= MIN_SPEED_SECONDS and measured.get(i)]
-    if len(ratios) < MIN_SPEED_CASES:
+    """How many times the committed seconds this runner took: the median ratio over the cases the reference holds as slow; for a shard of
+    fewer such cases (a few long ones), the ratio of their total times, which those cases dominate."""
+    slow = [(measured[i], ref) for i, ref in reference.items() if ref >= MIN_SPEED_SECONDS and measured.get(i)]
+    if not slow:
         return 1.0
-    return min(max(statistics.median(ratios), 1 / MAX_RUNNER_SPREAD), MAX_RUNNER_SPREAD)
+    if len(slow) < MIN_SPEED_CASES:
+        ratio = sum(m for m, _ in slow) / sum(ref for _, ref in slow)
+    else:
+        ratio = statistics.median(m / ref for m, ref in slow)
+    return min(max(ratio, 1 / MAX_RUNNER_SPREAD), MAX_RUNNER_SPREAD)
 
 
 def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tuple[list[str], list[str]]:

@@ -264,6 +264,15 @@ class TimingsTest(unittest.TestCase):
         found, _ = shards.report({"17-4": stale}, reference)
         self.assertEqual(len(found), 1, found)
 
+    def test_a_shard_with_few_slow_cases_is_normalised_by_their_time_too(self) -> None:
+        # a shard of three long cases has too few cases for a median, and a slow runner must not read as a shard over budget
+        reference = {f"{G}/t.py::long{n}": 400.0 for n in range(3)}                              # 20 min at the committed speed
+        slow = {i: t * 1.8 for i, t in reference.items()}                                       # 36 min on the slowest runner seen
+        self.assertAlmostEqual(shards.runner_speed(slow, reference), 1.8)
+        found, _ = shards.report({"17-9": slow}, reference)
+        self.assertEqual(found, [])
+        self.assertEqual(shards.runner_speed({}, reference), 1.0, "nothing measured: no correction")
+
     def test_dump_round_trips(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "d.json"
