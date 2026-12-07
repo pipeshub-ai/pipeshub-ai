@@ -13,13 +13,22 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from tests.perf.indexing_throughput import driver, gates
 from tests.perf.indexing_throughput import fake_provider as fp
-from tests.perf.indexing_throughput.scenarios import CONTROL_IDS, PARITY, SCENARIOS, T1_IDS
+from tests.perf.indexing_throughput.scenarios import (
+    CONTROL_IDS,
+    PARITY,
+    SCENARIOS,
+    T1_IDS,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 REPO = Path(__file__).resolve().parents[5]
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -480,7 +489,7 @@ def test_driver_reports_a_process_that_fails_to_start(tmp_path: Path, monkeypatc
 # --------------------------------------------------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _fresh_tokenizer():
+def _fresh_tokenizer() -> Iterator[None]:
     """The fake provider caches its tokenizer (or the failure to load one) for the process; no test inherits another's."""
     fp._encoder.cache_clear()
     yield

@@ -11,8 +11,8 @@ window for rates and for 429s. Offered load counts every request received, 429s 
 """
 from __future__ import annotations
 
-import json
 import importlib.util
+import json
 from pathlib import Path
 from typing import Any
 
