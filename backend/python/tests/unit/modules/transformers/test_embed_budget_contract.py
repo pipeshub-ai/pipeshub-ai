@@ -13,6 +13,7 @@ import pytest
 from app.modules.transformers import embed_admission
 from app.modules.transformers.vector_budget import (
     batch_bytes,
+    point_charge,
     reset_vector_budget_for_tests,
     text_reserve,
     vector_budget,
@@ -281,7 +282,9 @@ class _Present:
 
 
 async def test_a_long_admission_wait_does_not_spend_the_retry_allowance() -> None:
-    from app.services.llm_gateway.embedding_gateway import EmbeddingRateLimited  # noqa: F401
+    from app.services.llm_gateway.embedding_gateway import (
+        EmbeddingRateLimited,  # noqa: F401
+    )
 
     events: list[str] = []
     bucket = FakeBucket(events)
@@ -408,14 +411,50 @@ async def test_an_attempt_reads_how_many_processes_admit_once_in_a_while_and_a_f
         hold = ReservationHold()
         await _run(vs, adapter, ["abc"], hold=hold)
         hold.release()
-    assert asked == [1] and window_for(adapter.key)._live == 4  # noqa: SLF001 - asked once in 30 s
+    assert asked == [1] and window_for(adapter.key)._live == 4
 
     async def broken() -> tuple[int, int]:
         raise RuntimeError("store down")
 
     bucket.members = broken  # type: ignore[attr-defined]
-    window_for(adapter.key)._live_asked_at = float("-inf")  # noqa: SLF001
+    window_for(adapter.key)._live_asked_at = float("-inf")
     hold = ReservationHold()
     await _run(vs, adapter, ["abc"], hold=hold)
     hold.release()
-    assert window_for(adapter.key)._live == 4  # noqa: SLF001
+    assert window_for(adapter.key)._live == 4
+
+
+def _written_points() -> tuple[Any, list[Any]]:
+    from langchain_core.documents import Document
+
+    vs = _store([], None)
+    vs.vector_db_service = AsyncMock()
+    docs = [Document(page_content="alpha beta", metadata={"virtualRecordId": "r"}), Document(page_content="gamma", metadata={"virtualRecordId": "r"})]
+    return vs, docs
+
+
+async def _write(vs: Any, docs: list[Any], reservation: Any) -> None:  # noqa: ANN401
+    from app.services.vector_db.collection_epoch import Fence
+
+    await vs._write_embedded_batch(docs, [None] * len(docs), [[0.1] * DIMS for _ in docs], [], reservation, "rec-1", "c", None, Fence("c", "t0"))
+
+
+async def test_the_hand_over_shrinks_the_reservation_to_exactly_what_the_points_hold() -> None:
+    vs, docs = _written_points()
+    reservation = await vector_budget().reserve(1_000_000)
+    await _write(vs, docs, reservation)
+    points = vs.vector_db_service.upsert_points.await_args.kwargs["points"]
+    assert reservation.nbytes == sum(point_charge(p) for p in points) < 1_000_000
+    assert vector_budget().held == reservation.nbytes
+    reservation.release()
+
+
+async def test_a_reservation_below_what_the_points_hold_is_refused_not_clamped() -> None:
+    """The shrink-only check is the guard on the size functions: a hand-over larger than the reservation must raise, and nothing is written."""
+    vs, docs = _written_points()
+    reservation = await vector_budget().reserve(8)
+    with pytest.raises(ValueError, match="only shrink"):
+        await _write(vs, docs, reservation)
+    vs.vector_db_service.upsert_points.assert_not_awaited()
+    assert reservation.nbytes == 8
+    reservation.release()

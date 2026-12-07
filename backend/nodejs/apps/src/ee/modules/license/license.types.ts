@@ -5,6 +5,7 @@
 
 import { z } from 'zod';
 import {
+  DEVELOPMENT_SEATS,
   MAX_GRACE_DAYS,
   MAX_LICENSE_SEATS,
   UNLIMITED_SEATS,
@@ -13,7 +14,12 @@ import {
 export const LICENSE_FORMAT = 'pipeshub-license';
 export const LICENSE_VERSION = 1;
 
-export const licenseTypes = ['trial', 'pro'] as const;
+/**
+ * `development`: the free key for development, testing and prototypes. It
+ * grants the features, holds at most DEVELOPMENT_SEATS users and shows a
+ * not-for-production notice. A checker that predates a type refuses it.
+ */
+export const licenseTypes = ['trial', 'pro', 'development'] as const;
 export type LicenseType = (typeof licenseTypes)[number];
 
 export const licenseStatuses = [
@@ -119,6 +125,22 @@ export const licensePayloadSchema = z
         'letters, digits, dot, dash or underscore, at most 100',
       )
       .optional(),
+    /**
+     * The paid features of a special deal. A key without this list gets its
+     * plan's features (PLAN_FEATURES in license-policy.ts); one with it gets exactly these.
+     * Names this version does not know are kept, so a newer issuer's are not refused.
+     */
+    features: z
+      .array(
+        z
+          .string()
+          .regex(
+            /^[A-Za-z0-9._-]{1,100}$/,
+            'letters, digits, dot, dash or underscore, at most 100',
+          ),
+      )
+      .max(100)
+      .optional(),
     /** The web address users open; the license runs only where FRONTEND_PUBLIC_URL is that address. */
     url: z
       .string()
@@ -129,7 +151,16 @@ export const licensePayloadSchema = z
       .optional(),
   })
   // A field a newer issuer adds is kept, so the signature still covers it, and otherwise ignored.
-  .loose();
+  .loose()
+  .refine(
+    (license) =>
+      license.type !== 'development' ||
+      (typeof license.seats === 'number' && license.seats <= DEVELOPMENT_SEATS),
+    {
+      message: `a development license holds at most ${String(DEVELOPMENT_SEATS)} seats`,
+      path: ['seats'],
+    },
+  );
 
 export type LicensePayload = z.infer<typeof licensePayloadSchema>;
 

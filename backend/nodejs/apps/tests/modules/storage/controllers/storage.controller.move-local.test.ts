@@ -10,6 +10,7 @@ import { StorageServiceAdapter } from '../../../../src/modules/storage/adapter/b
 import LocalStorageAdapter from '../../../../src/modules/storage/providers/local-storage.provider'
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
 import { StorageNotFoundError } from '../../../../src/libs/errors/storage.errors'
+import { ConflictError } from '../../../../src/libs/errors/http.errors'
 
 // moveTreeLocal on a real folder: the directory is really renamed and the
 // rows are written from where each document's folder really is afterwards.
@@ -99,7 +100,71 @@ describe('StorageController.moveTreeLocal on disk', () => {
     try { await run([a]) } catch (e) { error = e }
 
     expect(error).to.be.instanceOf(StorageNotFoundError)
+    // The error line logs its metadata; a path would put record names in the log.
+    expect(JSON.stringify((error as StorageNotFoundError).metadata ?? {})).to.not.include('Folder')
     expect(bulk.called).to.be.false
+  })
+
+  describe('a folder whose name ends in a space (the store keeps the path trimmed)', () => {
+    // The row's own file URL, as the upload wrote it: into the folder with the space.
+    const onDisk = (d: { _id: unknown; documentName: string }, folder: string) =>
+      ({ url: 'u', localPath: local.getObjectUrl(`${folder}/${String(d._id)}/${d.documentName}.json`) })
+
+    it('moves the folder the rows say they are in to a different folder', async () => {
+      const a = { ...doc(`${base}/Folder`), local: undefined as any }
+      const b = { ...doc(`${base}/Folder/sub`), local: undefined as any }
+      a.local = onDisk(a, `${base}/Folder `)
+      b.local = onDisk(b, `${base}/Folder /sub`)
+      await store({ ...a, documentPath: `${base}/Folder ` })
+      await store({ ...b, documentPath: `${base}/Folder /sub` })
+      stubFind()
+      const bulk = sinon.stub(DocumentModel, 'bulkWrite').resolves({} as any)
+
+      const { failedIds } = await run([a, b])
+
+      expect(failedIds).to.deep.equal([])
+      const sets = writtenPaths(bulk)
+      expect(sets[a._id].documentPath).to.equal(`${base}/Renamed`)
+      expect(sets[b._id].documentPath).to.equal(`${base}/Renamed/sub`)
+      await fs.access(path.join(mount, `${base}/Renamed/sub/${b._id}/record_v.json`))
+      let gone = false
+      try { await fs.access(path.join(mount, `${base}/Folder `)) } catch { gone = true }
+      expect(gone).to.be.true
+    })
+
+    it('refuses, moving nothing, when the rows disagree on the folder', async () => {
+      const a = { ...doc(`${base}/Folder`), local: undefined as any }
+      const b = { ...doc(`${base}/Folder`, 'record_w'), local: undefined as any }
+      a.local = onDisk(a, `${base}/Folder `)
+      b.local = onDisk(b, `${base}/Folder  `)
+      await store({ ...a, documentPath: `${base}/Folder ` })
+      await store({ ...b, documentPath: `${base}/Folder  ` })
+      stubFind()
+      const bulk = sinon.stub(DocumentModel, 'bulkWrite').resolves({} as any)
+
+      let error: unknown
+      try { await run([a, b]) } catch (e) { error = e }
+
+      expect(error).to.be.instanceOf(ConflictError)
+      expect(bulk.called).to.be.false
+      await fs.access(path.join(mount, `${base}/Folder /${a._id}/record_v.json`))
+      await fs.access(path.join(mount, `${base}/Folder  /${b._id}/record_w.json`))
+    })
+
+    it('refuses when one row cannot say where its file is', async () => {
+      const a = { ...doc(`${base}/Folder`), local: undefined as any }
+      const b = doc(`${base}/Folder/sub`)
+      a.local = onDisk(a, `${base}/Folder `)
+      await store({ ...a, documentPath: `${base}/Folder ` })
+      stubFind()
+      sinon.stub(DocumentModel, 'bulkWrite').resolves({} as any)
+
+      let error: unknown
+      try { await run([a, b]) } catch (e) { error = e }
+
+      expect(error).to.be.instanceOf(ConflictError)
+      await fs.access(path.join(mount, `${base}/Folder /${a._id}/record_v.json`))
+    })
   })
 
   it('also rewrites a row stored under the old folder after the snapshot was taken', async () => {
