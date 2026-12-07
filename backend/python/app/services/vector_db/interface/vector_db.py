@@ -2,7 +2,7 @@ import functools
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from app.services.vector_db.errors import VectorsNotFetchable
 from app.services.vector_db.models import (
@@ -21,6 +21,9 @@ from app.services.vector_db.models import (
     VectorPoint,
 )
 from harness_core.deadline import bounded_read
+
+if TYPE_CHECKING:
+    from app.services.vector_db.record_index import RecordIndex
 
 
 class IVectorDBService(ABC):
@@ -106,6 +109,12 @@ class IVectorDBService(ABC):
         """
         return None
 
+    def record_index(self) -> "RecordIndex | None":
+        """The provider's record index (``app.services.vector_db.record_index``), or None when it cannot answer
+        filters and counts exactly; record queries then keep the graph path. Concrete so providers without one
+        need not implement it."""
+        return None
+
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         """Whether ``error``, raised by this provider's client during a search,
         is one a second attempt may get past: a timeout or the store being
@@ -171,9 +180,9 @@ class IVectorDBService(ABC):
         """Return normalised, provider-neutral collection metadata."""
         raise NotImplementedError
 
-    async def org_holds_points(self) -> bool:
-        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection, deleted-but-kept rows
-        included). A read only; an org that holds none can change its embedding model."""
+    async def org_holds_points(self, except_collection: str | None = None) -> bool:
+        """For providers with ``spaces_per_org``: whether the calling org holds any point (of any collection but ``except_collection``,
+        deleted-but-kept rows included). A read only; an org that holds none can change its embedding model."""
         raise NotImplementedError
 
     async def org_space_accepts(self, identity: str | None, dimension: int, current_identity: str | None = None) -> bool:
@@ -216,6 +225,17 @@ class IVectorDBService(ABC):
         field_schema: dict,
     ) -> None:
         raise NotImplementedError
+
+    async def existing_payload_indexes(
+        self, collection_name: str, fields: Mapping[str, dict]
+    ) -> frozenset[str] | None:
+        """Which of ``fields`` (name → the schema ``create_index`` takes) the collection already indexes as asked.
+
+        None when the provider cannot tell, and the caller then creates every field. Creating an index that is
+        there is not free on every store (on Qdrant it is a write that waits behind the optimizer), so a provider
+        that can read its schema answers here. Concrete so a provider that cannot still starts.
+        """
+        return None
 
     # ------------------------------------------------------------------
     # Filter construction
@@ -372,6 +392,7 @@ class IVectorDBService(ABC):
         org_id: str,
     ) -> None:
         """Merge ``payload`` into the points of ``org_id`` with these ids, by id.
+        A ``metadata.<key>`` key sets that one key of the point's metadata.
 
         Ids that belong to another org are left alone, as if they did not exist; a
         missing or blank ``org_id`` raises ``OrgRequired``.

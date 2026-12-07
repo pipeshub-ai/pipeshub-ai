@@ -1,7 +1,8 @@
 """`PipesHubAgentFactory.create()` entity-tool grant: `search_entities` and
 `find_records_by_entity` are granted from the first turn (a chat's tool list is
 fixed at its first request, R4), and both are hidden when no entity vector
-store is wired. The unlock hook itself is covered in
+store is wired. With record query on, `find_records` takes the listing tools'
+place and is granted from the first turn. The unlock hook itself is covered in
 `test_progressive_entity_tools.py`.
 """
 
@@ -23,6 +24,13 @@ from tests.unit.agents.adapter.conftest import FakeChatModel, make_context
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
+
+
+class _Settings:
+    """A `ConfigurationService` whose Labs settings blob saves no flag: every one reads its release default."""
+
+    async def get_config(self, key: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
+        return {"featureFlags": {}}
 
 
 class _FakeKnowledgeGraphToolset:
@@ -55,6 +63,14 @@ class _FakeKnowledgeGraphToolset:
     async def find_records_by_entity(self, entity_id: str) -> str:
         return "ok"
 
+    @tool(
+        path="/tools/knowledgegraph/find_records",
+        short_description="Find records",
+        description="Exact record query",
+    )
+    async def find_records(self, where: list | None = None) -> str:
+        return "ok"
+
 
 def _patch_knowledgegraph_toolset_registry() -> AbstractContextManager[Any]:
     fake_registry = MagicMock()
@@ -81,13 +97,25 @@ def _skills_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _create(
-    mode: str = "quick", *, with_store: bool = True, history: list | None = None,
+    mode: str = "quick", *, with_store: bool = True, history: list | None = None, record_query: bool = False,
 ) -> tuple[Any, Any, Any]:
     context = make_context(
         llm=FakeChatModel(), has_knowledge=True, previous_conversations=history or [],
     )
+    # The Labs settings, unreadable they would leave the knowledge-graph tools off (knowledge_graph_flags).
+    context.tool_state["config_service"] = _Settings()
     if with_store:
         context.tool_state["entity_vector_store"] = MagicMock()
+    if record_query:
+        from app.agents.agent_loop.knowledge_graph_policy import (
+            KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+            KnowledgeGraphMode,
+            KnowledgeGraphPolicy,
+        )
+
+        context.tool_state[KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(
+            mode=KnowledgeGraphMode.FULL, record_query=True,
+        )
     with _patch_knowledgegraph_toolset_registry():
         agent, runtime, _goal, _clarifying = await PipesHubAgentFactory().create(
             context, context.llm, mode, query="hello",
@@ -195,3 +223,46 @@ class TestExplorerEntityToolGrant:
         await progressive_entity_tools(context)(ctx, _noop_next)
 
         assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME in explorer.tool_names
+
+
+@pytest.mark.asyncio
+class TestRecordQueryToolGrant:
+    async def test_without_the_flag_find_records_is_never_granted(self) -> None:
+        history = [{"role": "bot_response", "content": "…", "tool_results": [
+            {"tool_name": SEARCH_ENTITIES_TOOL_NAME, "result": "{}"}]}]
+        _context, agent, _runtime = await _create(history=history)
+
+        assert "knowledgegraph__find_records" not in agent.spec.tool_names
+
+    async def test_with_the_flag_find_records_is_in_the_first_grant(self) -> None:
+        """It replaces the people and value listings, which main offers from
+        the first turn; withheld, a count or "assigned to" question had no
+        listing tool until a search happened to run."""
+        _context, agent, _runtime = await _create(record_query=True)
+
+        assert "knowledgegraph__find_records" in agent.spec.tool_names
+        assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in agent.spec.tool_names
+        assert SEARCH_ENTITIES_TOOL_NAME in agent.spec.tool_names
+
+    async def test_with_the_flag_find_records_is_granted_without_an_entity_store(self) -> None:
+        """It reads the graph alone, and the flag withdrew the listing tools it replaces."""
+        _context, agent, _runtime = await _create(with_store=False, record_query=True)
+
+        assert "knowledgegraph__find_records" in agent.spec.tool_names
+        assert SEARCH_ENTITIES_TOOL_NAME not in agent.spec.tool_names
+        assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in agent.spec.tool_names
+
+    async def test_with_the_flag_the_explorer_gets_find_records_from_the_start(self) -> None:
+        _context, _agent, runtime = await _create("react", record_query=True)
+
+        explorer = runtime.tool_registry.resolve_by_name("internal_exploration_agent")._spec
+        assert "knowledgegraph__find_records" in explorer.tool_names
+        assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in explorer.tool_names
+
+    async def test_with_the_flag_history_grants_find_records_only(self) -> None:
+        history = [{"role": "bot_response", "content": "…", "tool_results": [
+            {"tool_name": "knowledgegraph__find_records", "result": "Total: 3"}]}]
+        _context, agent, _runtime = await _create(history=history, record_query=True)
+
+        assert "knowledgegraph__find_records" in agent.spec.tool_names
+        assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in agent.spec.tool_names

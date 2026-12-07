@@ -21,8 +21,6 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
-from app.sources.external.github.github_async import GhObject
-
 from app.config.constants.arangodb import (
     Connectors,
     MimeTypes,
@@ -32,8 +30,11 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
-from app.connectors.core.base.sync_point.sync_point import generate_record_sync_point_key
+from app.connectors.core.base.sync_point.sync_point import (
+    generate_record_sync_point_key,
+)
 from app.connectors.core.registry.filters import IndexingFilterKey
+from app.connectors.utils.value_mapper import map_priority, map_type
 from app.models.blocks import (
     BlockGroup,
     BlocksContainer,
@@ -42,7 +43,6 @@ from app.models.blocks import (
     GroupType,
     wire_block_group_parent_children,
 )
-from app.utils.time_conversion import datetime_to_epoch_ms
 from app.models.entities import (
     ItemType,
     Priority,
@@ -53,14 +53,16 @@ from app.models.entities import (
     Status,
     TicketRecord,
 )
-from app.connectors.utils.value_mapper import map_priority, map_type
+from app.models.work_state import StateCategory
+from app.sources.external.github.github_async import GhObject
+from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
     listing_payload,
-    milestone_title,
     listing_since,
+    milestone_title,
     relative_window,
     resume_fields_to_clear,
     resume_point,
@@ -151,6 +153,22 @@ def _status_from_issue(issue: Any) -> str:
     if reason == "duplicate":
         return Status.CANCELLED.value
     return Status.DONE.value
+
+
+# GitHub's close reasons; a reason it adds later is left to the normalised status.
+_CATEGORY_BY_CLOSE_REASON = {
+    "completed": StateCategory.DONE,
+    "not_planned": StateCategory.CANCELLED,
+    "duplicate": StateCategory.CANCELLED,
+}
+
+
+def _state_category_from_issue(issue: object) -> StateCategory | None:
+    state = (getattr(issue, "state", None) or "").lower()
+    if state != "closed":
+        return StateCategory.OPEN
+    reason = (getattr(issue, "state_reason", None) or "").lower()
+    return _CATEGORY_BY_CLOSE_REASON.get(reason)
 
 
 def _updated_before(item: object, bound: datetime | None) -> bool:
@@ -557,6 +575,7 @@ class IssuesSync:
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=issue.html_url,
                 status=_status_from_issue(issue),
+                state_category=_state_category_from_issue(issue),
                 external_revision_id=str(epoch_ms_or_now(issue.updated_at)),
                 preview_renderable=False,
                 type=issue_type,

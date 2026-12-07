@@ -12,6 +12,7 @@ import {
   isSandboxCapacityAlertData,
   joinRequestDecision,
   joinRequestNotify,
+  licenseGraceReminder,
   loginWithOTPRequest,
   orgEmailVerification,
   resetEmail,
@@ -22,6 +23,22 @@ import {
   supportRequest,
   suspiciousLoginAttempt,
 } from './emailTemplates';
+
+/** Renders one template's data; throws when the data has the wrong shape. */
+export type EmailTemplateRenderer = (
+  templateData: Record<string, unknown>,
+) => string;
+
+const extraTemplates = new Map<string, EmailTemplateRenderer>();
+
+/** Adds template types `getEmailContent` renders besides its own. */
+export function useEmailTemplates(
+  renderers: Readonly<Record<string, EmailTemplateRenderer>>,
+): void {
+  for (const [type, render] of Object.entries(renderers)) {
+    extraTemplates.set(type, render);
+  }
+}
 
 /** Renders a template by type. Throws for an unknown type — a caller bug. */
 export function getEmailContent(
@@ -82,6 +99,8 @@ export function getEmailContent(
     case EmailTemplateType.ConnectorAccountConnect as string:
       return connectorAccountConnect(templateData);
 
+    case EmailTemplateType.LicenseGraceReminder as string:
+      return licenseGraceReminder(templateData);
     // `as string`: the type is a plain string here, as for every case above.
     case EmailTemplateType.SupportRequest as string:
       return supportRequest(templateData);
@@ -92,8 +111,13 @@ export function getEmailContent(
     case EmailTemplateType.FeedbackCopy as string:
       return feedbackCopy(templateData);
 
-    default:
+    default: {
+      const render = extraTemplates.get(emailTemplateType);
+      if (typeof render === 'function') {
+        return render(templateData);
+      }
       throw 'Unknown Template';
+    }
   }
 }
 

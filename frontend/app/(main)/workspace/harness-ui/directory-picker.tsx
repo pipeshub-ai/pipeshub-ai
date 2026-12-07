@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Button, Flex, IconButton, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { DirectoryOption } from '../approvals/types';
+import { failureText } from '../ai-accounts/failure-text';
 
 /**
  * Search the org's agents, groups or users and pick one. It sits in wide pages and in the agent builder's 340 px card,
@@ -24,14 +25,15 @@ export function DirectoryPicker({
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<DirectoryOption[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  // The server's reason for a failed search, else the picker's own copy.
+  const [failed, setFailed] = useState<string | null>(null);
   const run = async () => {
-    setFailed(false);
+    setFailed(null);
     try {
       setResults(await search(query.trim()));
-    } catch {
+    } catch (caught) {
       setResults(null);
-      setFailed(true);
+      setFailed(failureText(t, caught, t('approvals.policy.searchFailed')));
     }
   };
   const shown = (results ?? []).filter((option) => !exclude.includes(option.id));
@@ -52,12 +54,12 @@ export function DirectoryPicker({
           {t('approvals.policy.search')}
         </Button>
       </Flex>
-      {failed && (
+      {failed !== null && (
         <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
-          {t('approvals.policy.searchFailed')}
+          {failed}
         </Text>
       )}
-      {results !== null && shown.length === 0 && !failed && (
+      {results !== null && shown.length === 0 && failed === null && (
         <Text size="1" style={{ color: 'var(--slate-11)' }}>
           {t('approvals.policy.noResults')}
         </Text>

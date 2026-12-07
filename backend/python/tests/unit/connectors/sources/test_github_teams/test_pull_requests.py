@@ -10,7 +10,6 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -25,7 +24,7 @@ from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
 from app.connectors.sources.github_teams.pull_requests import PullRequestsSync
 from app.models.blocks import BlocksContainer
 from app.models.entities import PullRequestRecord
-
+from app.models.work_state import StateCategory
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -354,6 +353,21 @@ class TestProcessPullRequest:
         # and reading it would fire a per-PR fetch.
         assert merged.record.status == "DONE"
         assert abandoned.record.status == "CANCELLED"
+
+    @pytest.mark.parametrize(("state", "merged", "draft", "category"), [
+        ("open", False, False, StateCategory.OPEN),
+        ("open", False, True, StateCategory.OPEN),
+        ("closed", True, False, StateCategory.DONE),
+        ("closed", False, False, StateCategory.CANCELLED),
+    ])
+    async def test_the_state_category_is_set_from_the_merge_and_state(
+        self, state: str, merged: bool, draft: bool, category: StateCategory,
+    ) -> None:
+        pr = _pr(number=5, state=state, merged=merged)
+        pr.draft = draft
+        ru = await PullRequestsSync(make_mock_connector()).process_pull_request(make_repo(repo_id=10), pr)
+        assert ru.record.state_category == category
+        assert ru.record.to_arango_record()["stateCategory"] == category.value
 
     async def test_merge_and_close_dates_come_from_the_listing(self) -> None:
         """Asked when a PR merged, the model had only "Merged". Both dates are on

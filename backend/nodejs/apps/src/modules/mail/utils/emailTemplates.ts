@@ -3,7 +3,7 @@ import Handlebars from 'handlebars';
 import fs from 'fs';
 import { getBrandConfig } from '../../../libs/branding';
 const cwd = process.cwd();
-const loadTemplate = (path: string): string => fs.readFileSync(`${cwd}/${path}`, 'utf8');
+export const loadTemplate = (path: string): string => fs.readFileSync(`${cwd}/${path}`, 'utf8');
 
 const loginTemplate = loadTemplate(
   'src/modules/mail/views/layouts/user/login.hbs',
@@ -37,6 +37,9 @@ const joinRequestDecisionTemplate = loadTemplate(
 );
 const connectorAccountConnectTemplate = loadTemplate(
   'src/modules/mail/views/layouts/connectors/connectAccount.hbs',
+);
+const licenseGraceReminderTemplate = loadTemplate(
+  'src/modules/mail/views/layouts/org/licenseGraceReminder.hbs',
 );
 const orgEmailVerificationTemplate = loadTemplate(
   'src/modules/mail/views/layouts/org/orgEmailVerification.hbs',
@@ -107,7 +110,7 @@ function withBrand(
   return { ...getBrandConfig(), ...templateData };
 }
 
-const compileTemplate = (template: string, templateData:Record<string,any>): string => {
+export const compileTemplate = (template: string, templateData:Record<string,any>): string => {
   if (!templateData) {
     throw new Error(`Invalid templateData ${JSON.stringify(templateData)}`);
   }
@@ -232,6 +235,9 @@ export const sandboxCapacityAlert = (
 export const connectorAccountConnect = (
   templateData: Record<string, unknown>,
 ): string => compileTemplate(connectorAccountConnectTemplate, templateData);
+export const licenseGraceReminder = (
+  templateData: Record<string, unknown>,
+): string => compileTemplate(licenseGraceReminderTemplate, templateData);
 export const supportRequest = (templateData: Record<string, unknown>): string =>
   compileTemplate(supportRequestTemplate, templateData);
 export const feedbackReceived = (

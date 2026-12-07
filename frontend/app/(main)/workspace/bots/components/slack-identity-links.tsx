@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Flex, Heading, Table, Text } from '@radix-ui/themes';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { BotsApi } from '../api';
 import type { SlackIdentityLink } from '../types';
 
@@ -14,15 +16,17 @@ import type { SlackIdentityLink } from '../types';
 export function SlackIdentityLinks() {
   const { t } = useTranslation();
   const [links, setLinks] = useState<SlackIdentityLink[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  // The caught error, worded at render: `t` in the load's deps would load again on a language switch.
+  // Boxed, as a caught value can itself be falsy.
+  const [loadFailure, setLoadFailure] = useState<{ error: unknown } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       setLinks(await BotsApi.getSlackIdentityLinks());
-      setFailed(false);
-    } catch {
-      setFailed(true);
+      setLoadFailure(null);
+    } catch (err: unknown) {
+      setLoadFailure({ error: err });
     }
   }, []);
 
@@ -37,8 +41,8 @@ export function SlackIdentityLinks() {
       await BotsApi.revokeSlackIdentityLink(link.teamId, link.slackUserId);
       toast.success(t('workspace.bots.identityLinks.removed'));
       await load();
-    } catch {
-      toast.error(t('workspace.bots.identityLinks.removeFailed'));
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.bots.identityLinks.removeFailed'));
     } finally {
       setRemoving(null);
     }
@@ -52,9 +56,9 @@ export function SlackIdentityLinks() {
       <Text size="2" style={{ color: 'var(--gray-11)' }}>
         {t('workspace.bots.identityLinks.subtitle')}
       </Text>
-      {failed ? (
+      {loadFailure ? (
         <Text size="2" color="red">
-          {t('workspace.bots.identityLinks.loadFailed')}
+          {loadFailureText(t('workspace.bots.identityLinks.loadFailed'), loadFailure.error)}
         </Text>
       ) : links === null ? null : links.length === 0 ? (
         <Text size="2" style={{ color: 'var(--gray-11)' }}>

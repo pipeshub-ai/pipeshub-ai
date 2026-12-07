@@ -5,7 +5,8 @@ import { en } from '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import { Theme } from '@radix-ui/themes';
 import { useToastStore } from '@/lib/store/toast-store';
-import { ErrorType, type ProcessedError } from '@/lib/api/api-error';
+import { AxiosError, AxiosHeaders } from 'axios';
+import { ErrorType, processError, type ProcessedError } from '@/lib/api/api-error';
 import type { PatListItem } from '../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -34,6 +35,12 @@ const only = () => document.getElementById('pat-access-knowledge-limit-only') as
 const save = () => screen.getByRole('button', { name: text.save }) as HTMLButtonElement;
 // The store puts the newest toast first.
 const lastToast = () => useToastStore.getState().toasts[0];
+/** Presses the newest toast's action as its button does: runs it, then closes that toast, so one waiting behind it shows. */
+const pressToastAction = () => {
+  const toast = lastToast();
+  toast?.action?.onClick?.();
+  if (toast) useToastStore.getState().removeToast(toast.id);
+};
 
 function open(t: PatListItem = token) {
   const onSaved = vi.fn();
@@ -51,7 +58,13 @@ function open(t: PatListItem = token) {
   return { onSaved, onOpenChange, onReload, show };
 }
 
-const refused: ProcessedError = { type: ErrorType.VALIDATION_ERROR, statusCode: 400, message: 'bad' };
+// A 400 with an empty body, as the API client hands it over: no reason the server
+// wrote for a reader, so the panel's own line shows, not the client's generic one.
+const refused = processError(
+  Object.assign(new AxiosError('Request failed with status code 400'), {
+    response: { status: 400, statusText: '', data: '', headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() } },
+  }) as AxiosError<never>
+);
 const noAnswer: ProcessedError = { type: ErrorType.NETWORK_ERROR, message: 'Network error.' };
 
 describe('Changing what a personal access token can see', () => {
@@ -116,7 +129,7 @@ describe('Changing what a personal access token can see', () => {
     await waitFor(() => expect(lastToast()?.action).toBeTruthy());
 
     await act(async () => {
-      lastToast()?.action?.onClick?.();
+      pressToastAction();
     });
 
     await waitFor(() => expect(onSaved).toHaveBeenLastCalledWith(token));
@@ -203,7 +216,7 @@ describe('Changing what a personal access token can see', () => {
     fireEvent.click(save());
     await waitFor(() => expect(lastToast()?.action).toBeTruthy());
     await act(async () => {
-      lastToast()?.action?.onClick?.();
+      pressToastAction();
     });
 
     await waitFor(() => expect(onReload).toHaveBeenCalled());

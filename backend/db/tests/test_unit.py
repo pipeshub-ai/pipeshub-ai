@@ -525,7 +525,7 @@ def test_pooler_is_refused(monkeypatch):
 
 def test_schema_requirements_from_the_tree():
     from db import schema_requirements
-    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 23, "code": 23}}
+    assert schema_requirements.requirements(["kernel"]) == {"kernel": {"requires": 24, "code": 24}}
     with pytest.raises(SystemExit):
         schema_requirements.requirements(["nope"])
 
@@ -602,6 +602,21 @@ def test_no_shipped_table_uses_the_lineage_class():
     found = [str(p.relative_to(versions)) for p in sorted(versions.rglob("*"))
              if p.suffix in (".sql", ".py") and use.search(p.read_text(encoding="utf-8"))]
     assert found == [], f"these revisions register the lineage class: {found}"
+
+
+def test_each_advisory_lock_class_is_registered_under_one_name():
+    import re
+
+    from db.lib import upkeep
+    versions = Path(__file__).resolve().parents[1] / "versions"
+    names: dict[int, set[str]] = {}
+    for p in versions.rglob("*.sql"):
+        text = p.read_text(encoding="utf-8")
+        if "lock_keys" in text:
+            for cls, name in re.findall(r"\(\s*(7\d{3}),\s*'([a-z_]+)'", text):
+                names.setdefault(int(cls), set()).add(name)
+    assert {c: n for c, n in names.items() if len(n) > 1} == {}
+    assert names[upkeep.COLLECTION_LOCK] == {"retrieval_collection_purge"}
 
 
 def test_the_catalog_check_runs_with_jit_off():
@@ -908,3 +923,4 @@ def test_lint_reads_backslash_escapes_in_an_e_string(tmp_path, sql, flagged):
     py = tmp_path / "0003_x.py"
     py.write_text('revision = "graph_0003"\n\n\ndef upgrade():\n    op.execute(' + repr(sql) + ')\n')
     assert any("may DROP INDEX" in m for m in lint.lint_revision(py, {"graph": 2})) is flagged, sql
+

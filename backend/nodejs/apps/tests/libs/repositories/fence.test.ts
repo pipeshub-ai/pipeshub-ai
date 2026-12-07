@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import { MongoClient } from 'mongodb'
 import {
-  ACTIVE_FENCE_TRUST_MS, FENCE_COLLECTION, FENCE_WAIT_QUEUE_MS, fenceClientOptions, fenceCutoverWaitMs, fenceSendMs, setFenceTrustMsForTests, FENCED_WRITE_COMMENT, FENCE_VISIBLE_MS, isFencedWriteComment, FENCE_READ_DEADLINE_MS, WRITE_TIMEOUT_MS, assertMongoWritable, forgetFenceCache, installMongoFence,
+  ACTIVE_FENCE_TRUST_MS, APP_MONGO_DEFAULT_OPTIONS, DRIVER_MAX_BACKOFF_MS, FENCE_COLLECTION, FENCE_WAIT_QUEUE_MS, fenceClientOptions, fenceCutoverWaitMs, fenceSendMs, setFenceTrustMsForTests, FENCED_WRITE_COMMENT, FENCE_VISIBLE_MS, isFencedWriteComment, FENCE_READ_DEADLINE_MS, WRITE_TIMEOUT_MS, assertMongoWritable, forgetFenceCache, installMongoFence,
 } from '../../../src/libs/repositories/fence'
 import { DocStoreFencedError, DocStoreReadOnlyError } from '../../../src/libs/repositories/errors'
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors'
@@ -101,21 +101,34 @@ describe('Mongo store fence', () => {
     expect(active.state.log.some((l) => l[0] === 'drop')).to.equal(true)
   })
 
-  it('while armed the client changes only the wait queue bound and names its connections; off, it adds nothing', () => {
-    expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, appName: 'pipeshub-fenced' })
+  it('while armed the client bounds the wait queue, makes no overload retries and names its connections; off, it adds nothing', () => {
+    expect(fenceClientOptions()).to.deep.equal({ waitQueueTimeoutMS: FENCE_WAIT_QUEUE_MS, maxAdaptiveRetries: 0, appName: 'pipeshub-fenced' })
     process.env.DOC_STORE_FENCE = 'off'
     try { expect(fenceClientOptions()).to.deep.equal({}) } finally { process.env.DOC_STORE_FENCE = 'on' }
   })
 
-  it('the cutover wait is the visibility window plus the pre-send waits, twice with a retry, from the options the client really resolved', () => {
-    const mongoOptions = new MongoClient('mongodb://localhost:27017', { serverSelectionTimeoutMS: 5000, ...fenceClientOptions() }).options
-    expect(mongoOptions.connectTimeoutMS).to.equal(30000) // driver default, as MongoService leaves it
+  it('the cutover wait is the visibility window plus what the armed application client can hold a write, from its resolved options', () => {
+    const mongoOptions = new MongoClient('mongodb://localhost:27017', { ...APP_MONGO_DEFAULT_OPTIONS, ...fenceClientOptions() }).options
     expect(mongoOptions.retryWrites).to.equal(true)
-    expect(fenceSendMs(mongoOptions)).to.equal(2 * (30000 + 30000 + 5000))
-    expect(fenceCutoverWaitMs(mongoOptions)).to.equal(FENCE_VISIBLE_MS + 130000)
-    expect(fenceCutoverWaitMs({ ...mongoOptions, retryWrites: false })).to.equal(FENCE_VISIBLE_MS + 65000)
+    // two attempts of 5 s selection + 10 s wait queue, and the 45 s a sent first attempt can take to fail
+    expect(fenceSendMs(mongoOptions)).to.equal(2 * (5000 + 10000) + 45000)
+    expect(fenceCutoverWaitMs(mongoOptions)).to.equal(77_500)
+    expect(fenceCutoverWaitMs({ ...mongoOptions, retryWrites: false })).to.equal(FENCE_VISIBLE_MS + 15000)
     // unarmed: the wait queue is unbounded, so is the send time
     expect(fenceSendMs(new MongoClient('mongodb://localhost:27017').options)).to.equal(Infinity)
+  })
+
+  it('the send bound follows the driver: opening a connection is inside the wait queue, a retry can follow a sent attempt by the socket timeout, overload retries add attempts and backoff', () => {
+    const o = { waitQueueTimeoutMS: 10000, serverSelectionTimeoutMS: 5000, socketTimeoutMS: 45000, retryWrites: true, maxAdaptiveRetries: 0 }
+    expect(fenceSendMs({ ...o, connectTimeoutMS: 30000 } as typeof o)).to.equal(2 * 15000 + 45000)
+    // the driver's default of 2 overload retries: 3 attempts, each retry after a sent attempt and a backoff
+    expect(fenceSendMs({ ...o, maxAdaptiveRetries: 2 })).to.equal(3 * 15000 + 2 * (45000 + DRIVER_MAX_BACKOFF_MS))
+    expect(fenceSendMs({ ...o, retryWrites: false, maxAdaptiveRetries: 2 })).to.equal(15000)
+    // an unbounded wait that counts gives no bound; a missing option gives none either (NaN), never a short one
+    expect(fenceSendMs({ ...o, socketTimeoutMS: 0 })).to.equal(Infinity)
+    expect(fenceSendMs({ ...o, socketTimeoutMS: 0, retryWrites: false })).to.equal(15000)
+    expect(fenceSendMs({ ...o, serverSelectionTimeoutMS: 0 })).to.equal(Infinity)
+    expect(Number.isFinite(fenceSendMs({ ...o, maxAdaptiveRetries: undefined } as unknown as typeof o))).to.equal(false)
   })
 
   it('the cutover waits the read deadline + trust window before it looks for tagged writes', () => {

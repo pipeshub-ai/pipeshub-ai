@@ -361,7 +361,8 @@ class TestFlattenedResultsBlockKinds:
         vmap = {"v1": graph_record("t1", recordType="TICKET"), "v2": graph_record("f2")}
         _, vr_map = await flatten(store, [hit("v1", 0), hit("v2", 0)], vmap, graph=graph)
         assert sorted(graph.batches) == [("files", ["f2"]), ("tickets", ["t1"])]
-        assert "Open" in vr_map["v1"]["context_metadata"]
+        # Read as from_arango_record reads it: the normalised status.
+        assert "* Status: OPEN" in vr_map["v1"]["context_metadata"]
 
 
 class TestEnhancedMetadataMissingFields:
