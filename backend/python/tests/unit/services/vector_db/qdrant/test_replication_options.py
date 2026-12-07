@@ -120,7 +120,7 @@ async def test_replication_factor_cache_is_dropped_on_create_and_delete_and_a_fa
 async def _prime(svc: QdrantService) -> None:
     with svc.strong_reads():
         await svc.existing_point_ids("records", [ID])
-    assert svc._replication_cache() == {"records": 2}
+    assert {k: v[1] for k, v in svc._replication_cache().items()} == {"records": 2}
 
 
 async def test_the_replication_factor_is_read_again_after_a_disconnect_a_connect_or_a_new_client(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,29 +142,110 @@ async def test_the_replication_factor_is_read_again_after_a_disconnect_a_connect
 
 
 @pytest.mark.parametrize("invalidate", ["new_client", "disconnect", "forget_collection"])
-async def test_a_factor_read_that_was_in_flight_during_an_invalidation_is_not_cached(invalidate: str) -> None:
+async def test_a_factor_read_that_was_in_flight_during_an_invalidation_is_read_again(invalidate: str) -> None:
+    """The first answer (3) was read before the invalidation, so it may describe the old collection: it is neither cached nor returned."""
     svc = _service(2)
     entered, release = asyncio.Event(), asyncio.Event()
-    answer = SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(replication_factor=3)))
+    stale = SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(replication_factor=3)))
+    fresh = SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(replication_factor=2)))
+    calls = 0
 
-    async def slow_get_collection(*_a: object, **_k: object) -> SimpleNamespace:
+    async def get_collection(*_a: object, **_k: object) -> SimpleNamespace:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return fresh
         entered.set()
         await release.wait()
-        return answer
+        return stale
 
-    svc.client.get_collection = slow_get_collection
-    with svc.strong_reads():
-        lookup = asyncio.create_task(svc._replication_factor("records"))
-        await asyncio.wait_for(entered.wait(), 5)
-        if invalidate == "new_client":
-            svc.client = AsyncMock()
-        elif invalidate == "disconnect":
-            await svc.disconnect()
-        else:
-            svc._forget_replication("records")
-        release.set()
-        assert await asyncio.wait_for(lookup, 5) == 3  # the caller still gets its answer
-    assert svc._replication_cache() == {}, "the answer read before the invalidation must not outlive it"
+    svc.client.get_collection = get_collection
+    lookup = asyncio.create_task(svc._replication_factor("records"))
+    await asyncio.wait_for(entered.wait(), 5)
+    if invalidate == "new_client":
+        svc.client = AsyncMock()
+        svc.client.get_collection = get_collection
+    elif invalidate == "disconnect":
+        await svc.disconnect()
+        svc.client = AsyncMock()
+        svc.client.get_collection = get_collection
+    else:
+        svc._forget_replication("records")
+    release.set()
+    assert await asyncio.wait_for(lookup, 5) == 2
+    assert calls == 2 and svc._replication_cache()["records"][1] == 2
+
+
+async def test_a_factor_that_keeps_changing_under_the_read_fails_the_read() -> None:
+    svc = _service(2)
+
+    async def get_collection(*_a: object, **_k: object) -> SimpleNamespace:
+        svc._forget_replication("records")  # an invalidation during every attempt
+        return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(replication_factor=1)))
+
+    svc.client.get_collection = get_collection
+    with pytest.raises(RuntimeError):
+        await svc._replication_factor("records")
+
+
+async def test_forgetting_one_collection_keeps_the_others_and_a_cached_factor_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _service(2)
+    now = [1000.0]
+    monkeypatch.setattr("app.services.vector_db.qdrant.qdrant.time.monotonic", lambda: now[0])
+    await svc._replication_factor("a")
+    await svc._replication_factor("b")
+    svc._forget_replication("a")
+    assert set(svc._replication_cache()) == {"b"}
+    await svc._replication_factor("b")
+    assert svc.client.get_collection.await_count == 2  # b came from the cache
+    now[0] += 61.0  # another process may have changed the factor: it is read again
+    await svc._replication_factor("b")
+    assert svc.client.get_collection.await_count == 3
+
+
+async def test_prepare_points_keeps_waiting_for_a_cancelled_build_so_the_caller_s_wire_hold_covers_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    svc = _service(None, prefer_grpc=True)
+    started, finish = threading.Event(), threading.Event()
+
+    def slow_build(points: list) -> list:
+        started.set()
+        finish.wait(10)
+        return list(points)
+
+    monkeypatch.setattr("app.services.vector_db.qdrant.qdrant.QdrantUtils.vector_points_to_grpc", staticmethod(slow_build))
+    task = asyncio.create_task(svc.prepare_points([_point()]))
+    await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done(), "the cancelled call returned while its build was still running"
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+
+
+async def test_connecting_again_with_other_settings_replaces_the_clients_so_the_transport_follows_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = lambda grpc: QdrantConfig(host="h", port=6333, api_key="k", prefer_grpc=grpc, https=False, timeout=30)  # noqa: E731
+    svc = QdrantService(cfg(False))
+    svc._client_kwargs = None
+    built: list[MagicMock] = []
+
+    def make_client(**kwargs: object) -> MagicMock:
+        client = MagicMock()
+        client._client._prefer_grpc = kwargs["prefer_grpc"]
+        client.close = AsyncMock()
+        built.append(client)
+        return client
+
+    monkeypatch.setattr("app.services.vector_db.qdrant.qdrant.AsyncQdrantClient", make_client)
+    await svc.connect()
+    assert svc.client is built[0] and not svc._grpc_wire()
+    svc.config_service = cfg(True)
+    await svc.connect()
+    assert svc.client is built[1], "the REST client was reused for settings that say gRPC"
+    built[0].close.assert_awaited_once()
+    assert svc.wire_costs().dense_per_dim == 4
 
 
 def test_the_transport_follows_the_client_that_is_assigned_not_the_stored_configuration() -> None:

@@ -6,6 +6,7 @@ import ast
 import asyncio
 import dataclasses
 import datetime
+import functools
 import importlib
 import inspect
 import json
@@ -15,6 +16,7 @@ import random
 import secrets
 import sys
 import threading
+import time
 import uuid
 from contextlib import suppress
 from pathlib import Path
@@ -62,6 +64,18 @@ async def _until(predicate: Callable[[], bool]) -> None:
     raise AssertionError("the condition never held")
 
 
+def _run_in_threads(targets: list[Any], deadline_s: float) -> list[threading.Thread]:
+    """Start each target on a daemon thread (a stalled loop must not keep the worker from exiting) and join them all
+    against ONE deadline; the threads still alive after it are returned."""
+    threads = [threading.Thread(target=t, daemon=True) for t in targets]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + deadline_s
+    for t in threads:
+        t.join(timeout=max(0.0, end - time.monotonic()))
+    return [t for t in threads if t.is_alive()]
+
+
 async def _waiting(gate: ByteBudget | WireSlots, n: int) -> None:
     """Until ``n`` requests are queued on ``gate``: the point every caller below needs before it goes on."""
     await _until(lambda: gate.waiting == n)
@@ -71,10 +85,12 @@ async def _waiting(gate: ByteBudget | WireSlots, n: int) -> None:
 def _nothing_left_held() -> Iterator[None]:
     """Every test that touches the budget ends with nothing held and nothing on the wire."""
     vb.reset_vector_budget_for_tests(64 * MIB)
-    yield
-    assert vb.vector_budget().held == 0, "a test left bytes reserved"
-    assert vb.wire_slots().in_use == 0, "a test left bytes on the wire gate"
-    vb.reset_vector_budget_for_tests()
+    try:
+        yield
+        assert vb.vector_budget().held == 0, "a test left bytes reserved"
+        assert vb.wire_slots().in_use == 0, "a test left bytes on the wire gate"
+    finally:  # a failed leak check must not hand the next file this override and these charged bytes
+        vb.reset_vector_budget_for_tests()
 
 
 # --- accounting -------------------------------------------------------------------------------------------
@@ -175,8 +191,8 @@ async def test_grant_racing_a_cancel_is_given_back() -> None:
             loop.call_soon(t.cancel)  # runs right after the delivery, before the waiter resumes
         else:
             t.cancel()
-        with suppress(asyncio.CancelledError):
-            (await t).release()
+        with pytest.raises(asyncio.CancelledError):
+            (await t).release()  # the cancel reaches the caller in both orders; it never carries on with the grant
         await _until(lambda b=b: b.held == 0 and b.waiting == 0)
         assert b.held == 0 and b.waiting == 0, f"cancel_after_delivery={cancel_after_delivery}"
 
@@ -199,11 +215,8 @@ def test_the_cap_holds_across_two_event_loops() -> None:
     async def burst() -> None:
         await asyncio.gather(*(work() for _ in range(60)))
 
-    threads = [threading.Thread(target=asyncio.run, args=(burst(),)) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=30)
+    stuck = _run_in_threads([lambda: asyncio.run(burst()) for _ in range(2)], 30)
+    assert not stuck, "a loop is stuck"
     assert done == 120
     assert peak <= 1000
     assert b.held == 0 and b.waiting == 0
@@ -274,6 +287,46 @@ async def test_a_listener_that_gives_the_grant_away_and_then_cancels_leaves_no_b
         await b.reserve(10)
     await _until(lambda: b.held == 0 and b.waiting == 0)
     (await settle(b.reserve(100))).release()  # would wait for ever if 10 bytes stayed charged
+
+
+async def test_a_listener_cancelled_after_a_grant_does_not_escape_the_releasing_caller() -> None:
+    b = ByteBudget(100)
+    held = await b.reserve(100)
+    t60 = asyncio.create_task(b.reserve(60))
+    await _waiting(b, 1)
+    t80 = asyncio.create_task(b.reserve(80))
+    await _waiting(b, 2)
+    ran: list[int] = []
+
+    def cancelled() -> None:
+        raise asyncio.CancelledError
+
+    b.add_pressure_listener(cancelled)
+    b.add_pressure_listener(lambda: ran.append(1))
+    held.release()  # grants the 60, leaves the 80 waiting, so the listeners run in this caller
+    r60 = await settle(t60)
+    assert ran, "the listeners after the cancelled one still run"
+    r60.release()
+    (await settle(t80)).release()
+    assert b.held == 0
+
+
+def test_a_grant_whose_loop_closed_before_the_delivery_ran_is_taken_back() -> None:
+    b = ByteBudget(100)
+    loop = asyncio.new_event_loop()
+    main = asyncio.new_event_loop()
+    try:
+        held = main.run_until_complete(b.reserve(100))
+        task = loop.create_task(b.reserve(10))
+        loop.run_until_complete(_waiting(b, 1))
+        held.release()  # decides the grant and schedules the delivery on a loop that is not running
+        assert b.held == 10
+        task.cancel()
+        loop.close()  # closes without running the delivery
+        main.run_until_complete(settle(b.reserve(100))).release()  # would wait for ever if the 10 bytes stayed charged
+        assert b.held == 0
+    finally:
+        main.close()
 
 
 async def test_a_failing_listener_does_not_break_the_budget() -> None:
@@ -1093,12 +1146,8 @@ def test_byte_gates_under_three_loops_with_cancels_and_resizes(seed: int) -> Non
         asyncio.run(go())
 
     seeds = random.Random(seed)
-    threads = [threading.Thread(target=run_loop, args=(seeds.getrandbits(32),)) for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=40)
-    assert not [t for t in threads if t.is_alive()], "a loop is stuck"
+    stuck = _run_in_threads([functools.partial(run_loop, seeds.getrandbits(32)) for _ in range(3)], 40)
+    assert not stuck, "a loop is stuck"
     assert not violations, violations[:5]
     assert (budget.held, wire.in_use, budget.waiting, wire.waiting) == (0, 0, 0, 0)
 

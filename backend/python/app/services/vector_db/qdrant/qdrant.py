@@ -5,6 +5,7 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 """
 
 import asyncio
+import contextlib
 import os
 import threading
 import time
@@ -153,6 +154,8 @@ MAX_WAL_CAPACITY_MB = 1024
 QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
+_REPLICATION_CACHE_SECONDS = 60.0
+_REPLICATION_READ_ATTEMPTS = 3
 
 
 def _is_not_found_error(exc: Exception) -> bool:
@@ -745,6 +748,15 @@ class QdrantService(IVectorDBService):
         self._client_override = value
         self._drop_replication()  # another client may reach another server
 
+    def _swap_clients_for(self, client_kwargs: dict) -> list[AsyncQdrantClient]:
+        """The clients built for other connection settings, taken out of use (none when the settings are the same)."""
+        if self._client_kwargs == client_kwargs:
+            return []
+        with self._clients_lock:
+            old = list(self._clients.values())
+            self._clients.clear()
+        return old
+
     def _get_client_for_current_loop(self) -> AsyncQdrantClient:
         try:
             loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
@@ -826,6 +838,7 @@ class QdrantService(IVectorDBService):
                     "grpc.keepalive_permit_without_calls": 1,
                 }
 
+            stale = self._swap_clients_for(client_kwargs)
             self._client_kwargs = client_kwargs
             # A new client may reach another server (or the same one upgraded): its release is read again.
             self._version = None
@@ -833,6 +846,11 @@ class QdrantService(IVectorDBService):
             # fails fast on bad kwargs; clients for other loops are created
             # lazily on first use.
             self._get_client_for_current_loop()
+            for old in stale:  # built for the settings this call replaced; their transport must not be sized for the new ones
+                try:
+                    await old.close()
+                except Exception as e:
+                    logger.warning(f"Error closing a replaced Qdrant client: {type(e).__name__}")
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
                 f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
@@ -1178,30 +1196,41 @@ class QdrantService(IVectorDBService):
     def _forget_dense_quantization(self, collection_name: str) -> None:
         self._quantization_cache().pop(collection_name, None)
 
-    def _replication_cache(self) -> dict[str, int]:
+    def _replication_cache(self) -> dict[str, tuple[float, int]]:
         return self.__dict__.setdefault("_replication_factors", {})
+
+    def _replication_lock(self) -> threading.Lock:
+        return self.__dict__.setdefault("_replication_lock_", threading.Lock())
 
     def _drop_replication(self) -> None:
         """Forget every known factor. The cache is replaced, never edited, so a read already under way keeps the old one and cannot refill this."""
-        self.__dict__["_replication_factors"] = {}
+        with self._replication_lock():
+            self.__dict__["_replication_factors"] = {}
 
     def _forget_replication(self, collection_name: str) -> None:
-        self.__dict__["_replication_factors"] = {k: v for k, v in self._replication_cache().items() if k != collection_name}
+        with self._replication_lock():  # the copy and the swap are one step: a concurrent drop is not overwritten
+            self.__dict__["_replication_factors"] = {k: v for k, v in self._replication_cache().items() if k != collection_name}
 
     async def _replication_factor(self, collection_name: str) -> int:
-        """The collection's replication factor, read once and kept until it is created or deleted through this service.
+        """The collection's replication factor, kept for ``_REPLICATION_CACHE_SECONDS`` or until it is created or deleted through
+        this service (another process may change it, hence the expiry).
 
         A failed read raises and is not cached, so a caller that needs the answer never reads as if there were one replica.
+        An answer read while the cache was dropped or the collection forgotten (a recreate, a new client) may describe the
+        old collection, so it is read again; if that keeps happening the read fails rather than guess.
         """
-        cache = self._replication_cache()
-        known = cache.get(collection_name)
-        if known is not None:
-            return known
-        raw = await self.get_collection(collection_name)
-        factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
-        if self._replication_cache() is cache:  # not dropped or forgotten while the read was in flight
-            cache[collection_name] = factor
-        return factor
+        for _ in range(_REPLICATION_READ_ATTEMPTS):
+            cache = self._replication_cache()
+            known = cache.get(collection_name)
+            if known is not None and time.monotonic() < known[0]:
+                return known[1]
+            raw = await self.get_collection(collection_name)
+            factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
+            with self._replication_lock():
+                if self._replication_cache() is cache:
+                    cache[collection_name] = (time.monotonic() + _REPLICATION_CACHE_SECONDS, factor)
+                    return factor
+        raise RuntimeError("the replication factor changed under the read; retry")
 
     async def _read_options(self, collection_name: str) -> dict:
         """``consistency=ALL`` for an id read inside ``strong_reads()`` on a replicated collection; nothing otherwise, so a
@@ -1236,7 +1265,15 @@ class QdrantService(IVectorDBService):
             return points
         source = list(points)
         loop = asyncio.get_running_loop()
-        built = await loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        job = loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        try:
+            built = await asyncio.shield(job)
+        except asyncio.CancelledError:
+            # The thread cannot be stopped and keeps building: wait for it, so the wire bytes the caller holds over this
+            # call stay held until the memory is gone, then let the cancellation through.
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(job)
+            raise
         return PreparedGrpcPoints(built, source)
 
     async def _dense_quantization(self, collection_name: str) -> Optional[DenseQuantization]:

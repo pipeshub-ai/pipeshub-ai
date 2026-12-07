@@ -138,6 +138,7 @@ class _ByteGate:
         self._high_water = 0
         self._lock = threading.Lock()
         self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[int], int]] = deque()
+        self._pending: dict[asyncio.Future[int], tuple[asyncio.AbstractEventLoop, int]] = {}  # granted, delivery not yet run
 
     @property
     def limit(self) -> int:
@@ -172,6 +173,7 @@ class _ByteGate:
         if n == 0:
             return
         loop = asyncio.get_running_loop()
+        self._reclaim_closed()
         with self._lock:
             if not self._waiters and self._fits(n):
                 self._take_locked(n)
@@ -208,9 +210,26 @@ class _ByteGate:
             self._used -= n
         self._grant_waiters()
 
+    def _sweep_closed_locked(self) -> int:
+        """Take back grants whose loop closed before it ran their delivery: that waiter will never resume. Lock held."""
+        freed = 0
+        for future, (loop, n) in list(self._pending.items()):
+            if loop.is_closed():
+                del self._pending[future]
+                self._used -= n
+                freed += n
+        return freed
+
+    def _reclaim_closed(self) -> None:
+        with self._lock:
+            freed = self._sweep_closed_locked()
+        if freed:
+            self._grant_waiters()
+
     def _grant_waiters(self) -> None:
         granted: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[int], int]] = []
         with self._lock:
+            self._sweep_closed_locked()
             while self._waiters:
                 loop, future, n = self._waiters[0]
                 if future.cancelled():
@@ -220,17 +239,22 @@ class _ByteGate:
                     break
                 self._waiters.popleft()
                 self._take_locked(n)
+                self._pending[future] = (loop, n)
                 granted.append((loop, future, n))
             left = bool(self._waiters)
         for loop, future, n in granted:
             try:
                 loop.call_soon_threadsafe(self._deliver, future, n)
             except RuntimeError:
+                with self._lock:
+                    self._pending.pop(future, None)
                 self._give(n)  # that waiter's loop has closed; it will never resume
         if granted and left:
             self._on_grants_left_waiters()
 
     def _deliver(self, future: asyncio.Future[int], n: int) -> None:
+        with self._lock:
+            self._pending.pop(future, None)
         if future.done():
             self._give(n)
         else:
@@ -354,7 +378,9 @@ class ByteBudget(_ByteGate):
 
         return remove
 
-    def _notify(self) -> None:
+    def _notify(self, *, isolate_cancel: bool = False) -> None:
+        """Run every listener. A listener's ``CancelledError`` aborts the waiting caller that triggered it; after a grant
+        (``isolate_cancel``) the caller is a releaser whose bytes are already back, so it is not let out of ``release()``."""
         with self._lock:
             listeners = list(self._listeners)
         for fn in listeners:
@@ -362,12 +388,15 @@ class ByteBudget(_ByteGate):
                 fn()
             except Exception as e:
                 log_failure(logger, "byte_budget.listener_failed", e, level=logging.WARNING, include_error_text=False)
+            except asyncio.CancelledError:
+                if not isolate_cancel:
+                    raise
 
     def _on_waiting(self) -> None:
         self._notify()
 
     def _on_grants_left_waiters(self) -> None:
-        self._notify()
+        self._notify(isolate_cancel=True)
 
 
 class WireSlots(_ByteGate):
