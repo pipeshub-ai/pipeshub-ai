@@ -91,6 +91,11 @@ class TestDecisions(unittest.TestCase):
         self.assertIn("node_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
 
+    def test_the_key_value_access_map_test_runs_the_python_unit_job_that_runs_it(self) -> None:
+        checks = runs("backend/db/tests/test_kv_access_map.py")
+        self.assertIn("python_unit", checks)
+        self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)
