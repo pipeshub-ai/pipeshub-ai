@@ -536,8 +536,11 @@ class _Writes:
         if self._timer is not None:
             self._timer.cancel()
         await self.flush()
-        while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        while True:
+            pending = [t for t in self._tasks if not t.done()]  # a finished task leaves the set on its own callback
+            if not pending:
+                return
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 # --- the admitter ---------------------------------------------------------------------------------------------------

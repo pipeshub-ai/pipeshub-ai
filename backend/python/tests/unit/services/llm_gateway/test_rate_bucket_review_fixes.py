@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from typing import TYPE_CHECKING
 
 import fakeredis
 import pytest
@@ -25,8 +26,20 @@ from tests.support.rate_bucket_fakes import (
     run_virtual,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 LIMITS = rb.RateLimits(tpm=200_000)
 OK_AT_5S = rb.Reply(ops.OK, (5_000_000, 0, 0), False, 0, "", "")
+
+
+async def _until(done: Callable[[], bool], *, within: float = 60.0) -> None:
+    """Wait (on the loop's clock) until ``done()``; fail if it does not become true."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + within
+    while not done():
+        assert loop.time() < end, "the condition never became true"
+        await asyncio.sleep(0.0005)
 
 
 def test_a_reply_is_applied_to_its_own_waiter_when_an_earlier_one_rejoined() -> None:
@@ -39,7 +52,7 @@ def test_a_reply_is_applied_to_its_own_waiter_when_an_earlier_one_rejoined() -> 
         adm = b.admitter
         loop = asyncio.get_running_loop()
         late = asyncio.create_task(b.admit(rb.Cost(1, 100)))
-        await asyncio.sleep(0.001)  # its ADMIT is now in flight
+        await _until(lambda: adm._inflight is not None)
         early = rb._Waiter(rb.Cost(1, 100), rb.AdmitAllowance(), -1, loop, loop.time())
         early.fut = loop.create_future()
         adm._enqueue(early)
@@ -75,7 +88,7 @@ def test_settle_from_another_thread_arms_the_batch_on_the_home_loop() -> None:
             asyncio.run(work())
 
         await asyncio.to_thread(other_loop)
-        await asyncio.sleep(1)
+        await _until(lambda: store.calls_by_op.get("SETTLE") == 1 and store.calls_by_op.get("DEBIT") == 1)
         assert armed_on and set(armed_on) == {home_thread}, armed_on
         assert store.calls_by_op.get("SETTLE") == 1 and store.calls_by_op.get("DEBIT") == 1, store.calls_by_op
 
@@ -91,12 +104,12 @@ def test_a_write_answered_busy_is_sent_again_and_then_counted_when_dropped() -> 
         b = make_bucket(store, "p0", LIMITS)
         store.responses = [busy, busy]
         b.writes.settle(0.0, 50.0, ok=True, epoch=0)
-        await asyncio.sleep(10)
+        await _until(lambda: store.calls_by_op.get("SETTLE", 0) == 3)
         assert store.calls_by_op["SETTLE"] == 3, store.calls_by_op  # two BUSY, then applied
         before = rb.METRICS["embed_rate_write_dropped_total"]
         store.responses = [busy] * 4
         b.writes.settle(0.0, 50.0, ok=True, epoch=0)
-        await asyncio.sleep(10)
+        await _until(lambda: store.calls_by_op.get("SETTLE", 0) == 7 and not b.writes._tasks)
         assert store.calls_by_op["SETTLE"] == 7 and rb.METRICS["embed_rate_write_dropped_total"] == before + 1
 
     run_virtual(main)
@@ -127,8 +140,7 @@ def test_a_start_wait_past_the_deadline_is_refunded_and_refused(monkeypatch: pyt
         store.responses = [OK_AT_5S]
         with pytest.raises(EmbeddingRateLimited):
             await b.admit(rb.Cost(1, 100))
-        await asyncio.sleep(1)
-        await b.drain()
+        await _until(lambda: store.calls_by_op.get("SETTLE") == 1 and not b.writes._tasks)
         assert store.calls_by_op.get("SETTLE") == 1, "the committed charge was not given back"
 
     run_virtual(main)
@@ -189,3 +201,18 @@ async def test_a_valid_reservation_survives_a_read_in_the_lua_script() -> None:
 async def _lua(redis: fakeredis.FakeAsyncRedis, args: dict[str, str], now: float) -> list[object]:
     argv = [args[n] for n in ops.ARG_NAMES]
     return normalise(await redis.eval(clocked_script(), 2, "{emb:rv}:s", "{emb:rv}:m", *argv, str(int(now))))
+
+
+@pytest.mark.timeout(10)
+def test_drain_returns_when_a_write_has_just_finished() -> None:
+    """a write that completed but whose task is still in the set (its callback not yet run) must not make drain spin."""
+
+    async def main() -> None:
+        store = FakeStore()
+        b = make_bucket(store, "p0", LIMITS)
+        b.writes.settle(0.0, 50.0, ok=True, epoch=0)
+        await _until(lambda: store.calls_by_op.get("SETTLE") == 1)
+        await b.drain()
+        assert store.calls_by_op["SETTLE"] == 1
+
+    run_virtual(main)
