@@ -55,7 +55,7 @@ SELECT = ["-m", "integration"]
 SHARDS = 11
 # Seconds of test time a shard may be predicted to take. The job's limit is 45 min; set-up and the two collections take about 6 min,
 # and the same cases took up to 1.8 times as long on one runner as on another (python (17, 4): 17.9 min and 31.1 min, 365 cases).
-BUDGET_SECONDS = 20 * 60
+BUDGET_SECONDS = 24 * 60
 # Time a shard spends outside the folder's cases that the plan cannot see: shard 2 also runs tests/integration/db and pg_runtime.
 SHARD_EXTRA_SECONDS = {2: 8 * 60}
 HEAVY_SECONDS = 45.0
@@ -74,6 +74,10 @@ STATS_GATES = tuple(
         "test_the_read_profile_ends_with_the_read_on_its_pooled_connection",
     )
 )
+# Files whose assertions read planner statistics or block counts that the files before them leave (they failed when placed by time alone in
+# PR 7431: "scoped admitted ASC next (before ANALYZE)", "blocks grow by a fraction of a block per grant"). Their light cases stay in BASE_SHARD,
+# which runs the folder in order like the single shard did.
+STATS_FILES = tuple(f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants"))
 # A shard's measured time may pass the budget by this share before `report` fails: the budget already leaves room for a slow runner.
 MAX_MEASURED_OVER_BUDGET = 1.25
 MIN_SPEED_SECONDS = 1.0
@@ -120,14 +124,13 @@ def units(ids: list[str], seconds: dict[str, float]) -> list[list[int]]:
 def pinned(ids: list[str], seconds: dict[str, float], unit_list: list[list[int]]) -> list[list[int]]:
     """The units that stay together in BASE_SHARD: the gates' units, and the whole-file units before the last gate (see the module docstring)."""
     gates = {n for n, i in enumerate(ids) if _function(i).startswith(STATS_GATES)}
-    if not gates:
-        return []
-    last = max(gates)
+    last = max(gates, default=-1)
     size = Counter(_file(i) for i in ids)
     return [
         u
         for u in unit_list
         if gates & set(u)
+        or (_file(ids[u[0]]) in STATS_FILES and not any(seconds[ids[n]] >= HEAVY_SECONDS for n in u))
         or (u[0] < last and len(u) == size[_file(ids[u[0]])] and not any(seconds[ids[n]] >= HEAVY_SECONDS for n in u))
     ]
 

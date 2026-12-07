@@ -79,6 +79,12 @@ class PlanTest(unittest.TestCase):
                 if not slow:
                     self.assertEqual(owner[i], shards.BASE_SHARD, f"seed {seed}: {i} ran before the gates in the whole folder")
 
+    def test_the_files_that_read_leftover_statistics_stay_in_the_base_shard(self) -> None:
+        # test_kh_listing_flat and the block-count case of test_kh_all_records_grants failed in PR 7431 when placed by time alone
+        ids = [f"{G}/test_f{n}.py::test_a" for n in range(40)] + [f"{G}/test_kh_listing_flat.py::test_a", f"{G}/test_kh_all_records_grants.py::test_b"]
+        owner = shards.plan(ids, dict.fromkeys(ids, 5.0))
+        self.assertEqual({owner[i] for i in ids[-2:]}, {shards.BASE_SHARD})
+
     def test_slow_cases_leave_the_stretch_before_the_gates(self) -> None:
         ids = [f"{G}/test_a.py::test_fast", f"{G}/test_b.py::test_slow", GATE]
         owner = shards.plan(ids, {ids[0]: 1.0, ids[1]: 300.0, GATE: 1.0})
@@ -140,7 +146,7 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(shards.problems(ids, fits), [])
         over = {i: shards.BUDGET_SECONDS / 2 for i in ids}                  # three of these a shard: 1.5 budgets
         found = shards.problems(ids, over)
-        self.assertTrue(any("over the 20 min budget" in p for p in found), found)
+        self.assertTrue(any("over the 24 min budget" in p for p in found), found)
 
     def test_one_case_longer_than_the_budget_fails_whatever_the_split(self) -> None:
         ids = [f"{G}/test_a.py::test_long", f"{G}/test_b.py::test_b"]
