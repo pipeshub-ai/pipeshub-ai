@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.ai_mode.budget import STARTING_BUDGETS
 from app.ai_mode.contract import load_contract
 from app.ai_mode.resolver import ResolvedMode
 from app.modules.reranker.factory import reranker_for_class
@@ -56,6 +57,17 @@ async def test_cpu_reranks_english_with_the_small_reranker_within_the_evidence_b
     assert plan.evidence_tokens == 1_200
     assert plan.reranker is not None and plan.reranker.model_name == "cross-encoder/ettin-reranker-32m-v1"
     assert plan.floor is not None
+    assert plan.rerank_timeout_s == STARTING_BUDGETS["cpu"].rerank_timeout_s
+
+
+async def test_the_rerank_ceiling_comes_from_the_mode_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from app.ai_mode.budget import TUNING_ENV
+
+    monkeypatch.setenv(TUNING_ENV, json.dumps({"cpu": {"rerank_timeout_s": 1.2}}))
+    plan = await evidence_plan_for(_resolved("cpu"), "what causes the tides in the ocean", reranker_for=_rerankers)
+    assert plan is not None and plan.rerank_timeout_s == 1.2
 
 
 async def test_cpu_does_not_rerank_other_languages() -> None:

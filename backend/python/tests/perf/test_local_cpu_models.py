@@ -3,7 +3,9 @@
 - bge-m3 on OpenVINO with int8 weights (``EMBEDDING_SERVER_RUNTIME=openvino``): every vector within cosine 0.99 of
   the float model's (the parity gate), and the same best passage for every query.
 - ettin-reranker-32m on OpenVINO int8 with its sentence-transformers head (``/v1/rerank``): the same best passage as
-  the float model for English queries, and the cpu mode's rerankTopN passages of 320 tokens scored within 700 ms at p95 on 2 threads.
+  the float model for English queries, and the cpu mode's rerankTopN passages of 320 tokens scored within 700 ms at p95 on 2 threads;
+  the cpu mode's whole first stage, at the default threads and N per call as the evidence cut sends it, within the
+  time budget the cut gives it (so a rerank on an unloaded runner never falls back).
 
 They need the models in the Hugging Face cache and run offline; ``local-cpu-models.yml`` downloads the pinned
 revisions first. ``PIPESHUB_LOCAL_MODEL_TESTS=1`` turns them on, and then a missing model fails, never skips.
@@ -120,3 +122,31 @@ async def test_ettin_reranks_the_cpu_tiers_passages_of_320_tokens_within_the_lat
     p95 = statistics.quantiles(timings, n=20)[-1]
     print(f"rerank {n}x320 p50={statistics.median(timings) * 1000:.0f} ms p95={p95 * 1000:.0f} ms")
     assert p95 <= RERANK_P95_BUDGET_S
+
+
+async def test_the_cpu_first_stage_is_reranked_within_the_time_budget_the_evidence_cut_gives_it() -> None:
+    from app.ai_mode.budget import STARTING_BUDGETS
+    from app.ai_mode.contract import load_contract
+    from app.modules.reranker.local_model import CPU_RERANKER_MODEL, MAX_RERANK_DOCUMENTS, LocalReranker
+    from app.modules.retrieval.context.evidence import RERANK_HEADROOM, RERANK_MS_PER_DOCUMENT, rerank_time_budget_s
+
+    local = LocalReranker()  # the shipped default threads
+    cpu = STARTING_BUDGETS["cpu"]
+    n = min(cpu.first_stage_k, MAX_RERANK_DOCUMENTS)
+    step = load_contract().policy("cpu").retrieval.rerank_top_n
+    words = " ".join(_SAMPLE["passages"]).split()
+    passages = [" ".join(words[(i * 37) % len(words):] + words)[: 320 * 5] for i in range(n)]
+
+    async def _first_stage() -> float:
+        started = time.perf_counter()
+        for at in range(0, n, step):
+            await local.scores(CPU_RERANKER_MODEL, "what causes ocean tides", passages[at:at + step])
+        return time.perf_counter() - started
+
+    await _first_stage()
+    timings = [await _first_stage() for _ in range(10)]
+    p95 = statistics.quantiles(timings, n=20)[-1]
+    print(f"rerank first stage {n} in calls of {step}: p50={statistics.median(timings) * 1000:.0f} ms p95={p95 * 1000:.0f} ms")
+    assert p95 <= rerank_time_budget_s(n, ceiling_s=cpu.rerank_timeout_s)
+    # The cut's per-passage cost, with its allowance for a busy host, still covers this runner.
+    assert statistics.median(timings) * 1000 / n <= RERANK_MS_PER_DOCUMENT * RERANK_HEADROOM

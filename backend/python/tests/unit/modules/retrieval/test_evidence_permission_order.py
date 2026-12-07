@@ -117,7 +117,8 @@ PATHS = ("container", "record_id", "narrow", "tool_ids")
 async def test_no_denied_passage_is_scored_or_shown(path: str, denied: int) -> None:
     spy, knowledge, response = await _evidence(path, denied)
 
-    assert spy.calls == 1
+    # Every first-stage passage was scored once, over all the rerank's calls, and none of them saw a denied one.
+    assert spy.calls >= 1 and len(spy.seen) == knowledge.selection.counts["first_stage"]
     assert not any("SECRET" in doc for doc in spy.seen)
     assert all(unit["virtual_record_id"].startswith("r") for unit in knowledge.ranked)
     assert not any(hit["metadata"]["virtualRecordId"].startswith("d") for hit in response["searchResults"])

@@ -16,10 +16,12 @@ from app.modules.reranker.interface import IReranker, RerankerError, RerankHit
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.evidence import (
     RENDER_SLACK_TOKENS,
+    RERANK_MS_PER_DOCUMENT,
     RERANK_SCORE_KEY,
     EvidencePlan,
     evidence_tokens_of,
     floor_for,
+    rerank_time_budget_s,
     select_evidence,
 )
 from app.modules.retrieval.context.neighbours import expand_neighbours
@@ -58,11 +60,14 @@ def _unit(vrid: str, index: int, text: str, score: float) -> dict:
 class SpyReranker(IReranker):
     """Scores a passage by how many query words it holds, and keeps every passage it was shown."""
 
-    def __init__(self, *, fail: Exception | None = None, delay: float = 0.0) -> None:
+    def __init__(self, *, fail: Exception | None = None, delay: float = 0.0, delay_after_call: int = 0) -> None:
         self.seen: list[str] = []
+        self.batches: list[list[str]] = []
         self.calls = 0
         self._fail = fail
         self._delay = delay
+        # Calls up to this one answer at once; later ones take ``delay`` (a host that got busy mid-rerank).
+        self._delay_after_call = delay_after_call
 
     @property
     def model_name(self) -> str:
@@ -71,13 +76,20 @@ class SpyReranker(IReranker):
     async def rerank(self, query: str, documents, top_n=None) -> list[RerankHit]:
         self.calls += 1
         self.seen.extend(documents)
-        if self._delay:
+        self.batches.append(list(documents))
+        if self._delay and self.calls > self._delay_after_call:
             await asyncio.sleep(self._delay)
         if self._fail is not None:
             raise self._fail
         words = set(query.lower().split())
         hits = [RerankHit(i, float(sum(w in doc.lower() for w in words))) for i, doc in enumerate(documents)]
         return sorted(hits, key=lambda h: h.score, reverse=True)
+
+
+def ranking_text_of(unit: dict, records: dict) -> str:
+    from app.modules.retrieval.context.evidence import ranking_text
+
+    return ranking_text(unit, records)
 
 
 def _plan(**overrides: object) -> EvidencePlan:
@@ -137,8 +149,8 @@ class TestOnlyReadablePassagesAreScored:
         expected = await select_evidence(
             baseline_units, readable=access, records=baseline_records, plan=_plan(reranker=baseline),
         )
-        assert spy.calls == baseline.calls == 1
-        assert spy.seen == baseline.seen
+        assert spy.calls == baseline.calls
+        assert spy.batches == baseline.batches
         assert [u["virtual_record_id"] for u in chosen.units] == [u["virtual_record_id"] for u in expected.units]
 
     @pytest.mark.asyncio
@@ -369,6 +381,75 @@ class TestNothingRelevant:
         assert not is_nothing_relevant(
             SelectedEvidence(units=[{}], language="en", reranked=True, top_score=5.0, all_below_floor=False), turn,
         )
+
+
+class TestRerankOnABusyHost:
+    """The rerank's time budget follows how many passages it scores and stops at the ceiling; passages are scored
+    best first stage first, N per call, so a slow host still orders the ones most likely kept; every timeout and
+    fallback is counted on the INFO line."""
+
+    def test_the_time_budget_grows_with_the_passages_and_stops_at_the_ceiling(self) -> None:
+        assert rerank_time_budget_s(16, ceiling_s=10) < rerank_time_budget_s(32, ceiling_s=10) < rerank_time_budget_s(50, ceiling_s=10)
+        # Never under what an unloaded run of that many passages takes.
+        assert rerank_time_budget_s(50, ceiling_s=10) > 50 * RERANK_MS_PER_DOCUMENT / 1000
+        assert rerank_time_budget_s(64, ceiling_s=1.0) == 1.0
+
+    @pytest.mark.asyncio
+    async def test_passages_are_scored_n_per_call_in_first_stage_order(self) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        spy = SpyReranker()
+        chosen = await select_evidence(units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16))
+        assert [len(batch) for batch in spy.batches] == [16, 16, 8]
+        first_stage = [ranking_text_of(u, records) for u in rank_units(units)]
+        assert [doc for batch in spy.batches for doc in batch] == first_stage
+        assert chosen.reranked and len(chosen.units) == 16
+
+    @pytest.mark.asyncio
+    async def test_no_call_of_a_split_rerank_sees_a_passage_outside_the_permission_answer(self) -> None:
+        units, records, access = _world(readable=40, denied=20)
+        spy = SpyReranker()
+        await select_evidence(units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16))
+        assert len(spy.batches) == 3 and not any("SECRET" in doc for batch in spy.batches for doc in batch)
+
+    @pytest.mark.asyncio
+    async def test_a_slow_reranker_keeps_the_order_of_what_it_scored_in_time(self) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        units[5] = _unit("r5", 1, "the tides follow the moon", 0.5 - 5 / 1000)
+        units[30] = _unit("r30", 1, "tides moon tides moon", 0.5 - 30 / 1000)
+        spy = SpyReranker(delay=5.0, delay_after_call=1)
+        chosen = await select_evidence(
+            units, readable=access, records=records,
+            plan=_plan(reranker=spy, rerank_top_n=16, floor=100.0, rerank_timeout_s=0.2),
+        )
+        # The first call (first-stage top 16) came back: its best passage leads, though retrieval ranked it 6th.
+        assert chosen.units[0]["virtual_record_id"] == "r5"
+        assert len(chosen.units) == 16
+        assert "r30" not in {u["virtual_record_id"] for u in chosen.units}
+        # Not every passage was scored: no floor, no "nothing relevant", no top score.
+        assert not chosen.reranked and chosen.top_score is None and not chosen.all_below_floor
+        assert chosen.rerank == {"documents": 40, "scored": 16, "unscored": 24, "timeouts": 1, "errors": 0}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("spy", "expected"),
+        [
+            (SpyReranker(), {"documents": 40, "scored": 40, "unscored": 0, "timeouts": 0, "errors": 0}),
+            (SpyReranker(delay=5.0, delay_after_call=2), {"documents": 40, "scored": 32, "unscored": 8, "timeouts": 1, "errors": 0}),
+            (SpyReranker(delay=5.0), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 1, "errors": 0}),
+            (SpyReranker(fail=RerankerError("down")), {"documents": 40, "scored": 0, "unscored": 40, "timeouts": 0, "errors": 1}),
+        ],
+        ids=["complete", "partial", "timeout", "error"],
+    )
+    async def test_every_timeout_and_fallback_is_counted_on_the_info_line(self, caplog, spy, expected) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        with caplog.at_level(logging.INFO, logger="app.modules.retrieval.context.evidence"):
+            await select_evidence(
+                units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16, rerank_timeout_s=0.2),
+            )
+        [line] = [r for r in caplog.records if r.getMessage() == "evidence.selected"]
+        assert line.levelno == logging.INFO
+        assert {key: getattr(line, f"rerank_{key}") for key in expected} == expected
+        assert "tides" not in caplog.text and "passage" not in caplog.text
 
 
 class TestStageTimings:

@@ -55,6 +55,21 @@ async def test_the_deployment_tunes_a_mode_and_a_probe_still_bounds_it(monkeypat
     assert await budget_for(_Resolved("gpu_small", True)) == STARTING_BUDGETS["gpu_small"]
 
 
+async def test_cpu_bounds_the_rerank_so_the_first_word_stays_in_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    cpu = STARTING_BUDGETS["cpu"]
+    # The dedicated-box first word (about 7.8 s p95 for the model at one request) plus the search must stay under 10 s.
+    assert cpu.rerank_timeout_s is not None and 0 < cpu.rerank_timeout_s <= 2.0
+    lowered = await budget_for(
+        _Resolved("cpu", True), probe=_Probe(EndpointBudget(None, None, None, None, None, rerank_timeout_s=0.5)),
+    )
+    raised = await budget_for(
+        _Resolved("cpu", True), probe=_Probe(EndpointBudget(None, None, None, None, None, rerank_timeout_s=9.0)),
+    )
+    assert (lowered.rerank_timeout_s, raised.rerank_timeout_s) == (0.5, cpu.rerank_timeout_s)
+    monkeypatch.setenv(TUNING_ENV, json.dumps({"cpu": {"rerank_timeout_s": 1.2}}))
+    assert (await budget_for(_Resolved("cpu", True))).rerank_timeout_s == 1.2
+
+
 async def test_cloud_ignores_any_tuning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(TUNING_ENV, json.dumps({"cloud": {"evidence_tokens": 10}, "cpu": {"evidence_tokens": 10}}))
     assert await budget_for(_Resolved("cloud", False)) == UNCHANGED

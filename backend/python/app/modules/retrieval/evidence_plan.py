@@ -56,4 +56,5 @@ async def evidence_plan_for(
         evidence_tokens=budget.evidence_tokens,
         reranker=reranker,
         floor=floor_for(language, reranker.model_name if reranker is not None else None),
+        **({"rerank_timeout_s": budget.rerank_timeout_s} if budget.rerank_timeout_s is not None else {}),
     )

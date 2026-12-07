@@ -6,14 +6,16 @@ so the function first checks every unit against the readable records and drops (
 is not among them. Then, in this order:
 
 1. the first stage: the best ``first_stage`` units by retrieval score;
-2. rerank, for English queries only: a cross-encoder scores every first-stage unit (up to what it takes in one
-   call) and the best ``rerank_top_n`` are kept;
+2. rerank, for English queries only: a cross-encoder scores the first-stage units (up to what it takes), best
+   first stage first and ``rerank_top_n`` per call, within a time budget that follows how many it scores; the best
+   ``rerank_top_n`` are kept;
 3. the score floor: units whose reranker score is under the language's floor are dropped (never all of them);
 4. ``keep_max`` units at most;
 5. the token budget: units are kept in order while the rendered evidence stays within ``evidence_tokens``.
 
-A reranker that fails or times out leaves the retrieval order and no scores, so no floor applies and nothing
-downstream may read "nothing relevant" from it.
+A reranker that fails or runs out of time keeps the order of the passages it scored in time, ahead of the rest in
+retrieval order. Unless every passage was scored there is no top score, no floor and nothing downstream may read
+"nothing relevant" from it. Every timeout and fallback is counted on the ``evidence.selected`` line.
 """
 
 from __future__ import annotations
@@ -45,9 +47,15 @@ logger = logging.getLogger(__name__)
 RERANK_SCORE_KEY: Final = "rerank_score"
 # Characters of one passage sent to the reranker: about its 320-token window, the record name included.
 RERANK_MAX_DOCUMENT_CHARS: Final = 1_600
-# A local rerank of 16 passages takes about 0.5 s on 2 cores (so about 1.6 s for a first stage of 50); past this the
-# retrieval order is used.
-RERANK_TIMEOUT_S: Final = 2.5
+# The built-in CPU reranker's cost per passage of up to 1,600 characters: 16-20 ms on its default 4 threads (33-38 ms
+# on 2) on a busy 16-CPU container, so a first stage of 50 takes about 0.8-1.0 s.
+RERANK_MS_PER_DOCUMENT: Final = 18
+# Allowance for a busier host than that, and the fixed cost of one call (placement check, HTTP, tokenizing).
+RERANK_HEADROOM: Final = 2.0
+RERANK_CALL_OVERHEAD_S: Final = 0.25
+# The most a rerank may add to the time to the first word, when the mode's budget names none. Past the budget the
+# passages not yet scored keep their retrieval order.
+RERANK_TIMEOUT_S: Final = 1.8
 # Room left for what a real render adds that a measuring render cannot know (longer citation refs further into a
 # conversation): the cut keeps the measured evidence this far under the budget.
 RENDER_SLACK_TOKENS: Final = 32
@@ -68,6 +76,7 @@ class EvidencePlan:
     evidence_tokens: int | None
     reranker: IReranker | None = None
     floor: float | None = None
+    # The ceiling of the rerank's time budget; the budget itself follows the passage count (rerank_time_budget_s).
     rerank_timeout_s: float = RERANK_TIMEOUT_S
     # The search's own stages for this query, in milliseconds (``query_embed_ms``, ``first_stage_ms``,
     # ``permission_check_ms``): set by retrieval, logged with the cut.
@@ -90,6 +99,8 @@ class SelectedEvidence:
     all_below_floor: bool = False
     unreadable_dropped: int = 0
     counts: dict[str, int] = field(default_factory=dict)
+    # The rerank's outcome, counts only: documents sent, scored, unscored (kept in retrieval order), timeouts, errors.
+    rerank: dict[str, int] = field(default_factory=dict)
 
 
 @cache
@@ -136,26 +147,48 @@ def evidence_tokens_of(units: list[Unit], records: dict[str, Any]) -> int:
     return estimate_tokens(rendered.text)
 
 
-async def _rerank(plan: EvidencePlan, candidates: list[Unit], records: Mapping[str, Any]) -> list[Unit] | None:
+def rerank_time_budget_s(documents: int, *, ceiling_s: float) -> float:
+    """Seconds a rerank of ``documents`` passages may take: their measured cost with room for a busy host, at most
+    ``ceiling_s`` (what the time to the first word can spare)."""
+    return min(ceiling_s, RERANK_CALL_OVERHEAD_S + documents * RERANK_MS_PER_DOCUMENT * RERANK_HEADROOM / 1000)
+
+
+async def _rerank(
+    plan: EvidencePlan, candidates: list[Unit], records: Mapping[str, Any], outcome: dict[str, int],
+) -> tuple[list[Unit], bool] | None:
+    """The candidates in their new order and whether every one was scored; None when none was. Passages go best
+    first stage first, ``rerank_top_n`` per call, so when time runs out the ones most likely kept are already
+    scored; those not scored follow, in retrieval order. ``outcome`` gets the counts."""
     reranker = plan.reranker
     if reranker is None or not candidates:
         return None
     documents = [ranking_text(unit, records) for unit in candidates]
-    try:
-        hits = await asyncio.wait_for(reranker.rerank(plan.query, documents), timeout=plan.rerank_timeout_s)
-    except Exception as exc:  # any failure keeps the retrieval order
-        logger.warning(
-            "evidence.rerank_failed", extra={"error_class": type(exc).__name__, "documents": len(documents)},
-        )
+    outcome.update(documents=len(documents), scored=0, unscored=len(documents), timeouts=0, errors=0)
+    step = max(1, plan.rerank_top_n or len(documents))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + rerank_time_budget_s(len(documents), ceiling_s=plan.rerank_timeout_s)
+    scores: dict[int, float] = {}
+    for start in range(0, len(documents), step):
+        batch = documents[start:start + step]
+        try:
+            hits = await asyncio.wait_for(reranker.rerank(plan.query, batch), timeout=max(0.0, deadline - loop.time()))
+        except Exception as exc:  # the passages not scored keep the retrieval order
+            outcome["timeouts" if isinstance(exc, TimeoutError) else "errors"] += 1
+            logger.warning(
+                "evidence.rerank_failed",
+                extra={"error_class": type(exc).__name__, "documents": len(documents), "scored": len(scores)},
+            )
+            break
+        for hit in hits:
+            if 0 <= hit.index < len(batch):
+                scores.setdefault(start + hit.index, hit.score)
+    outcome.update(scored=len(scores), unscored=len(documents) - len(scores))
+    if not scores:
         return None
-    ranked: list[Unit] = []
-    seen: set[int] = set()
-    for hit in hits:
-        if hit.index in seen or not 0 <= hit.index < len(candidates):
-            continue
-        seen.add(hit.index)
-        ranked.append({**candidates[hit.index], RERANK_SCORE_KEY: hit.score})
-    return ranked or None
+    best = sorted(scores, key=lambda index: scores[index], reverse=True)
+    ranked = [{**candidates[index], RERANK_SCORE_KEY: scores[index]} for index in best]
+    ranked += [unit for index, unit in enumerate(candidates) if index not in scores]
+    return ranked, len(scores) == len(documents)
 
 
 def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> list[Unit]:
@@ -214,11 +247,13 @@ async def select_evidence(
     if plan.language == "en" and plan.rerank_top_n:
         # The reranker scores the whole first stage (as many as it takes), then the best N are kept: a larger K
         # reaches the model only this way.
-        reranked = await _rerank(plan, ranked[:MAX_RERANK_DOCUMENTS], records)
+        reranked = await _rerank(plan, ranked[:MAX_RERANK_DOCUMENTS], records, result.rerank)
         if reranked is not None:
-            ranked = reranked[: plan.rerank_top_n]
-            result.reranked = True
-            result.top_score = max(unit[RERANK_SCORE_KEY] for unit in ranked)
+            ranked = reranked[0][: plan.rerank_top_n]
+            # Scores for only some passages say nothing about the rest: no top score, so no floor and no "not found".
+            result.reranked = reranked[1]
+            if result.reranked:
+                result.top_score = max(unit[RERANK_SCORE_KEY] for unit in ranked)
     reranked_at = time.perf_counter()
     if result.reranked and plan.floor is not None:
         above = [unit for unit in ranked if unit[RERANK_SCORE_KEY] >= plan.floor]
@@ -238,6 +273,7 @@ async def select_evidence(
             "language": plan.language, "reranked": result.reranked, "unreadable_dropped": unreadable,
             **{f"units_{key}": value for key, value in result.counts.items()},
             **plan.timings_ms,
+            **{f"rerank_{key}": value for key, value in result.rerank.items()},
             "rerank_ms": round((reranked_at - started) * 1000),
             "cut_ms": round((time.perf_counter() - reranked_at) * 1000),
         },
