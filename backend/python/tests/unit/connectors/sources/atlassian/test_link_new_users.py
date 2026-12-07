@@ -1,4 +1,5 @@
 """link_new_users runs each connector's own user steps and leaves a sync's bookkeeping alone."""
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -105,6 +106,8 @@ def _jira(cls: type) -> MagicMock:
     c._app_roles_unread = True
     c._projects_naming_unread_roles = {"P"}
     c._dc_name_to_source_id = {"x": "y"}
+    c.data_entities_processor.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
 
     async def fetch() -> list:
         c._kept_unread_access = c._user_read_unfinished = False  # what a fetch does to the flags

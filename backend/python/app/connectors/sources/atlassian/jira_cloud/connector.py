@@ -3058,15 +3058,19 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         user read, an address listed with no account whose one stored link names an account stored nowhere else and
         listed at another address is one that account left: the user there holds nothing of it any more, so its grants
         and its link go (by node, raising like the above), and the account's issues are read again for its new
-        address. The link goes too, since a link left naming the account would still resolve it to the old address."""
+        address. Guests count as any stored user (the stored view includes them). The link goes too, since a link left
+        naming the account would still resolve it to the old address."""
         listed: dict[str, list[AppUser]] = defaultdict(list)
         for user in jira_users:
             if user.email and user.source_user_id:
                 listed[user.email.lower()].append(user)
-        stored: dict[str, list[AppUser]] = defaultdict(list)
-        for user in self._stored_app_users:
-            if user.email and user.source_user_id and user.id:
-                stored[user.email.lower()].append(user)
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
         changes = [
@@ -3074,27 +3078,31 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
         ]
         replaced = [old for old, _new in changes]
-        moved: list[AppUser] = []
+        moved: list[Any] = []
         if self._directory_read_complete():
             # Stored at one address only: listed elsewhere, its email was read from Jira, not filled from that link.
-            stored_at = Counter(u.source_user_id for links in stored.values() for u in links)
+            stored_at = Counter(u.source_user_id for held in stored.values() for u in held)
             listed_at = Counter(u.source_user_id for users in listed.values() for u in users)
             moved = [
-                links[0] for email, links in stored.items()
-                if email not in listed and len(links) == 1
-                and stored_at[links[0].source_user_id] == 1 and listed_at[links[0].source_user_id] == 1
+                held[0] for email, held in stored.items()
+                if email not in listed and len(held) == 1
+                and stored_at[held[0].source_user_id] == 1 and listed_at[held[0].source_user_id] == 1
             ]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them. So is an
         # account that moved, for the address it moved to.
-        linked = {u.source_user_id for u in self._stored_app_users}
+        linked = {link.source_user_id for link in links}
         if again := ({new.source_user_id for _old, new in changes} & linked) | {u.source_user_id for u in moved}:
             self._newly_listed_account_ids = await self._note_people_to_reread(again)
         for old in replaced:
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
         for left in moved:
             await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, left.id)
-        self._stored_app_users = [u for u in self._stored_app_users if u not in replaced and u not in moved]
+        gone = {old.source_user_id for old in replaced}
+        left_ids = {left.id for left in moved}
+        self._stored_app_users = [
+            u for u in self._stored_app_users if u.source_user_id not in gone and u.id not in left_ids
+        ]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
