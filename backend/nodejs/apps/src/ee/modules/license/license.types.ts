@@ -126,8 +126,8 @@ export const licensePayloadSchema = z
       )
       .optional(),
     /**
-     * The paid features this license turns on. A license issued before this
-     * field existed has none and grants LEGACY_FEATURES (license-policy.ts).
+     * The paid features of a special deal. A key without this list gets its
+     * plan's features (PLAN_FEATURES in license-policy.ts); one with it gets exactly these.
      * Names this version does not know are kept, so a newer issuer's are not refused.
      */
     features: z

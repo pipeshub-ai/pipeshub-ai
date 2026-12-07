@@ -40,9 +40,12 @@ on:
             - zendesk
             - servicenow
             - linear
+            - linear_sim
             - github_teams
+            - github_teams_sim
             - github
             - gitlab
+            - gitlab_sim
             - notion
             - web
             - rss
@@ -440,6 +443,33 @@ jobs:
       CONNSIM_ZAMMAD_REF: 8dac96d3a89c5fe85f56224e93151fb357dc4378
       ZAMMAD_SIM_IMAGE: pipeshub/connectors-simulator:zammad-it
       NEEDS_ZAMMAD_SIM: ${{ (matrix.shard == 'connectors-2' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'zammad_sim')) && 'true' || 'false' }}
+      # The linear_sim suite runs against the Linear simulator on shard 6. The connector calls Linear's fixed host names
+      # over HTTPS, so docker-compose.integration.linear-sim.yml answers them through a TLS front and has the app trust
+      # its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes to the simulator, so the live
+      # linear suite (shard 4) stays off its shard; so does sharepoint_sim (shard 3), whose front's CA bundle takes the
+      # same place in the app container. CONNSIM_LINEAR_REF is a connectors-simulator commit with connsim/sources/linear
+      # and faults for named GraphQL operations (pipeshub-ai/connectors-simulator#112), plus cycles, issue due dates and
+      # project milestones (pipeshub-ai/connectors-simulator#135).
+      CONNSIM_LINEAR_REF: cfef895abaa20a803aa0d054119b2aa8ed676126
+      LINEAR_SIM_IMAGE: pipeshub/connectors-simulator:linear-it
+      NEEDS_LINEAR_SIM: ${{ (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'linear_sim')) && 'true' || 'false' }}
+      # The gitlab_sim suite runs against the GitLab simulator on shard 1. It needs no secret and no dataset: each test
+      # loads its own instance, and the connector reaches the simulator by service name (http://gitlab-sim), which
+      # docker-compose.integration.gitlab-sim.yml lets the GitLab client call over plain http
+      # (PIPESHUB_GITLAB_ALLOW_INSECURE_HTTP). The live gitlab suite (shard 4) calls gitlab.com over https.
+      # CONNSIM_GITLAB_REF is connectors-simulator's main with connsim/sources/gitlab.
+      CONNSIM_GITLAB_REF: c3626f6a62a2990c32d03fc949afbe723109d2be
+      GITLAB_SIM_IMAGE: pipeshub/connectors-simulator:gitlab-it
+      NEEDS_GITLAB_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'gitlab_sim')) && 'true' || 'false' }}
+      # The github_teams_sim suite runs against the GitHub simulator on shard 5. The GitHub Teams and GitHub connectors
+      # call GitHub's fixed host names over HTTPS, so docker-compose.integration.github-teams-sim.yml answers them through
+      # a TLS front and has the app trust its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes
+      # to the simulator, so the live github (shard 1) and github_teams (shard 4) suites stay off its shard; so does
+      # sharepoint_sim (shard 3), whose front's CA bundle takes the same place in the app container.
+      # CONNSIM_GITHUB_REF is connectors-simulator's main with connsim/sources/github.
+      CONNSIM_GITHUB_REF: c3626f6a62a2990c32d03fc949afbe723109d2be
+      GITHUB_SIM_IMAGE: pipeshub/connectors-simulator:github-it
+      NEEDS_GITHUB_SIM: ${{ (matrix.shard == 'connectors-5' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'github_teams_sim')) && 'true' || 'false' }}
       # The drupal_wiki_sim suite runs against the Drupal Wiki simulator on shard 6. It needs no secret and no dataset: the
       # simulator serves its seed wiki, which each test resets and changes through its control API, and the connector
       # reaches it by the network alias drupal-wiki-sim.internal (docker-compose.integration.drupal-wiki-sim.yml).
@@ -549,9 +579,12 @@ jobs:
       # Zendesk (shard 2) at ~15 min, what they take when they work; today
       # their tests fail at setup and cost about a minute, so shards 2 and 4
       # finish earlier until they are fixed. servicenow's 60 min (shard 2),
-      # servicenow_sim's 25 min (shard 4, ~261 min with it), zammad_sim's
-      # 30 min (shard 2, ~262 min with it) and drupal_wiki_sim's 88 min
-      # (shard 6) are still estimates.
+      # servicenow_sim's 25 min (shard 4, ~261 min with it) and zammad_sim's
+      # 30 min (shard 2, ~262 min with it) are still estimates.
+      # linear_sim's 27 min (shard 6), github_teams_sim's 18 min (shard 5,
+      # ~256 min with it) and gitlab_sim's 14 min (shard 1, ~252 min with it)
+      # are one Neo4j leg each, measured locally, doubled.
+      # drupal_wiki_sim's 88 min (shard 6) is still an estimate.
       # Shard 1 keeps nextcloud and bookstack, the only suites needing
       # selfhosted-sources, and the bookstack_sim and local_fs_sim suites,
       # whose simulator steps run only there. Shard 2 keeps smb (smb-source),
@@ -564,18 +597,24 @@ jobs:
       # live sharepoint and outlook suites must stay off shard 3. Jira and
       # Confluence need the Atlassian simulators, which start on shards 2
       # and 3 only. Shard 4 starts the ServiceNow simulator, which must stay
-      # off shard 2 (see NEEDS_SERVICENOW_SIM). Shard 5 starts nothing extra:
-      # google_drive_workspace alone is ~184 min, so it shares shard 5 with s3
-      # only. Shard 6 starts the Drupal Wiki simulator for drupal_wiki_sim,
-      # which no other shard has room for.
+      # off shard 2 (see NEEDS_SERVICENOW_SIM). Shard 5 starts the GitHub
+      # simulator, which must stay off the github, github_teams and
+      # sharepoint_sim shards (see NEEDS_GITHUB_SIM): google_drive_workspace
+      # alone is ~184 min, so it shares shard 5 with s3 and github_teams_sim
+      # only. Shard 1 also starts the GitLab simulator (gitlab_sim), which
+      # needs nothing of the stack but its own service name.
+      # Shard 6 starts the Linear simulator for linear_sim; it answers
+      # Linear's host names for the whole stack, so the live linear suite
+      # stays off shard 6.
+      # Shard 6 also starts the Drupal Wiki simulator for drupal_wiki_sim.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint or gitlab_sim"
       CONN_SHARD_2: "jira or azure_files or smb or zendesk or outlook or gmail_workspace or gmail_individual or servicenow or zammad_sim"
       CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres or salesforce"
       CONN_SHARD_4: "google_drive_individual or gitlab or azure_blob or rss or github_teams or linear or servicenow_sim"
-      CONN_SHARD_5: "google_drive_workspace or s3"
-      CONN_SHARD_6: "drupal_wiki_sim"
+      CONN_SHARD_5: "google_drive_workspace or s3 or github_teams_sim"
+      CONN_SHARD_6: "linear_sim or drupal_wiki_sim"
       # Routed through env (never interpolated into the shell) so untrusted
       # dispatch input cannot inject; the test steps pick markers from these.
       CONNECTORS_INPUT: ${{ github.event.inputs.connectors }}
@@ -842,6 +881,63 @@ jobs:
           echo "ZAMMAD_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.zammad-sim.yml" >> "$GITHUB_ENV"
           grep -Ev '^\s*(#|$)' integration-tests/connectors/zammad_sim.env >> "$GITHUB_ENV"
 
+      - name: Check out the Linear simulator
+        if: env.NEEDS_LINEAR_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_LINEAR_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-linear
+          persist-credentials: false
+
+      # No dataset: each test loads its own workspace. make-certs.sh makes one CA for every simulator front on the stack,
+      # for this run only (its key is deleted, both certificates expire in two days).
+      - name: Use the Linear simulator
+        if: env.NEEDS_LINEAR_SIM == 'true'
+        run: |
+          docker build -q -t "$LINEAR_SIM_IMAGE" connectors-simulator-linear
+          deployment/docker-compose/"$IT_COMPOSE"/sim-tls/make-certs.sh "$RUNNER_TEMP/sim-tls"
+          echo "SIM_TLS_DIR=$RUNNER_TEMP/sim-tls" >> "$GITHUB_ENV"
+          echo "LINEAR_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.linear-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/linear_sim.env >> "$GITHUB_ENV"
+      - name: Check out the GitLab simulator
+        if: env.NEEDS_GITLAB_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_GITLAB_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-gitlab
+          persist-credentials: false
+
+      # No dataset: each test loads its own instance.
+      - name: Use the GitLab simulator
+        if: env.NEEDS_GITLAB_SIM == 'true'
+        run: |
+          docker build -q -t "$GITLAB_SIM_IMAGE" connectors-simulator-gitlab
+          echo "GITLAB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.gitlab-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/gitlab_sim.env >> "$GITHUB_ENV"
+      - name: Check out the GitHub simulator
+        if: env.NEEDS_GITHUB_SIM == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pipeshub-ai/connectors-simulator
+          ref: ${{ env.CONNSIM_GITHUB_REF }}
+          token: ${{ secrets.CONNSIM_REPO_TOKEN }}
+          path: connectors-simulator-github
+          persist-credentials: false
+
+      # No dataset: each test loads its own world. make-certs.sh makes one CA for every simulator front on the stack,
+      # for this run only (its key is deleted, both certificates expire in two days).
+      - name: Use the GitHub simulator
+        if: env.NEEDS_GITHUB_SIM == 'true'
+        run: |
+          docker build -q -t "$GITHUB_SIM_IMAGE" connectors-simulator-github
+          deployment/docker-compose/"$IT_COMPOSE"/sim-tls/make-certs.sh "$RUNNER_TEMP/sim-tls"
+          echo "SIM_TLS_DIR=$RUNNER_TEMP/sim-tls" >> "$GITHUB_ENV"
+          echo "GITHUB_SIM_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.github-teams-sim.yml" >> "$GITHUB_ENV"
+          grep -Ev '^\s*(#|$)' integration-tests/connectors/github_teams_sim.env >> "$GITHUB_ENV"
       - name: Check out the Drupal Wiki simulator
         if: env.NEEDS_DRUPAL_WIKI_SIM == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -938,7 +1034,7 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
@@ -1109,10 +1205,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/neo4j
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/neo4j/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/neo4j/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1132,13 +1228,13 @@ jobs:
       - name: 'Neo4j: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'neo4j' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE down -v
 
       - name: 'ArangoDB: Start services'
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE up -d
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'
         id: arango-core
@@ -1284,10 +1380,10 @@ jobs:
         working-directory: deployment/docker-compose
         run: |
           mkdir -p ../../integration-tests/reports/docker-logs/arango
-          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE ps -a \
+          docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE ps -a \
             > ../../integration-tests/reports/docker-logs/arango/_containers.txt 2>&1 || true
-          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE config --services); do
-            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE logs --no-color --timestamps "$svc" \
+          for svc in $(docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE config --services); do
+            docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE logs --no-color --timestamps "$svc" \
               > "../../integration-tests/reports/docker-logs/arango/${svc}.log" 2>&1 || true
           done
           # Since boot, so the ArangoDB dump also shows a Neo4j-half kill. Only the global
@@ -1307,7 +1403,7 @@ jobs:
       - name: 'ArangoDB: Tear down services (preserve images)'
         if: always() && (matrix.graph_db == 'arango' || matrix.graph_db == 'both')
         working-directory: deployment/docker-compose
-        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE down -v
+        run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE down -v
 
       - name: Collect Playwright artifacts into reports
         if: always() && env.RUN_PLAYWRIGHT == 'true'

@@ -79,21 +79,23 @@ async def settle_deleted_org_records(
     An IN_PROGRESS record whose run is not stale yet is left for a later pass. A failed read or write raises."""
     settled = 0
     for field, status in _WAITING:
-        kept = 0
+        after_key = ""      # the walk goes by key: a record settled, deleted or left behind mid-walk shifts nothing
         while settled < MAX_SETTLED_PER_PASS:
             page = await graph.get_documents_paginated(
-                CollectionNames.RECORDS.value, skip=kept, limit=_PAGE, filters={field: status, "orgId": org_id},
-                sort_field="_key", raise_on_error=True,
+                CollectionNames.RECORDS.value, limit=_PAGE, filters={field: status, "orgId": org_id},
+                sort_field="_key", after_key=after_key, raise_on_error=True,
             ) or []
             for record in page:
                 key = record.get("_key") or record.get("id")
                 if not key or (status == ProgressStatus.IN_PROGRESS.value and not is_stale(record)):
-                    kept += 1
                     continue
                 if not await graph.update_node(str(key), CollectionNames.RECORDS.value, dict(_SETTLED)):
                     raise RuntimeError(f"record {key} of deleted org {org_id} could not be marked")
                 settled += 1
             if len(page) < _PAGE:
+                break
+            after_key = str(page[-1].get("_key") or page[-1].get("id") or "")
+            if not after_key:
                 break
     if settled:
         logger.info("Org %s is deleted: %d of its records waiting to be indexed are marked not indexed", org_id, settled)

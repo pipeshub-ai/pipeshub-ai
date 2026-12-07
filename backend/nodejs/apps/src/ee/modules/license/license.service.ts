@@ -7,7 +7,7 @@ import { ConflictError } from '../../../libs/errors/http.errors';
 import { licenseAddressProblem } from './license-binding';
 import { checkLicense, LicenseError } from './license-codec';
 import {
-  LEGACY_FEATURES,
+  grantedFeatures,
   LICENSE_ENFORCED,
   licenseGrants,
   PERMISSION_SYNC_FEATURE,
@@ -67,7 +67,7 @@ export interface LicenseView {
   licensee: string;
   type: string;
   seats: number | string;
-  /** What the license turns on; a license without the field shows LEGACY_FEATURES. */
+  /** What the license turns on: its plan's features, or the key's own list when it names one. */
   features: string[];
   url: string | null;
   /** A development license: every page says the install is not for production use. */
@@ -127,6 +127,21 @@ export async function seatsInForce(
 ): Promise<LicensePayload['seats'] | null> {
   const { valid } = await loadLicenses(store, now);
   return evaluate(valid, now).effective?.payload.seats ?? null;
+}
+
+/**
+ * Whether the license in force here (active, expiring or in grace) turns on
+ * `feature`. False with none: no license, one past its grace, or only one dated
+ * ahead. Unlike permission sync, no upgrade grace applies.
+ */
+export async function featureLicensed(
+  store: LicenseStore,
+  feature: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const { valid } = await loadLicenses(store, now);
+  const license = evaluate(valid, now).effective;
+  return license !== null && licenseGrants(license.payload, feature);
 }
 
 /** When the upgrade grace ends, or null for an install known not to need one. */
@@ -203,7 +218,7 @@ const viewOf = (license: VerifiedLicense | null): LicenseView | null =>
     licensee: license.payload.licensee,
     type: license.payload.type,
     seats: license.payload.seats,
-    features: [...(license.payload.features ?? LEGACY_FEATURES)],
+    features: grantedFeatures(license.payload),
     url: license.payload.url ?? null,
     notForProduction: license.payload.type === 'development',
     startDate: license.startDate.toISOString(),

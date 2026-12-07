@@ -1182,9 +1182,9 @@ async def _page_cost(world: _World, monkeypatch: pytest.MonkeyPatch, call) -> tu
     if isinstance(world.graph, Neo4jProvider):
         original = world.graph.client.execute_query
 
-        async def recording(query, parameters=None, txn_id=None, timeout=None):  # noqa: ANN202
+        async def recording(query, parameters=None, txn_id=None, timeout=None, **kw):  # noqa: ANN202
             sent.append((query, parameters or {}))
-            return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout)
+            return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout, **kw)
 
         monkeypatch.setattr(world.graph.client, "execute_query", recording)
         page = await call()

@@ -113,4 +113,5 @@ class TestFallbackFieldIsIndexed:
             tuple(c.args[1]) for c in provider.http_client.ensure_persistent_index.await_args_list
             if c.args[0] == MAPPING
         ]
-        assert fields == [("virtualRecordId",)]
+        # the fallback field, and the (orgId, _key) index the keyset page of the mapping walk seeks
+        assert fields == [("virtualRecordId",), ("orgId", "_key")]
