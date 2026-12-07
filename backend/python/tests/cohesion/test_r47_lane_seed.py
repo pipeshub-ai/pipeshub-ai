@@ -206,38 +206,116 @@ def test_seed_approves_what_the_manifest_lists_on_a_build_that_approves(
     assert _puts(sent) == ["PUT /api/v1/mcp-servers/instances/i1/manifest"]
 
 
+def test_seed_approve_mcp_tools_says_whether_it_approved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seed = _load_seed(monkeypatch, tmp_path)
+    _http_stub(monkeypatch, seed, {"mcpHub": True, "mcpToolApproval": False})
+    assert seed.approve_mcp_tools("tok", "i1") is False
+    _http_stub(monkeypatch, seed, {"mcpHub": True, "mcpToolApproval": True}, 200, {"tools": []})
+    assert seed.approve_mcp_tools("tok", "i1") is True
+
+
+class _Durable:
+    """``seed_durable`` with the API calls stubbed, recording the approvals, the grants and the servers made."""
+
+    def __init__(self, seed: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        self.seed, self.state_file = seed, tmp_path / "state.json"
+        self.approvals: list[str] = []
+        self.grants: list[tuple[str, str]] = []
+        self.created: list[str] = []
+        self.approves: list[bool | Exception] = []  # what each approval does, in turn; True when it runs out
+        self.grant_error: Exception | None = None
+        monkeypatch.setattr(seed, "sign_in", lambda: "tok")
+        monkeypatch.setattr(seed, "set_flags", lambda *_a, **_k: None)
+        monkeypatch.setattr(seed, "harness_reason", lambda _t: "enabled")
+        monkeypatch.setattr(seed, "call", lambda *_a, **_k: (None, {}))
+        monkeypatch.setattr(seed, "create_mcp_instance", self._create)
+        monkeypatch.setattr(seed, "approve_mcp_tools", self._approve)
+        monkeypatch.setattr(seed, "grant_mcp", self._grant)
+        monkeypatch.setattr(seed, "create_tool_agent", lambda *_a, **_k: "agent-1")
+        monkeypatch.setattr(seed.engines, "prepare_org", lambda *_a, **_k: None)
+
+    def _create(self, _token: str) -> str:
+        self.created.append(f"i{len(self.created) + 1}")
+        return self.created[-1]
+
+    def _approve(self, _token: str, instance_id: str) -> bool:
+        self.approvals.append(instance_id)
+        outcome = self.approves.pop(0) if self.approves else True
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def _grant(self, _token: str, key: str, instance_id: str) -> None:
+        if self.grant_error:
+            raise self.grant_error
+        self.grants.append((key, instance_id))
+
+    def state(self) -> dict[str, Any]:
+        return json.loads(self.state_file.read_text(encoding="utf-8"))
+
+    def write(self, state: dict[str, Any]) -> None:
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+
 def test_seed_durable_retries_a_failed_approval_on_the_next_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """The instance id is saved when the server is made, but the approval is marked done only once it went through,
     so a run that failed in it does not leave the next one skipping it."""
     seed = _load_seed(monkeypatch, tmp_path)
-    approvals: list[str] = []
-    fail = [True]
-
-    def approve(_token: str, instance_id: str) -> None:
-        approvals.append(instance_id)
-        if fail[0]:
-            raise seed.SeedError("GET /x/manifest -> 500: boom", 500)
-
-    created: list[str] = []
-    monkeypatch.setattr(seed, "sign_in", lambda: "tok")
-    monkeypatch.setattr(seed, "set_flags", lambda *_a, **_k: None)
-    monkeypatch.setattr(seed, "harness_reason", lambda _t: "enabled")
-    monkeypatch.setattr(seed, "call", lambda *_a, **_k: (None, {}))
-    monkeypatch.setattr(seed, "create_mcp_instance", lambda _t: created.append("i1") or "i1")
-    monkeypatch.setattr(seed, "approve_mcp_tools", approve)
-    monkeypatch.setattr(seed, "grant_mcp", lambda *_a, **_k: None)
-    monkeypatch.setattr(seed, "create_tool_agent", lambda *_a, **_k: "agent-1")
-    monkeypatch.setattr(seed.engines, "prepare_org", lambda *_a, **_k: None)
-
+    run = _Durable(seed, monkeypatch, tmp_path)
+    run.approves = [seed.SeedError("GET /x/manifest -> 500: boom", 500)]
     with pytest.raises(seed.SeedError):
         seed.seed_durable()
-    fail[0] = False
     seed.seed_durable()
+    assert run.approvals == ["i1", "i1"]
+    assert run.created == ["i1"], "the server is made once; only the approval is retried"
+    assert run.state()["mcpApproved"] is True
+    seed.seed_durable()
+    assert run.approvals == ["i1", "i1"], "an approved server is not approved again"
 
-    assert approvals == ["i1", "i1"]
-    assert created == ["i1"], "the server is made once; only the approval is retried"
-    assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["mcpApproved"] is True
+
+def test_seed_durable_approves_a_later_run_once_the_build_has_the_capability(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """A run that met a build without approval did not approve, so it must not record that it did."""
+    seed = _load_seed(monkeypatch, tmp_path)
+    run = _Durable(seed, monkeypatch, tmp_path)
+    run.approves = [False]
     seed.seed_durable()
-    assert approvals == ["i1", "i1"], "an approved server is not approved again"
+    assert "mcpApproved" not in run.state()
+    seed.seed_durable()
+    assert run.approvals == ["i1", "i1"]
+    assert run.state()["mcpApproved"] is True
+
+
+def test_seed_durable_leaves_the_grants_of_an_existing_state_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """``grant_mcp`` replaces an agent's MCP attachments. A state from before the approval marker has its server and
+    agents already: only the approval is retried, the attachments an operator added are not overwritten."""
+    seed = _load_seed(monkeypatch, tmp_path)
+    run = _Durable(seed, monkeypatch, tmp_path)
+    run.write({"mcpInstanceId": "i0", "engineAgentKey": "e1", "toolAgentKey": "t1"})
+    seed.seed_durable()
+    assert run.approvals == ["i0"]
+    assert run.grants == []
+
+
+def test_seed_durable_retries_the_grants_of_a_remade_server_until_they_all_succeed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    seed = _load_seed(monkeypatch, tmp_path)
+    run = _Durable(seed, monkeypatch, tmp_path)
+    run.write({"engineAgentKey": "e1", "toolAgentKey": "t1"})  # the agents outlived the server (E2E_SEED_HEAL)
+    run.grant_error = seed.SeedError("PUT /agents -> 500: boom", 500)
+    with pytest.raises(seed.SeedError):
+        seed.seed_durable()
+    assert run.state()["mcpGrantsPending"] is True
+    run.grant_error = None
+    seed.seed_durable()
+    assert run.grants == [("e1", "i1"), ("t1", "i1")]
+    assert "mcpGrantsPending" not in run.state()
+    assert run.approvals == ["i1"], "approved once it went through, not again for the retried grants"
+    seed.seed_durable()
+    assert len(run.grants) == 2, "granted servers are not granted again"
