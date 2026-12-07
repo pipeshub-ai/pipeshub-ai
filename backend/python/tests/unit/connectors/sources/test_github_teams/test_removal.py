@@ -177,7 +177,7 @@ class TestIssueReconciler:
                 4: _issue_at("acme/widgets", 4),  # GraphQL lagging; REST says it is here
             }}, stored)
         total = await subject.reconcile(make_repo(), "1001-work-items", AsyncMock(return_value=True))
-        assert total == 1
+        assert total == (1, 1)
         removed = [r.id for r in remover.remove_records.call_args.args[0]]
         assert removed == ["r2", "r3"]
 
@@ -213,14 +213,14 @@ class TestIssueReconciler:
                 2: "1970-01-01T00:40:00Z",   # newer than stored
                 3: "1970-01-01T00:00:05Z"})],  # never stored
             "get_issue": {2: _issue_at("acme/widgets", 2), 3: _issue_at("acme/widgets", 3)}}, stored)
-        assert await subject.reconcile(make_repo(), "1001-work-items", refresh) == 3
+        assert await subject.reconcile(make_repo(), "1001-work-items", refresh) == (3, 3)
         assert [i.html_url.rsplit("/", 1)[1] for i in refresh.call_args.args[0]] == ["2", "3"]
         remover.remove_records.assert_not_awaited()
 
     async def test_issues_older_than_the_sync_window_are_not_read(self) -> None:
         refresh = AsyncMock(return_value=True)
         subject, _, _ = _reconciler({"graphql": [_numbers_page([3])], "get_issue": {}}, [])
-        assert await subject.reconcile(make_repo(), "1001-work-items", refresh, since_ms=10_000) == 1
+        assert await subject.reconcile(make_repo(), "1001-work-items", refresh, since_ms=10_000) == (1, 3)
         refresh.assert_not_awaited()
 
     async def test_remove_all_takes_every_stored_ticket(self) -> None:
@@ -303,7 +303,7 @@ class TestIssuePaging:
         again each sync. The PR listing has its own checkpoint, so nothing needs the stubs."""
         stub = _gh_issue(9, 2000)
         stub.html_url = "https://github.com/acme/widgets/pull/9"
-        c, sync = await self._incremental([stub], since=1000, stored_total=5, source_total=5)
+        c, sync = await self._incremental([stub], since=1000, stored_total=5, source_total=5, stored_top=5)
         c.data_entities_processor.on_new_records.assert_not_awaited()
         sync._write_checkpoint.assert_awaited_once()
         (_group, written), _ = sync._write_checkpoint.await_args
@@ -357,15 +357,47 @@ class TestIssuePaging:
         (_g, written), _ = sync._write_checkpoint.await_args
         assert written["issue_top_number"] == 5
 
-    async def test_a_resumed_listing_keeps_its_top_and_count(self) -> None:
-        """Stopped after page 1 listed #9 (new, counted once); the resume must not lose either."""
+    async def test_a_resumed_listing_keeps_its_top_and_sweeps(self) -> None:
+        """Stopped after page 1 listed #9 (new, counted once); the resume must not lose the top."""
         resume = {"listing_resume_page": 2, "listing_resume_since": 1000 * 1000, "listing_resume_created": 1,
                   "listing_resume_top": 9, "listing_resume_watermark": 1005 * 1000}
         c, sync = await self._incremental(
             [_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=6, stored_top=5, **resume)
-        c.issue_reconciler.reconcile.assert_not_awaited()  # 5 + 1 created == 6
+        c.issue_reconciler.reconcile.assert_awaited_once()  # a resumed listing never trusts the count
         (_g, written), _ = sync._write_checkpoint.await_args
         assert written["issue_top_number"] == 9 and written["listing_resume_top"] is None
+
+    async def test_a_resumed_listing_sweeps_though_the_totals_match(self) -> None:
+        """Stopped on page 2; then #10 was made (it sorts onto page 1, read before the stop) and
+        #3 deleted. Pages 2 on show neither, so 5 + 0 created == 5 matched and #3 stayed."""
+        resume = {"listing_resume_page": 2, "listing_resume_since": 1000 * 1000, "listing_resume_created": 0,
+                  "listing_resume_top": 9, "listing_resume_watermark": 1005 * 1000}
+        c, _ = await self._incremental(
+            [_gh_issue(4, 1001)], since=1000, stored_total=5, source_total=5, stored_top=9, **resume)
+        c.issue_reconciler.reconcile.assert_awaited_once()
+
+    async def test_without_a_stored_top_a_listing_alone_stores_no_top(self) -> None:
+        """The listing shows only issues changed since the checkpoint; an older, higher number
+        it did not read would be counted as new later. Without a sweep, keep counting by age."""
+        c, sync = await self._incremental([_gh_issue(6, 1001)], since=1000, stored_total=5, source_total=6)
+        c.issue_reconciler.reconcile.assert_not_awaited()
+        (_g, written), _ = sync._write_checkpoint.await_args
+        assert "issue_top_number" not in written
+
+    async def test_without_a_stored_top_a_sweep_stores_its_highest_number(self) -> None:
+        c = make_mock_connector()
+        c.issue_reconciler.reconcile = AsyncMock(return_value=(5, 12))
+        c.runtime.ds_call = AsyncMock(return_value=ok_response([_gh_issue(5, 1000)]))
+        c.comments.clean_github_content = AsyncMock(return_value=("", []))
+        c.indexing_filters = None
+        c.issue_reconciler.source_total = AsyncMock(return_value=5)
+        sync = IssuesSync(c)
+        sync._read_checkpoint = AsyncMock(return_value={"last_sync_time": 1000 * 1000, "issue_total": 5})
+        sync._write_checkpoint = AsyncMock()
+        assert await sync.fetch_issues_batched(make_repo()) is True
+        c.issue_reconciler.reconcile.assert_awaited_once()
+        (_g, written), _ = sync._write_checkpoint.await_args
+        assert written["issue_top_number"] == 12 and written["issue_total"] == 5
 
     async def test_unknown_total_fails_the_step_and_removes_nothing(self) -> None:
         c = make_mock_connector()

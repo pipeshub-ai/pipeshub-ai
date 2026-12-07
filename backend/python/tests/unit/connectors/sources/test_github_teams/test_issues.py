@@ -387,7 +387,7 @@ class TestResumeInterruptedListing:
         sync = IssuesSync(c)
         sync._read_checkpoint = AsyncMock(return_value=dict(checkpoint))
         sync._write_checkpoint = AsyncMock()
-        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(True, 5, None))
         return sync
 
     async def test_a_failure_past_the_first_page_saves_where_it_stopped(self) -> None:
@@ -514,7 +514,7 @@ class TestResumeInterruptedListing:
         c = make_mock_connector()
         c.runtime.ds_call = AsyncMock(return_value=ok_response([_issue(number=500)]))
         sync = self._sync(c, _RESUME)
-        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None))
+        sync._reconcile_removed_issues = AsyncMock(return_value=(False, None, None))
 
         assert await sync.fetch_issues_batched(make_repo(repo_id=1)) is False
 

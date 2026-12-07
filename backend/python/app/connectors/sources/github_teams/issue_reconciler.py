@@ -90,11 +90,11 @@ class IssueReconciler:
         external_group_id: str,
         refresh: Callable[[list[GhObject]], Awaitable[bool]],
         since_ms: int | None = None,
-    ) -> int | None:
+    ) -> tuple[int, int] | None:
         """Remove stored tickets that left ``repo`` and ``refresh`` the ones the listing
         missed (changed after ``since_ms``, the start of the sync window, if any); return
-        GitHub's issue count, or None when the answer was not definite (nothing was
-        removed then)."""
+        GitHub's issue count and highest issue number, or None when the answer was not
+        definite (nothing was removed then)."""
         owner, name = repo.owner.login, repo.name
         numbers = await self._source_numbers(owner, name)
         if numbers is None:
@@ -121,7 +121,7 @@ class IssueReconciler:
             self._logger.info(
                 "Removed %s issue(s) deleted from or transferred out of %s", len(gone), repo.full_name
             )
-        return len(numbers)
+        return len(numbers), max(numbers, default=0)
 
     async def remove_all(self, repo: GhObject, external_group_id: str) -> None:
         """Remove every stored ticket of ``repo``: its issues are turned off, so GitHub
