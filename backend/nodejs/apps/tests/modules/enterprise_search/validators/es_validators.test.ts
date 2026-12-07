@@ -82,7 +82,13 @@ describe('enterprise_search/validators/es_validators', () => {
         expect(result.success).to.be.false
         expect(result.error?.issues[0]?.message).to.equal('Query is required')
       }
-      expect(enterpriseSearchStreamCreateSchema.safeParse({ body: { query: '  ' } }).success).to.be.false
+      const streamResult = enterpriseSearchStreamCreateSchema.safeParse({
+        body: { query: '  ', chatMode: 'internal_search' },
+      })
+      expect(streamResult.success).to.be.false
+      expect(streamResult.error?.issues).to.have.length(1)
+      expect(streamResult.error?.issues[0]?.path).to.deep.equal(['body', 'query'])
+      expect(streamResult.error?.issues[0]?.message).to.equal('Query is required')
     })
 
     it('should keep the query as typed, surrounding spaces included', () => {
