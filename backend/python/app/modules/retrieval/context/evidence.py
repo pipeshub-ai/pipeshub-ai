@@ -150,6 +150,10 @@ def evidence_tokens_of(units: list[Unit], records: dict[str, Any]) -> int:
     return estimate_tokens(rendered.text)
 
 
+# The rerank's clock. A test replaces it to check the time budget without waiting on the wall clock.
+_now = time.monotonic
+
+
 def rerank_time_budget_s(documents: int, *, ceiling_s: float) -> float:
     """Seconds a rerank of ``documents`` passages may take: their measured cost with room for a busy host, at most
     ``ceiling_s`` (what the time to the first word can spare)."""
@@ -168,13 +172,16 @@ async def _rerank(
     documents = [ranking_text(unit, records) for unit in candidates]
     outcome.update(documents=len(documents), scored=0, unscored=len(documents), timeouts=0, errors=0, loading=0)
     step = max(1, plan.rerank_top_n or len(documents))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + rerank_time_budget_s(len(documents), ceiling_s=plan.rerank_timeout_s)
+    deadline = _now() + rerank_time_budget_s(len(documents), ceiling_s=plan.rerank_timeout_s)
     scores: dict[int, float] = {}
     for start in range(0, len(documents), step):
         batch = documents[start:start + step]
         try:
-            hits = await asyncio.wait_for(reranker.rerank(plan.query, batch), timeout=max(0.0, deadline - loop.time()))
+            if _now() >= deadline:
+                raise TimeoutError  # the budget is spent: no call is started past it
+            hits = await asyncio.wait_for(reranker.rerank(plan.query, batch), timeout=max(0.0, deadline - _now()))
+            if _now() > deadline:
+                raise TimeoutError  # answered after the budget: as late as a call the wait would have cancelled
         except RerankerLoading:
             outcome["loading"] += 1
             logger.warning(

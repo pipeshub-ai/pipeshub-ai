@@ -558,3 +558,84 @@ class TestStageTimings:
         await _Service().search_with_filters(["q"], evidence_for="q")
         assert set(plan.timings_ms) == {"query_embed_ms", "first_stage_ms", "permission_check_ms"}
         assert all(isinstance(v, int) and v >= 0 for v in plan.timings_ms.values())
+
+
+class _FakeClock:
+    """The rerank's clock (``evidence._now``), moved only by the reranker below."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _TimedReranker(SpyReranker):
+    """Answers at once on the wall clock; each call costs ``cost`` seconds on the fake clock."""
+
+    def __init__(self, clock: _FakeClock, cost: float) -> None:
+        super().__init__()
+        self._clock = clock
+        self._cost = cost
+
+    async def rerank(self, query: str, documents, top_n=None) -> list[RerankHit]:
+        hits = await super().rerank(query, documents, top_n)
+        self._clock.now += self._cost
+        return hits
+
+
+class TestRerankTimeBudgetOnAFakeClock:
+    """The rerank's time budget on a clock only the reranker moves: the same answer on a busy runner and an idle one,
+    with no wall-clock wait. The real models' absolute latency is measured apart, as advice (local-cpu-models.yml)."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
+        from app.modules.retrieval.context import evidence
+
+        clock = _FakeClock()
+        monkeypatch.setattr(evidence, "_now", clock)
+        return clock
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("cost", "calls", "scored"), [(0.3, 3, 40), (0.6, 2, 16), (1.2, 1, 0)])
+    async def test_the_rerank_stops_at_its_time_budget(self, clock: _FakeClock, cost: float, calls: int, scored: int) -> None:
+        # 40 passages, 16 a call, a 1.0 s budget: a call that ends past the budget counts as late, and none starts after it.
+        units, records, access = _world(readable=40, denied=0)
+        spy = _TimedReranker(clock, cost)
+        chosen = await select_evidence(
+            units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16, rerank_timeout_s=1.0),
+        )
+        assert spy.calls == calls
+        assert (chosen.rerank["scored"], chosen.rerank["unscored"]) == (scored, 40 - scored)
+        assert chosen.rerank["timeouts"] == (0 if scored == 40 else 1)
+        assert chosen.reranked is (scored == 40)
+
+    @pytest.mark.asyncio
+    async def test_a_partial_rerank_keeps_the_scored_order_and_puts_the_unscored_after_it(self, clock: _FakeClock) -> None:
+        from app.modules.retrieval.context import evidence
+
+        units, records, _ = _world(readable=40, denied=0)
+        units[9] = _unit("r9", 1, "the tides follow the moon", 0.5 - 9 / 1000)  # the first call's best passage
+        candidates = rank_units(units)
+        first_stage = [u["virtual_record_id"] for u in candidates]
+        outcome: dict[str, int] = {}
+        ranked, complete = await evidence._rerank(
+            _plan(reranker=_TimedReranker(clock, 0.6), rerank_top_n=16, rerank_timeout_s=1.0), candidates, records, outcome,
+        )
+        ids = [u["virtual_record_id"] for u in ranked]
+        assert not complete and outcome["scored"] == 16
+        assert ids[:16] == ["r9", *(v for v in first_stage[:16] if v != "r9")]  # scored: best first, ties in order
+        assert ids[16:] == first_stage[16:]  # unscored: after them, in retrieval order
+        assert all(RERANK_SCORE_KEY in u for u in ranked[:16]) and not any(RERANK_SCORE_KEY in u for u in ranked[16:])
+
+    @pytest.mark.asyncio
+    async def test_every_first_stage_passage_up_to_the_cap_is_offered_in_order(self, clock: _FakeClock) -> None:
+        from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
+
+        size = MAX_RERANK_DOCUMENTS + 20
+        units, records, access = _world(readable=size, denied=0)
+        spy = _TimedReranker(clock, 0.0)
+        await select_evidence(
+            units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16, first_stage=size),
+        )
+        assert spy.seen == [ranking_text_of(u, records) for u in rank_units(units)][:MAX_RERANK_DOCUMENTS]

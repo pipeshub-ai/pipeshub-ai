@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   local-models:
-    name: Parity and latency of the CPU models
+    name: Parity and offline use of the CPU models
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -64,4 +64,51 @@ jobs:
         env:
           PIPESHUB_LOCAL_MODEL_TESTS: '1'
           HF_HUB_OFFLINE: '1'
-        run: python -m pytest tests/perf/test_local_cpu_models.py -p no:cacheprovider -v -rs -s
+        # The wall-clock budgets run in the latency job below, as advice; the rerank's behaviour under its time budget is
+        # checked on a fake clock in the unit tests (TestRerankTimeBudgetOnAFakeClock), which block.
+        run: python -m pytest tests/perf/test_local_cpu_models.py -m "not latency" -p no:cacheprovider -v -rs -s
+
+  latency:
+    # Advisory: a shared runner's speed varies from run to run, so these numbers are reported, never a failure.
+    name: Latency of the CPU models (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the Python dependencies
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
+
+      # The command a Private-mode install runs (app/ai_mode/prefetch.py): the embedder and reranker at their pinned
+      # revisions, and Docling's layout and table models.
+      - name: Download the models at their pinned revisions
+        working-directory: backend/python
+        run: python -m app.ai_mode.prefetch
+        env:
+          PIPESHUB_LOCAL_MODEL_TESTS: '0'
+
+      - name: The latency budgets, reported in the job summary
+        working-directory: backend/python
+        env:
+          PIPESHUB_LOCAL_MODEL_TESTS: '1'
+          HF_HUB_OFFLINE: '1'
+        run: |
+          status=0
+          python -m pytest tests/perf/test_local_cpu_models.py -m latency -p no:cacheprovider -v -rA -s >latency.log 2>&1 || status=$?
+          cat latency.log
+          {
+            echo "### CPU model latency (advisory)"
+            if [ "$status" = 0 ]; then echo "Within every budget."; else echo "Over a budget on this runner (pytest exit ${status}); not a failure."; fi
+            echo '```'
+            grep -E '^rerank |^(PASSED|FAILED|ERROR) |assert .* <= ' latency.log || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

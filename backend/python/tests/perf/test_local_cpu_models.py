@@ -104,6 +104,7 @@ def test_ettin_int8_keeps_the_float_models_best_passage() -> None:
     assert hits == len(_SAMPLE["queries"])
 
 
+@pytest.mark.latency
 async def test_ettin_reranks_the_cpu_tiers_passages_of_320_tokens_within_the_latency_budget() -> None:
     from app.ai_mode.contract import load_contract
     from app.modules.reranker.local_model import CPU_RERANKER_MODEL, LocalReranker
@@ -124,6 +125,7 @@ async def test_ettin_reranks_the_cpu_tiers_passages_of_320_tokens_within_the_lat
     assert p95 <= RERANK_P95_BUDGET_S
 
 
+@pytest.mark.latency
 async def test_the_cpu_first_stage_is_reranked_within_the_time_budget_the_evidence_cut_gives_it() -> None:
     from app.ai_mode.budget import STARTING_BUDGETS
     from app.ai_mode.contract import load_contract
