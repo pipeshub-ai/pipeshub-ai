@@ -246,6 +246,43 @@ class TestRepoScopeReconciler:
         assert len(notes) == 1 and "acme/gone" in notes[0]
         assert "a date not known yet" in notes[0] and "20" not in notes[0], notes  # no guessed date
 
+    async def test_an_app_level_connector_removes_a_missing_repository_at_once(self) -> None:
+        """Every record of an app-level connector is readable regardless of grants: hiding would hide nothing."""
+        subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "me/notes"}])
+        subject.hides_by_grants = False
+        notes: list[str] = []
+        assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append) is True
+        assert [c.args[0] for c in remover.remove_group.await_args_list][-1] == "1"
+        p.on_new_record_groups.assert_not_awaited()
+        sync_point.update_sync_point.assert_not_awaited()
+        assert notes == []
+
+    async def test_a_full_sync_keeps_the_records_of_a_repository_github_still_answers_for(self) -> None:
+        """The listing dropped it but GitHub answers (or cannot say): it is kept, so a full sync must not unlink it."""
+        subject, p, remover, _ = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        p.full_sync_running = MagicMock(return_value=True)
+        p.note_kept_record_group = AsyncMock()
+        p.note_kept_records = MagicMock()
+        for answer in (True, None):
+            p.note_kept_record_group.reset_mock()
+            assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=answer)) is False
+            assert p.note_kept_record_group.await_count == 4, answer
+        remover.remove_group.assert_not_awaited()
+
+    async def test_the_notice_names_no_more_repositories_than_its_heading(self) -> None:
+        """12 hidden over two dates: the heading lists 10 and others; the dates must not list all 12."""
+        groups = [{"externalGroupId": str(i + 1), "groupName": f"acme/r{i:02d}"} for i in range(12)]
+        subject, _, _, sync_point = self._subject(groups)
+        day = 24 * 3600 * 1000
+        now = get_epoch_timestamp_in_ms()
+        sync_point.read_sync_point = AsyncMock(
+            return_value={"repos": json.dumps({str(i + 1): now - 3 * day for i in range(0, 12, 2)})})
+        notes: list[str] = []
+        await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append)
+        named = {f"acme/r{i:02d}" for i in range(12) if f"acme/r{i:02d}" in notes[0]}
+        assert named == {f"acme/r{i:02d}" for i in range(10)}, notes
+        assert "and others" in notes[0]
+
     async def test_an_unlicensed_connector_removes_a_missing_repository_at_once(self) -> None:
         """Unlicensed, the creator reads the whole connector and grants are not written: hiding would hide nothing."""
         subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])

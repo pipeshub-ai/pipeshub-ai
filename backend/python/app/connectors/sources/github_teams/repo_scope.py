@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors
-from app.connectors.core.base.connector.failure_notices import listed
+from app.connectors.core.base.connector.failure_notices import MAX_LISTED, listed
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
@@ -74,6 +74,9 @@ class RepoScopeReconciler:
         self._connector_id = connector_id
         self._logger = logger
         self.hidden_names: set[str] = set()  # lower-case names hidden by the last pass
+        # False where every record of the connector is readable regardless of grants (an app-level
+        # connector): withdrawing grants hides nothing there, so a missing repository is removed at once.
+        self.hides_by_grants = True
 
     async def remove_out_of_scope(
         self,
@@ -126,6 +129,7 @@ class RepoScopeReconciler:
                         "GitHub repository id=%s is missing from the scope listing but GitHub "
                         "still answers for it; keeping it this sync.", external_id,
                     )
+                    await self._keep_through_full_sync(external_id)
                     kept = True
                 else:
                     # The admin took it out of the filters: that is an instruction, not a doubt.
@@ -137,8 +141,9 @@ class RepoScopeReconciler:
                 await self._save_missing(missing)
         if hidden and notify is not None:
             self.hidden_names = {n.lower() for n, _ in hidden}
+            shown = set(sorted({n for n, _ in hidden})[:MAX_LISTED])  # the names the heading lists
             by_date: dict[str, list[str]] = {}
-            for n, d in sorted(hidden, key=lambda h: h[1]):
+            for n, d in sorted((h for h in hidden if h[0] in shown), key=lambda h: h[1]):
                 key = "a date not known yet" if d == _DEADLINE_UNKNOWN else datetime.fromtimestamp(
                     d / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
                 by_date.setdefault(key, []).append(n)
@@ -156,9 +161,9 @@ class RepoScopeReconciler:
         or None when it was removed now.
         ``missing`` None: the marker could not be read, so the repository is hidden and kept."""
         now = get_epoch_timestamp_in_ms()
-        if await self._processor.skips_permission_writes(self._connector_id):
-            # Unlicensed, the connector is read whole by its creator and grants are not written,
-            # so hiding takes nobody's access away: remove it now, as before the grace period.
+        if not self.hides_by_grants or await self._processor.skips_permission_writes(self._connector_id):
+            # An app-level connector, or an unlicensed one (read whole by its creator, grants not
+            # written): hiding takes nobody's access away, so remove it now, as before the grace period.
             await self._remove_repo(repo_id)
             if missing is not None:
                 missing.pop(repo_id, None)

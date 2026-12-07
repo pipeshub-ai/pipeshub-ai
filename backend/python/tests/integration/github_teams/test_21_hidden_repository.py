@@ -232,8 +232,9 @@ async def test_notice_once_per_run_same_text_every_run(world, org) -> None:
     assert repo.full_name in texts[0]
 
 
-async def test_personal_connector_404_hides_then_deletes(world, org, clock, monkeypatch) -> None:
-    """The personal connector reuses ProjectsSync.sync_all_repos and _still_in_scope, so F3 changes it too."""
+async def test_personal_connector_404_deletes_at_once(world, org, monkeypatch) -> None:
+    """The personal connector is app-level: every record is readable to its users whatever the repository's
+    grants, so withdrawing them would hide nothing. A 404 there removes the repository at once, as before."""
     from app.connectors.sources.github.connector import GithubConnector
     from tests.integration.github_teams import harness as harness_module
 
@@ -244,25 +245,11 @@ async def test_personal_connector_404_hides_then_deletes(world, org, clock, monk
     gh.add_issue(repo, "Issue")
     await world.sync()
     assert isinstance(world.connector, GithubConnector)
-    before = sorted((await world.live_docs()).keys())
-    assert before
-    readers_before = await readers(world)
-    assert readers_before[world.creator_email], readers_before
-    back = answer_404(world, repo)
-    await world.sync()
-    assert sorted((await world.live_docs()).keys()) == before
-    assert not any((await readers(world)).values()), await readers(world)
-    assert str(repo.id) in await marker(world)
-    clock(DAY)
-    back()
-    await world.sync()
-    assert await readers(world) == readers_before
-    assert not await marker(world)
+    assert await world.live_docs()
     answer_404(world, repo)
     await world.sync()
-    clock(repo_scope.MISSING_REPO_GRACE_MS + 1)
-    await world.sync()
     assert not await world.live_docs()
+    assert not await marker(world)
 
 
 async def test_renamed_then_404_is_deleted_at_once_known_limit(world, org) -> None:
