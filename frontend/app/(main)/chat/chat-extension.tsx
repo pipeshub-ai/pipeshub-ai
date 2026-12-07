@@ -230,6 +230,11 @@ export interface ChatExtension {
     /** Any run completed. */
     onCompleted(request: StreamChatRequest): void;
     /**
+     * The viewer's own answer finished (not stopped), in view or not: `inView` says whether its chat is on screen in
+     * the chat page. Unset: only the shared "Answer ready" toast, for one out of view.
+     */
+    onAnswerReady?(answer: { conversationId: string; answerId?: string | null; href: string; inView: boolean; title?: string }): void;
+    /**
      * This tab lost the stream of a run the server goes on with: `draw` gets what the row shows each time more of the
      * run comes another way, until the returned function is called. `shown` is what the row shows now, `runId` the id
      * the server has the run under, as far as it is known. Unset: nothing more of it comes until it ends.
