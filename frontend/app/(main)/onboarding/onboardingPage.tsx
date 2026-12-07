@@ -273,7 +273,8 @@ function OnboardingPageInner() {
   // Progress steps to show (exclude 'loading' from the visible progress bar)
   const visibleSteps = steps.filter((s) => s.id !== 'loading');
 
-  if (onboardingGate !== 'allowed') {
+  // A URL on the optional step shows the loading screen until the read says whether the step exists.
+  if (onboardingGate !== 'allowed' || (stepFromUrl === 'ai-mode' && !aiModeKnown)) {
     return (
       <Flex
         align="center"
