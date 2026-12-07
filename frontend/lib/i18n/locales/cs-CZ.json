@@ -6965,6 +6965,7 @@
     "viewCitations": "Zobrazit citace",
     "preview": "Náhled",
     "fileDetails": "Podrobnosti o souboru",
+    "recordDetails": "Podrobnosti záznamu",
     "openNamedInSource": "Otevřít {{name}} ve zdroji"
   },
   "agentBuilder": {

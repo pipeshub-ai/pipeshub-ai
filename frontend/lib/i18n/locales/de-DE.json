@@ -6689,6 +6689,7 @@
     "viewCitations": "Quellen anzeigen",
     "preview": "Vorschau",
     "fileDetails": "Dateidetails",
+    "recordDetails": "Datensatzdetails",
     "openNamedInSource": "{{name}} in der Quelle öffnen"
   },
   "agentBuilder": {

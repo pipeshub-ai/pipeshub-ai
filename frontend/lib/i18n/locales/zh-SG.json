@@ -6732,6 +6732,7 @@
     "viewCitations": "查看引用",
     "preview": "预览",
     "fileDetails": "文件详情",
+    "recordDetails": "记录详情",
     "openNamedInSource": "在来源中打开 {{name}}"
   },
   "agentBuilder": {
