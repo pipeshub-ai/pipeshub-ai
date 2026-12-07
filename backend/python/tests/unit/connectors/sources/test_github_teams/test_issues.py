@@ -1110,6 +1110,32 @@ class TestReindexCheck:
         )
         assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is REINDEX_SKIP
 
+    async def test_a_reindex_maps_the_confirmed_issue_not_the_first_answer(self) -> None:
+        c = make_mock_connector()
+        stranger = _issue(number=7, title="Stranger secret")
+        stranger.html_url = "https://github.com/acme/elsewhere/issues/7"
+        ours = _issue(number=7, title="Our crash")
+        fresh = make_repo(repo_id=42)
+        lookups = iter([make_repo(repo_id=42, name="old-name"), fresh])
+        issues = iter([stranger, ours])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(next(issues))
+
+        c.runtime.ds_call.side_effect = _call
+        sync = IssuesSync(c)
+        sync._process_issue_to_ticket = AsyncMock(return_value=None)
+        record = TicketRecord(
+            id="r1", org_id="org-1", record_name="x", record_type="TICKET",
+            version=0, origin="CONNECTOR", connector_name="GITHUB TEAMS", connector_id="c-1",
+            external_record_id="42/issues/7", external_record_group_id="42-work-items",
+            external_revision_id="stale-rev",
+        )
+        await sync.check_and_fetch_updated_ticket_for_reindex(record)
+        sync._process_issue_to_ticket.assert_awaited_once_with(fresh, ours)
+
     async def test_issue_lookup_failure_returns_none(self) -> None:
         c = make_mock_connector()
         c.runtime.ds_call.side_effect = _dispatch(c, {
@@ -1316,6 +1342,29 @@ class TestBuildTicketBlocks:
         c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
 
         assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
+
+    async def test_content_comes_from_the_confirming_fetch_not_the_first_answer(self) -> None:
+        """The cached old name now belongs to another repository whose issue 7 moved elsewhere: the first
+        answer is a stranger's issue. Only the refetch under the fresh lookup is this record's."""
+        c = make_mock_connector()
+        stranger = _issue(number=7, title="Stranger secret")
+        stranger.html_url = "https://github.com/acme/elsewhere/issues/7"
+        ours = _issue(number=7, title="Our crash")  # under acme/widgets, the fresh name
+        lookups = iter([make_repo(repo_id=42, name="old-name"), make_repo(repo_id=42)])
+        issues = iter([stranger, ours])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(next(issues))
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(side_effect=lambda body, record: body)
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        out = await IssuesSync(c).build_ticket_blocks(self._record())
+        assert b"Our crash" in out and b"Stranger" not in out
 
     async def test_a_failed_refetch_after_the_lookup_is_a_source_error_not_a_move(self) -> None:
         c = make_mock_connector()

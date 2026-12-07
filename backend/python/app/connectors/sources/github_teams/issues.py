@@ -795,9 +795,11 @@ class IssuesSync:
                 retry_after=issue_res.retry_after_seconds,
                 message=issue_res.error,
             )
-        issue = issue_res.data
-        if await self._moved_out(repo_id, issue, issue_number, owner, repo_name):
+        here = await self._confirmed_here(repo_id, repo_res.data, issue_res.data, issue_number)
+        if here is None:
             raise not_found_at_source(c.display_name)
+        repo, issue = here
+        owner, repo_name = repo.owner.login, repo.name
 
         markdown_raw: str = getattr(issue, "body", "") or ""
         body_with_images = await c.comments.embed_images_as_base64(markdown_raw, record)
@@ -834,20 +836,20 @@ class IssuesSync:
         blocks_container = BlocksContainer(blocks=[], block_groups=block_groups)
         return blocks_container.model_dump_json(indent=2).encode(GitHubLiterals.UTF_8.value)
 
-    async def _moved_out(self, repo_id: int, issue: object, number: int, owner: str, name: str) -> bool:
-        """True when the issue now lives in another repository, so its content is not this record's.
+    async def _confirmed_here(self, repo_id: int, repo: object, issue: object, number: int) -> tuple[Any, Any] | None:
+        """``(repository, issue)`` to build this record from, or None when the issue now lives in
+        another repository, so its content is not this record's.
 
-        ``owner``/``name`` are the repository lookup the issue was fetched with; a match
-        there is final. A repository renamed since that lookup was cached redirects too,
-        so a mismatch is checked again against a fresh lookup before it counts. A failed
-        fresh lookup raises the source error (rate limit, 5xx) instead of reading as moved,
-        so the caller retries rather than reports the issue gone.
-        The issue is fetched again under the fresh lookup, so both sides of the final
-        comparison come from after it: a rename between the first fetch and the lookup
-        does not read as a move.
+        ``repo`` is the lookup the issue was fetched with; a match there is final. A repository
+        renamed since that lookup was cached redirects too, so on a mismatch the repository is
+        looked up again and the issue fetched again under it, and that pair is what is returned:
+        both come from after the lookup, so a rename between the first fetch and the lookup does
+        not read as a move, and the first answer (which may be another repository's issue) is
+        never used. A failed lookup or refetch raises the source error (rate limit, 5xx) instead
+        of reading as moved, so the caller retries rather than reports the issue gone.
         """
-        if not issue_moved(issue, owner, name, number):
-            return False
+        if not issue_moved(issue, repo.owner.login, repo.name, number):
+            return repo, issue
         c = self.c
         await c.runtime.forget_repo_lookup(repo_id)
         res = await c.runtime.get_repo_by_id(repo_id)
@@ -860,8 +862,8 @@ class IssuesSync:
                 retry_after=res.retry_after_seconds,
                 message=res.error,
             )
-        fresh_owner, fresh_name = res.data.owner.login, res.data.name
-        again = await c.runtime.ds_call(c.data_source.get_issue, fresh_owner, fresh_name, number)
+        fresh = res.data
+        again = await c.runtime.ds_call(c.data_source.get_issue, fresh.owner.login, fresh.name, number)
         if not again.success or again.data is None:
             raise_for_stream_fetch(
                 success=again.success,
@@ -871,7 +873,9 @@ class IssuesSync:
                 retry_after=again.retry_after_seconds,
                 message=again.error,
             )
-        return issue_moved(again.data, fresh_owner, fresh_name, number)
+        if issue_moved(again.data, fresh.owner.login, fresh.name, number):
+            return None
+        return fresh, again.data
 
     # ------------------------------------------------------------------
     # Reindex helpers
@@ -911,18 +915,18 @@ class IssuesSync:
         if not issue_res.success or not issue_res.data:
             self.logger.error("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
             return None
-        issue = issue_res.data
         try:
-            moved = await self._moved_out(repo_id, issue, number, repo.owner.login, repo.name)
+            here = await self._confirmed_here(repo_id, repo, issue_res.data, number)
         except Exception as e:  # a failed lookup: skip this round, the next check retries
             error_class.log_failure(
                 self.logger, "github_teams.reindex.repo_confirm_failed", e,
                 level=logging.WARNING, include_error_text=False, record_id=record.id,
             )
             return REINDEX_SKIP
-        if moved:
+        if here is None:
             log_event(self.logger, "github_teams.reindex.issue_moved", record_id=record.id)
             return REINDEX_SKIP
+        repo, issue = here
         new_rev = str(epoch_ms_or_now(issue.updated_at))
         if getattr(record, "external_revision_id", None) == new_rev:
             return None
