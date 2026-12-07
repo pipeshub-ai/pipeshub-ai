@@ -54,7 +54,8 @@ async def test_offered_load_includes_requests_answered_429() -> None:
     assert stats["window_max"]["offered_requests_60s"] == 6, stats["window_max"]
     assert stats["window_max"]["offered_requests_10s"] == 6
     assert stats["window_max"]["accepted_requests_60s"] == 2, "accepted load is a second series"
-    assert stats["totals"]["offered_tokens"] == 6 * 10 and stats["totals"]["accepted_tokens"] == 2 * 10
+    each = fp._tokens("x" * 40)  # counted with the client's tokenizer (cl100k), not as characters / 4
+    assert stats["totals"]["offered_tokens"] == 6 * each and stats["totals"]["accepted_tokens"] == 2 * each
 
 
 def _row(offered: int, limited: int, seconds: int = 100, limit_rpm: float = 3, **extra) -> dict:

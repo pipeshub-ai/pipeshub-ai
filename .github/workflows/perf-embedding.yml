@@ -48,6 +48,19 @@ jobs:
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
     timeout-minutes: 90
 
+    # The limited cases bind the shared rate bucket's store, as the indexing service does. Without it they would run unlimited and
+    # a row that depends on the limiter would pass or fail for the wrong reason.
+    services:
+      redis:
+        image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +107,7 @@ jobs:
           EMBED_PERF_DURATION: ${{ env.DURATION_INPUT }}
           EMBED_PERF_SEED: ${{ env.SEED_INPUT }}
           EMBED_PERF_OUT: ${{ runner.temp }}/embed-perf/embed.jsonl
+          EMBED_PERF_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
           mkdir -p "$RUNNER_TEMP/embed-perf"
           args=(tests/perf/indexing_throughput -p no:cacheprovider -m slow)

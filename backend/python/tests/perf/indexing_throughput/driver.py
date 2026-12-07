@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -178,8 +179,49 @@ async def _build_store(sc: Scenario, server: str, model: str):
     vs = vsmod.VectorStore(logging.getLogger("embed-bench"), _Config(), _Graph(), registry, vectors)
     config = {"provider": sc.provider, "isDefault": True, "configuration": {
         "model": model, "apiKey": "sk-bench-not-a-key", "endpoint": f"{server}/v1"}}
-    await vs._build_embedding_model([config], "bench")
+    redis_url = os.environ.get("EMBED_PERF_REDIS_URL")
+    if redis_url and not sc.unlimited_provider and _limiter_in_tree():
+        # What the indexing service does: bind the fleet store and the home loop at start-up, then read the AI-model settings
+        # (the configured limit is applied when they are read). Without a store the run is the unlimited, pre-limiter behaviour.
+        await _bind_limiter_store(redis_url)
+        config["configuration"]["rateLimit"] = {"requestsPerMinute": int(sc.rpm), "tokensPerMinute": int(sc.tpm)}
+
+        async def load(*_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"embedding": [config]}
+
+        async def placement(*_a: Any, **_k: Any) -> None:
+            return None
+
+        vsmod.load_ai_models, vsmod.require_embeddings_placement = load, placement
+        await vs.get_embedding_model_instance()
+    else:
+        await vs._build_embedding_model([config], "bench")
     return vs, vsmod
+
+
+def _limiter_in_tree() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("app.services.llm_gateway.embed_rate") is not None
+
+
+async def _bind_limiter_store(url: str) -> None:
+    import redis.asyncio as aioredis
+    from app.services.llm_gateway.rate_bucket import set_home_loop
+
+    from app.services.llm_gateway.fleet_redis import FleetRedis, bind_fleet_redis
+
+    set_home_loop(asyncio.get_running_loop())
+    clients: dict[int, Any] = {}
+
+    def client() -> Any:
+        loop = asyncio.get_running_loop()
+        c = clients.get(id(loop))
+        if c is None:
+            c = clients[id(loop)] = aioredis.from_url(url)
+        return c
+
+    bind_fleet_redis(FleetRedis(client, os.environ.get("EMBED_PERF_REDIS_NS", "perf")))
 
 
 def _s1_probes() -> dict[str, Any]:
@@ -366,6 +408,8 @@ def run_scenario(
     b = gates.budgets()
     work = Path(work_dir or tempfile.mkdtemp(prefix="embed-perf-"))
     work.mkdir(parents=True, exist_ok=True)
+    # Each run has its own bucket in the shared store: a case never starts on the previous case's spacing.
+    os.environ["EMBED_PERF_REDIS_NS"] = f"perf-{case_id}-{seed}-{uuid.uuid4().hex[:8]}"
     sync = work / f"sync-{case_id}-{seed}"
     sync.mkdir(parents=True, exist_ok=True)
     port = free_port()

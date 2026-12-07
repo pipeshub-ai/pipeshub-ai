@@ -23,7 +23,13 @@ from pathlib import Path
 import pytest
 
 from tests.perf.indexing_throughput import driver, gates
-from tests.perf.indexing_throughput.scenarios import PARITY, SCENARIOS, T1_IDS
+from tests.perf.indexing_throughput.scenarios import (
+    CONTROL_IDS,
+    PARITY,
+    SCENARIOS,
+    T1_IDS,
+    scaled,
+)
 
 pytestmark = [
     pytest.mark.slow,
@@ -66,6 +72,21 @@ def test_t1(case: str, tmp_path: Path) -> None:
     else:
         assert verdict["verdict"] == "PASS", f"{case}: {verdict['reasons']} {verdict['numbers']}"
         assert window["verdict"] == "PASS", f"{case}: {window['reasons']} {window['numbers']}"
+
+
+@pytest.mark.timeout(1500)
+@pytest.mark.parametrize("case", CONTROL_IDS)
+def test_control_without_a_rate_limit(case: str, tmp_path: Path) -> None:
+    """The same row with no ``rateLimit`` configured and a provider that enforces nothing: how much of the nominal limit a process
+    of this shape can supply at all. Recorded, not judged here; the rows that depend on how many records the process holds are read
+    against it. The provider counts what it receives, so the number is tokens a minute over the row's nominal tokens a minute."""
+    sc = scaled(SCENARIOS[case], unlimited_provider=True)
+    row = driver.run_scenario(f"control-{case}", sc, DURATION, seed=SEED, work_dir=tmp_path)
+    nominal = SCENARIOS[case].tpm
+    numbers = gates.evaluate_t1(row)["numbers"]
+    share = round(100.0 * numbers["achieved_tpm"] / nominal, 1)
+    _emit(_out(tmp_path), row, control_of=case, control_pct_of_nominal=share)
+    assert row["offered_requests"] > 0 and row["records_failed"] == 0, f"{case}: the control run failed {row['failure_reasons']}"
 
 
 @pytest.mark.timeout(1500)

@@ -83,6 +83,14 @@
       "allowed": [
         "under_target"
       ]
+    },
+    "t1f": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
     }
   },
   "parity": {
