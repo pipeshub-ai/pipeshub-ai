@@ -16,6 +16,7 @@ in a sync of a busy repo.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,7 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
@@ -264,8 +266,9 @@ class PullRequestsSync:
             if not res.success:
                 if res.status_code == HttpStatusCode.GONE.value:
                     return 0
-                self.logger.error("Error listing changed items of %s to find commented pull requests: %s; "
-                                  "not advancing the checkpoint.", repo.full_name, res.error)
+                # res.error carries GitHub's response text: only its status and type are logged.
+                log_event(self.logger, "github_teams.pr_reread.listing_failed", level=logging.ERROR,
+                          repo_id=repo.id, status_code=res.status_code, error_type=res.exception_type)
                 return None
             listed = res.data or []
             for item in listed:
@@ -290,10 +293,12 @@ class PullRequestsSync:
                 continue
             got = await c.runtime.ds_call(c.data_source.get_pull, owner, name, number)
             if not got.success or got.data is None:
-                self.logger.error("Error reading pull request %s of %s: %s; not advancing the checkpoint.",
-                                  number, repo.full_name, got.error)
+                log_event(self.logger, "github_teams.pr_reread.get_pull_failed", level=logging.ERROR,
+                          repo_id=repo.id, pr_number=number, status_code=got.status_code, error_type=got.exception_type)
                 return None
-            if not await c.issues.process_new_records(await self._build_pr_records(repo, [got.data]), {}):
+            # No record means its mapping failed: keep the checkpoint so the next run reads it again.
+            records = await self._build_pr_records(repo, [got.data])
+            if not records or not await c.issues.process_new_records(records, {}):
                 return None
             newest = max(newest, stubs[number])  # the listing time: get_pull may already show a later change
         return newest

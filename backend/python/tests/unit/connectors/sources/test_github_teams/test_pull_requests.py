@@ -25,6 +25,7 @@ from app.connectors.sources.github_teams.pull_requests import PullRequestsSync
 from app.models.blocks import BlocksContainer
 from app.models.entities import PullRequestRecord
 from app.models.work_state import StateCategory
+from tests.support.log_capture import assert_not_logged_mock
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -835,6 +836,43 @@ class TestCommentOnlyChanges:
         assert state["checkpoint"] == before
 
         c.runtime.ds_call.side_effect = real  # the next sync still finds it
+        assert await sync.fetch_prs_batched(repo) is True
+        assert state["stored"] == self._truth(gh)
+
+    async def test_a_failure_line_carries_no_response_text(self) -> None:
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        gh.comment(5)
+        real = c.runtime.ds_call.side_effect
+        secret = "SECRET-BODY-TEXT"
+
+        async def failing(fn, *a, **kw):  # noqa: ANN202
+            if fn in (c.data_source.get_pull, c.data_source.list_issues):
+                return failed_response(f"GitHub said: {secret}", status_code=502)
+            return await real(fn, *a, **kw)
+
+        c.runtime.ds_call.side_effect = failing
+        assert await sync.fetch_prs_batched(repo) is False
+        assert_not_logged_mock(sync.logger, secret)
+
+    async def test_a_pull_request_that_maps_to_no_record_keeps_the_checkpoint(self) -> None:
+        """A mapping error yields no record and an empty batch is stored fine: the checkpoint must
+        still not pass the commented pull request, or its change is never stored."""
+        gh = _FakeGitHub(250)
+        c, sync, state = self._setup(gh)
+        repo = make_repo(repo_id=10)
+        await sync.fetch_prs_batched(repo)
+        before = state["checkpoint"]
+        gh.comment(5)
+        real_build = sync._build_pr_records
+        sync._build_pr_records = AsyncMock(return_value=[])
+
+        assert await sync.fetch_prs_batched(repo) is False
+        assert state["checkpoint"] == before
+
+        sync._build_pr_records = real_build  # the next sync still finds it
         assert await sync.fetch_prs_batched(repo) is True
         assert state["stored"] == self._truth(gh)
 
