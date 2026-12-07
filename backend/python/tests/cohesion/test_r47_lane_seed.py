@@ -16,6 +16,8 @@ import re
 import sys
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from tests.cohesion.compose_files import BASE as BASE_COMPOSE
 from tests.cohesion.compose_files import compose_services
 from tests.cohesion.support import REPO_ROOT
@@ -23,8 +25,6 @@ from tests.cohesion.support import REPO_ROOT
 if TYPE_CHECKING:
     from pathlib import Path
     from types import ModuleType
-
-    import pytest
 
 E2E = REPO_ROOT / "deployment" / "e2e"
 NODE_SRC = REPO_ROOT / "backend" / "nodejs" / "apps" / "src"
@@ -128,3 +128,99 @@ def test_r46lane_fu4_compose_hands_the_setting_to_the_app_with_the_product_defau
             entries = service.get("environment") or []
             listed = entries.items() if isinstance(entries, dict) else (e.partition("=")[::2] for e in entries)
             assert all(key != name for key, _ in listed), f"{overlay.name} pins {name} over the lane's env file"
+
+
+def _mcp_hub_seed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, manifest_get: Any) -> tuple[ModuleType, list[tuple[str, str, Any]]]:  # noqa: ANN401
+    """The seed with ``call`` stubbed: the hub is on, the manifest GET runs ``manifest_get``, and every call is kept."""
+    seed = _load_seed(monkeypatch, tmp_path)
+    calls: list[tuple[str, str, Any]] = []
+
+    def fake_call(method: str, path: str, body: Any = None, token: str | None = None, **_: Any) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
+        calls.append((method, path, body))
+        if path.startswith("/api/v1/mcp-servers/my-mcp-servers"):
+            return {"mcpHub": True}, {}
+        if method == "GET" and path.endswith("/manifest"):
+            return manifest_get(), {}
+        return None, {}
+
+    monkeypatch.setattr(seed, "call", fake_call)
+    return seed, calls
+
+
+def _puts(calls: list[tuple[str, str, Any]]) -> list[tuple[str, str, Any]]:
+    return [c for c in calls if c[0] == "PUT"]
+
+
+def test_seed_approve_mcp_tools_still_returns_on_the_web_apps_html_from_an_older_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    def html() -> Any:  # noqa: ANN401
+        return json.loads("<!doctype html><html></html>")
+
+    seed, calls = _mcp_hub_seed(monkeypatch, tmp_path, html)
+    seed.approve_mcp_tools("tok", "i1")
+    assert _puts(calls) == []
+
+
+def test_seed_approve_mcp_tools_approves_what_a_manifest_lists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    manifest = {"tools": [{"name": "create_ticket", "digest": "d1", "description": "dropped"}]}
+    seed, calls = _mcp_hub_seed(monkeypatch, tmp_path, lambda: manifest)
+    seed.approve_mcp_tools("tok", "i1")
+    assert _puts(calls) == [("PUT", "/api/v1/mcp-servers/instances/i1/manifest",
+                             {"tools": [{"name": "create_ticket", "digest": "d1"}]})]
+
+
+def _http_stub(monkeypatch: pytest.MonkeyPatch, seed: ModuleType, manifest_status: int, manifest_body: dict[str, Any]) -> list[str]:
+    """Stubs the wire, not ``call``: the hub is on and the manifest GET answers ``manifest_status``."""
+    import io
+    import urllib.error
+
+    sent: list[str] = []
+
+    class Answer(io.BytesIO):
+        headers: dict[str, str] = {}
+
+        def __enter__(self) -> Answer:
+            return self
+
+    def urlopen(request: Any, timeout: float = 0) -> Answer:  # noqa: ANN401
+        sent.append(f"{request.get_method()} {request.selector}")
+        if request.selector.startswith("/api/v1/mcp-servers/my-mcp-servers"):
+            return Answer(json.dumps({"mcpHub": True}).encode())
+        if request.get_method() == "GET" and request.selector.endswith("/manifest"):
+            raw = json.dumps(manifest_body).encode()
+            if manifest_status >= 400:
+                raise urllib.error.HTTPError(request.full_url, manifest_status, "x", {}, io.BytesIO(raw))  # type: ignore[arg-type]
+            return Answer(raw)
+        return Answer(b"")
+
+    monkeypatch.setattr(seed.urllib.request, "urlopen", urlopen)
+    return sent
+
+
+def test_seed_over_the_wire_a_json_404_on_the_manifest_route_is_no_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    seed = _load_seed(monkeypatch, tmp_path)
+    sent = _http_stub(monkeypatch, seed, 404, {"error": {"code": "NOT_FOUND", "message": "Cannot GET /x"}})
+    seed.approve_mcp_tools("tok", "i1")
+    assert not [s for s in sent if s.startswith("PUT")]
+
+
+def test_seed_over_the_wire_a_500_on_the_manifest_route_still_fails_the_seed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    seed = _load_seed(monkeypatch, tmp_path)
+    sent = _http_stub(monkeypatch, seed, 500, {"error": {"code": "INTERNAL", "message": "boom"}})
+    with pytest.raises(seed.SeedError, match="500"):
+        seed.approve_mcp_tools("tok", "i1")
+    assert not [s for s in sent if s.startswith("PUT")]
+
+
+def test_seed_over_the_wire_a_200_manifest_is_approved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seed = _load_seed(monkeypatch, tmp_path)
+    sent = _http_stub(monkeypatch, seed, 200, {"tools": [{"name": "create_ticket", "digest": "d1"}]})
+    seed.approve_mcp_tools("tok", "i1")
+    assert [s for s in sent if s.startswith("PUT")] == ["PUT /api/v1/mcp-servers/instances/i1/manifest"]
