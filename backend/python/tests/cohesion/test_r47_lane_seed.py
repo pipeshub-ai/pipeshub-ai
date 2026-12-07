@@ -319,3 +319,24 @@ def test_seed_durable_retries_the_grants_of_a_remade_server_until_they_all_succe
     assert run.approvals == ["i1"], "approved once it went through, not again for the retried grants"
     seed.seed_durable()
     assert len(run.grants) == 2, "granted servers are not granted again"
+
+
+def test_seed_heal_approves_the_remade_server_again(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The config store lost the server (E2E_SEED_HEAL=1): the seed makes a new one, whose tools nobody approved, so
+    the marker of the old server's approval must not stand, and its agents take the new server."""
+    seed = _load_seed(monkeypatch, tmp_path)
+    run = _Durable(seed, monkeypatch, tmp_path)
+    run.write({"mcpInstanceId": "gone", "mcpApproved": True, "engineAgentKey": "e1", "toolAgentKey": "t1"})
+
+    def call(_method: str, path: str, *_a: Any, **_k: Any) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
+        if path == "/api/v1/mcp-servers/instances/gone":
+            raise seed.SeedError(f"GET {path} -> 404: gone", 404)
+        return None, {}
+
+    monkeypatch.setattr(seed, "call", call)
+    monkeypatch.setenv("E2E_SEED_HEAL", "1")
+    seed.seed_durable()
+    assert run.created == ["i1"]
+    assert run.approvals == ["i1"], "the new server is approved afresh, on a build that has the capability"
+    assert run.grants == [("e1", "i1"), ("t1", "i1")]
+    assert run.state()["mcpInstanceId"] == "i1"
