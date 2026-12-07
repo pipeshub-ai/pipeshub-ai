@@ -6493,6 +6493,40 @@ components:
               format: int64
               nullable: true
               description: When the next attempt is due, in epoch milliseconds.
+    ConnectorOAuthCallbackFailure:
+      type: object
+      description: The body of a failed connector sign-in (`400`, or `503` for `temporarily_unavailable`).
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        redirectUrl:
+          type: string
+          description: Where the web app would send the user next
+          example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
+        error:
+          type: string
+          description: |
+            The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
+            `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
+            `user_sign_in_failed` (a user's own sign-in), `server_error`, or `temporarily_unavailable`
+            (`503`: the provider or PipesHub's own storage could not respond; try again). A `server_error` raised by
+            PipesHub itself may mark the connector as signed out (one the provider reports does not); every other
+            failure leaves its signed-in state as it was.
+            If only the final status write failed (`temporarily_unavailable`), the new tokens may already be
+            saved, so don't assume the old token is still in use.
+          example: access_denied
+        errorMessage:
+          type: string
+          description: Only when PipesHub itself failed (`server_error`, or `temporarily_unavailable` from its own storage) or for `user_sign_in_failed`. A readable reason for the failed sign-in.
+        message:
+          type: string
+          description: A readable reason to show the user (`errorMessage`, or a generic one).
+      required:
+        - success
+        - redirectUrl
+        - error
+        - message
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -69982,7 +70016,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Result of exchanging the code. `success` is false when the provider refused it.
+          description: The code was exchanged and the connector is signed in (`success` is true).
           content:
             application/json:
               schema:
@@ -69994,22 +70028,7 @@ paths:
                   redirectUrl:
                     type: string
                     description: Where the web app would send the user next
-                    example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
-                  error:
-                    type: string
-                    description: |
-                      Only when `success` is `false`. The provider's own code when
-                      it was passed in `error`, otherwise one of `invalid_state`,
-                      `instance_not_found`, `config_not_found`,
-                      `oauth_config_fetch_error`, `invalid_token`, `server_error`, or
-                      `temporarily_unavailable` (PipesHub's own storage did not respond; try again). The
-                      connector's signed-in state is left as it was (an existing sign-in is not cleared), but if
-                      only the final status write failed, the new tokens may already be saved, so don't assume
-                      the old token is still in use.
-                    example: "access_denied"
-                  errorMessage:
-                    type: string
-                    description: Only when `error` is `server_error` or `temporarily_unavailable`. A readable reason for the failed sign-in.
+                    example: "https://pipeshub.mycompany.com/workspace/connectors/c1"
                 required:
                   - success
         '400':
@@ -70020,7 +70039,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid credentials
           content:
@@ -70042,6 +70063,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector
+            service being unreachable is answered with the standard error body instead.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Filters --------------------
   /connectors/{connectorId}/filters:
