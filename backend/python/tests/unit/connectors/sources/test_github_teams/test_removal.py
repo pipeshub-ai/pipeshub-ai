@@ -64,6 +64,7 @@ def _processor() -> MagicMock:
     p.full_sync_running = MagicMock(return_value=False)
     p.get_record_group_by_external_id = AsyncMock(return_value=SimpleNamespace(id="g"))
     p.on_new_record_groups = AsyncMock()
+    p.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     return p
 
 
@@ -200,12 +201,33 @@ class TestRepoScopeReconciler:
         assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=False)) is True
         assert [c.args[0] for c in remover.remove_group.await_args_list][-1] == "1"
 
-    async def test_an_unreadable_marker_removes_nothing(self) -> None:
-        subject, _, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+    async def test_an_unreadable_marker_still_withdraws_access_but_deletes_nothing_missing(self) -> None:
+        """1 answers 404, 2 left the filter: 1 loses its grants and keeps its records, 2 goes; the marker,
+        whose stored value is unknown, is not written."""
+        subject, p, remover, sync_point = self._subject([
+            {"externalGroupId": "1", "groupName": "acme/gone"}, {"externalGroupId": "2", "groupName": "acme/old"}])
         sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
-        with pytest.raises(RuntimeError):
-            await subject.remove_out_of_scope(set(), AsyncMock(return_value=False))
-        remover.remove_group.assert_not_awaited()
+        answers = {1: REPO_MISSING, 2: False}
+        notes: list[str] = []
+        assert await subject.remove_out_of_scope(
+            set(), AsyncMock(side_effect=lambda i, n: answers[i]), notes.append) is False
+        (group, grants), = p.on_new_record_groups.await_args.args[0]
+        assert group.id == "g" and grants == []
+        assert [c.args[0] for c in remover.remove_group.await_args_list] == [
+            "2-work-items", "2-pull-requests", "2-code-repository", "2"]
+        sync_point.update_sync_point.assert_not_awaited()
+        assert len(notes) == 1 and "acme/gone" in notes[0]
+
+    async def test_an_unlicensed_connector_removes_a_missing_repository_at_once(self) -> None:
+        """Unlicensed, the creator reads the whole connector and grants are not written: hiding would hide nothing."""
+        subject, p, remover, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])
+        p.skips_permission_writes = AsyncMock(return_value=True)
+        notes: list[str] = []
+        assert await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING), notes.append) is True
+        assert [c.args[0] for c in remover.remove_group.await_args_list][-1] == "1"
+        p.on_new_record_groups.assert_not_awaited()
+        sync_point.update_sync_point.assert_not_awaited()
+        assert notes == []
 
     async def test_a_full_sync_keeps_the_records_of_a_hidden_repository(self) -> None:
         subject, p, _, sync_point = self._subject([{"externalGroupId": "1", "groupName": "acme/widgets"}])

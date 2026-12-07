@@ -23,6 +23,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -87,13 +88,23 @@ class RepoScopeReconciler:
         ``REPO_MISSING`` (404 on a repository the filters still select) hides it for
         ``MISSING_REPO_GRACE_MS`` and removes it after that; True or None keeps it.
         A repository that is back in ``repo_ids`` is synced as usual, which restores its access.
+
+        When the marker of missing repositories cannot be read, a missing repository still loses
+        its grants but nothing of it is deleted and the marker is not written; its grace period
+        starts at the first pass that reads the marker.
         """
         stored = await self._stored_groups()
-        missing = await self._read_missing()
-        before = dict(missing)
+        try:
+            missing: dict[str, int] | None = await self._read_missing()
+        except Exception as e:
+            error_class.log_failure(
+                self._logger, "github_teams.repo_scope.missing_read_failed", e, include_error_text=False,
+            )
+            missing = None
+        before = dict(missing or {})
         hidden: list[tuple[str, int]] = []  # (name, delete_at)
         self.hidden_names = set()
-        for external_id in [m for m in missing if m not in stored or int(m) in repo_ids]:
+        for external_id in [m for m in missing or {} if m not in stored or int(m) in repo_ids]:
             del missing[external_id]  # back, or gone for good by other means
         kept = False
         try:
@@ -115,9 +126,10 @@ class RepoScopeReconciler:
                 else:
                     # The admin took it out of the filters: that is an instruction, not a doubt.
                     await self._remove_repo(external_id)
-                    missing.pop(external_id, None)
+                    if missing is not None:
+                        missing.pop(external_id, None)
         finally:
-            if missing != before:  # once per pass, not once per repository
+            if missing is not None and missing != before:  # once per pass, not once per repository
                 await self._save_missing(missing)
         if hidden and notify is not None:
             self.hidden_names = {n.lower() for n, _ in hidden}
@@ -128,15 +140,26 @@ class RepoScopeReconciler:
             )
         return not kept
 
-    async def _hide_or_remove(self, repo_id: str, missing: dict[str, int]) -> int | None:
+    async def _hide_or_remove(self, repo_id: str, missing: dict[str, int] | None) -> int | None:
         """Hide a repository GitHub answers 404 for, and remove it once it has been missing for the
-        grace period. Returns when it will be removed, or None when it was removed now."""
+        grace period. Returns when it will be removed, or None when it was removed now.
+        ``missing`` None: the marker could not be read, so the repository is hidden and kept."""
         now = get_epoch_timestamp_in_ms()
-        if repo_id not in missing:
+        if await self._processor.skips_permission_writes(self._connector_id):
+            # Unlicensed, the connector is read whole by its creator and grants are not written,
+            # so hiding takes nobody's access away: remove it now, as before the grace period.
+            await self._remove_repo(repo_id)
+            if missing is not None:
+                missing.pop(repo_id, None)
+            return None
+        if missing is None or repo_id not in missing:
             # Everyone loses access now, as they did when this deleted at once; the records stay.
             group = await self._processor.get_record_group_by_external_id(self._connector_id, repo_id)
             if group is not None:
                 await self._processor.on_new_record_groups([(group, [])])
+            if missing is None:
+                await self._keep_through_full_sync(repo_id)
+                return now + MISSING_REPO_GRACE_MS
             missing[repo_id] = now
         delete_at = missing[repo_id] + MISSING_REPO_GRACE_MS
         if now >= delete_at:
@@ -169,7 +192,7 @@ class RepoScopeReconciler:
             self._logger.warning("Could not keep the records of hidden repository id=%s: %s", repo_id, e)
 
     async def _read_missing(self) -> dict[str, int]:
-        data = await self._sync_point.read_sync_point(_MISSING_KEY)  # a failed read raises: nothing is removed
+        data = await self._sync_point.read_sync_point(_MISSING_KEY)  # a failed read raises; remove_out_of_scope then withdraws access only
         return {str(k): int(v) for k, v in json.loads(data.get("repos") or "{}").items()}
 
     async def _save_missing(self, missing: dict[str, int]) -> None:
