@@ -17,6 +17,8 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import JSONResponse
+from starlette.datastructures import FormData
+from starlette.types import Message
 from pydantic import BaseModel, ValidationError
 
 from app.capacity.admission import docling_demand, parse_class, reserve_or_adopt
@@ -436,6 +438,31 @@ def _table_error(status_code: int, code: str, headers: dict[str, str] | None = N
     return JSONResponse(status_code=status_code, headers=headers, content={"success": False, "errorCode": code})
 
 
+# The images, the meta field at the multipart parser's part limit and the part headers and boundaries.
+_TABLE_BODY_LIMIT = MAX_IMAGE_BYTES + 1024 * 1024 + 64 * 1024
+
+
+class _TableBodyTooLarge(Exception):
+    pass
+
+
+def _table_body_limited(request: Request) -> Request:
+    """*request* with a body that ends in ``_TableBodyTooLarge`` once it passes ``_TABLE_BODY_LIMIT``: the multipart
+    parser spools every part, referenced or not, before the route reads any of them."""
+    seen = 0
+
+    async def receive() -> Message:
+        nonlocal seen
+        message = await request.receive()
+        if message["type"] == "http.request":
+            seen += len(message.get("body", b""))
+            if seen > _TABLE_BODY_LIMIT:
+                raise _TableBodyTooLarge
+        return message
+
+    return Request(request.scope, receive)
+
+
 @app.post("/table-structure", response_model=TableResponse)
 async def table_structure_endpoint(
     request: Request,
@@ -445,7 +472,35 @@ async def table_structure_endpoint(
     arrived = time.monotonic()
     if env_choice("PDF_DOCLING_TABLE_MODE", "accurate", ("accurate", "fast")) != "accurate":
         return _table_error(409, "mode_not_supported")
-    form = await request.form()
+    try:
+        if int(request.headers.get("content-length") or 0) > _TABLE_BODY_LIMIT:
+            return _table_error(422, "invalid_request")
+    except ValueError:
+        return _table_error(422, "invalid_request")
+    try:
+        form = await _table_body_limited(request).form()
+    except _TableBodyTooLarge:
+        return _table_error(422, "invalid_request")
+    try:
+        read = await _read_table_form(form)
+    finally:
+        # The spooled parts go before inference, which can run for minutes.
+        await form.close()
+    if isinstance(read, JSONResponse):
+        return read
+    meta, images = read
+    wait_ms = MAX_DEADLINE_MS if x_table_deadline_ms is None else max(0, min(x_table_deadline_ms, MAX_DEADLINE_MS))
+    results, refused = await table_model.run_tables(
+        meta, images, table_model.get_supervisor(), _table_permit,
+        deadline=arrived + wait_ms / 1000, disconnected=request.is_disconnected,
+    )
+    if refused is not None:
+        return _table_error(429, refused, {"Retry-After": str(DOCLING_BACKPRESSURE_RETRY_AFTER_SECONDS)})
+    return TableResponse(tables=results, model=table_model.get_supervisor().model_info)
+
+
+async def _read_table_form(form: FormData) -> tuple[TableRequestMeta, dict[str, bytes]] | JSONResponse:
+    """The request's tables and their images, or the 422 that refuses them."""
     raw_meta = form.get("meta")
     if not isinstance(raw_meta, str):
         return _table_error(422, "invalid_request")
@@ -465,11 +520,4 @@ async def table_structure_endpoint(
         if total > MAX_IMAGE_BYTES:
             return _table_error(422, "invalid_request")
         images[spec.image] = data
-    wait_ms = MAX_DEADLINE_MS if x_table_deadline_ms is None else max(0, min(x_table_deadline_ms, MAX_DEADLINE_MS))
-    results, refused = await table_model.run_tables(
-        meta, images, table_model.get_supervisor(), _table_permit,
-        deadline=arrived + wait_ms / 1000, disconnected=request.is_disconnected,
-    )
-    if refused is not None:
-        return _table_error(429, refused, {"Retry-After": str(DOCLING_BACKPRESSURE_RETRY_AFTER_SECONDS)})
-    return TableResponse(tables=results, model=table_model.get_supervisor().model_info)
+    return meta, images

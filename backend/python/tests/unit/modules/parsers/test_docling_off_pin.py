@@ -89,9 +89,12 @@ SERVICE_REPINNED = {
     "DoclingService.health_check": "e116845d3e06f371",
     "_parse_task_done": "aebc5d2734270fc3",
 }
-# Added: the table-structure endpoint (``/table-structure``) and the two helpers only it uses. They touch none of the
+# Added: the table-structure endpoint (``/table-structure``) and the helpers only it uses. They touch none of the
 # conversion routes above; the endpoint's own tests are tests/unit/services/docling/test_table_structure_endpoint.py.
-SERVICE_ADDED: set[str] = {"_table_error", "_table_permit", "table_structure_endpoint"}
+SERVICE_ADDED: set[str] = {
+    "_table_error", "_table_permit", "table_structure_endpoint", "_read_table_form", "_TABLE_BODY_LIMIT",
+    "_table_body_limited", "_TableBodyTooLarge",
+}
 
 
 def _lazy_import_split(modified: set[str]) -> tuple[set[str], set[str]]:
