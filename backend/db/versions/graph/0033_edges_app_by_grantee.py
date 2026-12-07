@@ -1,4 +1,4 @@
-"""graph: the connector gate's index of the edges to apps becomes one only the gate can use (edges_app_by_grantee replaces graph_0032's edges_app_by_holder)
+"""graph: the connector gate's index of the edges to apps serves only reads that bound the holder (edges_app_by_grantee replaces graph_0032's edges_app_by_holder)
 
 edges_app_by_holder led with (org_id, coll), so any read of the edges to apps bounded by the org and the edge kind could plan on it: the reads by app
 (a connector's stats, a collection's members, the user-app links of a connector) then walked every edge to apps of that kind in the org instead of
