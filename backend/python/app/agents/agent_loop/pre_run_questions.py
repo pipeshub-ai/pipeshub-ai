@@ -212,14 +212,19 @@ def validated_questions(raw: object, admitted: Iterable[str]) -> list[dict[str, 
 
 def may_ask_before_run(request: AgentContext, query: str) -> bool:
     """Whether the turn may open with a card: someone is in the chat to answer, the request has cards left
-    (``MAX_CARDS_PER_REQUEST``) and the message is not itself the answer to a card."""
+    (``MAX_CARDS_PER_REQUEST``) and the message is not itself the answer to a card: a tapped or typed reply the
+    factory took as one, or the answer to an approval, which resumes the call it stopped on."""
     from app.agents.agent_loop.factory import (
         cards_in_request,
         is_ask_user_question_resume_query,
     )
     from app.agents.agent_loop.hooks.ask_user_question import MAX_CARDS_PER_REQUEST
+    from app.agents.agent_loop.tool_approvals import RESUMING
 
+    state = request.tool_state
     if not request.has_ui_client or is_ask_user_question_resume_query(query):
+        return False
+    if state.get("ask_user_question_resume") or state.get(RESUMING):
         return False
     return cards_in_request(request.previous_conversations) < MAX_CARDS_PER_REQUEST
 

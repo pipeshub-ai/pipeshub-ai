@@ -29,6 +29,7 @@ from app.agents.agent_loop.pre_run_questions import (
     validated_questions,
 )
 from app.agents.agent_loop.stream_bridge import run_agent_loop_stream, run_chat_stream
+from app.agents.agent_loop.tool_approvals import RESUMING
 from app.agents.chat_modes.policy import AGENT_POLICY, INTERNAL_SEARCH_POLICY
 from app.agents.chat_modes.prefetch import PrefetchResult
 from app.agents.chat_modes.setup import timeline_replaces_prefetch
@@ -153,9 +154,10 @@ class _Run:
 
 async def _agent_mode_turn(
     run: _Run, *, state: dict[str, Any] | None = None, query: str = PLAIN_QUESTION,
-    service: MagicMock | None = None, proceeds: bool = False,
+    service: MagicMock | None = None, proceeds: bool = False, resume: dict[str, Any] | None = None,
 ) -> list[str]:
-    """One agent-route turn (no prefetch exists in this mode)."""
+    """One agent-route turn (no prefetch exists in this mode). ``resume``: what the factory records in the turn's
+    tool state when it recognises the message as the answer to a card or an approval."""
     chat_state = {
         "org_id": "org-1", "user_id": "user-1", "query": query, "has_ui_client": True,
         "retrieval_service": service if service is not None else _retrieval("r1", "r2"),
@@ -163,6 +165,7 @@ async def _agent_mode_turn(
     }
 
     async def _create(self, context, llm, chat_mode, *, query, model_name="", session_id=None, model_key=None):  # noqa: ANN202
+        context.tool_state.update(resume or {})
         return run.agent, MagicMock(), Goal(description="the request"), []
 
     async def _stream(goal, **kwargs):  # noqa: ANN202
@@ -429,7 +432,7 @@ async def test_the_check_is_given_the_turns_prefetch_and_may_offer_only_its_reco
 
 @pytest.mark.parametrize(
     "case",
-    ["no_ui_client", "card_reply", "cards_used", "one_card_left"],
+    ["no_ui_client", "card_reply", "typed_card_reply", "approval_reply", "cards_used", "one_card_left"],
 )
 async def test_a_turn_that_may_not_show_a_card_does_not_run_the_check(
     monkeypatch: pytest.MonkeyPatch, case: str,
@@ -444,13 +447,18 @@ async def test_a_turn_that_may_not_show_a_card_does_not_run_the_check(
         state["has_ui_client"] = False
     if case == "card_reply":
         query = "User selections:\nQ: Which copy?\nA: Copy 1"
+    # Typed words the factory took as the answer to the card shown, and the answer to an approval card.
+    resume = {
+        "typed_card_reply": {"ask_user_question_resume": "Q: Which copy?\nA: the March one"},
+        "approval_reply": {RESUMING: True},
+    }.get(case)
     if case in {"cards_used", "one_card_left"}:
         state["previous_conversations"] = [
             {"role": "user_query", "content": "ask"}, shown,
             *([{"role": "user_query", "content": "again"}, shown] if case == "cards_used" else []),
         ]
     run = _Run()
-    await _agent_mode_turn(run, state=state, query=query, proceeds=True)
+    await _agent_mode_turn(run, state=state, query=query, proceeds=True, resume=resume)
     if case == "one_card_left":
         assert len(seam.calls) == 1, "control: a request that has used one of its two cards may still ask"
     else:
