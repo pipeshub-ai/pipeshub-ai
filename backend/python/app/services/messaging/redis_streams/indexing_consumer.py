@@ -1838,6 +1838,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         reason: str,
         attempts: int,
         ack: Callable[[], Awaitable[Any]],
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then acknowledge it.
 
@@ -1858,6 +1859,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         try:
             await ack()
@@ -4440,7 +4442,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             index_tier.value,
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal acked, abandoned
             # Our own record lease reads as a live holder, which keeps the
             # sink from failing a record left IN_PROGRESS.
@@ -4454,6 +4456,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     reason=reason,
                     attempts=attempts,
                     ack=lambda: self._ack_message(stream_name, message_id),
+                    user_reason=user_reason,
                 )
             except RedisAcknowledgementError:
                 # Left pending, its count intact: the next delivery decides again (noted for index.end).
@@ -4856,7 +4859,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
             timing.note(reason="needs_more_memory", exc=e)
             outcome = "failed"
-            await give_up(str(e), 1)
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             if acked:

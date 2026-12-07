@@ -3396,6 +3396,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         *,
         reason: str,
         attempts: int,
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then drop its tracking.
 
@@ -3410,6 +3411,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         if timing.current_timeline() is None:  # in a record's run, its index.end says it
             self.logger.warning(
@@ -3708,7 +3710,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             index_tier.value,
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal abandoned, settling
             settling = True
             # Our own record lease reads as a live holder, which keeps the
@@ -3717,6 +3719,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 await self._release_distributed_slot(record_pool, lease_owner)
             await self.__abandon_message(
                 message_id, stable_message_id, parsed_message, reason=reason, attempts=attempts,
+                user_reason=user_reason,
             )
             if await self.__settle_noted(message, in_flight):
                 timing.note(disposition="dead_letter")
@@ -4149,7 +4152,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
             timing.note(reason="needs_more_memory", exc=e)
             outcome = "failed"
-            await give_up(str(e), 1)
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             timing.note(exc=e)  # index.end writes it once, after the decision below

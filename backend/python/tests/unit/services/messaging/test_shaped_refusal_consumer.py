@@ -80,8 +80,10 @@ async def test_redis_a_refused_record_ends_with_the_reason_and_is_not_retried() 
     consumer, sink, parsed, result = await _redis(0.0312)
     assert result is False and parsed == []
     sink.on_message_abandoned.assert_awaited_once()
-    reason = sink.on_message_abandoned.await_args.kwargs["reason"]
-    assert "190 MiB" in reason and "8.0 GiB" in reason
+    kwargs = sink.on_message_abandoned.await_args.kwargs
+    assert "190 MiB" in kwargs["reason"] and "8.0 GiB" in kwargs["reason"]
+    # The record keeps this text, not the generic retries-exhausted one.
+    assert kwargs["user_reason"] == kwargs["reason"]
     consumer._ack_message.assert_awaited_once()
     consumer._requeue_message.assert_not_awaited()
     assert consumer.governor.memory_budget.stats()["reserved_bytes"] == 0
@@ -119,5 +121,7 @@ async def test_kafka_a_refused_record_ends_with_the_reason_and_is_not_retried() 
     result = await consumer._IndexingKafkaConsumer__process_message_wrapper(message)
     assert result is False and parsed == []
     sink.on_message_abandoned.assert_awaited_once()
-    assert "190 MiB" in sink.on_message_abandoned.await_args.kwargs["reason"]
+    kwargs = sink.on_message_abandoned.await_args.kwargs
+    assert "190 MiB" in kwargs["reason"]
+    assert kwargs["user_reason"] == kwargs["reason"]
     assert consumer.governor.memory_budget.stats()["reserved_bytes"] == 0
