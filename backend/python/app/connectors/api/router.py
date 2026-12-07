@@ -8201,17 +8201,14 @@ async def handle_oauth_callback(
         }
 
     except Exception as e:
-        error_class = token_endpoint_error_class(e)
         if isinstance(e, OAuthStoreUnavailableError):
             reason = "temporarily_unavailable"
         elif isinstance(e, OAuthStateError):
             reason = "invalid_state"  # the client's stale or spent state or code, not our failure
-        elif error_class == "bad_request" and not isinstance(e, HTTPException):
-            reason = "invalid_grant"  # the provider refused the code: wrong, expired or used
         else:
             reason = "server_error"
         # Text-free: the exchange's errors quote the token URL with its query and the provider's answer.
-        mark_request_failure(request, e, error_class=error_class, reason=reason, include_error_text=False)
+        mark_request_failure(request, e, error_class=token_endpoint_error_class(e), reason=reason, include_error_text=False)
 
         # A refused caller, a callback for another sign-in, or our own store failing leaves the connector as it was.
         if authorized_connector_id and not isinstance(e, (OAuthStateError, OAuthStoreUnavailableError)):
