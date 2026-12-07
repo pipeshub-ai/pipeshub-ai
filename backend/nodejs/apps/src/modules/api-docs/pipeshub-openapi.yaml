@@ -38055,9 +38055,9 @@ paths:
           in: query
           required: false
           description: |
-            Page number (1-based). Defaults to 1 when omitted. The validator accepts any
-            run of digits, but `0` and values above 90071992547409
-            (`Number.MAX_SAFE_INTEGER / 100`) then fail in the handler with `500`.
+            Page number (1-based). Defaults to 1 when omitted. A positive integer without a
+            leading zero; `0`, `01` or a value above 90071992547409
+            (`Number.MAX_SAFE_INTEGER / 100`) is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -38067,8 +38067,8 @@ paths:
           in: query
           required: false
           description: |
-            Number of users per page. Defaults to 25, capped at 100 (`101` and above is a `400`).
-            `0` passes validation and then fails in the handler with `500`.
+            Number of users per page. Defaults to 25, capped at 100. `0`, a leading zero or `101`
+            and above is a `400`.
           schema:
             type: integer
             minimum: 1
