@@ -125,11 +125,15 @@ jobs at once saturated a small Qdrant's disk and stalled every write behind
 them; one at a time keeps peak disk traffic to one job. The cost is a slower
 backlog: segments not yet indexed wait longer for their index build, and until
 then search scans them in full, so search on that collection is slower until
-the backlog drains. The limit is per collection (one shard each), not
-server-wide: several collections indexing at once run one job each. It is not
-a setting. A collection created before this keeps the server default (as many
-as the CPUs allow) until the storage reconcile below runs, whose first step
-sets the same value.
+the backlog drains. The limit is per shard, not server-wide: several
+collections indexing at once run one job each, and so does each shard of one
+collection. PipesHub does not set `shard_number`, so a standalone Qdrant gives a
+collection one shard, while a distributed (cluster) Qdrant defaults to one shard
+per node, and each of those shards can run its own job. It is not a setting.
+An existing collection keeps the value it was created with (the server default
+of as many jobs as the CPUs allow for most collections; the record index was
+already created with 1) until the storage reconcile below changes it, when
+needed.
 
 **How Qdrant gets them.** A structure with a tier is sent its `memory` field
 and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
