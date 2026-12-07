@@ -103,6 +103,7 @@ from app.modules.parsers.link_text import anchor_text_only
 from app.modules.parsers.table_titles import table_titles
 from app.modules.parsers.text_splitting import detect_language, split_into_sentences
 from app.modules.pipeline.leases import LeaseLost, RecordBusy
+from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
     _pieces,
@@ -111,17 +112,23 @@ from app.modules.transformers.code_units import (
     group_members,
     residue_pieces,
 )
-from app.modules.transformers import embed_admission
 from app.modules.transformers.transformer import TransformContext, Transformer
-from app.modules.transformers.vector_budget import ids_extra_bytes, membership_id_count, point_charge, sparse_extra_bytes
+from app.modules.transformers.vector_budget import (
+    ids_extra_bytes,
+    membership_id_count,
+    point_charge,
+    sparse_extra_bytes,
+)
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
-from app.services.llm_gateway.embedding_gateway import get_embedding_gateway, retry_after_of
+from app.services.llm_gateway.embedding_gateway import (
+    get_embedding_gateway,
+    retry_after_of,
+)
 from app.services.llm_gateway.limiter import ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
-from app.services.spend_guard.retry_policy import RetryKind
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -129,6 +136,7 @@ from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.resource_governor.feedback import get_default_downstream_feedback
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
@@ -3208,7 +3216,7 @@ class VectorStore(Transformer):
 
     @staticmethod
     async def _close_admitted_attempt(
-        admitted: "embed_admission.Attempt", ok: bool, hold: ReservationHold | None,
+        admitted: "embed_admission.Attempt", *, ok: bool, hold: ReservationHold | None,
     ) -> None:
         """Settle the ticket, then give the reservation to ``hold`` (success) or back to the budget (anything else)."""
         try:
@@ -3335,7 +3343,7 @@ class VectorStore(Transformer):
                 last_error = e
             finally:
                 if admitted is not None:
-                    await self._close_admitted_attempt(admitted, attempt_ok, hold)
+                    await self._close_admitted_attempt(admitted, ok=attempt_ok, hold=hold)
                 if attempt_token is not None:
                     wire.close_scope(attempt_token)
                 if progress is not None:

@@ -129,7 +129,6 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway.fleet_breaker import FleetBreaker, load_install_secret
-from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.fleet_hold import (
     TICK_SECONDS,
     HoldKeeper,
@@ -143,6 +142,7 @@ from app.services.llm_gateway.fleet_redis import (
     open_fleet_redis,
 )
 from app.services.llm_gateway.gateway import get_llm_gateway
+from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging import consumer_concurrency
