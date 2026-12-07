@@ -16,7 +16,7 @@ import json
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 from typing import (
@@ -1855,7 +1855,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.error(f"❌ Space sync failed: {e}", exc_info=True)
             raise
 
-    async def _sync_folders(self, space_key: str) -> None:
+    async def _sync_folders(self, space_key: str) -> set[str]:
         """
         Sync folders from Confluence using v1 API.
 
@@ -1866,7 +1866,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         Args:
             space_key: The space key to sync folders from
+
+        Returns:
+            The ids of the folders saved.
         """
+        saved: set[str] = set()
         try:
             self.logger.info(f"Starting folder synchronization for space {space_key}...")
             
@@ -2012,6 +2016,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # Save batch to database
                 if records_with_permissions:
                     await self.data_entities_processor.on_new_records(records_with_permissions)
+                    saved.update(str(r.external_record_id) for r, _ in records_with_permissions)
                     self.logger.info(f"Synced batch of {len(records_with_permissions)} folders")
                 await self._save_batch_checkpoint(
                     sync_point_key, items_data, nothing_skipped=listing_complete, field="last_sync_time",
@@ -2047,6 +2052,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.info(f"Updated folders sync checkpoint to {current_sync_time}")
 
             self.logger.info(f"✅ Folder sync complete. Folders: {total_synced}, Permissions: {total_permissions_synced}")
+            return saved
 
         except Exception as e:
             self.logger.error(f"❌ Folder sync failed: {e}", exc_info=True)
@@ -2782,8 +2788,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         space_key = space.short_name
 
         self.logger.info(f"Syncing folders for space: {space.name} ({space_key})")
-        await self._sync_folders(space_key)
-        await self._remove_folders_gone(space)
+        await self._remove_folders_gone(space, await self._sync_folders(space_key))
 
         try:
             await self._reindex_pages_with_changed_comments(space_key)
@@ -3256,11 +3261,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 return None
             followed.add(token)
 
-    async def _remove_folders_gone(self, space: RecordGroup) -> None:
+    async def _remove_folders_gone(self, space: RecordGroup, synced: Collection[str] = ()) -> None:
         """Delete the space's stored folders Confluence no longer has there (trashed, purged or moved away).
 
         Only a folder the search no longer finds is looked up, one by one; a lookup that
         fails keeps it. Its pages are detached to the space root, as Confluence does.
+        A full sync keeps a folder the filters leave out while pages hang under it, and reads
+        its access again unless it is in ``synced`` (the folders this sync just saved).
         """
         try:
             stored = [r for r in await self._stored_content(space.external_group_id, RecordType.FILE) if _is_folder(r)]
@@ -3273,6 +3280,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if self.data_entities_processor.full_sync_running(self.connector_id):
             # A failed listing keeps every stored folder. A folder filled in above an in-scope page is
             # not listed when the filters leave it out; unseen, the full sync would unlink it and hide its pages.
+            unsynced: dict[str, Record] = {}
             for folder in stored:
                 if listed is None or (
                     str(folder.external_record_id) in listed
@@ -3281,6 +3289,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     )
                 ):
                     self.data_entities_processor.note_kept_records(self.connector_id, [folder.id])
+                    if listed is not None and str(folder.external_record_id) not in synced:
+                        unsynced[str(folder.external_record_id)] = folder
+            # Its pages inherit its access, and no other step of a full sync reads a restriction changed on it.
+            if unsynced and not await self._copies_no_source_access() and await self._refresh_access_by_ids(
+                space.short_name, RecordType.FILE, list(unsynced), unsynced
+            ):
+                self._note_problem(
+                    f"Space {space.short_name}: couldn't read again the access of some folders kept for their pages"
+                )
         if listed is None:
             self._note_problem(
                 f"Space {space.short_name}: couldn't check for deleted folders; the next sync tries again", unread=False
