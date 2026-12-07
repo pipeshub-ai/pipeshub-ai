@@ -136,7 +136,7 @@ async def test_authentication_with_auth_that_is_not_an_object_is_a_400() -> None
     # An IPv6 literal with a port and a different literal ending in the same digits.
     ("https://[2001:db8::1]:8443/api", "https://[2001:db8::1:8443]/api"),
     # Path parameters can route a request elsewhere.
-    ("https://example.test/app;tenant=one", "https://example.test/app;tenant=two"),
+    ("https://example.test/app;site=one", "https://example.test/app;site=two"),
 ])
 def test_these_addresses_count_as_a_different_destination(stored: str, incoming: str) -> None:
     from app.utils.oauth_config import destination_changed
