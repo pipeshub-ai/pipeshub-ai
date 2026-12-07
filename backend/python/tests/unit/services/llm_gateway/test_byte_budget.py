@@ -964,10 +964,10 @@ async def test_flush_cut_never_exceeds_gate() -> None:
     stores = _stores()
     gate = 64 * MIB // 4  # the 64 MiB floor's gate
     cuts: dict[str, int] = {}
-    for name, store in stores.items():
-        for text in ("ascii", "cjk", "mixed"):
-            for shape in ("sentence", "block"):
-                pts = wp.make_points(rng, 500, 3072, shape=shape, text_kind=text, membership="small")
+    for text in ("ascii", "cjk", "mixed"):
+        for shape in ("sentence", "block"):
+            pts = wp.make_points(rng, 500, 3072, shape=shape, text_kind=text, membership="small")  # built once for every store: the build is most of this test's cost
+            for name, store in stores.items():
                 cut = vb.cut_flush(store, 3072, pts, gate)
                 assert vb.MIN_FLUSH_POINTS <= cut <= vb.flush_points(store, 3072, gate)
                 measured = await _client_bytes(name, pts[:cut])
