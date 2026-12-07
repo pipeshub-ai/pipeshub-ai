@@ -78,9 +78,14 @@ async def _world(seed: int, floor: str | None) -> list[tuple]:
             raise ConnectionError("store down")
         return _doc(mode_at_start)
 
-    async def publish(key: str) -> None:
+    def deliver(key: str) -> bool:
+        """A notification reaches the subscription only while the feed runs; a stopped feed loses it."""
         if state["feed"]:
             svc._invalidation_callback(key)
+        return bool(state["feed"])
+
+    async def publish(key: str) -> None:
+        deliver(key)
 
     store = AsyncMock()
     store.get_key = get_key
@@ -109,15 +114,15 @@ async def _world(seed: int, floor: str | None) -> list[tuple]:
                 history.append((clock.now, saved, mode))
                 fate = rnd.random()
                 if fate < 0.5:
-                    svc._invalidation_callback(KEY)
-                    announced.append((next(seq), saved, mode))
+                    if deliver(KEY):
+                        announced.append((next(seq), saved, mode))
                 elif fate < 0.8:
                     pending.append((saved, mode))
                 # else: the notification is lost
             elif x < 0.3 and pending:
                 saved, mode = pending.pop(0)
-                svc._invalidation_callback(KEY)
-                announced.append((next(seq), saved, mode))
+                if deliver(KEY):
+                    announced.append((next(seq), saved, mode))
             elif x < 0.5:
                 tasks.append(asyncio.ensure_future(resolve()))
             elif x < 0.6:
@@ -134,6 +139,8 @@ async def _world(seed: int, floor: str | None) -> list[tuple]:
                 gate.set()
                 gates.remove(gate)
             await asyncio.sleep(0)
+        # A resolve that raised anything but AiModeUnavailable recorded no result: fail the world, never skip it.
+        await asyncio.gather(*tasks)
 
     def private_from(save: int, until: int) -> bool:
         """Every save from ``save`` (included) up to event ``until`` was Private."""
