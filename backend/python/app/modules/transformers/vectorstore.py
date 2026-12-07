@@ -2688,6 +2688,8 @@ class VectorStore(Transformer):
             self.dense_embeddings is not None
             and not self._embedding_settings_dirty
             and time.monotonic() - self._embedding_checked_at < EMBED_CONFIG_MAX_AGE_SECONDS
+            # A rebuild (maybe in another process) changes the collections' width without a settings change event.
+            and not await self._ollama_width_changed([self._embedding_entry] if self._embedding_entry else None)
         ):
             await require_embeddings_placement(self.config_service, self._embedding_entry)
             return self.is_multimodal_embedding
