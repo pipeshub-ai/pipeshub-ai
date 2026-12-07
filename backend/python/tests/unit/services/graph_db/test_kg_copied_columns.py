@@ -453,6 +453,9 @@ def python_statements(path: Path) -> tuple[list[str], list[str]]:
     return texts, composed
 
 
+_PLPGSQL_INTO = re.compile(r"\bINTO\s+(?:STRICT\s+)?\w+(?:\s*,\s*\w+)*(?=\s+FROM\b|\s*$)", re.I)
+
+
 def _body_statements(body: str) -> list[str]:
     """The statements of a SQL file or a PL/pgSQL body that read or write rows (control lines, declarations and DDL dropped)."""
     body = re.sub(r"--[^\n]*", "", body)
@@ -461,7 +464,10 @@ def _body_statements(body: str) -> list[str]:
         # a statement starts a line of its chunk (after the control lines of PL/pgSQL, a CREATE FUNCTION's header, a RETURN QUERY)
         m = re.search(r"(?im)^[ \t]*(?:RETURN\s+QUERY\s+)?((?:SELECT|WITH|INSERT|UPDATE|DELETE)\b)", s)
         if m:
-            out.append(s[m.start(1):].strip())
+            stmt = s[m.start(1):].strip()
+            if m.group(1).upper() == "SELECT":     # PL/pgSQL's SELECT ... INTO v_a, v_b: the variables are written, not read, and sqlglot reads INTO as one table
+                stmt = _PLPGSQL_INTO.sub("", stmt, count=1)
+            out.append(stmt)
     return out
 
 
@@ -711,6 +717,15 @@ def test_a_column_list_kept_apart_from_its_statement_is_read_in_it() -> None:
 def test_a_statement_that_does_not_parse_is_named_not_skipped() -> None:
     with pytest.raises(Unparsed):
         reads(["/* pipeshub:kg.broken */ SELECT r.rule FROM kg.records r WHERE ((("])
+
+
+def test_a_pl_pgsql_select_into_variables_is_read_without_its_targets() -> None:
+    body = ("BEGIN\n  SELECT array_agg(r.sk), array_agg(r.rule) INTO v_sks, v_rules FROM kg.records r WHERE r.org_id = p_org;\n"
+            "  SELECT r.origin INTO STRICT v_origin FROM kg.records r;\n  SELECT r.sk FROM kg.records r WHERE r.vrid = $1 INTO v_sk;\n"
+            "  INSERT INTO kg.records (org_id, sk) SELECT org_id, sk FROM newtab;\nEND")
+    stmts = _body_statements(body)
+    assert all(" INTO v" not in s for s in stmts[:3]) and stmts[3].startswith("INSERT INTO kg.records")
+    assert reads(stmts) == {"rule", "origin", "vrid"}
 
 
 def test_a_module_s_constants_fill_its_f_strings_and_a_computed_statement_is_named(tmp_path: Path) -> None:
