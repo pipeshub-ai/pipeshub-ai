@@ -379,11 +379,15 @@ def destination_changed(incoming: Any, existing: Any) -> bool:  # noqa: ANN401
         scheme = parsed.scheme.lower()
         userinfo, _, _ = parsed.netloc.rpartition("@")
         host = (parsed.hostname or "").rstrip(".")
+        if ":" in host:
+            # An IPv6 literal keeps its brackets, or a port could not be told from its last group.
+            host = f"[{host}]"
         port = parsed.port  # raises ValueError for a port that is not a number
         if port is not None and port != {"http": 80, "https": 443}.get(scheme):
             host = f"{host}:{port}"
+        params = f";{parsed.params}" if parsed.params else ""
         query = f"?{parsed.query}" if parsed.query else ""
-        return f"{scheme}://{userinfo}@{host}{parsed.path.rstrip('/')}{query}"
+        return f"{scheme}://{userinfo}@{host}{parsed.path.rstrip('/')}{params}{query}"
 
     try:
         return normalize(incoming) != normalize(existing)

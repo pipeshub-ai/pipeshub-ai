@@ -385,9 +385,10 @@ def _keep_stored_secrets(
         elif key in stored:
             merged[key] = stored[key]
             restored = restored or key not in url_fields
+    # An address left out of the save counts as blank, so dropping it cannot carry the secret to a fallback.
     if restored and any(
-        key in merged and key in incoming and not is_redacted_placeholder(incoming[key])
-        and address_moved(merged[key], stored.get(key), (defaults or {}).get(key))
+        not is_redacted_placeholder(incoming.get(key))
+        and address_moved(incoming.get(key), stored.get(key), (defaults or {}).get(key))
         for key in url_fields
     ):
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=CREDENTIAL_REENTRY_MESSAGE)
@@ -2399,9 +2400,9 @@ async def authenticate_toolset_instance(
 
     if not auth:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Credentials are required.")
+    _refuse_undeclared_auth_fields(request, instance, auth)
     if any(is_redacted_placeholder(v) for v in auth.values()):
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="A masked value cannot be saved. Enter the value again.")
-    _refuse_undeclared_auth_fields(request, instance, auth)
 
     # Validate required fields based on auth type
     if auth_type == "API_TOKEN":

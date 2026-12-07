@@ -112,3 +112,34 @@ async def test_first_authentication_refuses_the_mask_as_a_token() -> None:
             )
     assert exc.value.status_code == 400
     assert _get_user_auth_path("i1", "u1") not in cs.values
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_leaves_the_site_out_beside_the_masked_token_is_refused() -> None:
+    cs = _store()
+    with pytest.raises(HTTPException) as exc:
+        await _update(cs, {"auth": {"apiToken": REDACTED_PLACEHOLDER, "email": STORED["email"]}})
+    assert exc.value.status_code == 400
+    assert _saved_auth(cs) == STORED
+
+
+@pytest.mark.asyncio
+async def test_authentication_with_auth_that_is_not_an_object_is_a_400() -> None:
+    with patch("app.api.routes.toolsets._get_user_context", return_value=USER), \
+         patch("app.api.routes.toolsets._find_instance", new_callable=AsyncMock, return_value=INSTANCE):
+        with pytest.raises(HTTPException) as exc:
+            await authenticate_toolset_instance("i1", _request({"auth": ["token"]}), config_service=InMemoryConfigService())
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize(("stored", "incoming"), [
+    # An IPv6 literal with a port and a different literal ending in the same digits.
+    ("https://[2001:db8::1]:8443/api", "https://[2001:db8::1:8443]/api"),
+    # Path parameters can route a request elsewhere.
+    ("https://example.test/app;tenant=one", "https://example.test/app;tenant=two"),
+])
+def test_these_addresses_count_as_a_different_destination(stored: str, incoming: str) -> None:
+    from app.utils.oauth_config import destination_changed
+
+    assert destination_changed(incoming, stored) is True
+    assert destination_changed(stored, stored) is False
