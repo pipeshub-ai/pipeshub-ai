@@ -800,8 +800,8 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
     'PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai@sha256:abc' 'ARANGO_MEMORY_LIMIT=4G' \
     'HAND_BS=C:\cache\' 'HAND_BS2=C:\cache\\' 'HAND_PATH=C:\cache' 'EXTRA_KEY=fromold' \
     $'HAND_TAB=val\t# note' 'UID=1000' "HAND_ML='first" 'HAND_INSIDE=inside-text' "last'" 'EXPORTED_KEY=fromold' \
-    'PATH=/nonexistent' 'FLAG_PRINT_ENV_ONLY=false' 'export HAND_EXPORTED=kept' >>"$work/.env"
-  printf 'EXTRA_KEY=fromextra\nexport EXPORTED_KEY=fromextra\n' >"$work/extra.env"
+    'PATH=/nonexistent' 'FLAG_PRINT_ENV_ONLY=false' 'export HAND_EXPORTED=kept' 'HAND_TOKEN=tok' >>"$work/.env"
+  printf "EXTRA_KEY=fromextra\nexport EXPORTED_KEY=fromextra\nEXTRA_ML='first\nHAND_TOKEN=inside-text\nlast'\n" >"$work/extra.env"
   status=0
   out="$(cd "$work" && PIPESHUB_ENV_EXTRA="$work/extra.env" bash ./install.sh --reconfigure --yes --print-env-only 2>&1)" || status=$?
   check_exact "--reconfigure with hand-added keys exits 0" "$status" "0"
@@ -835,6 +835,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   check_exact "an export line from PIPESHUB_ENV_EXTRA wins over the old value" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "export EXPORTED_KEY=fromextra"
   check_exact "a name the installer uses itself is not carried" "$(grep -cE '^(PATH|FLAG_PRINT_ENV_ONLY)=' "$work/.env")" "0"
   check "and named in the warning" "$out" "PATH was not carried over"
+  check_exact "a KEY= line inside a multi-line value of PIPESHUB_ENV_EXTRA does not hide the old key" "$(grep '^HAND_TOKEN=' "$work/.env" | tail -1)" "HAND_TOKEN=tok"
   check_exact "an old export line is carried as a plain assignment" "$(grep -E '^(export )?HAND_EXPORTED=' "$work/.env")" "HAND_EXPORTED=kept"
   # The project is the installer's: a PROJECT_NAME line in the old .env neither comes back nor changes -p.
   check_exact "PROJECT_NAME is not carried over" "$(grep -c '^PROJECT_NAME=' "$work/.env")" "0"

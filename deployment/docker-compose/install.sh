@@ -695,6 +695,16 @@ sourceable_env_value() {
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
 }
 
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+env_assignments() {
+  awk '
+    q != "" { if (index($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
 # Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
 # is the installer's too and needs no entry here.
@@ -3753,17 +3763,12 @@ ENVFILE
   # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
   if [[ -n "${_backup:-}" ]]; then
     _carried=""
-    # The old assignments (an `export ` in front dropped), less the lines inside a quoted value that runs over several
-    # lines (Compose allows it): those lines are that value's text, not keys. The value itself has a quote, so it is
-    # refused below.
-    _old_lines="$(awk '
-      q != "" { if (index($0, q)) q = ""; next }
-      { sub(/^export[ \t]+/, "") }
-      /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-        if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$_backup")"
+    # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
+    _old_lines="$(env_assignments "$_backup")"
+    _new_lines="$(env_assignments "$ENV_FILE")"
     for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
       [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
-      ! grep -qE "^(export |# )?${_old_key}=" "$ENV_FILE" || continue
+      ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
       # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
       # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
       if declare -p "$_old_key" >/dev/null 2>&1; then
