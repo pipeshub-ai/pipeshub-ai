@@ -5,6 +5,7 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import yaml from 'js-yaml'
 import { createMcpServersRouter } from '../../../src/modules/mcp_servers/routes/mcp_servers.routes'
+import { requireSessionAuth } from '../../../src/libs/middlewares/require-session-auth.middleware'
 
 /**
  * Every MCP server route the gateway serves is in the published spec, and the spec
@@ -65,6 +66,15 @@ function gateScopes(): Record<string, string[]> {
 }
 
 /** Every `method path` the spec documents under `/mcp-servers`. */
+/** Routes whose session guard refuses every OAuth token before the scope gate. */
+function sessionOnlyRoutes(): Set<string> {
+  return new Set(
+    routeLayers()
+      .filter((layer: any) => layer.route.stack.some((s: any) => s.handle === requireSessionAuth))
+      .flatMap((layer: any) => Object.keys(layer.route.methods).map((method) => routeId(method, String(layer.route.path)))),
+  )
+}
+
 function documentedRoutes(spec: Spec): string[] {
   return Object.entries(spec.paths)
     .filter(([path]) => path.startsWith('/mcp-servers'))
@@ -81,17 +91,19 @@ describe('MCP server routes match the spec', () => {
     expect(documentedRoutes(spec)).to.deep.equal(servedRoutes())
   })
 
-  it('tags every MCP operation and lists the scopes its gate accepts', () => {
+  it('tags every MCP operation and lists the scopes its gate accepts, or none on a session-only route', () => {
     const scopes = gateScopes()
+    const sessionOnly = sessionOnlyRoutes()
     for (const [path, operations] of Object.entries(spec.paths)) {
       if (!path.startsWith('/mcp-servers')) continue
       for (const [method, operation] of Object.entries(operations)) {
         const id = `${method} ${path}`
         expect(operation.tags?.[0], id).to.match(/^MCP /)
         expect(scopes[id], id).to.not.be.empty
+        // A session-only route advertises no OAuth alternative: no token can pass it.
         expect(operation.security, id).to.deep.equal([
           { bearerAuth: [] },
-          ...scopes[id]!.map((scope) => ({ oauth2: [scope] })),
+          ...(sessionOnly.has(id) ? [] : scopes[id]!.map((scope) => ({ oauth2: [scope] }))),
         ])
       }
     }
