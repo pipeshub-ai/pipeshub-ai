@@ -83,7 +83,8 @@ class MemoryStore implements LicenseStore {
     },
   };
   private readonly inner = encryptedLicenseStore(this.kv, ivEncryption);
-  readonly update = encryptedUpdate(this.kv, ivEncryption);
+  /** The routes' compare-and-set update; not named `update`, which the licence store contract reads differently. */
+  readonly updateStored = encryptedUpdate(this.kv, ivEncryption);
   read(key: string): Promise<unknown> {
     return this.inner.read(key);
   }
@@ -184,7 +185,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
     } as never);
     app.use(
       '/api/v1/license',
-      createLicenseRouter(container, store, store.update),
+      createLicenseRouter(container, store, store.updateStored),
     );
     app.use(sendError);
     const server = app.listen(0);
