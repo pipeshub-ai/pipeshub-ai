@@ -279,6 +279,7 @@ class Sources(unittest.TestCase):
         self.assertIn("a floor of 0 counts as 1", note)
         self.assertIn("A `minAvailable: 0` set by hand was ignored before", note)
         self.assertIn("allows every pod to be evicted at once", note)
+        self.assertIn("Helm 3.18.0 alone treats it as set", note)
 
 
 class KindSmokeStep(unittest.TestCase):
