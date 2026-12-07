@@ -150,7 +150,8 @@ class TestGithubSimExtra:
         assert len(pulls) == 102, f"{len(pulls)} pull requests stored of 102"
         issue = next(r for r in await w.records() if r["recordName"] == "Long thread")
         text = await w.stream_text(issue["externalRecordId"])
-        assert "remark 000" in text and "remark 101" in text, "a comment past the first page is missing"
+        missing = [n for n in range(102) if f"remark {n:03}" not in text]
+        assert not missing, f"comments missing from the stream: {missing}"
         await w.assert_matches_source("past 100 pull requests and 100 comments")
         w.ops({"op": "comment", "issue": "long", "user": "bob", "body": "remark after the page"})
         assert succeeded(await w.sync())

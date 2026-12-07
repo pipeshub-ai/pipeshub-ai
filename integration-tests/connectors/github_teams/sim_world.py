@@ -38,6 +38,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -262,14 +263,13 @@ def compare(exp: dict[str, Any], scope: Scope, records: list[dict[str, Any]],
         by_ext.setdefault(str(r["externalRecordId"]), []).append(r)
     problems: list[dict[str, Any]] = []
     for ext in wanted:
-        if ext.startswith("/") and "/tree/" in ext:
-            continue  # a folder: not required to exist (a folder is kept only while it holds a synced file)
-        if ext.startswith("https://"):
-            continue  # an upload: images are embedded in the streamed body and get no record; the content tests check files
-        if ext not in by_ext:
+        n = len(by_ext.get(ext, []))
+        if n > 1:
+            problems.append({"type": "DUPLICATE", "record": ext, "records": n})
+        # a folder is kept only while it holds a synced file; an upload's image is embedded in the body and gets no
+        # record (the content tests check files): neither is required to exist
+        elif n == 0 and not re.match(r"^/\d+/tree/", ext) and not ext.startswith("https://"):
             problems.append({"type": "MISSING", "record": ext})
-        elif len(by_ext[ext]) > 1:
-            problems.append({"type": "DUPLICATE", "record": ext, "records": len(by_ext[ext])})
     for ext, found in by_ext.items():
         if ext not in wanted:
             problems += [{"type": "STALE", "record": ext, "name": r.get("recordName"), "kind": r.get("recordType")}
@@ -584,7 +584,7 @@ class GithubWorld:
         """Nothing was removed and nobody lost access: what a sync that could not read must leave behind. Unless
         ``allow_gains`` (the run read part of a change), nothing was added and nobody gained access either. With
         ``new_records_ok`` a record the run read before it failed may appear, but nobody gains access to a record that
-        was already there."""
+        was already there. With either, nobody reads a record GitHub does not let them read."""
         after = await self.holdings()
         lost = {who: sorted(before[who] - after.get(who, set())) for who in before}
         if new_records_ok:
@@ -594,6 +594,9 @@ class GithubWorld:
         lost = {who: v for who, v in lost.items() if v}
         gained = {who: v for who, v in gained.items() if v}
         assert not lost and not gained, f"{label}: PipesHub changed what it holds; lost {lost}, gained {gained}"
+        if allow_gains or new_records_ok:
+            leaks = [p for p in await self.differences() if p["type"].startswith("LEAK") and p["type"] not in KNOWN_GAPS]
+            assert not leaks, f"{label}: {leaks}"
 
     async def stream(self, external_id: str) -> bytes:
         """What PipesHub streams for a record: the bytes of the HTTP answer; raises on an HTTP error."""

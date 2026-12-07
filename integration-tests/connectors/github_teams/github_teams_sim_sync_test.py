@@ -11,8 +11,7 @@ sync PipesHub is compared with GitHub's own rules for every person and every rec
                      folders, each under its record group, with GitHub's web address [B]
   TC-GHSIM-SYNC-002  A sub-issue carries its parent; the blocking link is read for a blocker only; links made later reach
                      PipesHub [B, D]
-  TC-GHSIM-SYNC-003  A blocker whose blocked issue is closed still links it (strict xfail: the dependency read is gated on
-                     GitHub's open count) [B]
+  TC-GHSIM-SYNC-003  A blocker whose blocked issue is closed still links it [B]
   TC-GHSIM-SYNC-004  An unchanged sync creates, removes and re-versions nothing; a full sync after it rebuilds the same
                      state [C, F]
   TC-GHSIM-SYNC-005  After a restart of the connector the issue listing is incremental (it names ``since``) [C]
@@ -76,8 +75,6 @@ class TestGithubSimSync:
         assert not await g.get_record_parent_external_id(w.connector_id, f"{rid}/issues/3"), "a parent removed at GitHub stayed"
         await w.assert_matches_source("after the links changed")
 
-    @pytest.mark.xfail(strict=True, reason="issues.py _related_from_dependencies reads dependencies only when GitHub's "
-                                           "open blocking count is positive; a link to a closed issue is never read")
     async def test_tc_ghsim_sync_003_blocking_a_closed_issue_is_a_link(self, github_world: GithubWorld) -> None:
         w = github_world
         ops = [{"op": "add_issue", "repo": "widgets", "title": "Done", "key": "done", "state": "closed"},

@@ -21,6 +21,7 @@ GitHub Teams on the simulator: filters, reindex and the connector's lifecycle
   TC-GHSIM-LIFE-004  A sync requested while one runs ends with the source's state [L]
 """
 
+import asyncio
 import time
 
 import pytest
@@ -131,8 +132,10 @@ class TestGithubSimFilters:
         w.ops({"op": "edit_issue", "issue": "issue", "title": "Issue (edited)", "body": "a new body"})
         w.client.reindex_record(record["id"])
         deadline = time.monotonic() + 60
-        while "a new body" not in await w.stream_text(f"{rid}/issues/1"):
-            assert time.monotonic() < deadline, "a re-indexed issue never carried its change"
+        while (await w.record_for(f"{rid}/issues/1"))["recordName"] != "Issue (edited)":
+            assert time.monotonic() < deadline, "a re-indexed issue never stored its new title"
+            await asyncio.sleep(1)
+        assert "a new body" in await w.stream_text(f"{rid}/issues/1"), "a re-indexed issue streams its old body"
         w.ops({"op": "delete_issue", "issue": "issue"})
         with pytest.raises(Exception):  # noqa: B017, PT011 - an HTTP error: the record is gone at GitHub
             await w.stream(f"{rid}/issues/1")
@@ -169,9 +172,9 @@ class TestGithubSimFilters:
         await w.assert_matches_source("the second connector")
         assert {r["recordName"] for r in await w.records() if r["recordType"] == "TICKET"} == {"Gadgets issue"}
         w.connector_id, second = first, w.connector_id
+        w.extra_connectors = [second]
         w.scope.repos = {"acme/widgets"}
         await w.assert_matches_source("the first connector")
-        w.extra_connectors = [second]
 
     async def test_tc_ghsim_life_004_sync_requested_while_one_runs(self, github_world: GithubWorld) -> None:
         w = github_world

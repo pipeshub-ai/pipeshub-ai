@@ -107,7 +107,7 @@ class TestGithubSimContent:
         for path, content in {**files, "src/app.py": "print('hi')\n"}.items():
             record = await w.record_for(f"/{rid}/blob/{path}")
             assert record, f"no record for {path!r}"
-            body = await w.stream(f"/{rid}/blob/{path}") if content else b""
+            body = await w.stream(f"/{rid}/blob/{path}")
             assert body == content.encode(), f"{path!r}: streamed {body[:60]!r}"
         await w.assert_matches_source("odd file names")
 
@@ -124,7 +124,7 @@ class TestGithubSimContent:
         except Exception:  # noqa: BLE001 - an HTTP error from the stream route is the right answer
             body = None
         w.clear_faults()
-        assert body is None or body != b"meeting notes", "bytes were served while GitHub refused the download"
+        assert body is None, f"served {body[:60]!r} while GitHub refused the download"
         assert await w.stream(key) == b"meeting notes", "the stream did not recover once GitHub answered again"
 
     async def test_tc_ghsim_cnt_006_attachment_readers_are_the_issue_readers(self, github_world: GithubWorld) -> None:

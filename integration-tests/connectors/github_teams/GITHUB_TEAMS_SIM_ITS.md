@@ -10,6 +10,7 @@ base-URL settings do not exist in this tree, and the aliases need none.
 The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
 
 ```bash
+export SIM_TLS_DIR="$(mktemp -d)"
 deployment/docker-compose/integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
 docker compose -f deployment/docker-compose/integration/docker-compose.integration.neo4j.yml \
                -f deployment/docker-compose/integration/docker-compose.integration.github-teams-sim.yml up -d
@@ -63,7 +64,6 @@ minutes, so checkpoints (GitHub's `updated_at`) move forward between syncs.
 | Type / test | What | Where | Open PR |
 |---|---|---|---|
 | `LEAK:public-without-account` (ACL-015) | a PipesHub user with no GitHub account reads a public repository's records: they are granted to the whole organisation | `github_teams/projects.py` visibility permissions | #6209 |
-| SYNC-003 (strict xfail) | a blocker whose blocked issue is closed does not link it: the dependency read is gated on GitHub's open count | `github_teams/issues.py` `_related_from_dependencies` | none |
 
 ## Files
 

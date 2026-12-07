@@ -9,8 +9,8 @@ recovered from, and a lasting one (503, 403) fails the run without losing a reco
 the next clean run equals the source. A fault that never fired fails its test. A lasting fault costs the client's retries
 (three tries with a backoff), so each is bounded to one run.
 
-Endpoints that cannot affect each other share a connector: the lasting cases run in six groups (people, repository,
-issues, pull requests, code, GraphQL); within a group the endpoints are faulted together, in one run.
+Endpoints that cannot affect each other share a connector: the lasting cases run in seven groups (people, repository,
+issues, dependencies, pull requests, code, GraphQL); within a group the endpoints are faulted together, in one run.
 
   TC-GHSIM-FAIL-001  The routes a sync calls are exactly the list the fault cases cover [I, O]
   TC-GHSIM-FAIL-002  One 503 on each of the endpoints of a first sync: recovered, equals the source [I]
@@ -54,7 +54,7 @@ def normalised(routes: set[str]) -> set[str]:
 
 # What a first sync of ``rich()`` over one repository calls.
 EXPECTED_ROUTES = {
-    "GET /user", "GET /users/{login}", "GET /orgs/acme/members", "GET /orgs/acme/outside_collaborators",
+    "GET /rate_limit", "GET /user", "GET /users/{login}", "GET /orgs/acme/members", "GET /orgs/acme/outside_collaborators",
     "GET /repos/acme/widgets", "GET /repositories/{n}", "GET /repos/acme/widgets/collaborators",
     "GET /repos/acme/widgets/branches/main", "GET /repos/acme/widgets/contents/.gitattributes",
     "GET /repos/acme/widgets/issues", "GET /repos/acme/widgets/issues/{n}", "GET /repos/acme/widgets/issues/{n}/comments",
@@ -67,19 +67,24 @@ EXPECTED_ROUTES = {
 
 # Faults for the first sync (each fires once) and the groups of lasting faults: name -> (rules, a change that makes the
 # next run read the endpoints, is the run allowed to report success while a rule fires).
-ONE_SHOT = [r"^/user$", r"^/orgs/acme/members$", r"^/orgs/acme/outside_collaborators$", r"^/repos/acme/widgets$",
+ONE_SHOT = [r"^/rate_limit$", r"^/user$", r"^/orgs/acme/members$", r"^/orgs/acme/outside_collaborators$", r"^/repos/acme/widgets$",
             r"/collaborators$", r"/issues$", r"/issues/1$", r"/issues/1/comments$", r"/issues/5/dependencies/blocking$",
-            r"/pulls$", r"/pulls/6/(files|reviews)$", r"/git/trees/", r"/git/blobs/"]
+            r"/pulls$", r"/pulls/6/(files|reviews)$", r"/pulls/6/comments$", r"/pulls/6/commits$",
+            r"/git/trees/", r"/git/blobs/"]
 
 GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
     "people": ([fault(r"^/user$"), fault(r"^/orgs/acme/members$"), fault(r"^/orgs/acme/outside_collaborators$")],
                [{"op": "add_issue", "repo": "widgets", "title": "People change"}]),
     "repository": ([fault(r"^/repos/acme/widgets$"), fault(r"^/repositories/\d+$"), fault(r"/branches/main$")],
                    [{"op": "add_issue", "repo": "widgets", "title": "Repository change"}]),
-    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$"), fault(r"/dependencies/blocking$")],
+    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$")],
                [{"op": "add_issue", "repo": "widgets", "title": "Issue change", "key": "chg",
                  "comments": [{"user": "bob", "body": "late"}]},
                 {"op": "add_issue", "repo": "widgets", "title": "Blocks chg", "blocking": ["chg"]}]),
+    # its own group: under a failing issue listing the dependency read is never reached
+    "dependencies": ([fault(r"/dependencies/blocking$")],
+                     [{"op": "add_issue", "repo": "widgets", "title": "Dependency change", "key": "dep"},
+                      {"op": "add_issue", "repo": "widgets", "title": "Blocks dep", "blocking": ["dep"]}]),
     "pulls": ([fault(r"/pulls$"), fault(r"/pulls/\d+/(files|reviews|comments|commits)$")],
               [{"op": "edit_pull", "pull": "fix", "title": "Fix login v2"},
                {"op": "add_review", "pull": "fix", "user": "alice", "state": "APPROVED", "body": "ok"}]),
@@ -112,6 +117,8 @@ class TestGithubSimFailure:
         await w.start(acme(), ops=rich(), enable=False)
         w.faults(*[fault(p, 503, max_times=1) for p in ONE_SHOT], fault(r"^/graphql$", 503, method="POST", max_times=1))
         assert succeeded(await w.enable()), "a single 503 per endpoint was not recovered from"
+        # a pull request's commits, files, reviews and comments are read when it is streamed, not by the sync
+        await w.stream(f"{w.repo_id()}/pull/6")
         log = w.sim.call("GET", "/_sim/faults/log")
         fired = w.clear_faults()
         silent = sorted(set(range(len(ONE_SHOT) + 1)) - {e["rule"] for e in log})

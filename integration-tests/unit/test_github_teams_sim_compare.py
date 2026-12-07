@@ -125,6 +125,14 @@ def test_duplicate_record_is_caught() -> None:
     assert [p["type"] for p in _run(rec, WHO) if p["type"] == "DUPLICATE"] == ["DUPLICATE"]
 
 
+def test_duplicate_folder_and_upload_are_caught_but_neither_is_required() -> None:
+    rec = _priv_records() + [{"id": "dt", "externalRecordId": "/1004/tree/src", "recordType": "FILE", "recordName": "dup"},
+                             {"id": "du", "externalRecordId": URL, "recordType": "FILE", "recordName": "dup"}]
+    assert sorted(p["record"] for p in _run(rec, WHO) if p["type"] == "DUPLICATE") == sorted(["/1004/tree/src", URL])
+    rec = _records(drop={"/1004/tree/src", URL}, repos={"1004"})
+    assert not [p for p in _run(rec, WHO) if p["type"] == "MISSING"]
+
+
 def test_a_repository_outside_the_scope_is_stale() -> None:
     rec = _records(repos={"1004", "1005"})
     assert {p["record"] for p in _run(rec, {**WHO}) if p["type"] == "STALE"} == {"1005/issues/1", "/1005/blob/README.md"}
