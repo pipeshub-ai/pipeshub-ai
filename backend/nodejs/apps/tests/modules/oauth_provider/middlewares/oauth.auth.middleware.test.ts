@@ -190,6 +190,11 @@ describe('OAuthAuthMiddleware', () => {
         'WWW-Authenticate',
         sinon.match('error="invalid_token"'),
       )).to.be.true
+      expect(mockLogger.debug.calledOnceWithExactly(
+        'oauth.request.refused',
+        { code: 'invalid_token' },
+      )).to.be.true
+      expect(mockLogger.error.called).to.be.false
     })
 
     it('should return 401 for expired token', async () => {

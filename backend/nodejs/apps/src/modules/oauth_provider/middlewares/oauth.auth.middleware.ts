@@ -208,6 +208,7 @@ export class OAuthAuthMiddleware {
     } catch (error) {
       // RFC 6750 Section 3.1: Always include WWW-Authenticate header on 401
       if (error instanceof ExpiredTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader(
@@ -223,6 +224,7 @@ export class OAuthAuthMiddleware {
       }
 
       if (error instanceof InvalidTokenError) {
+        this.logger.debug('oauth.request.refused', { code: 'invalid_token' });
         res.setHeader(
           'WWW-Authenticate',
           buildWwwAuthenticateHeader('invalid_token', error.message),
