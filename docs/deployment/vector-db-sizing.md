@@ -104,6 +104,39 @@ the 5.08 million-point collection above, which needs about 11.5 GiB:
 These are the times of the semantic search stage alone. At 4 GiB only about
 2 GiB of page cache was left, and every new query read about 400 MB from disk.
 
+## Memory for indexing
+
+Indexing needs more than search. Qdrant's optimizer merges small segments into
+larger ones, and a merge reads every full-precision vector of the segment it
+builds, at random, while it builds that segment's graph. Those vectors have to
+fit in the page cache next to the search working set; when they do not, the merge
+reads them back from disk again and again, the indexer's calls time out, and the
+indexing governor slows everything down.
+
+The report judges this on its own, as `writeStatus` / `write_status`, from
+`writeNeededBytes` / `write_needed_bytes`: the search figure above plus the
+vectors of the largest merge, which is the collection's segment cap
+(`max_segment_size`) or, without one, about 200 MB per Qdrant CPU. Points deleted
+but not yet vacuumed still hold their quantized vector and graph links, so the
+quantized copy and the graph are counted for every stored vector when Qdrant's
+telemetry gives the count. The search verdict (`status`) is unchanged: a
+deployment that rarely indexes can be fine for search and short only during a
+large sync.
+
+Measured on a collection with 1.23M points (1.33M stored 3072-dim float16
+vectors, TurboQuant 2-bit pinned) at 4 CPU / 4 GiB:
+
+| Segment cap | Search needs | Indexing needs | What happened |
+| --- | --- | --- | --- |
+| none (Qdrant's choice) | 3.6 GiB | 4.4 GiB | merges read 15-23 GiB back from disk per test run |
+| 300000 KB | 3.6 GiB | 3.9 GiB | 0.1 GiB read back; same search results |
+
+When indexing would not fit only because merges are uncapped, and the cap
+PipesHub creates new collections with (300000 KB, `QDRANT_MAX_SEGMENT_SIZE_KB`)
+would fit, `recommendation` is `cap_segments`. An existing collection gets the cap
+from the storage reconcile (`VECTOR_STORAGE_RECONCILE_ENABLED`):
+[qdrant-search-tuning.md](qdrant-search-tuning.md).
+
 ## Setting the limit
 
 ### Docker Compose
@@ -170,6 +203,12 @@ only after the index has fitted again (`vector_db.memory_recovered`, INFO) and
 then outgrown the memory once more. With no `QDRANT_MEMORY_LIMIT` and an index of
 1 GiB or more, it writes `vector_db.memory_limit_unknown` once, at INFO.
 
+Indexing is reported the same way on its own: `vector_db.memory_insufficient_for_writes`
+(WARNING, once, with `write_needed_gib`, `available_gib`, `recommendation` and,
+when the segment cap would fix it, `cap_env=QDRANT_MAX_SEGMENT_SIZE_KB`), and
+`vector_db.memory_recovered_for_writes` (INFO) when it fits again. The layout
+autotuner still follows the search verdict only.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `VECTOR_DB_MEMORY_CHECK_INTERVAL_S` | `3600` | Seconds between reports. `0` turns the check off; values under 60 are raised to 60. |
@@ -183,8 +222,10 @@ each indexing pod reports on its own. On a vector store without a memory report
 With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_needed_bytes`, `pipeshub_vector_db_memory_index_bytes`,
 `pipeshub_vector_db_memory_available_bytes` (labelled with its `source`),
-`pipeshub_vector_db_memory_points` and `pipeshub_vector_db_memory_insufficient`
-(1 while short), each labelled with the `store`.
+`pipeshub_vector_db_memory_points`, `pipeshub_vector_db_memory_insufficient`
+(1 while short), `pipeshub_vector_db_memory_write_needed_bytes` and
+`pipeshub_vector_db_memory_write_insufficient` (1 while indexing would not fit),
+each labelled with the `store`.
 
 ## Write-ahead log
 
