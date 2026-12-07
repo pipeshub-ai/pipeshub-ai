@@ -208,9 +208,9 @@ def limiter_bound(sc: Scenario) -> bool:
 
 async def _bind_limiter_store(url: str) -> None:
     import redis.asyncio as aioredis
+    from app.services.llm_gateway.rate_bucket import set_home_loop
 
     from app.services.llm_gateway.fleet_redis import FleetRedis, bind_fleet_redis
-    from app.services.llm_gateway.rate_bucket import set_home_loop
 
     set_home_loop(asyncio.get_running_loop())
     clients: dict[int, Any] = {}
