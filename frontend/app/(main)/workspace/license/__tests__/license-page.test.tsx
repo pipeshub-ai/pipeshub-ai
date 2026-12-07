@@ -149,6 +149,39 @@ describe('License page: status', () => {
     expect(screen.getByText('Request a 14-day extension')).toBeTruthy();
   });
 
+  it.each([
+    ['in its own grace', 'grace', iso(2), true],
+    ['without permission sync', 'active', iso(303), false],
+  ])('a key %s that ends before the upgrade grace leaves the grace and its extension link up', async (_, status, keyGrace, sync) => {
+    const endsAt = iso(10);
+    api.getStatus.mockResolvedValue(
+      view({
+        status: status as LicenseStatusView['status'],
+        license: license({ graceEndsAt: keyGrace, features: sync ? ['permissionSync'] : [] }),
+        permissionSync: { allowed: true, until: endsAt },
+        upgradeGrace: { endsAt, affected: true },
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText(/Permission sync stays on until/)).toBeTruthy();
+    expect(screen.getByText('Request a 14-day extension')).toBeTruthy();
+  });
+
+  it('a key with permission sync that outlasts the upgrade grace hides the grace', async () => {
+    api.getStatus.mockResolvedValue(
+      view({
+        status: 'active',
+        license: license(),
+        permissionSync: { allowed: true, until: iso(303) },
+        upgradeGrace: { endsAt: iso(10), affected: true },
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(screen.queryByText(/Permission sync stays on until/)).toBeNull();
+    expect(screen.queryByText('Request a 14-day extension')).toBeNull();
+  });
+
   it('after the grace with no key: permission sync off and what that means', async () => {
     api.getStatus.mockResolvedValue(
       view({ permissionSync: { allowed: false, until: null }, upgradeGrace: { endsAt: iso(-1), affected: true } }),
@@ -206,7 +239,7 @@ describe('License page: a key dated ahead, and a key without permission sync', (
   it('no key and permission sync off: the install-a-key callout and the trial link, as before', async () => {
     api.getStatus.mockResolvedValue(view({ permissionSync: { allowed: false, until: null } }));
     renderPage();
-    expect(await screen.findByText(/Nothing was deleted: install a key, and/)).toBeTruthy();
+    expect(await screen.findByText(/Nothing was deleted: install a key that includes permission sync, and/)).toBeTruthy();
     expect(screen.getByText('Get a trial key')).toBeTruthy();
   });
 });
@@ -226,6 +259,34 @@ describe('License page: installing a key', () => {
     await waitFor(() => expect(api.install).toHaveBeenCalledWith(file));
     expect(await screen.findByText('Active')).toBeTruthy();
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'License key installed' }));
+  });
+
+  it('clears a failed first load once a key is installed', async () => {
+    api.getStatus.mockRejectedValueOnce(new Error('down'));
+    api.install.mockResolvedValue({
+      installed: true,
+      alreadyInstalled: false,
+      status: view({ status: 'active', license: license(), permissionSync: { allowed: true, until: iso(303) } }),
+    });
+    renderPage();
+    expect(await screen.findByText(/Couldn't load the license status/)).toBeTruthy();
+    paste('{"license":{}}');
+    fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(screen.queryByText(/Couldn't load the license status/)).toBeNull();
+  });
+
+  it('keeps the key box and the upload button locked while a key installs', async () => {
+    let finish: (value: unknown) => void = () => {};
+    api.install.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    renderPage();
+    await screen.findByText('No license key');
+    paste('{"license":{}}');
+    fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
+    await waitFor(() => expect((screen.getByLabelText('License key') as HTMLTextAreaElement).disabled).toBe(true));
+    expect((screen.getByRole('button', { name: 'Upload file' }) as HTMLButtonElement).disabled).toBe(true);
+    finish({ installed: true, alreadyInstalled: false, status: view() });
+    await waitFor(() => expect((screen.getByLabelText('License key') as HTMLTextAreaElement).disabled).toBe(false));
   });
 
   it('refuses text that is not JSON without calling the server', async () => {
@@ -269,5 +330,29 @@ describe('License page: installing a key', () => {
     await waitFor(() =>
       expect((screen.getByLabelText('License key') as HTMLTextAreaElement).value).toBe('{"license":{"licenseId":"x"}}'),
     );
+  });
+
+  it('keeps a key typed while an earlier file was still being read', async () => {
+    renderPage();
+    await screen.findByText('No license key');
+    let release: (text: string) => void = () => {};
+    const upload = new File(['old'], 'key.json', { type: 'application/json' });
+    Object.defineProperty(upload, 'text', { value: () => new Promise<string>((resolve) => (release = resolve)) });
+    fireEvent.change(screen.getByTestId('license-file-input'), { target: { files: [upload] } });
+    paste('{"typed":true}');
+    release('{"from":"file"}');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((screen.getByLabelText('License key') as HTMLTextAreaElement).value).toBe('{"typed":true}');
+  });
+
+  it('says when a picked file cannot be read and keeps what the box holds', async () => {
+    renderPage();
+    await screen.findByText('No license key');
+    paste('{"kept":true}');
+    const upload = new File(['x'], 'key.json', { type: 'application/json' });
+    Object.defineProperty(upload, 'text', { value: () => Promise.reject(new Error('unreadable')) });
+    fireEvent.change(screen.getByTestId('license-file-input'), { target: { files: [upload] } });
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn't read that file/);
+    expect((screen.getByLabelText('License key') as HTMLTextAreaElement).value).toBe('{"kept":true}');
   });
 });

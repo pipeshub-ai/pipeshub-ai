@@ -165,3 +165,26 @@ async def test_a_shutdown_cancel_propagates_as_a_cancellation() -> None:
     job.cancel()
     with pytest.raises(asyncio.CancelledError):
         await job
+
+
+async def test_a_placement_rule_that_cannot_be_read_is_transient_and_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model lookup lets the outage through; the processor wraps it, and the record is retried by its attempts (the
+    outage says nothing of a send, so it is not handed back like an open circuit)."""
+    from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
+    from app.utils.llm import LLMUnavailableError
+    from tests.support.model_placement import placement_unreadable
+
+    placement_unreadable(monkeypatch)
+    settings = MagicMock()
+    settings.get_config = AsyncMock(return_value={
+        "llm": [{"provider": "openai", "isDefault": True, "isMultimodal": True, "configuration": {"model": "gpt-4o"}}],
+    })
+    strategy = VLMOCRStrategy(logging.getLogger("ocr-outage"), settings)
+
+    with pytest.raises(DocumentProcessingError) as raised:
+        await _process(_processor(), SimpleNamespace(process_document=lambda _pdf: strategy._get_multimodal_llm()))
+
+    assert type(raised.value) is DocumentProcessingError
+    assert isinstance(raised.value.__cause__, LLMUnavailableError)
+    assert classify(raised.value) == MessageErrorType.TRANSIENT
+    assert provider_refusal_wait(raised.value) is None

@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { UnavailableTool } from '../../../unavailable-tools';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
+import { ErrorType } from '@/lib/api/api-error';
 
 const toolsetsApi = vi.hoisted(() => ({
   findMyToolsetByInstanceId: vi.fn(),
@@ -125,6 +127,55 @@ describe('ConnectToolsCard', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/Workspace → Actions/);
   });
 
+  it("says why a toolset could not be looked up, in the server's words, not that it cannot be found", async () => {
+    toolsetsApi.findMyToolsetByInstanceId.mockRejectedValue(
+      serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin has turned off personal toolsets')),
+    );
+    renderInTheme(<ConnectToolsCard items={[GMAIL]} serviceAccount={false} question={QUESTION} blocked />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    });
+
+    expect(screen.getByRole('alert').textContent).toContain('Your admin has turned off personal toolsets');
+    expect(screen.getByRole('alert').textContent).not.toMatch(/Workspace → Actions/);
+  });
+
+  it('looks the toolset up quietly, so its reason shows once, on the card', async () => {
+    toolsetsApi.findMyToolsetByInstanceId.mockResolvedValue(undefined);
+    renderInTheme(<ConnectToolsCard items={[GMAIL]} serviceAccount={false} question={QUESTION} blocked />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    });
+    expect(toolsetsApi.findMyToolsetByInstanceId).toHaveBeenCalledWith('ts-gmail', { quiet: true });
+  });
+
+  it("says why an MCP server could not be looked up, from a quiet call, in the server's words", async () => {
+    const TOKEN_MCP: UnavailableTool = { ...SEARCH, instanceId: 'mcp-token', sharedCredential: false, userCanConnect: true };
+    mcpApi.getMyMcpServers.mockRejectedValue(serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Your admin has turned off MCP servers')));
+    renderInTheme(<ConnectToolsCard items={[TOKEN_MCP]} serviceAccount={false} question={QUESTION} blocked />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    });
+    expect(mcpApi.getMyMcpServers).toHaveBeenCalledWith(false, { quiet: true });
+    expect(screen.getByRole('alert').textContent).toContain('Your admin has turned off MCP servers');
+  });
+
+  it.each(['toolset', 'mcp'] as const)('a cancelled %s lookup says nothing on the card', async (kind) => {
+    const cancelled = { type: ErrorType.REQUEST_CANCELLED, message: 'Request was cancelled.' };
+    const item: UnavailableTool =
+      kind === 'toolset' ? GMAIL : { ...SEARCH, instanceId: 'mcp-token', sharedCredential: false, userCanConnect: true };
+    toolsetsApi.findMyToolsetByInstanceId.mockRejectedValue(cancelled);
+    mcpApi.getMyMcpServers.mockRejectedValue(cancelled);
+    renderInTheme(<ConnectToolsCard items={[item]} serviceAccount={false} question={QUESTION} blocked />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/cancelled/i)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Connect' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('a stopped run offers no retry while something only an admin can fix is missing', async () => {
     toolsetsApi.findMyToolsetByInstanceId.mockResolvedValue(toolsetRow({ instanceId: 'ts-jira', displayName: 'Jira', authType: 'API_TOKEN' }));
     renderInTheme(<ConnectToolsCard items={[JIRA, SEARCH]} serviceAccount={false} question={QUESTION} blocked />);
@@ -136,6 +187,37 @@ describe('ConnectToolsCard', () => {
 
     expect(screen.getByText('Connected')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it("someone else's personal action offers no Connect and sends the asker to the agent's owner", () => {
+    renderInTheme(
+      <ConnectToolsCard
+        items={[{ ...JIRA, userCanConnect: false, scope: 'personal' }, GMAIL]}
+        serviceAccount={false}
+        question={QUESTION}
+        blocked
+      />,
+    );
+
+    expect(screen.getByText("Personal action. Ask the agent's owner to switch it.")).toBeTruthy();
+    expect(screen.queryByText('Ask an admin to connect it')).toBeNull();
+    // Only the org action the asker can connect has a button.
+    expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(1);
+  });
+
+  it('an action whose owner could not be checked offers no Connect, names no admin and says to try again', () => {
+    renderInTheme(
+      <ConnectToolsCard
+        items={[{ ...JIRA, userCanConnect: false, scope: 'unknown' }]}
+        serviceAccount={false}
+        question={QUESTION}
+        blocked
+      />,
+    );
+
+    expect(screen.getByText("Couldn't check who can connect this. Try again in a moment.")).toBeTruthy();
+    expect(screen.queryByText('Ask an admin to connect it')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
   });
 
   it('a service account agent asks an admin and connects nothing here', () => {

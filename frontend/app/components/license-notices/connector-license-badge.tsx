@@ -1,5 +1,6 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import { Badge, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -10,12 +11,19 @@ import { formatDay, useLicenseNotice } from './use-license-notice';
  * On a connector an admin sees: it will be limited when the upgrade grace ends, it is limited,
  * or its access is being restored. Storage and database connectors are never listed by the server.
  */
-export function ConnectorLicenseBadge({ connectorId }: { connectorId: string | undefined }) {
+export function ConnectorLicenseBadge({
+  connectorId,
+  fallback = null,
+}: {
+  connectorId: string | undefined;
+  /** Shown when the notice does not list this connector, e.g. the card's own limit badge. */
+  fallback?: ReactNode;
+}) {
   const { t, i18n } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin);
   const notice = useLicenseNotice(isAdmin === true);
   const item = connectorId ? notice?.connectors.items?.find((c) => c.id === connectorId) : undefined;
-  if (isAdmin !== true || !item) return null;
+  if (isAdmin !== true || !item) return <>{fallback}</>;
 
   const day = (iso: string | null | undefined) => formatDay(iso, i18n.language);
   const grace = notice.upgradeGrace;

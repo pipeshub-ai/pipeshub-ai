@@ -11,6 +11,7 @@ export {
   TenantsPlaceholderPage as TenantsPage,
   ScimPlaceholderPage,
   AuditLogsPlaceholderPage,
+  AgentActivityPlaceholderPage,
   UsagePlaceholderPage,
 } from '@/app/(main)/workspace/enterprise/enterprise-feature-pages';
 export { EnterpriseOverviewPage } from '@/app/(main)/workspace/enterprise/enterprise-overview-page';

@@ -287,9 +287,12 @@ describe('license notice: what every signed-in user may read', () => {
         keyIncludesSync: true,
       });
       const [warning] = startupWarnings(view, NOW);
-      expect(warning).to.contain(`starts at ${at(3)}`);
-      expect(warning).to.contain(at(UPGRADE_GRACE_DAYS - 5));
-      expect(warning).not.to.contain('No license key is installed');
+      expect(warning?.message).to.contain('starts later');
+      expect(warning?.message).not.to.contain('No license key is installed');
+      expect(warning?.fields).to.deep.equal({
+        graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
+        keyStartsAt: at(3),
+      });
     });
 
     it('a key dated ahead: connectors are marked affected only if the grace ends before it starts', async () => {
@@ -321,11 +324,11 @@ describe('license notice: what every signed-in user may read', () => {
         await licenseStatus(store, NOW),
         NOW,
       );
-      expect(noSyncWarning).to.contain(
+      expect(noSyncWarning?.message).to.contain(
         'does not include copying access from sources',
       );
-      expect(noSyncWarning).to.contain('even once the key starts');
-      expect(noSyncWarning).not.to.contain('until the key starts');
+      expect(noSyncWarning?.message).to.contain('even once the key starts');
+      expect(noSyncWarning?.message).not.to.contain('until the key starts');
       install({
         startDate: at(UPGRADE_GRACE_DAYS),
         issuedAt: at(-1),
@@ -340,9 +343,12 @@ describe('license notice: what every signed-in user may read', () => {
       upgradedDaysAgo(5);
       install({ startDate: at(-30), issuedAt: at(-30), endDate: at(-10) });
       const [warning] = startupWarnings(await licenseStatus(store, NOW), NOW);
-      expect(warning).to.contain(`ended at ${at(-10)}`);
-      expect(warning).to.contain(at(UPGRADE_GRACE_DAYS - 5));
-      expect(warning).not.to.contain('No license key is installed');
+      expect(warning?.message).to.contain('has ended');
+      expect(warning?.message).not.to.contain('No license key is installed');
+      expect(warning?.fields).to.deep.equal({
+        graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
+        keyEndedAt: at(-10),
+      });
     });
   });
 
@@ -354,13 +360,18 @@ describe('license notice: what every signed-in user may read', () => {
       upgradedDaysAgo(1);
       const grace = startupWarnings(await licenseStatus(store, NOW), NOW);
       expect(grace).to.have.length(1);
-      expect(grace[0]).to.contain(at(UPGRADE_GRACE_DAYS - 1));
-      expect(grace[0]).to.contain('No license key is installed');
+      expect(grace[0]?.message).to.contain('No license key is installed');
+      expect(grace[0]?.fields).to.deep.equal({ graceEndsAt: at(UPGRADE_GRACE_DAYS - 1) });
+      // The message is fixed: the dates are only in the fields.
+      expect(grace[0]?.message).not.to.contain(at(UPGRADE_GRACE_DAYS - 1));
       install({ type: 'development' });
       expect(
         startupWarnings(await licenseStatus(store, NOW), NOW),
       ).to.deep.equal([
-        'A development license key is in force: this installation is not for production use.',
+        {
+          message: 'A development license key is in force: this installation is not for production use.',
+          fields: {},
+        },
       ]);
     });
   });
@@ -474,6 +485,70 @@ describe('license notice: what every signed-in user may read', () => {
           expect(body.connectors.items[0].name).to.equal('Drive a');
         });
       });
+    });
+  });
+
+  describe('GET /api/v1/license/grace (public, for the procurement site)', () => {
+    let clock: sinon.SinonFakeTimers;
+    /** Mounted as app.ts mounts it, behind the body sanitizer and the query guard, with no AuthMiddleware bound. */
+    const graceOf = async (): Promise<{ status: number; body: unknown }> => {
+      const app = express();
+      app.use(express.json());
+      app.use(xssSanitizationMiddleware);
+      app.use(operatorKeyGuardMiddleware);
+      app.use('/api/v1/license', createLicenseRouter(new Container(), store));
+      const server = app.listen(0);
+      try {
+        const { port } = server.address() as AddressInfo;
+        const response = await fetch(
+          `http://127.0.0.1:${port}/api/v1/license/grace`,
+        );
+        return { status: response.status, body: await response.json() };
+      } finally {
+        server.close();
+      }
+    };
+
+    // Only Date: the server and fetch keep real timers.
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    });
+    afterEach(() => clock.restore());
+
+    it('in the grace with no key: its end, and nothing else, with no sign-in', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS - 5);
+      expect(await graceOf()).to.deep.equal({
+        status: 200,
+        body: { graceEndsAt: at(5) },
+      });
+    });
+
+    it('a trial that ended inside the grace keeps it running', async () => {
+      upgradedDaysAgo(5);
+      install({ startDate: at(-30), issuedAt: at(-30), endDate: at(-10) });
+      expect((await graceOf()).body).to.deep.equal({
+        graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
+      });
+    });
+
+    it('licensed: null, and no licence detail', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS - 5);
+      install({ type: 'trial' });
+      expect(await graceOf()).to.deep.equal({
+        status: 200,
+        body: { graceEndsAt: null },
+      });
+    });
+
+    it('before the grace (enforcement not started, or not needed): null', async () => {
+      expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
+      upgradedDaysAgo(1, false);
+      expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
+    });
+
+    it('after the grace: null', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS + 1);
+      expect((await graceOf()).body).to.deep.equal({ graceEndsAt: null });
     });
   });
 

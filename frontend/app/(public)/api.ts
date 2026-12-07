@@ -38,6 +38,7 @@ export const AuthApi = {
     firstName: string;
     lastName: string;
     registeredName: string;
+    contactOptOut?: boolean;
   }): Promise<void> {
     await publicAuthClient.post(
       '/api/v1/org',
@@ -47,6 +48,7 @@ export const AuthApi = {
         adminFullName: `${payload.firstName} ${payload.lastName}`.trim(),
         password: payload.password,
         accountType: 'business',
+        ...(payload.contactOptOut ? { contactOptOut: true } : {}),
         ...getSignupSource(),
       },
     );

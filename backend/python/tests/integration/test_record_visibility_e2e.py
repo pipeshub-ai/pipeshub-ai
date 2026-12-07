@@ -415,6 +415,13 @@ async def _by_external_id(w: _World, visibility: RecordVisibility) -> set[str]:
     return found
 
 
+async def _by_connector_external_ids(w: _World, visibility: RecordVisibility) -> set[str]:
+    found = await w.graph.get_records_by_connector_external_ids(
+        w.connector_id, [w.ext("live"), w.ext("trashed"), w.ext("live")], visibility=visibility,
+    )
+    return {record.id for record in found.values()}
+
+
 async def _by_status(w: _World, visibility: RecordVisibility) -> set[str]:
     return _ids(await w.graph.get_records_by_status(
         w.org_id, w.connector_id, [ProgressStatus.FAILED.value], visibility=visibility,
@@ -459,6 +466,7 @@ async def _by_revision(w: _World, visibility: RecordVisibility) -> set[str]:
 
 PARAM_PROBES = {
     "get_record_by_external_id": (_by_external_id, {"live"}, {"trashed"}),
+    "get_records_by_connector_external_ids": (_by_connector_external_ids, {"live"}, {"trashed"}),
     "get_records_by_status": (_by_status, {"live_failed"}, {"trashed_failed"}),
     "get_records_by_parent": (
         _by_parent,
@@ -486,6 +494,8 @@ EXERCISED_HERE: dict[str, str] = {
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
     "get_records_by_parent_record": "test_reindex_walks",
+    "sample_record_ids_in_group": "test_reindex_walks",
+    "get_records_owned_by": "test_an_owners_records",
     "get_linked_records": "test_linked_records",
     "get_kb_children": "test_kb_listings",
     "get_folder_children": "test_kb_listings",
@@ -503,6 +513,8 @@ EXERCISED_HERE: dict[str, str] = {
     "get_entity_candidate_records": "test_entity_candidate_records",
     "get_records_pending_duplicate_reconcile": "test_duplicate_reconcile_sweep",
     "get_permitted_entity_records": "test_permitted_entity_records",
+    "get_record_query_candidates": "test_record_query_candidates",
+    "get_record_query_rows": "test_record_query_rows",
     "page_record_ids_by_type": "test_record_ids_by_type",
     "get_records_for_named_entities": "test_named_entity_records",
     "get_knowledge_hub_connector_page_v3": "test_knowledge_hub_listing",
@@ -809,6 +821,20 @@ async def test_permitted_entity_records(world: _World) -> None:
     assert list(got[("record", world.ids["trashed"])]) == []
 
 
+async def test_record_query_candidates(world: _World) -> None:
+    got = await world.graph.get_record_query_candidates(
+        world.org_id, connector_ids=[world.connector_id], pushdown={},
+    )
+    assert {key.id for key in got.keys} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
+
+
+async def test_record_query_rows(world: _World) -> None:
+    rows = await world.graph.get_record_query_rows(
+        world.org_id, record_ids=[world.ids["live"], world.ids["trashed"]], pushdown={},
+    )
+    assert [row["_key"] for row in rows] == [world.ids["live"]]
+
+
 async def test_named_entity_records(world: _World) -> None:
     g = world.graph
     entity = NamedEntity(
@@ -918,8 +944,24 @@ async def test_reindex_walks(world: _World) -> None:
     g = world.graph
     in_group = await g.get_records_by_record_group(world.record_group_id, world.connector_id, world.org_id, 0)
     assert _ids(in_group) == {world.ids["live_shared"]}
+    kind = in_group[0].record_type.value
+    assert await g.sample_record_ids_in_group(world.record_group_id, world.connector_id, world.org_id, kind, 5) == [world.ids["live_shared"]]
     under = _ids(await g.get_records_by_parent_record(world.ids["ref_trash_q"], world.connector_id, world.org_id, 1))
     assert world.ids["live"] in under and world.ids["trashed"] not in under
+
+
+async def test_an_owners_records(world: _World) -> None:
+    """Found by the stored owner and by the record group, as the restore after an owner returns reads them."""
+    g = world.graph
+    await g.batch_create_entity_relations([
+        {"_from": f"{CollectionNames.RECORDS.value}/{world.ids[name]}", "_to": f"{CollectionNames.USERS.value}/{world.user_key}",
+         "edgeType": "OWNED_BY", "origin": "INFERRED", "source": world.connector_id, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        for name in ("live", "trashed")
+    ])
+    by_owner = await g.get_records_owned_by(world.connector_id, [world.user_key])
+    assert [row["externalRecordId"] for row in by_owner] == [world.ext("live")]
+    by_group = await g.get_records_owned_by(world.connector_id, [], [f"ext-{world.record_group_id}"])
+    assert [row["externalRecordId"] for row in by_group] == [world.ext("live_shared")]
 
 
 async def test_linked_records(world: _World) -> None:
@@ -1004,7 +1046,7 @@ async def test_point_reads_return_the_trash_with_its_state(world: _World) -> Non
 
 
 async def test_connector_delete_collects_the_trash(world: _World) -> None:
-    got = await world.graph._collect_connector_entities(world.connector_id)
+    got = await world.graph.collect_connector_entities(world.connector_id)
     keys = set(got["record_keys"])
     assert world.ids["trashed"] in keys and world.ids["live"] in keys
 

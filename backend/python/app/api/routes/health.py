@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import ipaddress
+import logging
 import os
 import re
 import shutil
@@ -34,6 +35,7 @@ from app.utils.aimodels import (
     CredentialsRequiredError,
     ImageGenerationProvider,
     LLMProvider,
+    ModelSettingsError,
     STTProvider,
     TTSProvider,
     get_default_embedding_model,
@@ -48,7 +50,9 @@ from app.utils.aimodels import (
     require_public_endpoint,
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
+from app.utils.error_class import classify_error
 from app.utils.log_redaction import redact_error_for_log
+from app.utils.model_egress import EndpointRefused
 from app.utils.openai_hosts import (
     endpoint_path_problem,
     is_openai_api_url,
@@ -152,6 +156,25 @@ def _llm_health_check_needs_outbound(provider: str, configuration: dict[str, Any
         endpoint = configuration.get("endpoint") or configuration.get("baseUrl") or ""
         return not _endpoint_is_local(str(endpoint))
     return True
+
+
+def _log_health_failure(logger: logging.Logger, exc: BaseException, msg: str, *args: object) -> None:
+    """A provider that is busy or down, or settings the admin has to fix, is answered to the admin
+    and logged as a WARNING; a failure classed as PipesHub's own stays an ERROR."""
+    log = logger.error if classify_error(exc) == "internal" else logger.warning
+    log(msg, *args)
+
+
+def _refused_endpoint(exc: BaseException) -> EndpointRefused | None:
+    """The deployment's own refusal to dial the model endpoint, wherever an SDK wrapped it."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, EndpointRefused):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _looks_like_connectivity_error(exc: BaseException) -> bool:
@@ -306,6 +329,13 @@ def _provider_display_name(provider: str | None) -> str:
 # answer, which can carry a traceback or an internal host -- goes to the log only.
 EMBEDDING_UNAVAILABLE_MESSAGE = (
     "The embedding model couldn't start. Check it in Workspace > AI Models, then try again."
+)
+# `get_embedding_model` built nothing from the configs the admin sent.
+_EMBEDDING_SETTINGS_INVALID = "Check the embedding model's settings: a required field is missing or not valid."
+_MODEL_NAME_MISSING = "Enter a model name, then try again."
+# The route's last resort: the exception's class name is ours, not the admin's, so it stays in the log.
+HEALTH_CHECK_FAILED_MESSAGE = (
+    "We couldn't test this model. Try again; if it keeps failing, check the AI service logs."
 )
 
 _PROVIDER_REASON_MAX_CHARS = 300
@@ -559,9 +589,20 @@ async def _model_setup_failed_response(
         configuration = {}
     if isinstance(e, CredentialsRequiredError):
         return _config_error(str(e), model_config, model, error_code="credentials_required")
+    if isinstance(e, ModelSettingsError):
+        return _config_error(str(e), model_config, model, error_code="invalid_settings")
+    if (refused := _refused_endpoint(e)) is not None:
+        # An EndpointRefused is a ConnectError, so it would otherwise read as "couldn't reach": the
+        # admin would check a network that was never tried, and the reason was only in the log.
+        # Its text names the endpoint as typed in these settings, never the addresses it resolved to.
+        return _config_error(
+            f"PipesHub didn't call this endpoint. {refused} "
+            "Use an address PipesHub can reach over the internet.",
+            model_config, model, error_code="endpoint_not_allowed",
+        )
     reason, shown = _failure_reason(e, model_config)
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
-    code = provider_error_code(e)
+    code = "model_not_found" if isinstance(e, ModelNotListedError) else provider_error_code(e)
     if code in _REJECTED_SETTINGS_CODES:
         return _config_error(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
@@ -667,8 +708,9 @@ def _unstamped(model_config: dict) -> dict:
 
 
 def _is_settings_failure(e: BaseException) -> bool:
-    """Whether the provider refused the settings, has no credit left for them, or could not be reached at all."""
-    if isinstance(e, CredentialsRequiredError):
+    """Whether the settings are incomplete or invalid, or the provider refused them, has no credit left for them, or
+    could not be reached at all."""
+    if isinstance(e, (CredentialsRequiredError, ModelSettingsError)):
         return True
     code = provider_error_code(e)
     return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
@@ -1046,7 +1088,7 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
                     break
 
             if not dense_embeddings:
-                raise HTTPException(status_code=500, detail="No default embedding model found")
+                raise ModelSettingsError(_EMBEDDING_SETTINGS_INVALID)
     except Exception as e:
         logger.error(f"Failed to initialize embedding model: {str(e)}", exc_info=True)
         if _is_settings_failure(e):
@@ -1776,8 +1818,9 @@ async def perform_llm_health_check(
         logger.error("LLM health check failed for %s model %s: %s", provider, model_string, he)
         return _http_exception_response(he)
     except Exception as e:
-        logger.error(
-            "LLM health check failed for %s model %s (%s): %s",
+        # The admin who ran the check is shown why; only a failure of PipesHub's own is an ERROR.
+        _log_health_failure(
+            logger, e, "LLM health check failed for %s model %s (%s): %s",
             provider, model_string, friendly_name, e,
         )
         return await _model_setup_failed_response("chat model", llm_config, model_name or model_string, e)
@@ -1880,7 +1923,7 @@ async def _probe_vision(llm_model: BaseChatModel, logger: Logger) -> str | None:
         # Rate limit, gateway 5xx, auth: says nothing about vision support, so
         # reporting "no vision" here would tell the admin to disable a
         # capability the model may well have.
-        logger.error("Image probe failed for a reason unrelated to vision: %s", image_error)
+        _log_health_failure(logger, image_error, "Image probe failed for a reason unrelated to vision: %s", image_error)
         raise
 
     if not _response_text(response):
@@ -2154,6 +2197,20 @@ async def perform_embedding_health_check(
         )
 
 
+class ModelNotListedError(LookupError):
+    """The endpoint answered, and its model list does not hold the configured model."""
+
+
+def _raise_for_probe_status(resp: httpx.Response, probe: str) -> None:
+    """Raise httpx's own status error for a failed credential or health probe, so the failure is classed by the
+    provider's status (a 401 as a rejected key, a 404 or 422 as a refusal of the settings, a 5xx as the provider's
+    fault) rather than by our wording."""
+    if resp.status_code >= 400:
+        raise httpx.HTTPStatusError(
+            f"{probe} returned HTTP {resp.status_code}", request=resp.request, response=resp,
+        )
+
+
 async def _probe_openai_listed_model(configuration: dict, model_name: str, provider: str | None = None) -> None:
     """Confirm ``model_name`` exists on an OpenAI-compatible ``/v1/models`` API.
 
@@ -2196,7 +2253,7 @@ async def _probe_openai_listed_model(configuration: dict, model_name: str, provi
             return
         ids = {getattr(item, "id", None) for item in data}
         if model_name not in ids:
-            raise RuntimeError(f"Model '{model_name}' is not available on this endpoint")
+            raise ModelNotListedError(f"Model '{model_name}' is not available on this endpoint")
     finally:
         close = getattr(client, "close", None)
         if close is not None:
@@ -2220,17 +2277,7 @@ async def perform_image_generation_health_check(
     model_names = iter_model_names(configuration)
 
     if not model_names:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": "No valid model names found in configuration",
-                "details": {
-                    "provider": provider,
-                    "model": model_string,
-                },
-            },
-        )
+        return _config_error(_MODEL_NAME_MISSING, model_config, model_string, error_code="invalid_request")
 
     for model_name in model_names:
         try:
@@ -2268,10 +2315,7 @@ async def perform_image_generation_health_check(
                         f"{OPENROUTER_BASE_URL}/auth/key",
                         headers={"Authorization": f"Bearer {configuration['apiKey']}"},
                     )
-                    if resp.status_code >= 400:
-                        raise RuntimeError(
-                            f"OpenRouter credential check returned HTTP {resp.status_code}"
-                        )
+                    _raise_for_probe_status(resp, "OpenRouter credential check")
             elif provider == ImageGenerationProvider.LITELLM_PROXY.value:
                 endpoint = configuration.get("endpoint", "").rstrip("/")
                 headers: dict[str, str] = {}
@@ -2280,10 +2324,7 @@ async def perform_image_generation_health_check(
                     headers["Authorization"] = f"Bearer {api_key}"
                 async with httpx.AsyncClient(timeout=30.0) as http_client:
                     resp = await http_client.get(f"{endpoint}/health", headers=headers)
-                    if resp.status_code >= 400:
-                        raise RuntimeError(
-                            f"LiteLLM Proxy health check returned HTTP {resp.status_code}"
-                        )
+                    _raise_for_probe_status(resp, "LiteLLM Proxy health check")
             else:
                 return JSONResponse(
                     status_code=400,
@@ -2326,14 +2367,7 @@ async def perform_tts_health_check(
     model_names = iter_model_names(configuration)
 
     if not model_names:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": "No valid model names found in configuration",
-                "details": {"provider": provider, "model": model_string},
-            },
-        )
+        return _config_error(_MODEL_NAME_MISSING, model_config, model_string, error_code="invalid_request")
 
     for model_name in model_names:
         try:
@@ -2372,10 +2406,7 @@ async def perform_tts_health_check(
                         f"{OPENROUTER_BASE_URL}/auth/key",
                         headers={"Authorization": f"Bearer {configuration['apiKey']}"},
                     )
-                    if resp.status_code >= 400:
-                        raise RuntimeError(
-                            f"OpenRouter credential check returned HTTP {resp.status_code}"
-                        )
+                    _raise_for_probe_status(resp, "OpenRouter credential check")
             elif provider == TTSProvider.LITELLM_PROXY.value:
                 endpoint = configuration.get("endpoint", "").rstrip("/")
                 headers = {}
@@ -2384,10 +2415,7 @@ async def perform_tts_health_check(
                     headers["Authorization"] = f"Bearer {api_key}"
                 async with httpx.AsyncClient(timeout=30.0) as http_client:
                     resp = await http_client.get(f"{endpoint}/health", headers=headers)
-                    if resp.status_code >= 400:
-                        raise RuntimeError(
-                            f"LiteLLM Proxy health check returned HTTP {resp.status_code}"
-                        )
+                    _raise_for_probe_status(resp, "LiteLLM Proxy health check")
             else:
                 return JSONResponse(
                     status_code=400,
@@ -2433,14 +2461,7 @@ async def perform_stt_health_check(
     model_names = iter_model_names(configuration)
 
     if not model_names:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": "No valid model names found in configuration",
-                "details": {"provider": provider, "model": model_string},
-            },
-        )
+        return _config_error(_MODEL_NAME_MISSING, model_config, model_string, error_code="invalid_request")
 
     for model_name in model_names:
         try:
@@ -2522,10 +2543,7 @@ async def perform_stt_health_check(
                         f"{OPENROUTER_BASE_URL}/auth/key",
                         headers={"Authorization": f"Bearer {configuration['apiKey']}"},
                     )
-                    if resp.status_code >= 400:
-                        raise RuntimeError(
-                            f"OpenRouter credential check returned HTTP {resp.status_code}"
-                        )
+                    _raise_for_probe_status(resp, "OpenRouter credential check")
             elif provider == STTProvider.LITELLM_PROXY.value:
                 endpoint = configuration.get("endpoint", "").rstrip("/")
                 headers = {}
@@ -2534,10 +2552,7 @@ async def perform_stt_health_check(
                     headers["Authorization"] = f"Bearer {api_key}"
                 async with httpx.AsyncClient(timeout=30.0) as http_client:
                     resp = await http_client.get(f"{endpoint}/health", headers=headers)
-                    if resp.status_code >= 400:
-                        raise RuntimeError(
-                            f"LiteLLM Proxy health check returned HTTP {resp.status_code}"
-                        )
+                    _raise_for_probe_status(resp, "LiteLLM Proxy health check")
             else:
                 return JSONResponse(
                     status_code=400,
@@ -2679,12 +2694,13 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
         return await checker(request, model_config, logger)
 
     except Exception as e:
-        logger.error(f"Health check failed: {str(e)}", exc_info=True)
+        logger.error("Health check failed: %s", type(e).__name__, exc_info=True)
         return JSONResponse(
             status_code=500,
             content={
                 "status": "not healthy",
-                "error": f"Health check failed: {type(e).__name__}",
+                "message": HEALTH_CHECK_FAILED_MESSAGE,
+                "error": HEALTH_CHECK_FAILED_MESSAGE,
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )

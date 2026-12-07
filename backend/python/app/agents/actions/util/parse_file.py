@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from app.api.routes.chatbot import get_model_config
 from app.config.configuration_service import ConfigurationService
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.entities import FileRecord, LlmTextContent
 from app.models.blocks import BlocksContainer
 from app.modules.parsers.csv.csv_parser import CSVParser
@@ -244,8 +245,9 @@ class FileContentParser:
 
             try:
                 blocks = await self.parse_to_block_container(file_record, raw)
-            except LLMNotConfiguredError as exc:
-                # Spreadsheets need the model while parsing; its message already says what to do.
+            except (LLMNotConfiguredError, AISettingsUnavailableError) as exc:
+                # Spreadsheets and tables need the model while parsing; its message (no model, or the settings store
+                # did not answer) already says what to do.
                 return (False, _error_list(str(exc)))
             except Exception as exc:
                 self._logger.exception("parse_to_block_container failed")

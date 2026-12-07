@@ -22,7 +22,10 @@ import {
   JWT_BEARER_GRANT,
 } from '../constants/agent-auth.constants';
 import { AgentMcpScopes, mcpDiscoveryScopes } from '../config/scopes.config';
-import { cimdEnabled } from '../services/client_metadata_document';
+import {
+  CLIENT_ASSERTION_ALGORITHMS,
+  cimdEnabled,
+} from '../services/client_metadata_document';
 import { renderAuthMd } from '../utils/auth-md';
 
 /**
@@ -172,6 +175,25 @@ export class OIDCProviderController {
       ],
       token_endpoint_auth_methods_supported: [
         'none',
+        'client_secret_basic',
+        'client_secret_post',
+        // Only metadata document clients can use it: registration takes none or a secret.
+        ...(cimdEnabled() ? ['private_key_jwt'] : []),
+      ],
+      ...(cimdEnabled()
+        ? {
+            token_endpoint_auth_signing_alg_values_supported: [
+              ...CLIENT_ASSERTION_ALGORITHMS,
+            ],
+          }
+        : {}),
+      // A public client revokes with its client_id alone; introspection needs a secret.
+      revocation_endpoint_auth_methods_supported: [
+        'none',
+        'client_secret_basic',
+        'client_secret_post',
+      ],
+      introspection_endpoint_auth_methods_supported: [
         'client_secret_basic',
         'client_secret_post',
       ],

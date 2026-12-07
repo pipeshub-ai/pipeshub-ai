@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import fakeredis.aioredis
 
-from app.services.vector_db.filters import ScopeFilterUnsupported
+from app.services.vector_db.filters import ScopeFilterUnsupported, split_metadata_keys
 from app.services.vector_db.models import (
     CollectionConfig,
     HybridSearchRequest,
@@ -197,7 +197,9 @@ class FakeEntityVectorDB:
         self._require(collection_name)
         for point_id in ids:
             if point_id in self.points:
-                self.points[point_id].payload.update(copy.deepcopy(payload))
+                top, nested = split_metadata_keys(copy.deepcopy(payload))
+                self.points[point_id].payload.update(top)
+                self.points[point_id].payload.setdefault("metadata", {}).update(nested)
 
     async def query_nearest_points(
         self, collection_name: str, requests: list[HybridSearchRequest],

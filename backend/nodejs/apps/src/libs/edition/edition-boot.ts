@@ -6,6 +6,11 @@ import { noopSeatGuard, type SeatGuard } from './seat-guard';
 import { noopSignInGate, type SignInGate } from './sign-in-gate';
 import type { AppConfig } from '../../modules/tokens_manager/config/config';
 import type { ConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
+import type {
+  JanitorDeps,
+  JanitorKv,
+  JanitorTask,
+} from '../services/janitor/types';
 
 /** Extra Content-Security-Policy sources an edition's pages load from. */
 export interface EditionCspSources {
@@ -51,6 +56,10 @@ export interface EditionBoot {
   afterListen(logger: Logger, containers: EditionContainers): Promise<void>;
   stop(logger: Logger, containers: EditionContainers): Promise<void>;
   dispose(): Promise<void>;
+  /** Janitor tasks the edition runs after the shared ones (`libs/services/janitor/registry.ts`). */
+  janitorTasks?(deps: JanitorDeps): JanitorTask[];
+  /** Where the janitor reads `dataRetention`; by default the unscoped store. */
+  janitorSettingsStore?(deps: JanitorDeps): Promise<Pick<JanitorKv, 'get'>>;
 }
 
 export const noopEditionBoot: EditionBoot = {
