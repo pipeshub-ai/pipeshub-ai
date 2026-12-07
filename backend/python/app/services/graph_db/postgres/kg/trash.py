@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from app.core.db.errors import DbTimeout
+from app.core.db.errors import LockTimeout
 from app.services.graph_db.common.utils import TRASH_LIST_OTHER_ROOT_NAMES
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.hierarchy import (
@@ -112,14 +112,14 @@ ROWS = """/* pipeshub:kg.trash_rows */ WITH page AS (SELECT * FROM jsonb_to_reco
             LEFT JOIN graph.nodes u ON u.org_id = $1 AND u.coll = 'users' AND u.id = r.deleted_by
             ORDER BY page.o"""
 ORG_APPS = "/* pipeshub:kg.trash_org_apps */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id <> $2"
-# A count asked with no cap reads every batch of the connector: as the access check's reads (``read.PROFILE``), a slow statement hands the read to the walk at once.
-LIMITS = "/* pipeshub:kg.trash_limits */ SELECT set_config('statement_timeout', '2s', true)"
 
 
 async def page(tx: Tx, org: str, connector_id: str, org_id: str, *, files_only: bool, skip: int, limit: int, after: tuple[int, str] | None,
                count_cap: int | None) -> tuple[list[dict[str, Any]], int]:
-    """``list_trashed_records``'s rows and total, as the walk's statements return them. Raises Fallback."""
-    await tx.fetchval(LIMITS)
+    """``list_trashed_records``'s rows and total, as the walk's statements return them. Raises Fallback.
+
+    The statements run under the unit's own statement limit, the one the walk would get: the walk reads every trashed record of the organisation, so a page kg cannot read in
+    that time the walk cannot either (at 10M records it read about 100 times kg's buffers). A statement past it raises (``hierarchy.answer``), instead of starting the walk."""
     app_sk = await _served(tx, org, connector_id)
     if org_id != org:
         raise Fallback("org")                          # the walk's roots name ``org_id``; kg's rows are of the organisation they were copied for (``alien``)
@@ -137,6 +137,6 @@ async def page(tx: Tx, org: str, connector_id: str, org_id: str, *, files_only: 
             raise Fallback("odd")
         shown = [{"o": r["n"], **{c: r[c] for c in ("batch", "deleted_at", "first_id", "root_count", "batch_size", "other_names")}} for r in found[skip:]]
         rows = await tx.fetch(ROWS, org, json.dumps(shown)) if shown else []
-    except DbTimeout:
-        raise Fallback("slow") from None                # past LIMITS (or a lock wait): the walk's read, an expected outcome and no error
+    except LockTimeout:
+        raise Fallback("slow") from None                # a lock wait on kg's rows: the walk reads other tables, an expected outcome and no error
     return [dict(r) for r in rows], counted["total"]

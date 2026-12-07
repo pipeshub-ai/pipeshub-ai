@@ -1,6 +1,8 @@
 import { NextFunction, RequestHandler, Response } from 'express';
-import { QueryFilter, Types } from 'mongoose';
-import { UnauthorizedError } from '../../../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  UnauthorizedError,
+} from '../../../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import { callerIdentityOf } from '../../../../../libs/types/caller-identity';
 import {
@@ -14,10 +16,14 @@ import { toCanonical } from '../../../../authz/domain/role-mapper';
 import { AccessPath, ProjectFacts } from '../../../../authz/domain/types';
 import { projectFactsOf } from '../../../../authz/loaders/project.loader';
 import { IProjectAccessPort } from '../../../../authz/ports/project-access.port';
-import { Project } from '../../../../projects/schema/project.schema';
-import { EXCLUDE_AGENT, ONLY_AGENT } from '../../../constants/constants';
-import { ChatSession } from '../../../schema/chat.session.schema';
-import { IChatSession } from '../../../types/conversation.interfaces';
+import { getProjectRepository } from '../../../../../libs/repositories/project';
+import { toDriverId } from '../../../../../libs/repositories/mongo';
+import {
+  getConversationRepository,
+  type ChatSessionDto,
+  type ListAccess,
+} from '../../../../../libs/repositories/conversation';
+import { TEMPORARY_CHAT_ACTION_ERROR } from '../../../utils/temporary-chat';
 import { ConversationNotFoundError } from '../domain/errors';
 import { Caller, ConversationOperation, GrantedRole } from '../domain/types';
 import { ScopedSession } from '../scoped-session';
@@ -54,10 +60,36 @@ const INITIATOR_OPERATIONS: Readonly<
     'linkProject',
   ]),
 };
-const SCOPED_FIELDS =
-  'orgId userId isDeleted isShared sharedWith projectId projectVisibility initiator isArchived agentKey';
+/** What a temporary chat refuses: it stays the owner's, off every list, and is removed only by its own purge route. */
+const TEMPORARY_REFUSED: ReadonlySet<ConversationOperation> =
+  new Set<ConversationOperation>([
+    'manageSharing',
+    'linkProject',
+    'rename',
+    'fork',
+    'archiveSelf',
+    'delete',
+  ]);
 
-type SessionFilter = QueryFilter<IChatSession>;
+/** What a grant keeps of the session: its identity and the fields access is decided on. */
+const scopedSessionOf = (row: ChatSessionDto): ScopedSession => ({
+  // A grant names its session by a document-store id, whichever store read it.
+  _id: toDriverId(row._id),
+  orgId: row.orgId,
+  userId: row.userId,
+  initiator: row.initiator,
+  ...(row.isDeleted !== undefined && { isDeleted: row.isDeleted }),
+  ...(row.isShared !== undefined && { isShared: row.isShared }),
+  ...(row.sharedWith !== undefined && { sharedWith: row.sharedWith }),
+  ...(row.projectId !== undefined && { projectId: row.projectId }),
+  ...(row.projectVisibility !== undefined && {
+    projectVisibility: row.projectVisibility,
+  }),
+  ...(row.isArchived !== undefined && { isArchived: row.isArchived }),
+  ...(row.agentKey !== undefined && { agentKey: row.agentKey }),
+  ...(row.sessionType !== undefined && { sessionType: row.sessionType }),
+  ...(row.isTemporary !== undefined && { isTemporary: row.isTemporary }),
+});
 
 export interface DefaultConversationGuardsDeps {
   projects: IProjectAccessPort;
@@ -68,12 +100,12 @@ export interface DefaultConversationGuardsDeps {
   teamIdsOf?: (req: AuthenticatedUserRequest) => Promise<string[]>;
 }
 
-const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
-
 const idString = (value: unknown): string | undefined => {
   if (value === null || value === undefined) return undefined;
   const text =
-    typeof value === 'string' ? value : (value as Types.ObjectId).toString();
+    typeof value === 'string'
+      ? value
+      : (value as { toString(): string }).toString();
   return text.length > 0 ? text : undefined;
 };
 
@@ -118,27 +150,24 @@ export class DefaultConversationGuards implements IConversationGuards {
             })
           : [];
         const caller: Caller = { ...base, teamIds: [] };
-        const target = { kind, agentKey: req.params.agentKey };
-        const listFilter = readFilter(caller, target, {
-          accessibleProjectIds,
-          includeOwned,
-          includeShared,
-          includeShareRows:
+        const target = listTarget(kind, req.params.agentKey);
+        const listAccess: ListAccess = {
+          ...target,
+          owned: includeOwned,
+          shareRows:
+            includeShared &&
             options.shareRows !== 'never' &&
             options.shareRows !== 'extendedOnly',
-        });
-        const sharedListFilter = options.sharedWithMeList
-          ? readFilter(caller, target, {
-              accessibleProjectIds: [],
-              includeOwned: false,
-              includeShared: true,
-              includeShareRows: true,
-            })
-          : undefined;
+          projectIds: includeShared ? accessibleProjectIds : [],
+        };
+        const sharedListAccess: ListAccess | undefined =
+          options.sharedWithMeList
+            ? { ...target, owned: false, shareRows: true, projectIds: [] }
+            : undefined;
         setConversationContext(req, {
           caller,
-          listFilter,
-          sharedListFilter,
+          listAccess,
+          sharedListAccess,
           accessibleProjectIds,
         });
       }),
@@ -189,17 +218,17 @@ export class DefaultConversationGuards implements IConversationGuards {
     if (kind === 'agent' && (agentKey ?? '') === '') {
       throw new ConversationNotFoundError();
     }
-    const session = await ChatSession.findOne({
-      _id: id,
+    const row = await getConversationRepository().findLive(
+      kind === 'chat'
+        ? { kind: 'chat' }
+        : { kind: 'agent', agentKey: agentKey as string },
+      id,
       orgId,
-      isDeleted: false,
-      ...(kind === 'chat' ? EXCLUDE_AGENT : { ...ONLY_AGENT, agentKey }),
-    })
-      .select(SCOPED_FIELDS)
-      .lean<ScopedSession>();
-    if (!session) {
+    );
+    if (!row) {
       throw new ConversationNotFoundError();
     }
+    const session = scopedSessionOf(row);
     const project = await this.projectOf(session);
     // Teams count only toward the chat's project; a team share row on the chat grants nothing here.
     const teamIds =
@@ -220,6 +249,10 @@ export class DefaultConversationGuards implements IConversationGuards {
     );
     if (!legacyAllows(kind, op, via)) {
       throw new ConversationNotFoundError();
+    }
+    // After the access check, so a stranger still cannot tell a temporary chat from a missing one.
+    if (session.isTemporary === true && TEMPORARY_REFUSED.has(op)) {
+      throw new BadRequestError(TEMPORARY_CHAT_ACTION_ERROR);
     }
     const caller: Caller = { userId, orgId, teamIds: 'unresolved' };
     setConversationContext(req, {
@@ -248,12 +281,12 @@ export class DefaultConversationGuards implements IConversationGuards {
     if (!session.projectId) {
       return null;
     }
-    const project = await Project.findOne({
-      _id: session.projectId.toString(),
-      orgId: session.orgId.toString(),
-      isDeleted: false,
-    }).lean();
-    return project ? projectFactsOf(project) : null;
+    const project = await getProjectRepository().getLive(
+      session.projectId.toString(),
+    );
+    return project && project.orgId === session.orgId.toString()
+      ? projectFactsOf(project)
+      : null;
   }
 
   private identityOf(req: AuthenticatedUserRequest): {
@@ -290,7 +323,12 @@ export function accessPaths(
   const archived = session.isArchived === true;
   // A share row grants only while the chat is shared: `isShared` alone, or a row alone, is not enough.
   const sharedRowsCount =
-    session.isShared === true && !(archived && session.agentKey !== undefined);
+    session.isShared === true &&
+    // an agent chat by its kind, or by its agent where an older row has no kind
+    !(
+      archived &&
+      (session.sessionType === 'agent' || session.agentKey !== undefined)
+    );
   for (const row of sharedRowsCount ? (session.sharedWith ?? []) : []) {
     const rowUserId = idString(row.userId);
     if (rowUserId !== undefined && rowUserId === caller.userId) {
@@ -319,66 +357,14 @@ export function accessPaths(
   return paths.filter((p) => p.role !== 'none');
 }
 
-const NO_MATCH: SessionFilter = { $and: [{ _id: { $in: [] } }] };
-
-interface ReadFilterOptions {
-  accessibleProjectIds: readonly string[];
-  includeOwned: boolean;
-  includeShared: boolean;
-  includeShareRows: boolean;
-}
-
-/** Always `{ $and: [clause] }` so a caller appending conditions cannot overwrite the access `$or`. */
-export function readFilter(
-  caller: Caller,
-  target: { kind: ListKind; agentKey?: string },
-  o: ReadFilterOptions,
-): SessionFilter {
-  const branches: Record<string, unknown>[] = [];
-  if (o.includeOwned) {
-    branches.push({ userId: oid(caller.userId) });
+/** The kind of chats a list reaches; an agent list names its agent. */
+function listTarget(
+  kind: ListKind,
+  agentKey: string | undefined,
+): Pick<ListAccess, 'kind' | 'agentKey'> {
+  if (kind !== 'agent') return { kind };
+  if (agentKey === undefined || agentKey === '') {
+    throw new Error('An agent list needs an agentKey');
   }
-  if (o.includeShared) {
-    if (o.includeShareRows) {
-      branches.push({
-        isShared: true,
-        sharedWith: { $elemMatch: { userId: oid(caller.userId) } },
-      });
-    }
-    if (o.accessibleProjectIds.length > 0) {
-      branches.push({
-        projectVisibility: 'project',
-        projectId: { $in: o.accessibleProjectIds.map(oid) },
-      });
-    }
-  }
-  if (branches.length === 0) {
-    return NO_MATCH;
-  }
-  return {
-    $and: [
-      {
-        orgId: oid(caller.orgId),
-        isDeleted: false,
-        ...kindClause(target),
-        $or: branches,
-      },
-    ],
-  };
-}
-
-function kindClause(target: {
-  kind: ListKind;
-  agentKey?: string;
-}): Record<string, unknown> {
-  if (target.kind === 'any') {
-    return {};
-  }
-  if (target.kind === 'chat') {
-    return { ...EXCLUDE_AGENT };
-  }
-  if (target.agentKey === undefined || target.agentKey === '') {
-    throw new Error('An agent filter needs an agentKey');
-  }
-  return { ...ONLY_AGENT, agentKey: target.agentKey };
+  return { kind, agentKey };
 }

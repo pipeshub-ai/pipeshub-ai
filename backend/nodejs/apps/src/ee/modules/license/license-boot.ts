@@ -10,6 +10,7 @@ import {
   type RequestHandler,
   type Response,
 } from 'express';
+import { z } from 'zod';
 import type { Container } from 'inversify';
 import { spawnDetached } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
@@ -21,6 +22,7 @@ import {
 import type { SeatGuard } from '../../../libs/edition/seat-guard';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import type { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { getIdentityPort } from '../../../libs/repositories/identity';
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
@@ -303,6 +305,20 @@ async function noticeSeats(
   }
 }
 
+// The file is checked against its signature by the install, so it passes through as sent: only its presence and
+// shape (a JSON object) are checked here.
+const installBodySchema = z.object({
+  body: z.object({
+    license: z
+      .unknown()
+      .refine(
+        (value) =>
+          typeof value === 'object' && value !== null && !Array.isArray(value),
+        'license must be the license file (a JSON object)',
+      ),
+  }),
+});
+
 /** Only an admin reads or installs the license; an OAuth app the admin authorised for something else is refused. */
 export function createLicenseRouter(
   container: Container,
@@ -379,6 +395,7 @@ export function createLicenseRouter(
   router.post(
     '/',
     ...admin,
+    ValidationMiddleware.validate(installBodySchema),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const result = await installLicense(
@@ -387,7 +404,10 @@ export function createLicenseRouter(
         );
         if (result.installed) {
           logger.info('License installed', {
-            licenseId: result.status.license?.licenseId,
+            // The file just verified and stored; the one in force may be another (a renewal installed ahead).
+            licenseId: (
+              req.body as { license: { license?: { licenseId?: unknown } } }
+            ).license.license?.licenseId,
             status: result.status.status,
             permissionSync: result.status.permissionSync,
           });
@@ -413,14 +433,15 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
   try {
     const answer = await publishPermissionSync(licenseStore);
     if (!warnedAtStart) {
-      warnedAtStart = true;
       const now = new Date();
-      for (const warning of startupWarnings(
+      for (const { message, fields } of startupWarnings(
         await licenseStatus(licenseStore, now),
         now,
       )) {
-        logger.warn(warning);
+        logger.warn(message, fields);
       }
+      // Only once they are logged: a failed status read retries them at the next check.
+      warnedAtStart = true;
     }
     if (answer && answer.allowed !== lastAllowed) {
       if (answer.allowed) {

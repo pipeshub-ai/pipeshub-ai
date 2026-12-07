@@ -144,10 +144,9 @@ export function neverInForce(
     .flatMap((l) => [l.startDate, l.endDate, l.graceEndsAt])
     .map((date) => date.getTime())
     .filter((time) => time > from && time < until);
+  // The record itself, not its id: another signed record may carry the same id.
   return ![from, ...instants].some(
-    (time) =>
-      evaluateLicenses(all, new Date(time)).effective?.licenseId ===
-      candidate.licenseId,
+    (time) => evaluateLicenses(all, new Date(time)).effective === candidate,
   );
 }
 

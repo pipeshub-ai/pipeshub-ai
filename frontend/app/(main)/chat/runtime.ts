@@ -426,6 +426,9 @@ export function buildStreamChatRequestForSlot(
     // G-03..G-05: the gates the person turned on for this message; an approval's answer carries none of its own.
     ...(toolApproval ? {} : turnGatesField(useRunGatesStore.getState().turn, effectiveAgentId ? currentState.agentGates : null)),
     ...sendFields,
+    ...(!currentSlot.convId && currentSlot.isTemporaryChat
+      ? { temporary: true }
+      : {}),
     ...(effectiveAgentId
       ? {
           agentId: effectiveAgentId,

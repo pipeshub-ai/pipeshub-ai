@@ -505,7 +505,7 @@ async def test_the_gate_is_read_once_per_resolve() -> None:
     reads: list[str] = []
 
     class Provider:
-        async def get_knowledge_hub_access_v3(self, user_key, org_id):  # noqa: ANN202
+        async def get_knowledge_hub_access_v3(self, user_key, org_id, *, transaction=None, timeout=None):  # noqa: ANN202
             reads.append("v3")
             return {"grantee_ids": [user_key], "gated_app_ids": [APP], "by_connector": {APP: ["x"]}}
 

@@ -215,6 +215,16 @@ class TestTheLookupNeverFailsTheAnswer:
         assert CONTENT_TEXT in result
         assert TITLE_LOOKUP_GAP_NOTE in result
 
+    def test_the_note_does_not_let_the_model_blame_access(self) -> None:
+        # A timed-out lookup was once told to the user as their collection being unavailable.
+        assert "says nothing about access" in TITLE_LOOKUP_GAP_NOTE
+        assert "restore access" in TITLE_LOOKUP_GAP_NOTE
+
+    def test_the_note_names_no_cause_and_claims_no_completeness(self) -> None:
+        # The lookup fails for errors as well as timeouts, and other sources may have failed too.
+        assert "time limit" not in TITLE_LOOKUP_GAP_NOTE
+        assert "complete" not in TITLE_LOOKUP_GAP_NOTE
+
     @pytest.mark.asyncio
     async def test_with_no_content_the_empty_answer_carries_the_note(self) -> None:
         result, _, _ = await _search(_empty(), EntityAccessError("db"))
@@ -300,3 +310,10 @@ async def test_a_failed_title_lookup_is_one_text_free_line(caplog, error, error_
         assert "KeyError: <message omitted>" in line.exc_text
     assert_text_free(caplog.records, *SENTINELS)
 
+
+
+def test_the_title_lookup_bound_leaves_room_for_the_grants_wait() -> None:
+    """The entity search may wait for the user's grants outside its own deadline; the lookup's outer bound covers both."""
+    from app.modules.retrieval import entity_permissions as ep
+
+    assert search_mod._TITLE_LOOKUP_TIMEOUT_SECONDS > ep.SEARCH_DEADLINE_SECONDS + ep.ACCESS_RESOLVE_CAP_SECONDS

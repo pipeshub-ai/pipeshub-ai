@@ -340,7 +340,7 @@ def test_slack_thread_escapes_control_characters(tmp_path: Path):
 
 
 def test_a_flag_names_the_release_that_breaks(tmp_path: Path):
-    releases_file = tmp_path / "sdk-test-matrix.yaml"
+    releases_file = tmp_path / "released-sdks.yaml"
     releases_file.write_text(
         "# The last released tag of each SDK.\ntypescript: v1.7.0\npython: v1.7.0  # note\n",
         encoding="utf-8",
