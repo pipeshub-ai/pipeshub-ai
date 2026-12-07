@@ -17,7 +17,8 @@
     "servicenow_sim": "Measured locally on one leg, not in CI: 9.5 min of pytest time on Neo4j (12 tests) against the ServiceNow simulator on a dev stack, 2026-10-30, plus about 4 min to make the probed people's accounts on a fresh stack; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
     "zammad_sim": "Estimated, not measured: the suite is new (24 tests against the Zammad simulator, two or three syncs of a small installation each, one permission query per probed person after each). Sized from bookstack_sim (27 tests, 18.5 min across both legs) plus about 2 min per leg to make the 14 probed people's accounts; on a local stack one Neo4j leg took 3.7 min of pytest time. Replace with the minutes from the first nightly that runs it.",
     "github_teams_sim": "Measured locally on one leg, not in CI: 8.9 min of pytest time on Neo4j (92 tests) against the GitHub simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
-    "gitlab_sim": "Measured locally on one leg, not in CI: 6.8 min of pytest time on Neo4j (86 tests) against the GitLab simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
+    "gitlab_sim": "Measured locally on one leg, not in CI: 6.8 min of pytest time on Neo4j (86 tests) against the GitLab simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it.",
+    "linear_sim": "Measured locally on one leg, not in CI: 13.3 min of pytest time on Neo4j (83 tests) against the Linear simulator on a busy host, 2026-11-26; the ArangoDB leg is assumed similar. Replace with the minutes from the first nightly that runs it."
   },
   "minutes": {
     "notion": 71.0,
@@ -56,6 +57,7 @@
     "servicenow_sim": 25.0,
     "zammad_sim": 30.0,
     "github_teams_sim": 17.8,
-    "gitlab_sim": 13.6
+    "gitlab_sim": 13.6,
+    "linear_sim": 26.6
   }
 }
