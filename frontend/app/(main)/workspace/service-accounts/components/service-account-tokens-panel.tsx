@@ -19,6 +19,8 @@ import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel 
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { ServiceTokensApi } from '../api';
+import { ServiceTokenMintExtras, ServiceTokenRowExtras } from '@/config';
+import { NO_MINT_EXTRAS, type ServiceTokenMintExtrasValue } from './service-token-extras';
 import type {
   ServiceAccount,
   ServiceToken,
@@ -104,6 +106,7 @@ export function ServiceAccountTokensPanel({
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ServiceToken | null>(null);
   const [isRevoking, setIsRevoking] = useState(false);
+  const [mintExtras, setMintExtras] = useState<ServiceTokenMintExtrasValue>(NO_MINT_EXTRAS);
 
   const refresh = useCallback(async () => {
     if (!account) return;
@@ -132,6 +135,7 @@ export function ServiceAccountTokensPanel({
       setCustomDays('');
       setCopied(false);
       setRevokeTarget(null);
+      setMintExtras(NO_MINT_EXTRAS);
       return;
     }
     void refresh();
@@ -152,6 +156,7 @@ export function ServiceAccountTokensPanel({
     setIsMinting(true);
     try {
       const result = await ServiceTokensApi.create({
+        ...mintExtras.fields,
         serviceAccountId: account.id,
         name: tokenName.trim(),
         scopes: selectedScopes,
@@ -161,13 +166,14 @@ export function ServiceAccountTokensPanel({
       setShowMintForm(false);
       setTokenName('');
       setSelectedScopes([]);
+      setMintExtras(NO_MINT_EXTRAS);
       void refresh();
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.serviceAccounts.tokens.mintErrorTitle'));
     } finally {
       setIsMinting(false);
     }
-  }, [account, tokenName, selectedScopes, expiryDays, refresh, addToast, t]);
+  }, [account, tokenName, selectedScopes, expiryDays, mintExtras, refresh, addToast, t]);
 
   const handleRevoke = useCallback(
     async (token: ServiceToken) => {
@@ -254,7 +260,7 @@ export function ServiceAccountTokensPanel({
   }, [availableScopeNames]);
 
   const canMint =
-    tokenName.trim().length > 0 && selectedScopes.length > 0 && expiryDays !== null;
+    tokenName.trim().length > 0 && selectedScopes.length > 0 && expiryDays !== null && mintExtras.ready;
   const customDaysInvalid = expiryChoice === 'custom' && customDays.trim() !== '' && expiryDays === null;
   const customDaysMessageId = useId();
 
@@ -515,6 +521,8 @@ export function ServiceAccountTokensPanel({
               )}
             </FormField>
 
+            {account && <ServiceTokenMintExtras serviceAccountId={account.id} onChange={setMintExtras} />}
+
             <Flex gap="2" justify="end">
               <Button
                 size="2"
@@ -561,8 +569,7 @@ export function ServiceAccountTokensPanel({
             return (
               <Flex
                 key={token.id}
-                align="center"
-                justify="between"
+                direction="column"
                 gap="3"
                 style={{
                   border: '1px solid var(--olive-3)',
@@ -570,6 +577,7 @@ export function ServiceAccountTokensPanel({
                   padding: 'var(--space-3)',
                 }}
               >
+              <Flex align="center" justify="between" gap="3">
                 <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
                   <Flex align="center" gap="2">
                     <Text size="2" weight="medium">
@@ -608,6 +616,17 @@ export function ServiceAccountTokensPanel({
                 >
                   <MaterialIcon name="delete" size={16} />
                 </IconButton>
+              </Flex>
+              {account && (
+                <ServiceTokenRowExtras
+                  serviceAccountId={account.id}
+                  token={token}
+                  onTokenChange={(updated) =>
+                    setTokens((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+                  }
+                  onRefresh={() => void refresh()}
+                />
+              )}
               </Flex>
             );
           })}
