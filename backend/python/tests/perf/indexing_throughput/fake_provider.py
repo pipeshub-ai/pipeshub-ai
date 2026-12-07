@@ -63,6 +63,7 @@ class Bucket:
         self.t = time.monotonic()
 
     def _refill(self, now: float) -> None:
+        now = max(now, self.t)          # a caller with an older clock reading must not take credit back
         self.level = min(self.cap, self.level + (now - self.t) * self.rate)
         self.t = now
 
@@ -100,6 +101,8 @@ class State:
         self.batch_sizes: dict[int, int] = {}      # inputs per accepted request -> count
         self.in_flight = 0
         self.peak_in_flight = 0
+        self.bodies_started = 0       # requests whose receipt began, before the body is read
+        self.bodies_cut = 0           # requests whose sender went away before the body was complete
         rng = np.random.default_rng(11)
         bank = rng.standard_normal((4096, s.dim)).astype(np.float32)
         self.bank = bank / np.linalg.norm(bank, axis=1, keepdims=True)
@@ -134,9 +137,11 @@ async def embeddings(request: web.Request) -> web.Response:
     received = time.monotonic()                     # the receipt clock: before the body is read
     st: State = request.app[BOX]["state"]
     s = st.s
+    st.bodies_started += 1
     try:
         body = await request.json()
     except (ConnectionResetError, asyncio.CancelledError):
+        st.bodies_cut += 1
         # The sender went away mid-body (the driver cancels its in-flight requests when the run ends). There is nothing
         # to count or answer; returning quietly keeps a traceback per cut request out of the provider log.
         return web.Response(status=499)
@@ -150,7 +155,8 @@ async def embeddings(request: web.Request) -> web.Response:
     row[OFF_TOK] += tokens
     if is_query:
         row[Q_OFF_REQ] += 1
-    wait = max(st.req.wait_for(1, received), st.tok.wait_for(tokens, received))
+    now = time.monotonic()            # admission time: the bucket clocks never run on the (older) receipt clock
+    wait = max(st.req.wait_for(1, now), st.tok.wait_for(tokens, now))
     if wait > 0:
         row[LIM_REQ] += 1
         row[LIM_TOK] += tokens
@@ -163,10 +169,10 @@ async def embeddings(request: web.Request) -> web.Response:
             headers.update({
                 "x-ratelimit-limit-requests": str(int(s.rpm)),
                 "x-ratelimit-remaining-requests": str(max(0, int(st.req.level))),
-                "x-ratelimit-reset-requests": _fmt_reset(st.req.wait_for(1, received)),
+                "x-ratelimit-reset-requests": _fmt_reset(st.req.wait_for(1, now)),
                 "x-ratelimit-limit-tokens": str(int(s.tpm)),
                 "x-ratelimit-remaining-tokens": str(max(0, int(st.tok.level))),
-                "x-ratelimit-reset-tokens": _fmt_reset(st.tok.wait_for(tokens, received)),
+                "x-ratelimit-reset-tokens": _fmt_reset(st.tok.wait_for(tokens, now)),
             })
         return web.json_response(
             {"error": {"message": "Rate limit reached (bench)", "type": "requests", "param": None, "code": "rate_limit_exceeded"}},
@@ -222,6 +228,7 @@ async def stats(request: web.Request) -> web.Response:
         },
         "batch_sizes": {str(k): v for k, v in sorted(st.batch_sizes.items())},
         "peak_in_flight": st.peak_in_flight,
+        "bodies_started": st.bodies_started, "bodies_cut": st.bodies_cut,
         "timeline": {str(k): v for k, v in sorted(st.timeline.items())},
     })
 

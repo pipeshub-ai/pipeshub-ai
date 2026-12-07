@@ -27,6 +27,7 @@ import asyncio
 import collections
 import json
 import logging
+import math
 import os
 import socket
 import subprocess
@@ -34,6 +35,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -79,7 +81,7 @@ def pct(values: list[float], q: float) -> float | None:
     if not values:
         return None
     ordered = sorted(values)
-    rank = max(0, min(len(ordered) - 1, int(round(q / 100.0 * len(ordered) + 0.5)) - 1))
+    rank = max(0, min(len(ordered) - 1, math.ceil(q / 100.0 * len(ordered)) - 1))
     return ordered[rank]
 
 
@@ -152,14 +154,26 @@ def _wait_for(path: Path, timeout: float) -> None:
         time.sleep(0.05)
 
 
+def _governed(vectors: Any) -> Any:
+    """The vector store behind the production traffic governor when this tree has one, else as it is.
+
+    The driver is the same file in every tree that carries the harness, and not every tree has the governor: a missing
+    module must not stop the embedding cases, so the store then runs ungoverned (the embedding numbers do not pass through it).
+    """
+    try:
+        from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
+    except ImportError:
+        return vectors
+    return govern_vector_traffic(vectors, VectorLane.INDEXING)
+
+
 async def _build_store(sc: Scenario, server: str, model: str):
     """The production ``VectorStore`` pointed at the fake provider, built while the provider enforces nothing."""
     logging.getLogger().setLevel(logging.ERROR)
     from app.modules.transformers import vectorstore as vsmod
     from app.services.vector_db.qdrant.qdrant import _QDRANT_CAPABILITIES
-    from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
 
-    vectors = govern_vector_traffic(_Vectors(_QDRANT_CAPABILITIES), VectorLane.INDEXING)
+    vectors = _governed(_Vectors(_QDRANT_CAPABILITIES))
     registry = SimpleNamespace(strategy=None, manifest_store=None, list_managed_collections=None)
     vs = vsmod.VectorStore(logging.getLogger("embed-bench"), _Config(), _Graph(), registry, vectors)
     config = {"provider": sc.provider, "isDefault": True, "configuration": {
@@ -311,8 +325,20 @@ async def child_stub(sc: Scenario, k: int, server: str, duration: float, sync_di
     return {"role": "stub", "index": k, "sent": sent, "ok": ok, "limited": limited, "completed": 0, "failed": 0}
 
 
+def scenario_arg(sc: Scenario) -> str:
+    """A scenario as one command-line value, so a child runs the scenario the parent was given, not the registry's entry."""
+    return json.dumps(asdict(sc), sort_keys=True)
+
+
+def scenario_from_arg(text: str) -> Scenario:
+    raw = json.loads(text)
+    for name in ("latency", "records"):
+        raw[name] = tuple(raw[name])
+    return Scenario(**raw)
+
+
 def child_main(args: argparse.Namespace) -> None:
-    sc = all_scenarios()[args.scenario]
+    sc = scenario_from_arg(args.scenario_json) if getattr(args, "scenario_json", "") else all_scenarios()[args.scenario]
     sync_dir = Path(args.sync_dir)
     if args.role == "index":
         res = asyncio.run(child_index(sc, args.index, args.server, args.duration, sync_dir, args.seed))
@@ -358,7 +384,8 @@ def run_scenario(
         http_json(f"{server}/config", {"rpm": 1e9, "tpm": 1e12, "base_ms": 1, "per_token_ms": 0})
         base = [sys.executable, "-m", "tests.perf.indexing_throughput.driver", "--child", "--scenario", case_id, "--server", server,
                 "--duration", str(duration), "--sync-dir", str(sync), "--seed", str(seed), "--stub-requests", str(stub_requests),
-                "--stub-concurrency", str(stub_concurrency)]
+                "--stub-concurrency", str(stub_concurrency),
+                "--scenario-json", scenario_arg(sc)]
         roles = [("index", k) for k in range(sc.processes)] if worker == "vectorstore" else [("stub", k) for k in range(sc.processes)]
         if sc.query_rpm_frac and worker == "vectorstore":
             roles.append(("query", sc.processes))
@@ -446,6 +473,7 @@ def main() -> None:
     ap.add_argument("--sync-dir", default="")
     ap.add_argument("--stub-requests", type=int, default=0)
     ap.add_argument("--stub-concurrency", type=int, default=1)
+    ap.add_argument("--scenario-json", default="")
     args = ap.parse_args()
     if args.child:
         child_main(args)

@@ -110,7 +110,8 @@ def evaluate_search(row: dict[str, Any], b: dict[str, Any] | None = None) -> dic
     return _verdict(reasons, {"query_limited": row["query_limited"], "query_p95_ms": p95, "query_p95_baseline_ms": base})
 
 
-def check_expected_fail(case_id: str, verdict: dict[str, Any], b: dict[str, Any] | None = None) -> list[str]:
+def check_expected_fail(case_id: str, verdict: dict[str, Any], b: dict[str, Any] | None = None,
+                        window: dict[str, Any] | None = None) -> list[str]:
     """Problems with a result that must be a FAIL on today's code, as ``reason: text`` lines (empty when it is as expected).
 
     The row must FAIL; every reason it gives must be one the row is allowed to give (``allowed`` is wider than ``any_of`` on purpose, see ``expected_fail_note`` in ``budgets.json``); and at least one must be one the row is
@@ -127,6 +128,9 @@ def check_expected_fail(case_id: str, verdict: dict[str, Any], b: dict[str, Any]
     stray = [r for r in reasons if r not in spec["allowed"]]
     if stray:
         problems.append(f"unexpected_reason: {case_id} failed with {stray}, allowed {spec['allowed']}")
+    stray_window = [r for r in (window or {}).get("reasons", []) if r not in spec["allowed"]]
+    if stray_window:
+        problems.append(f"unexpected_reason: {case_id} window gate reported {stray_window}, allowed {spec['allowed']}")
     if not set(reasons) & set(spec["any_of"]):
         problems.append(f"unexpected_reason: {case_id} failed with {reasons}, expected at least one of {spec['any_of']}")
     return problems

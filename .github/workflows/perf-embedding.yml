@@ -56,7 +56,8 @@ jobs:
 
       - name: Validate inputs
         run: |
-          [[ "$DURATION_INPUT" =~ ^[0-9]+$ ]] && [ "$DURATION_INPUT" -ge 30 ] || { echo "duration must be a whole number of at least 30"; exit 1; }
+          # At most 1200: a case runs the duration plus start-up and drain, and each case has a 1500 s test timeout.
+          [[ "$DURATION_INPUT" =~ ^[0-9]+$ ]] && [ "$DURATION_INPUT" -ge 30 ] && [ "$DURATION_INPUT" -le 1200 ] || { echo "duration must be a whole number from 30 to 1200"; exit 1; }
           [[ "$SEED_INPUT" =~ ^[0-9]+$ ]] || { echo "seed must be a whole number"; exit 1; }
 
       - name: Set up Python 3.12
@@ -101,12 +102,14 @@ jobs:
           python -m pytest "${args[@]}" --timeout=1500 -rs --junitxml="$RUNNER_TEMP/embed-perf/junit.xml"
 
       - name: No skipped case, and every case ran
-        if: ${{ always() && hashFiles(format('{0}/embed-perf/junit.xml', runner.temp)) != '' }}
+        # always(), and no hashFiles: hashFiles reads only the workspace, not runner.temp, and a missing report must fail the step.
+        if: always()
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/embed-perf/junit.xml" --collected "$RUNNER_TEMP/embed-perf/collected"
 
       - name: Job summary
-        if: ${{ !cancelled() && hashFiles(format('{0}/embed-perf/embed.jsonl', runner.temp)) != '' }}
+        if: ${{ !cancelled() }}
         run: |
+          [ -f "$RUNNER_TEMP/embed-perf/embed.jsonl" ] || { echo "no result rows were written"; exit 0; }
           {
             echo '### Embedding throughput'
             echo

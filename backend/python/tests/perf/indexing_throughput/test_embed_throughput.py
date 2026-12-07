@@ -61,7 +61,7 @@ def test_t1(case: str, tmp_path: Path) -> None:
     assert row["offered_requests"] > 0, f"{case}: the provider received nothing; the driver measured nothing"
     expected = gates.budgets()["expected_fail_before_limiter"]
     if case in expected:
-        problems = gates.check_expected_fail(case, verdict)
+        problems = gates.check_expected_fail(case, verdict, window=window)
         assert not problems, "\n".join(problems)
     else:
         assert verdict["verdict"] == "PASS", f"{case}: {verdict['reasons']} {verdict['numbers']}"

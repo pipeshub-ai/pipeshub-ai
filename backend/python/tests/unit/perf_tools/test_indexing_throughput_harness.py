@@ -86,6 +86,17 @@ def test_a_body_cut_off_by_the_sender_leaves_no_traceback_in_the_provider_log(tm
     import json
     import socket
     import time
+    import urllib.request
+
+    def stats() -> dict:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/stats", timeout=5) as r:
+            return json.loads(r.read())
+
+    def until(condition, what: str) -> None:
+        deadline = time.monotonic() + 15
+        while not condition():
+            assert time.monotonic() < deadline, f"timed out waiting for {what}"
+            time.sleep(0.02)
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -95,20 +106,15 @@ def test_a_body_cut_off_by_the_sender_leaves_no_traceback_in_the_provider_log(tm
         proc = subprocess.Popen([sys.executable, "-m", "tests.perf.indexing_throughput.fake_provider", "--port", str(port)],
                                 cwd=driver.PYTHON_ROOT, stdout=fh, stderr=subprocess.STDOUT)
         try:
-            for _ in range(100):
-                try:
-                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-                    break
-                except OSError:
-                    time.sleep(0.1)
+            until(lambda: _answers(port), "the provider to listen")
             body = json.dumps({"model": "m", "input": ["x" * 100] * 5000}).encode()
-            for cut in (0.1, 0.5, 0.9):
+            for n, cut in enumerate((0.1, 0.5, 0.9), start=1):
                 with socket.create_connection(("127.0.0.1", port)) as c:
                     c.sendall(b"POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
                               b"Content-Length: %d\r\n\r\n" % len(body) + body[: int(len(body) * cut)])
-                    time.sleep(0.2)
+                    until(lambda n=n: stats()["bodies_started"] == n, f"request {n} to reach the provider")
                     c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")  # close with a reset
-                time.sleep(0.3)
+                until(lambda n=n: stats()["bodies_cut"] == n, f"cut body {n} to be handled")
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -116,13 +122,27 @@ def test_a_body_cut_off_by_the_sender_leaves_no_traceback_in_the_provider_log(tm
     assert "Traceback" not in text and "Connection lost" not in text, text[:2000]
 
 
+def _answers(port: int) -> bool:
+    import socket
+
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+        return True
+    except OSError:
+        return False
+
+
 async def test_load_is_counted_at_receipt_not_at_completion() -> None:
     """A request still in flight is already offered, in the second it arrived."""
     client = await _client(base_ms=1500.0)
     try:
         slow = asyncio.create_task(_post(client))
-        await asyncio.sleep(0.3)
-        stats = await (await client.get("/stats")).json()
+        deadline = asyncio.get_running_loop().time() + 10
+        while True:
+            stats = await (await client.get("/stats")).json()
+            if stats["offered_requests"] or asyncio.get_running_loop().time() > deadline:
+                break
+            await asyncio.sleep(0)
         assert stats["offered_requests"] == 1, "the request in flight was not counted at receipt"
         assert stats["timeline"]["0"][fp.OFF_REQ] == 1
         assert await slow == 200
@@ -214,24 +234,52 @@ def _verdict(reasons: list[str]) -> dict:
     return {"verdict": "FAIL" if reasons else "PASS", "reasons": reasons, "numbers": {}}
 
 
-def test_expected_fail_rows_are_exactly_the_t1_rows() -> None:
-    expected = gates.budgets()["expected_fail_before_limiter"]
-    assert set(expected) == set(T1_IDS), "only the throughput rows are expected to fail before the limiter"
+def _check_expected_rows(expected: dict) -> None:
+    """Only throughput rows may be listed (a promoted row is removed from the list and stays in ``T1_IDS``)."""
+    assert set(expected) <= set(T1_IDS), "only the throughput rows are expected to fail before the limiter"
     assert not set(expected) & {f"parity-{k}" for k in PARITY} and not set(expected) & set(PARITY)
     for case, spec in expected.items():
         assert set(spec["any_of"]) <= set(spec["allowed"]) <= {"under_target", "throttled", "failed_records"}, case
 
 
-def test_widened_allowed_sets_are_the_documented_ones() -> None:
+def _check_widened(b: dict) -> None:
     """``allowed`` is wider than ``any_of`` only for ``a_fast-*`` (adds under_target) and ``run4-p4`` (adds failed_records)."""
-    b = gates.budgets()
     assert "under_target" in b["expected_fail_note"] and "failed_records" in b["expected_fail_note"]
     wider = {c: sorted(set(s["allowed"]) - set(s["any_of"])) for c, s in b["expected_fail_before_limiter"].items()
              if set(s["allowed"]) - set(s["any_of"])}
-    assert wider == {"a_fast-r4": ["under_target"], "a_fast-r16": ["under_target"], "run4-p4": ["failed_records"]}
+    documented = {"a_fast-r4": ["under_target"], "a_fast-r16": ["under_target"], "run4-p4": ["failed_records"]}
+    assert wider == {c: v for c, v in documented.items() if c in b["expected_fail_before_limiter"]}
+
+
+def test_expected_fail_rows_are_the_t1_rows_still_listed() -> None:
+    _check_expected_rows(gates.budgets()["expected_fail_before_limiter"])
+
+
+def test_widened_allowed_sets_are_the_documented_ones() -> None:
+    _check_widened(gates.budgets())
+
+
+def test_promoting_a_row_keeps_the_suite_green() -> None:
+    """Deleting a row's entry (the README's step when a row starts to pass) must not break the structural checks."""
+    import copy
+
+    b = copy.deepcopy(gates.budgets())
+    del b["expected_fail_before_limiter"]["a_fast-r4"]
+    del b["expected_fail_before_limiter"]["run4-p4"]
+    _check_expected_rows(b["expected_fail_before_limiter"])
+    _check_widened(b)
+
+
+def test_a_window_reason_outside_the_allowed_set_fails_an_expected_fail_row() -> None:
+    """``run4-p4`` may not give ``over_limit_60s``: the window gate's reasons are judged against the same allowed set."""
+    assert not gates.check_expected_fail("run4-p4", _verdict(["under_target"]), window=_verdict([]))
+    problems = gates.check_expected_fail("run4-p4", _verdict(["under_target"]), window=_verdict(["over_limit_60s"]))
+    assert problems and "window gate" in problems[0], problems
 
 
 def test_a_t1_row_that_passes_fails_the_expected_fail_check() -> None:
+    if "a_fast-r4" not in gates.budgets()["expected_fail_before_limiter"]:
+        pytest.skip("a_fast-r4 was promoted to a required PASS")
     problems = gates.check_expected_fail("a_fast-r4", _verdict([]))
     assert problems and problems[0].startswith("unexpected_pass"), problems
 
@@ -249,6 +297,8 @@ def test_a_t1_row_that_passes_fails_the_expected_fail_check() -> None:
     ("t1e", ["failed_records"], False),
 ])
 def test_expected_fail_reason_codes(case: str, reasons: list[str], ok: bool) -> None:
+    if case not in gates.budgets()["expected_fail_before_limiter"]:
+        pytest.skip(f"{case} was promoted to a required PASS")
     assert (not gates.check_expected_fail(case, _verdict(reasons))) is ok
 
 
@@ -305,11 +355,54 @@ def test_driver_runs_several_processes_against_one_provider(tmp_path: Path) -> N
     assert sum(x[fp.OFF_REQ] for x in row["timeline"].values()) == sent
 
 
+def test_pct_is_nearest_rank() -> None:
+    samples = [float(i) for i in range(1, 21)]
+    assert driver.pct(samples, 95) == 19.0 and driver.pct(samples, 50) == 10.0 and driver.pct(samples, 100) == 20.0
+    assert driver.pct([7.0], 95) == 7.0 and driver.pct([], 95) is None
+    assert driver.pct([1.0, 2.0, 3.0, 4.0], 50) == 2.0
+
+
+def test_a_late_reader_cannot_take_credit_back_from_the_bucket() -> None:
+    """Two requests read their bodies out of order: the one with the older clock reading must not lower the level."""
+    b = fp.Bucket(60.0, 10.0)
+    t = b.t
+    b.take(5)
+    b.wait_for(1, t + 3.0)
+    level, clock = b.level, b.t
+    b.wait_for(1, t + 1.0)
+    assert b.level >= level and b.t == clock, (b.level, level)
+
+
+def test_the_child_runs_the_scenario_the_parent_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An override of a registered scenario reaches the child process, not the registry's entry under the same name."""
+    sc = replace(SCENARIOS["run4-p1"], records=(0,), docs_per_record=7, provider="openAICompatible")
+    assert driver.scenario_from_arg(driver.scenario_arg(sc)) == sc
+    seen: list = []
+
+    async def fake_index(scenario, *_a, **_k) -> dict:
+        seen.append(scenario)
+        return {"role": "index"}
+
+    monkeypatch.setattr(driver, "child_index", fake_index)
+    args = driver.argparse.Namespace(scenario="run4-p1", scenario_json=driver.scenario_arg(sc), role="index", index=0,
+                                     server="x", duration=1.0, sync_dir="x", seed=1)
+    driver.child_main(args)
+    assert seen == [sc] and seen[0].records == (0,) and seen[0].docs_per_record == 7
+
+
+def test_the_driver_runs_where_the_vector_traffic_governor_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tree without ``app.services.vector_db.traffic`` runs the embedding cases with the store as it is."""
+    monkeypatch.setitem(sys.modules, "app.services.vector_db.traffic", None)       # an import of it raises ImportError
+    marker = object()
+    assert driver._governed(marker) is marker
+
+
 def test_driver_reports_a_process_that_fails_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(driver, "READY_TIMEOUT_S", 20.0)
     sc = replace(SCENARIOS["run4-p1"], records=(1,))
+    monkeypatch.setattr(driver, "scenario_arg", lambda _sc: "{not json")           # the child cannot read its scenario
     with pytest.raises(RuntimeError, match="exited"):
-        driver.run_scenario("no-such-case", sc, 2, worker="stub", work_dir=tmp_path)
+        driver.run_scenario("run4-p1", sc, 2, worker="stub", work_dir=tmp_path)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -322,6 +415,12 @@ def test_workflow_is_wired() -> None:
     assert "tests/perf/indexing_throughput" in text and "assert_no_skips.py" in text and "--collected" in text
     assert "pull_request" not in text, "a 90 s-per-case benchmark does not run on pull requests"
     assert "FASTEMBED_CACHE_PATH:" in text and "Cache fastembed model" in text, "the sparse model comes from a cache, not the hub, every night"
+    assert "hashFiles(format('{0}/" not in text and "hashFiles(runner.temp" not in text, "hashFiles reads only the workspace, never runner.temp"
+    report_step = text.split("No skipped case, and every case ran", 1)[1].split("- name:", 1)[0]
+    assert "if: always()" in report_step, "a missing junit report must fail the step, not skip it"
+    longest = int(re.search(r'"\$DURATION_INPUT" -le (\d+)', text).group(1))
+    timeout = int(re.search(r"--timeout=(\d+)", text).group(1))
+    assert longest + 180 <= timeout, "a case at the longest accepted duration must fit its test timeout"
     indexing = (WORKFLOWS / "perf-indexing.yml").read_text()
     runner = re.search(r"^\s*runs-on: runs-on=.*?/(runner=[\w-]+)/", indexing, re.M)
     assert runner and re.search(rf"^\s*runs-on: runs-on=.*?/{runner.group(1)}/", text, re.M), "the 4-CPU runner of perf-indexing.yml"
