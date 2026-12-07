@@ -596,54 +596,72 @@ export const processUploadsInBackground = async (
     const response = await connectorCommand.execute();
 
     if (response.statusCode === 200 || response.statusCode === 201) {
-      // Python may partially fail: a 200 can still carry `failedFiles` (the
-      // exact filePaths it could not create). Split the batch so we only report
-      // the records that truly succeeded as processed, and report the rest as
-      // failed — instead of claiming success for every file.
-      const responseBody = (response.data ?? {}) as {
+      // Python may partially fail: a 200 can still name files it could not
+      // create or skipped. Split the batch so we only report the records that
+      // truly succeeded as processed, and report the rest as failed — instead
+      // of claiming success for every file.
+      type OutcomeLists = {
         failedFiles?: unknown;
+        failedRecordKeys?: unknown;
         skippedFiles?: unknown;
-        data?: { failedFiles?: unknown; skippedFiles?: unknown };
       };
-      const failedPathList =
-        (Array.isArray(responseBody.failedFiles) && responseBody.failedFiles) ||
-        (Array.isArray(responseBody.data?.failedFiles) &&
-          responseBody.data?.failedFiles) ||
-        [];
-      const failedPathSet = new Set(
-        (failedPathList as unknown[]).filter(
-          (p): p is string => typeof p === 'string' && p.length > 0,
-        ),
+      const responseBody = (response.data ?? {}) as OutcomeLists & {
+        data?: OutcomeLists;
+      };
+      const listOf = (field: keyof OutcomeLists): unknown[] | undefined => {
+        const top = responseBody[field];
+        if (Array.isArray(top)) return top as unknown[];
+        const nested = responseBody.data?.[field];
+        return Array.isArray(nested) ? (nested as unknown[]) : undefined;
+      };
+      const nonEmpty = (v: unknown): v is string =>
+        typeof v === 'string' && v.length > 0;
+
+      // One upload can hold two files with the same path (the same name twice),
+      // so outcomes are matched by record key. A path names a file only when no
+      // other file in the batch has it; an ambiguous path-only entry matches
+      // nothing, which keeps both storage documents rather than purging the
+      // one a created record points at.
+      const pathCounts = new Map<string, number>();
+      for (const pf of processedFiles) {
+        pathCounts.set(pf.filePath, (pathCounts.get(pf.filePath) ?? 0) + 1);
+      }
+      const keyOfUniquePath = (path: unknown): string | undefined =>
+        nonEmpty(path) && pathCounts.get(path) === 1
+          ? processedFiles.find((pf) => pf.filePath === path)?.record._key
+          : undefined;
+
+      const failedKeyList = listOf('failedRecordKeys');
+      const failedKeys = new Set<string>(
+        failedKeyList
+          ? failedKeyList.filter(nonEmpty)
+          : (listOf('failedFiles') ?? []).map(keyOfUniquePath).filter(nonEmpty),
       );
 
-      // Files the indexing service SKIPPED because a record with the same name
-      // already exists in the target KB/folder (or collided within the batch).
-      // These are not errors but must be reported so the user knows they were
-      // not added — otherwise they'd wrongly appear as succeeded.
-      const skippedList =
-        (Array.isArray(responseBody.skippedFiles) && responseBody.skippedFiles) ||
-        (Array.isArray(responseBody.data?.skippedFiles) &&
-          responseBody.data?.skippedFiles) ||
-        [];
-      const skippedPathSet = new Set(
-        (skippedList as unknown[])
-          .map((s) =>
-            s && typeof s === 'object'
-              ? (s as { filePath?: unknown }).filePath
-              : s,
-          )
-          .filter((p): p is string => typeof p === 'string' && p.length > 0),
+      // Skipped: a record with the same name already exists in the target
+      // location, or an earlier file in this batch took the name.
+      const skippedKeys = new Set<string>(
+        (listOf('skippedFiles') ?? [])
+          .map((s: unknown) => {
+            if (s === null || typeof s !== 'object') return keyOfUniquePath(s);
+            const entry = s as { recordKey?: unknown; filePath?: unknown };
+            return nonEmpty(entry.recordKey)
+              ? entry.recordKey
+              : keyOfUniquePath(entry.filePath);
+          })
+          .filter(nonEmpty),
       );
 
       const pythonFailedFiles = processedFiles.filter((pf) =>
-        failedPathSet.has(pf.filePath),
+        failedKeys.has(pf.record._key),
       );
       const pythonSkippedFiles = processedFiles.filter(
-        (pf) => !failedPathSet.has(pf.filePath) && skippedPathSet.has(pf.filePath),
+        (pf) =>
+          !failedKeys.has(pf.record._key) && skippedKeys.has(pf.record._key),
       );
       const succeededFiles = processedFiles.filter(
         (pf) =>
-          !failedPathSet.has(pf.filePath) && !skippedPathSet.has(pf.filePath),
+          !failedKeys.has(pf.record._key) && !skippedKeys.has(pf.record._key),
       );
 
       // Stream a terminal per-file event for every file in this batch: success

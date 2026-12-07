@@ -931,11 +931,6 @@ input.secret-field-masked::placeholder {
   }
 }
 
-/* The composer row scrolls when its content outgrows it. */
-.chat-composer-row {
-  overflow-y: auto;
-}
-
 .kb-search-input::placeholder {
   color: var(--gray-11);
 }

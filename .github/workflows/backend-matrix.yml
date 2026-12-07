@@ -243,6 +243,9 @@ on:
       - 'backend/python/tests/permissions/limit_reach.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/conftest.py'
+      - 'backend/python/tests/permissions/layers.py'
+      - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
       - 'backend/python/tests/unit/services/cache/test_accessible_records_cache.py'
       - 'backend/python/tests/permissions/scenarios/**'
       - 'backend/python/tests/harness_replay/search.py'
@@ -475,6 +478,9 @@ jobs:
       KAFKA_IT_BOOTSTRAP: localhost:29192
       ETCD_IT_URL: http://localhost:2389
       QDRANT_HOST: localhost
+      # The vector suite's names: REST is the host port mapped to 6333, gRPC the one mapped to 6334 (see the compose file).
+      QDRANT_PORT: '6343'
+      QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
 

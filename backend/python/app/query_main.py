@@ -41,9 +41,11 @@ from app.utils.env_flags import (
     env_flag,
     validate_env_flags,
 )
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.log_redaction import log_safe_validation_errors
 from app.utils.logger import install_log_redaction
 from app.utils.request_context import set_service_suffix
+from harness_core.logs import HarnessLog
 
 set_service_suffix("-qs")
 from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
@@ -214,6 +216,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: no generation-2 collection walks it again (an agent's knowledge hub reads decode
+    # thousands of rows, and each such collection held the loop 170-390 ms). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
 
     # A malformed harness flag stops the service here, not on the first request that reads it.
     validate_env_flags()

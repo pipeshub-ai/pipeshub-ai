@@ -33,6 +33,7 @@ import numpy as np
 from pdfminer.pdfdevice import PDFDevice
 from pdfminer.pdfinterp import PDFPageInterpreter
 from pdfplumber import utils as pdfplumber_utils
+from pdfplumber.page import CroppedPage
 from PIL import Image
 
 if TYPE_CHECKING:
@@ -109,6 +110,9 @@ _RASTER_WINDOW_PAGES = 16
 # (~1.5 MB each), so a wider window means fewer whole-document opens per render.
 MODEL_DPI = 72
 MODEL_RASTER_WINDOW_PAGES = 32
+# Pages per layout-model call: a batch gives the same boxes for ~10% less CPU a
+# page. A divisor of MODEL_RASTER_WINDOW_PAGES, so a batch stays in one window.
+MODEL_BATCH_PAGES = 4
 
 # A page carrying more vector primitives than this is a CAD/GIS drawing sheet
 # rather than a document page, and has no document layout to recover: the
@@ -1527,6 +1531,19 @@ def extract_layout_regions(
     raster_cache: Optional[DocumentRasterCache] = None,
     model_raster_cache: Optional[DocumentRasterCache] = None,
 ) -> List[LayoutRegion]:
+    try:
+        return _extract_layout_regions(page, pdf_path, raster_cache, model_raster_cache)
+    finally:
+        # The entry holds the page's object lists, which the caller frees with page.close().
+        _OBJECT_BOXES.pop(page, None)
+
+
+def _extract_layout_regions(
+    page: "Page",
+    pdf_path: Optional[str],
+    raster_cache: Optional[DocumentRasterCache],
+    model_raster_cache: Optional[DocumentRasterCache],
+) -> list[LayoutRegion]:
     page_w = float(page.width)
     page_h = float(page.height)
 
@@ -1635,8 +1652,11 @@ def extract_layout_regions(
         all_words=all_words,
     )
     if model_boxes:
+        pictures = model_boxes["picture"]
+        if model_boxes.get("gate_only"):
+            pictures = _gate_pictures_outside(pictures, image_regions, page_w, page_h)
         image_regions, table_regions = _prefer_model_pictures(
-            image_regions, table_regions, model_boxes["picture"], page_w, page_h,
+            image_regions, table_regions, pictures, page_w, page_h,
             table_boxes=model_boxes["table"],
         )
 
@@ -2606,7 +2626,7 @@ def _split_stacked_table(
 
     def _is_prose_row(row: "Row") -> bool:
         try:
-            words = table.page.crop(row.bbox, strict=False).extract_words()
+            words = _crop(table.page, row.bbox).extract_words()
         except Exception:
             return False
         lines, _ = _group_words_into_lines(words)
@@ -2896,11 +2916,39 @@ def _detect_model_boxes(
         # in-thread renders corrupt it for the life of the process. Without a
         # cache each page reopens the whole PDF in the worker, which is
         # quadratic in its length (a 1,216-page PDF: 205 s -> 656 s).
+        if raster_cache is not None and raster_cache._num_pages:
+            return _batched_model_boxes(int(getattr(page, "page_number", 1)), raster_cache)
         img, _ = _rasterize_page(page, MODEL_DPI, pdf_path=pdf_path, raster_cache=raster_cache)
         return detect_layout_boxes(img)
     except Exception as e:
         logger.warning("Page render for the table model failed, using rule-based tables: %s", e)
         return None
+
+
+# The current batch of model boxes for each document's model raster cache.
+_MODEL_BOXES: "weakref.WeakKeyDictionary[DocumentRasterCache, dict[int, Any]]" = weakref.WeakKeyDictionary()
+
+
+def _batched_model_boxes(page_number: int, raster_cache: DocumentRasterCache) -> Optional[dict[str, list[Any]]]:
+    """``page_number``'s model boxes, computed with the next MODEL_BATCH_PAGES - 1
+    pages in one model call. Pages are parsed in order, so the rest are used next;
+    a page that turns out not to need boxes (no words) costs its model run."""
+    from app.modules.parsers.pdf.table_detector import detect_layout_boxes_batch
+
+    batch = _MODEL_BOXES.setdefault(raster_cache, {})
+    if page_number not in batch:
+        numbers = range(page_number, min(page_number + MODEL_BATCH_PAGES - 1, raster_cache._num_pages) + 1)
+        imgs: list[Any] = []
+        for n in numbers:
+            try:
+                imgs.append(raster_cache.get(n)[0])
+            except Exception:
+                if n == page_number:
+                    raise
+                break  # a look-ahead page that fails to render ends the batch; it retries as its own page
+        batch.clear()
+        batch.update(zip(numbers, detect_layout_boxes_batch(imgs)))
+    return batch[page_number]
 
 
 def _prefer_model_tables(
@@ -2944,6 +2992,20 @@ def _prefer_model_tables(
         ))
     kept = [r for r in rule_tables if not any(_boxes_overlap(r.bbox, m.bbox) for m in model)]
     return kept + model
+
+
+def _gate_pictures_outside(
+    boxes: list[Any], images: list[LayoutRegion], page_w: float, page_h: float,
+) -> list[Any]:
+    """The gate's small picture boxes that do not overlap a rule-found image.
+
+    On a page heron skipped, an icon box inside a larger figure would replace the
+    figure in ``_prefer_model_pictures``; heron, which drew the whole figure, did
+    not run there."""
+    def inside(f: tuple[float, float, float, float]) -> bool:
+        bbox = (f[0] * page_w, f[1] * page_h, f[2] * page_w, f[3] * page_h)
+        return any(_boxes_overlap(bbox, r.bbox) for r in images)  # the test that removes r in _prefer_model_pictures
+    return [b for b in boxes if not inside(b[0])]
 
 
 def _prefer_model_pictures(
@@ -2992,6 +3054,50 @@ def _prefer_model_pictures(
 _CELL_WORD_X_TOLERANCE = 1.0
 
 
+# Each page's object boxes as arrays: a page's tables crop it once per row, and
+# pdfplumber clips every object on the page for each crop.
+_OBJECT_BOXES: "weakref.WeakKeyDictionary[Page, dict[str, tuple[list[dict[str, Any]], np.ndarray]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _objects_near(
+    page: "Page", kind: str, objs: list[dict[str, Any]], bbox: tuple[float, float, float, float],
+) -> list[dict[str, Any]]:
+    """The objects of ``page``'s ``kind`` list ``objs`` whose box meets ``bbox``, in their order.
+
+    A superset of what pdfplumber's crop_to_bbox and within_bbox keep: both keep an
+    object only when get_bbox_overlap finds an overlap, which needs these four
+    inequalities to hold.
+    """
+    boxes = _OBJECT_BOXES.setdefault(page, {})
+    cached = boxes.get(kind)
+    if cached is None or cached[0] is not objs:
+        arr = np.array([(o["x0"], o["top"], o["x1"], o["bottom"]) for o in objs], dtype=np.float64)
+        cached = boxes[kind] = (objs, arr.reshape(-1, 4))
+    b = cached[1]
+    x0, top, x1, bottom = bbox
+    near = (b[:, 0] <= x1) & (b[:, 2] >= x0) & (b[:, 1] <= bottom) & (b[:, 3] >= top)
+    return [objs[i] for i in np.flatnonzero(near)]
+
+
+class _NearCroppedPage(CroppedPage):
+    """``page.crop(bbox, strict=False)`` with the same objects, found without clipping every object on the page."""
+
+    @property
+    def objects(self) -> dict[str, list[dict[str, Any]]]:
+        if not hasattr(self, "_objects"):
+            parent = self.parent_page
+            self._objects = {
+                k: self._crop_fn(_objects_near(parent, k, v, self.bbox)) for k, v in parent.objects.items()
+            }
+        return self._objects
+
+
+def _crop(page: "Page", bbox: tuple[float, float, float, float]) -> "Page":
+    return _NearCroppedPage(page, bbox, strict=False)
+
+
 def _table_grid_by_words(
     table: "Table", region: Optional["Page"] = None,
 ) -> list[list[Optional[str]]]:
@@ -3028,7 +3134,7 @@ def _table_grid_and_band(
     """
     try:
         if region is None:
-            region = table.page.crop(table.bbox, strict=False)
+            region = _crop(table.page, table.bbox)
         words = region.extract_words(
             x_tolerance=_CELL_WORD_X_TOLERANCE, return_chars=True,
         )

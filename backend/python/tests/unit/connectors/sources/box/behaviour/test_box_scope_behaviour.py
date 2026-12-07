@@ -8,6 +8,8 @@ the shared removal helper (``folder_id_scope``), whose deletes ``FakeBoxRecordsD
 
 from __future__ import annotations
 
+import json
+import threading
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -27,7 +29,8 @@ from app.connectors.core.registry.filters import (
     FilterSettingsUnavailableError,
 )
 from app.connectors.core.sync import sync_runner
-from app.connectors.sources.box.connector import BoxConnector
+from app.connectors.sources.box.connector import UNFOUND_RECHECK_MS, BoxConnector
+from app.services.notification.types import NotificationSeverity, NotificationType
 
 ALICE, BOB, CAROL, DAN = "11", "12", "13", "14"
 NAMES = {ALICE: "alice", BOB: "bob", CAROL: "carol", DAN: "dan"}
@@ -573,6 +576,312 @@ class TestIncludeByFolderHeld:
         await connector.run_sync()
 
         assert {DOCS, SUB, SPEC} <= set(db.records) and len(folder_notices(connector)) == 1
+        # Its owner is an active PipesHub user, so it is not found, never a folder waiting for its owner.
+        assert SCOPE_HELD_ITEM in [i.code for i in connector.last_action_items or []]
+        assert not [c for c in connector.notify.await_args_list if "sign in to PipesHub" in c.kwargs.get("title", "")]
+
+
+EVE, PROJ, README = "20", "400", "401"
+OWNER_HINTS = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_owners"
+UNFOUND = f"/services/connectors/{CONNECTOR_ID}/box/folder_filter_unfound"
+
+
+def pending_notices(connector: BoxConnector) -> list[Any]:
+    """The soft notes on chosen folders waiting for their owner to sign in to PipesHub (the notify calls)."""
+    return [c.kwargs for c in connector.notify.await_args_list if "sign in to PipesHub" in c.kwargs.get("title", "")]
+
+
+def item_codes(connector: BoxConnector) -> list[str]:
+    return [i.code for i in connector.last_action_items or []]
+
+
+async def eve_picked(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, *extra_folders: str,
+    hint: bool = False,
+) -> BoxConnector:
+    """eve is an active Box user who has not signed in to PipesHub (her email is no active PipesHub user), so no full
+    sync walks her. She owns Proj/readme.md. The company is synced with no filter, then In on Proj (plus
+    ``extra_folders``) is applied by a full sync. Picked from the folder browser, Proj leaves no owner hint; with
+    ``hint``, the one a typed ID or path leaves (``remember_picked_owner``)."""
+    company(box_api, db)
+    box_api.add_user(EVE, "eve@acme.test", "Eve")
+    box_api.add_folder(PROJ, "Proj", EVE)
+    box_api.add_file(README, "readme.md", EVE, parent=PROJ)
+    connector = await scoped_connector(db, checkpoints)
+    await connector.run_sync()
+    set_filters(connector, folder_ids=listed("in", PROJ, *extra_folders))
+    again_as_a_full_sync(checkpoints)
+    if hint:
+        await connector.remember_picked_owner(PROJ, EVE)
+    connector.notify = AsyncMock()
+    await connector.run_sync()
+    return connector
+
+
+class TestIncludeByFolderPendingOwner:
+    """A chosen folder whose owner has not signed in to PipesHub yet. It exists and the app reads it as its owner, so it
+    is found: the filter applies as for any folder found, and the admin gets a soft note, never "were not found". What
+    is in it syncs once its owner signs in to PipesHub and the walk reads them."""
+
+    @pytest.mark.parametrize("hint", [False, True], ids=["picked_from_the_browser", "with_an_owner_hint"])
+    async def test_it_is_found_and_told_as_a_soft_note_not_a_not_found_banner(
+        self, box_api, db, checkpoints, hint,
+    ) -> None:
+        connector = await eve_picked(box_api, db, checkpoints, hint=hint)
+
+        assert folder_notices(connector) == []
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+        [note] = pending_notices(connector)
+        assert note["severity"] is NotificationSeverity.INFO and note["type"] is NotificationType.CONNECTOR_INFO
+        assert "eve@acme.test" in note["message"] and "sign in to PipesHub" in note["message"]
+        assert "were not found" not in note["message"]
+        # Found, so the filter applies: what is outside Proj is removed, as for any folder found.
+        assert checkpoints.kv[FOLDERS_MARK] == {"applied": '{"exclude": false, "folders": ["400"]}'}
+        assert set(db.records) == set()
+        # The run remembers whom to read it as, so later runs need no search.
+        assert checkpoints.kv[OWNER_HINTS]["owners"][PROJ] == EVE
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": [], "left_out": [], "pending": [PROJ]}
+
+    async def test_the_note_is_told_once(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+
+    async def test_it_syncs_once_the_owner_signs_in_to_pipeshub(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints)
+
+        db.active_emails.add("eve@acme.test")  # eve signs in to PipesHub
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+        await connector.run_sync()
+
+        assert {PROJ, README} <= set(db.records)
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+        assert checkpoints.kv[FOLDERS_TOLD]["pending"] == []
+
+    async def test_a_folder_really_not_found_still_warns_while_another_waits(self, box_api, db, checkpoints) -> None:
+        """In [Proj (owner not signed in), 999 (no such folder)]: 999 keeps the "not found" warning and holds the filter;
+        Proj is only a soft note."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        [notice] = folder_notices(connector)
+        assert "entry 2 of the folder filter were not found" in notice and "eve@acme.test" not in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+        [note] = pending_notices(connector)
+        assert "entry 1 of the folder filter" in note["message"]
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        assert checkpoints.kv[FOLDERS_TOLD] == {"told": ["999"], "left_out": [], "pending": [PROJ]}
+
+    async def test_a_trashed_folder_of_an_owner_not_signed_in_is_still_not_found(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.trash(PROJ)
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector) and pending_notices(connector) == []
+        assert set(db.records) == EVERYTHING and db.deleted_records == []
+        # A trashed folder may be restored: Box's "trashed" answer is not kept as one no user finds.
+        assert UNFOUND not in checkpoints.kv
+
+    async def test_what_was_told_stands_while_the_pipeshub_users_cannot_be_read(self, box_api, db, checkpoints) -> None:
+        """An incremental run that cannot read the active PipesHub users neither clears the note nor tells it again."""
+        connector = await eve_picked(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
+
+        db.fail_active_users = True
+        await connector.run_sync()
+        assert checkpoints.kv[FOLDERS_TOLD]["pending"] == [PROJ]
+        db.fail_active_users = False
+        await connector.run_sync()
+
+        assert pending_notices(connector) == [] and folder_notices(connector) == []
+        assert checkpoints.kv[FOLDERS_TOLD]["pending"] == [PROJ]
+
+    async def test_an_owner_the_owner_filter_leaves_out_adds_nothing_and_is_not_pending(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Proj] by folder and In [alice] by owner: Proj is found, its owner is left out, so it adds nothing."""
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ), owner_ids=listed("in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "add nothing" in connector.notify.await_args_list[-1].kwargs["title"] and "were not found" not in notice
+        assert pending_notices(connector) == [] and SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_users_no_walk_reads_are_read_a_few_at_once(self, box_api, db, checkpoints) -> None:
+        """In [Proj, 999 (no such folder)] with nine Box users not signed in to PipesHub: 999 is read as them a few at a
+        time, as the folder picker reads Box, not one after another."""
+        others = [str(n) for n in range(30, 38)]
+        lock, state, two_at_once = threading.Lock(), {"in": 0, "first": True}, threading.Event()
+
+        def read() -> None:
+            with lock:
+                state["in"] += 1
+                first, state["first"] = state["first"], False
+                if state["in"] >= 2:
+                    two_at_once.set()
+            if first:
+                # Bounded: read one at a time, no second read reaches Box while the first waits.
+                two_at_once.wait(timeout=5)
+            with lock:
+                state["in"] -= 1
+
+        for user_id in others:
+            box_api.add_user(user_id, f"u{user_id}@acme.test", f"U{user_id}")
+        for user_id in [EVE, *others]:
+            box_api.flip("/2.0/folders/999", user_id, read)
+
+        await eve_picked(box_api, db, checkpoints, "999")
+
+        assert {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")} >= {EVE, *others}
+        assert two_at_once.is_set()
+
+    async def test_a_folder_none_of_them_finds_is_not_looked_for_again_under_the_same_filter(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """In [Proj, 999 (no such folder)]: every user no walk reads answers 404 for 999. The next full sync under the
+        same filter reads it as none of them, and 999 is still told as not found."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert before > 0 and len(box_api.calls("GET", "/2.0/folders/999")) == before
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+        kept = checkpoints.kv[UNFOUND]
+        assert (json.loads(kept["filter"])["folders"], kept["ids"]) == ({"exclude": False, "folders": ["400", "999"]}, ["999"])
+
+    async def test_a_folder_given_later_to_a_user_asked_before_is_found_a_day_on(self, box_api, db, checkpoints) -> None:
+        """999 did not exist when every user no walk reads answered 404. Made later in eve's Box, it stays not found
+        while that answer is less than a day old, and the first full sync after that finds it: the filter applies."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        box_api.add_folder("999", "Later", EVE)
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert SCOPE_HELD_ITEM in item_codes(connector)
+
+        kept = checkpoints.kv[UNFOUND]
+        checkpoints.kv[UNFOUND] = {**kept, "at": kept["at"] - UNFOUND_RECHECK_MS - 1}
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        assert SCOPE_HELD_ITEM not in item_codes(connector)
+
+    async def test_a_user_added_since_is_asked(self, box_api, db, checkpoints) -> None:
+        """A Box user who joins after 999 was found as no one, and whom no walk reads either, is asked about it at the
+        next full sync: they may see it."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        box_api.add_user("7001", "zoe@acme.test", "Zoe")
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert "7001" in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_filter_changed_and_changed_back_looks_again(self, box_api, db, checkpoints) -> None:
+        """In [Proj, 999], then In [Proj] (found, so nothing is missing), then In [Proj, 999] again: 999 is looked for
+        again, not taken from the answer kept under the first filter."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ, "999"))
+        again_as_a_full_sync(checkpoints)
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_changed_filter_looks_again(self, box_api, db, checkpoints) -> None:
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        set_filters(connector, folder_ids=listed("in", PROJ, "999", DOCS))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+        assert json.loads(checkpoints.kv[UNFOUND]["filter"])["folders"] == {"exclude": False, "folders": ["101", "400", "999"]}
+
+    async def test_a_changed_owner_filter_looks_again(self, box_api, db, checkpoints) -> None:
+        """The owner filter decides whom a look reads a folder as: a change to it looks for 999 again."""
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        set_filters(connector, folder_ids=listed("in", PROJ, "999"), owner_ids=listed("not_in", ALICE))
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+
+    async def test_a_look_with_a_server_error_is_not_kept(self, box_api, db, checkpoints, caplog) -> None:
+        """A 503 that outlasts the retries leaves the look unfinished: it is logged, nothing is kept, and the next full
+        sync looks again."""
+        box_api.fail("GET", "/2.0/folders/999", 503, times=50, as_user=EVE)
+        connector = await eve_picked(box_api, db, checkpoints, "999")
+
+        assert UNFOUND not in checkpoints.kv
+        [unread] = [r for r in caplog.records if r.getMessage() == "box.scope.owner_probe_unread"]
+        assert (unread.item_id, unread.status, unread.operation) == ("999", 503, "folders_get_folder_by_id")
+        box_api.faults.clear()
+        before = len(box_api.calls("GET", "/2.0/folders/999"))
+
+        again_as_a_full_sync(checkpoints)
+        await connector.run_sync()
+
+        assert EVE in {r.as_user for r in box_api.calls("GET", "/2.0/folders/999")[before:]}
+        assert checkpoints.kv[UNFOUND]["ids"] == ["999"]
+
+    async def test_pipeshub_users_read_as_none_find_nothing_by_users_no_walk_reads(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """A read of the active PipesHub users that answers none is taken as one that failed: as no user, every Box user
+        would be one no walk reads. Proj is not read as them, so it stays not found, the filter holds and nothing is
+        removed."""
+        company(box_api, db)
+        box_api.add_user(EVE, "eve@acme.test", "Eve")
+        box_api.add_folder(PROJ, "Proj", EVE)
+        connector = await scoped_connector(db, checkpoints)
+        await connector.run_sync()
+        set_filters(connector, folder_ids=listed("in", PROJ))
+        again_as_a_full_sync(checkpoints)
+        connector.notify = AsyncMock()
+        db.active_emails.clear()
+
+        await connector.run_sync()
+
+        [notice] = folder_notices(connector)
+        assert "entry 1 of the folder filter were not found" in notice
+        assert SCOPE_HELD_ITEM in item_codes(connector) and pending_notices(connector) == []
+        assert db.deleted_records == []
 
 
 class TestIncludeByFolderWithOwners:
