@@ -177,6 +177,14 @@ import {
   putMcpAccessPolicy,
   putMcpAccessPolicySchema,
 } from '../../mcp/routes/mcp-access.routes';
+import {
+  aiModePreviewSchema,
+  aiModeUpdateSchema,
+  getAiMode,
+  previewAiMode,
+  updateAiMode,
+} from '../../ai_mode/ai-mode.controller';
+import { aiModeWriteGuards } from '../../../edition';
 
 export function createConfigurationManagerRouter(container: Container): Router {
   const router = Router();
@@ -1030,6 +1038,40 @@ export function createConfigurationManagerRouter(container: Container): Router {
     userAdminCheck,
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
     batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
+  );
+
+  // The AI mode: a preset over the AI models document, stored in it as `aiMode`.
+  // The same function every route uses (bound in AuthMiddleware's constructor): route guards check it by identity.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const authenticateAiMode = authMiddleware.authenticate;
+  router.get(
+    '/ai-mode',
+    authenticateAiMode,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
+    userAdminCheck,
+    getAiMode(serviceStore),
+  );
+
+  router.post(
+    '/ai-mode/preview',
+    authenticateAiMode,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    ...aiModeWriteGuards,
+    ValidationMiddleware.validate(aiModePreviewSchema),
+    previewAiMode(serviceStore),
+  );
+
+  router.put(
+    '/ai-mode',
+    authenticateAiMode,
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    userAdminCheck,
+    ...aiModeWriteGuards,
+    ValidationMiddleware.validate(aiModeUpdateSchema),
+    updateAiMode(adminStore, saveAiModels, aiConfigEventService, appConfig),
   );
 
   router.put(

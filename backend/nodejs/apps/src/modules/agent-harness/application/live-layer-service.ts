@@ -19,6 +19,8 @@ export interface LiveLayerServiceOptions {
   repositoriesCap?: RepositoryPolicy | null;
   /** Org-layer sections an edition carries in the live layer (`PolicySectionRule.live`); absent: none. */
   carried?: readonly string[];
+  /** What the org's AI mode allows now; absent: the deployment reads no AI models, nothing narrows by mode. */
+  aiMode?: (orgId: string) => Promise<PolicyLayer['aiMode'] | null>;
 }
 
 /**
@@ -36,16 +38,18 @@ export class LiveLayerService {
   async read(orgId: string, since?: number): Promise<LiveLayer | null> {
     const revision = await this.options.heads.head(orgId);
     if (since !== undefined && since === revision) return null;
-    const [layers, killSwitch] = await Promise.all([
+    const [layers, killSwitch, aiMode] = await Promise.all([
       this.options.layers?.(orgId) ??
         Promise.resolve(new Map<string, PolicyLayer>()),
       this.options.killSwitch?.(orgId) ?? Promise.resolve(false),
+      this.options.aiMode?.(orgId) ?? Promise.resolve(null),
     ]);
     return liveLayerOf({
       orgId,
       revision,
       layers,
       killSwitch,
+      aiMode,
       websitesCap: this.options.websitesCap ?? null,
       repositoriesCap: this.options.repositoriesCap ?? null,
       ...(this.options.carried !== undefined

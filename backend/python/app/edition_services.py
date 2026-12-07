@@ -307,6 +307,27 @@ async def startup_embedding_configs(config_service: "ConfigurationService") -> l
     return (ai_models or {}).get("embedding") or []
 
 
+async def read_effective_ai_models(
+    config_service: "ConfigurationService", org_id: str, *, max_age_seconds: float
+) -> dict | None:
+    """The AI models document that applies to ``org_id``, as the AI-mode resolver reads it: through the config
+    cache, no older than ``max_age_seconds``, and raising when the store cannot be read (an outage is never read as
+    "nothing saved"). ``None`` when nothing is saved; a stored value that is not an object raises too.
+
+    OSS: the deployment's one document. An edition may answer another document for the org; it must be the one
+    Node's ``readStoredAiModelsConfig`` answers for that org, so both sides see the same mode.
+    """
+    from app.config.constants.service import config_node_constants
+
+    document = await config_service.get_config(
+        config_node_constants.AI_MODELS.value, use_cache=True, max_age_seconds=max_age_seconds, raise_on_error=True
+    )
+    if document is None or isinstance(document, dict):
+        return document
+    # A document that is not an object holds no readable mode: a failed read, never "nothing saved" (cloud).
+    raise ValueError("the stored AI model settings are not a JSON object")
+
+
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object
     """Resolves a person's IdP group ids for identity forwarding to a model gateway.
 
