@@ -49,6 +49,7 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: () => true,
 }));
 vi.mock('@/app/(main)/components/full-name-dialog', () => ({ FullNameDialog: nothing }));
+vi.mock('@/app/components/license-notices/license-banners', () => ({ LicenseBanners: nothing }));
 vi.mock('@/app/components/electron/server-url-setup', () => ({ ServerUrlGuard: passthrough }));
 vi.mock('@/app/(main)/notifications/websocket-manager', () => ({ NotificationProvider: nothing }));
 vi.mock('@/app/(main)/notifications/panel', () => ({ NotificationsPanel: nothing }));
