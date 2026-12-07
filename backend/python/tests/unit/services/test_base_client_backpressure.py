@@ -387,7 +387,7 @@ async def test_exhausted_429_without_retry_after_never_opens_the_breaker(calls: 
     only said "busy" must not trip the circuit breaker (default retry settings, more calls than the failure threshold)."""
     client = _ConcreteClient()
 
-    async def _fake_request(method, url, **kwargs):
+    async def _fake_request(method, url, **kwargs) -> httpx.Response:
         return _make_response(429)
 
     with _fake_http_client(client, _fake_request), patch("app.services.base_client.asyncio.sleep", new=AsyncMock()):
@@ -403,7 +403,7 @@ async def test_exhausted_429_without_retry_after_never_opens_the_breaker(calls: 
 async def test_exhausted_5xx_still_opens_the_breaker() -> None:
     client = _ConcreteClient()
 
-    async def _fake_request(method, url, **kwargs):
+    async def _fake_request(method, url, **kwargs) -> httpx.Response:
         return _make_response(503)
 
     with _fake_http_client(client, _fake_request), patch("app.services.base_client.asyncio.sleep", new=AsyncMock()):
