@@ -33,10 +33,11 @@ async def client() -> AsyncIterator[object]:
     neo4j = Neo4jClient(uri=uri, username="neo4j", password=os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass"), database="neo4j",
                         logger=create_logger("neo4j_client_cyclic_garbage_test"))
     try:
-        if not await neo4j.connect():
-            pytest.skip(f"Neo4j not available at {uri}")
+        connected = await neo4j.connect()
     except Exception as exc:
-        pytest.skip(f"Neo4j not available at {uri}: {type(exc).__name__}")
+        it_backends.unavailable("NEO4J_IT_URI", type(exc).__name__)
+    if not connected:
+        it_backends.unavailable("NEO4J_IT_URI", "connect() returned False")
     yield neo4j
     await neo4j.disconnect()
 
@@ -45,14 +46,15 @@ async def _cyclic_garbage(call: Callable[[], Awaitable[object]]) -> int:
     for _ in range(5):  # pools, caches and lazily built state, made once
         await call()
     gc.collect()
-    gc.set_debug(gc.DEBUG_SAVEALL)
+    flags = gc.get_debug()
+    gc.set_debug(flags | gc.DEBUG_SAVEALL)
     try:
         for _ in range(CALLS):
             await call()
         gc.collect()
         return len(gc.garbage)
     finally:
-        gc.set_debug(0)
+        gc.set_debug(flags)
         gc.garbage.clear()
 
 
