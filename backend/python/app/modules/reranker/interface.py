@@ -26,6 +26,11 @@ class RerankerError(Exception):
     """A reranker could not score the documents. The caller decides whether to fall back."""
 
 
+class RerankerLoading(RerankerError):
+    """The reranker is still loading its model. It answered at once, so waiting for the load never spends the
+    caller's rerank time; the caller goes on without scores."""
+
+
 class IReranker(ABC):
     @property
     @abstractmethod

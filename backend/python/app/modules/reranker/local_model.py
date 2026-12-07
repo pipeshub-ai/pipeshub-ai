@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.prefetch import PREFETCH_COMMAND, missing_model_message
+from app.core.org_context import spawn_detached
 from app.services.resource_governor.probe import effective_cpu_count
 from app.utils.env_utils import hf_hub_offline
 from app.utils.logger import create_logger
@@ -47,7 +48,8 @@ def _positive_int_env(name: str, default: int) -> int:
 
 
 class LocalReranker:
-    """Loads the model on first use and scores (query, passage) pairs, a bounded number of calls at a time."""
+    """Loads the model (at start with ``warm``, else in the background on first use) and scores (query, passage)
+    pairs, a bounded number of calls at a time."""
 
     def __init__(
         self,
@@ -64,6 +66,8 @@ class LocalReranker:
         self._loader = loader or self._load
         self._models: dict[str, Any] = {}
         self._load_lock = threading.Lock()
+        self._loads: dict[str, asyncio.Future[None]] = {}
+        self._failed: set[str] = set()
         self.runtime: str | None = None
 
     def _load(self, model_name: str) -> Any:  # noqa: ANN401
@@ -101,8 +105,48 @@ class LocalReranker:
         with self._load_lock:
             model = self._models.get(model_name)
             if model is None:
-                model = self._models[model_name] = self._loader(model_name)
+                try:
+                    model = self._models[model_name] = self._loader(model_name)
+                except Exception:
+                    self._failed.add(model_name)
+                    raise
+                self._failed.discard(model_name)
             return model
+
+    def _load_and_warm(self, model_name: str) -> None:
+        # One tiny pair: the first inference's own set-up is paid here, not by a caller's time budget.
+        self._model(model_name).predict([("warm-up", "warm-up")], show_progress_bar=False)
+
+    def state(self, model_name: str) -> str:
+        """``loading``, ``ready`` (loaded and warm), ``unavailable`` (the last load failed) or ``not_loaded``."""
+        if model_name in self._loads:
+            return "loading"
+        if model_name in self._models:
+            return "ready"
+        return "unavailable" if model_name in self._failed else "not_loaded"
+
+    def start_loading(self, model_name: str) -> asyncio.Future[None]:
+        """Loads and warms ``model_name`` off the event loop, once however many callers ask while it runs."""
+        load = self._loads.get(model_name)
+        if load is None:
+            load = self._loads[model_name] = spawn_detached(
+                asyncio.to_thread(self._load_and_warm, model_name), name="reranker-load",
+            )
+
+            def _settled(done: asyncio.Future[None]) -> None:
+                self._loads.pop(model_name, None)
+                if not done.cancelled() and done.exception() is not None:
+                    logger.error(
+                        "reranker.load_failed",
+                        extra={"model": model_name, "error_class": type(done.exception()).__name__},
+                    )
+
+            load.add_done_callback(_settled)
+        return load
+
+    async def warm(self, model_name: str) -> None:
+        """Loads ``model_name`` and runs one tiny scoring call; raises what the load raised."""
+        await self.start_loading(model_name)
 
     async def scores(self, model_name: str, query: str, documents: list[str]) -> list[float]:
         """One score per document, in document order. Higher is more relevant; comparable within one call only."""

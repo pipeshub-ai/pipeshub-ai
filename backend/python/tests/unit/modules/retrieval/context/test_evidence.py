@@ -12,7 +12,12 @@ import pytest
 
 from app.ai_mode.tokens import estimate_tokens
 from app.models.blocks import BlockType
-from app.modules.reranker.interface import IReranker, RerankerError, RerankHit
+from app.modules.reranker.interface import (
+    IReranker,
+    RerankerError,
+    RerankerLoading,
+    RerankHit,
+)
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.evidence import (
     RENDER_SLACK_TOKENS,
@@ -427,7 +432,23 @@ class TestRerankOnABusyHost:
         assert "r30" not in {u["virtual_record_id"] for u in chosen.units}
         # Not every passage was scored: no floor, no "nothing relevant", no top score.
         assert not chosen.reranked and chosen.top_score is None and not chosen.all_below_floor
-        assert chosen.rerank == {"documents": 40, "scored": 16, "unscored": 24, "timeouts": 1, "errors": 0}
+        assert chosen.rerank == {"documents": 40, "scored": 16, "unscored": 24, "timeouts": 1, "errors": 0, "loading": 0}
+
+    @pytest.mark.asyncio
+    async def test_a_reranker_still_loading_is_skipped_with_its_reason_and_counted(self, caplog) -> None:
+        units, records, access = _world(readable=5, denied=0)
+        spy = SpyReranker(fail=RerankerLoading("the reranker is loading"))
+        with caplog.at_level(logging.INFO, logger="app.modules.retrieval.context.evidence"):
+            chosen = await select_evidence(
+                units, readable=access, records=records, plan=_plan(reranker=spy, floor=100.0, rerank_timeout_s=0.2),
+            )
+        assert spy.calls == 1
+        assert chosen.units == rank_units(units)
+        assert not chosen.reranked and chosen.top_score is None and not chosen.all_below_floor
+        assert chosen.rerank == {"documents": 5, "scored": 0, "unscored": 5, "timeouts": 0, "errors": 0, "loading": 1}
+        [skipped] = [r for r in caplog.records if r.getMessage() == "evidence.rerank_skipped"]
+        assert skipped.reason == "reranker_loading" and skipped.levelno == logging.WARNING
+        assert not [r for r in caplog.records if r.getMessage() == "evidence.rerank_failed"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

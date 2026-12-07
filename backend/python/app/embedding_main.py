@@ -53,7 +53,13 @@ from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.core.org_context import spawn_detached
 from app.edition import check_runtime_settings
-from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS, LocalReranker
+from app.modules.reranker.local_model import (
+    CPU_RERANKER_MODEL,
+    MAX_RERANK_DOCUMENTS,
+    RERANKABLE_MODELS,
+    LocalReranker,
+)
+from app.modules.reranker.wire_formats import RERANKER_STATE_HEADER
 from app.services.resource_governor.probe import (
     effective_cpu_count,
     effective_cpu_source,
@@ -1444,6 +1450,23 @@ async def _saved_builtin_model(config_service: ConfigurationService | None) -> s
     return (chosen.get("configuration") or {}).get("model") or None
 
 
+async def _warm_local_reranker() -> None:
+    """Loads and warms the reranker before the server listens when the install's AI mode reranks with it, so the
+    first chat after a start is reranked. A model that fails to load leaves the reranker unavailable, not the server
+    down: a call then fails as it would have without the warm-up."""
+    from app.ai_mode.contract import env_deployment_floor, load_contract
+    from app.modules.reranker.factory import CPU_RERANKER_CLASS
+
+    try:
+        floor = env_deployment_floor()
+        if floor is None or load_contract().policy(floor).reranker_class != CPU_RERANKER_CLASS:
+            return
+        await local_reranker.warm(CPU_RERANKER_MODEL)
+        logger.info("reranker.warm", extra={"model": CPU_RERANKER_MODEL, "runtime": local_reranker.runtime})
+    except Exception as exc:
+        logger.error("reranker.warmup_failed", extra={"model": CPU_RERANKER_MODEL, "error_class": type(exc).__name__})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     mark_process_non_dumpable()
@@ -1472,6 +1495,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         logger.warning("Failed to create configuration service: %s", exc)
 
+    # Alongside the embedding model's warm-up; uvicorn binds the port only after both.
+    reranker_warm = spawn_detached(_warm_local_reranker(), name="reranker-warm")
     if await _local_model_in_use(config_service):
         try:
             await model_manager.warmup(await _saved_builtin_model(config_service) or DEFAULT_EMBEDDING_MODEL)
@@ -1486,6 +1511,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             "Skipping default embedding model warm-up: no local embedding is "
             "configured (it loads on the first request that needs it)"
         )
+
+    await reranker_warm
 
     reaper: asyncio.Task | None = None
     if MODEL_IDLE_SECONDS > 0:
@@ -1575,6 +1602,7 @@ async def health_check() -> JSONResponse:
                     "max_concurrent_embeddings": MAX_CONCURRENT_EMBEDDINGS,
                 },
                 "encode_gate": model_manager.encode_gate_stats(),
+                "reranker": {"model": CPU_RERANKER_MODEL, "state": local_reranker.state(CPU_RERANKER_MODEL)},
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
@@ -1770,6 +1798,13 @@ async def rerank(request: RerankRequest) -> RerankResponse:
     """Scores each document against the query with a local cross-encoder; most relevant first."""
     if ALLOWED_MODELS is not None and request.model not in ALLOWED_MODELS:
         raise HTTPException(status_code=403, detail="This model is not in the server's allowed model list.")
+    if request.model in RERANKABLE_MODELS and local_reranker.state(request.model) in ("loading", "not_loaded"):
+        # A load takes seconds, more than the caller's rerank time: answer now and load in the background. After a
+        # failed load the call below tries again and fails as before.
+        local_reranker.start_loading(request.model)
+        raise HTTPException(
+            status_code=503, detail="The reranker is loading.", headers={RERANKER_STATE_HEADER: "loading"},
+        )
     try:
         scores = await local_reranker.scores(request.model, request.query, request.documents)
     except ValueError:

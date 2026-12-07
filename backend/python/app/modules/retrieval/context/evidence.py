@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
@@ -99,7 +100,8 @@ class SelectedEvidence:
     all_below_floor: bool = False
     unreadable_dropped: int = 0
     counts: dict[str, int] = field(default_factory=dict)
-    # The rerank's outcome, counts only: documents sent, scored, unscored (kept in retrieval order), timeouts, errors.
+    # The rerank's outcome, counts only: documents sent, scored, unscored (kept in retrieval order), timeouts, errors,
+    # and loading (the reranker was still loading its model, so nothing was scored).
     rerank: dict[str, int] = field(default_factory=dict)
 
 
@@ -163,7 +165,7 @@ async def _rerank(
     if reranker is None or not candidates:
         return None
     documents = [ranking_text(unit, records) for unit in candidates]
-    outcome.update(documents=len(documents), scored=0, unscored=len(documents), timeouts=0, errors=0)
+    outcome.update(documents=len(documents), scored=0, unscored=len(documents), timeouts=0, errors=0, loading=0)
     step = max(1, plan.rerank_top_n or len(documents))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + rerank_time_budget_s(len(documents), ceiling_s=plan.rerank_timeout_s)
@@ -172,6 +174,13 @@ async def _rerank(
         batch = documents[start:start + step]
         try:
             hits = await asyncio.wait_for(reranker.rerank(plan.query, batch), timeout=max(0.0, deadline - loop.time()))
+        except RerankerLoading:
+            outcome["loading"] += 1
+            logger.warning(
+                "evidence.rerank_skipped",
+                extra={"reason": "reranker_loading", "documents": len(documents), "scored": len(scores)},
+            )
+            break
         except Exception as exc:  # the passages not scored keep the retrieval order
             outcome["timeouts" if isinstance(exc, TimeoutError) else "errors"] += 1
             logger.warning(

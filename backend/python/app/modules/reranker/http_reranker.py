@@ -11,7 +11,13 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from app.modules.reranker.interface import IReranker, RerankerError, RerankHit
+from app.modules.reranker.interface import (
+    IReranker,
+    RerankerError,
+    RerankerLoading,
+    RerankHit,
+)
+from app.modules.reranker.wire_formats import RERANKER_STATE_HEADER
 from app.utils.model_egress import guarded_async_client
 
 if TYPE_CHECKING:
@@ -58,6 +64,8 @@ class HttpReranker(IReranker):
                 response = await client.post(self._url, json=body)
         except httpx.HTTPError as exc:
             raise RerankerError(f"rerank request failed: {type(exc).__name__}") from exc
+        if response.status_code == 503 and response.headers.get(RERANKER_STATE_HEADER) == "loading":
+            raise RerankerLoading("the reranker is loading its model")
         if response.status_code >= 400:
             raise RerankerError(f"rerank request returned HTTP {response.status_code}")
         try:

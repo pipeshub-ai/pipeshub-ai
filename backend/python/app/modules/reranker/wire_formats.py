@@ -15,6 +15,9 @@ from app.modules.reranker.interface import RerankerError, RerankHit
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+# Set on the 503 a rerank server answers while its model loads: the caller goes on without scores at once.
+RERANKER_STATE_HEADER = "X-Reranker-State"
+
 
 class RerankWireFormat(ABC):
     @abstractmethod
