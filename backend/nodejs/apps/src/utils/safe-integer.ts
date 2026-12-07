@@ -107,7 +107,7 @@ export function safeParsePagination(
     return { page, limit, skip };
   } catch {
     throw new BadRequestError(
-      `page and limit must be positive integers, and limit no greater than ${String(maxLimit)}`,
+      `page and limit must be positive integers, and limit at most ${String(maxLimit)}`,
     );
   }
 }

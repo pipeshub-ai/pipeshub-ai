@@ -44272,9 +44272,8 @@ paths:
         - `search` — case-insensitive substring match on group name
         - `createdAfter` / `createdBefore` — filter by creation date (`YYYY-MM-DD`)
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getAllUserGroups
       security:
         - bearerAuth: []
@@ -44283,7 +44282,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -44291,7 +44290,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of groups per page. Outside 1-100 or not a number is a `500`.
+          description: Number of groups per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -44998,9 +44997,8 @@ paths:
         carries each member's id, name and address, so a service account here
         would be fully identifiable — and its id is what binds an agent to it.
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -45016,7 +45014,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -45024,7 +45022,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of users per page. Outside 1-100 or not a number is a `500`.
+          description: Number of users per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
