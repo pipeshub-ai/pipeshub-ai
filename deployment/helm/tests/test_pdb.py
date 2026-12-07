@@ -272,10 +272,13 @@ class Sources(unittest.TestCase):
         self.assertNotIn("Without `--reuse-values` nothing needs to change", note)
         self.assertIn("Adding any `--set` turns that copying off", note)
         self.assertIn("pass your previous values again (`-f values.yaml`)", note)
-        self.assertIn("where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise `replicaCount`)", note)
+        self.assertIn("where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise `replicaCount`;", note)
         self.assertNotIn("at `replicaCount: 1` the upgrade", note)
         self.assertIn("`podDisruptionBudget.maxUnavailable: 0`", note)
         self.assertIn("`--set podDisruptionBudget.maxUnavailable=1`", note)
+        self.assertIn("a floor of 0 counts as 1", note)
+        self.assertIn("A `minAvailable: 0` set by hand was ignored before", note)
+        self.assertIn("allows every pod to be evicted at once", note)
 
 
 class KindSmokeStep(unittest.TestCase):

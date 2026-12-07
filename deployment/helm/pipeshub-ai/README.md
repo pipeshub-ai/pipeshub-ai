@@ -829,7 +829,7 @@ string `""` in the field the budget uses, or an integer above 2147483647. The pa
 **Upgrading.** Earlier releases defaulted `minAvailable: 1`. Plain `--reuse-values` keeps that value, and
 `--set podDisruptionBudget.minAvailable=null` does not remove it when the old release set `minAvailable` itself (Helm
 puts the old value back), so where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise
-`replicaCount`) the upgrade is refused. Use
+`replicaCount`; a floor of 0 counts as 1) the upgrade is refused. Use
 `--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null` (Helm 3.14 or later) to take the new default
 and keep your other values. Without `--reuse-values`, an upgrade that passes no values keeps the previous release's
 own values, so a release that set `minAvailable: 1` itself keeps it and is refused the same way. Adding any
@@ -838,7 +838,9 @@ own values, so a release that set `minAvailable: 1` itself keeps it and is refus
 pass your previous values again (`-f values.yaml`) together with the null override. If the previous release also set
 `podDisruptionBudget.maxUnavailable: 0` (the earlier template ignored it while `minAvailable` was set), add
 `--set podDisruptionBudget.maxUnavailable=1` to that command, because the budget then uses `maxUnavailable`, and 0 is refused.
-Otherwise nothing needs to change. A
+A `minAvailable: 0` set by hand was ignored before (zero is falsy in the old template) and is now applied, which allows
+every pod to be evicted at once: remove it (`minAvailable=null`, by the same routes) if you rely on a `maxUnavailable` to
+keep the old one-pod limit. Otherwise nothing needs to change. A
 `minAvailable` you set yourself is refused only where it would allow no disruption. An empty string in the field
 the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
 now refused.
