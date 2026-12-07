@@ -992,6 +992,97 @@ class TestACitedCopyIsFiledByItsOwnDate:
         assert "r-b-" not in text and "Record ID: r-a" in text
 
     @pytest.mark.asyncio
+    async def test_a_match_outside_the_dates_whose_chosen_copy_is_inside_them_moves_into_the_timeline(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The dated searches miss a record whose copy they would find is dated July; the search without dates finds
+        it, so it is listed as outside the dates. The review cites its March copy: the record is filed in March, and
+        no longer listed as outside the dates, where only a copy dated outside the span belongs."""
+        from app import edition_services
+        from app.modules.retrieval.retrieved_review import RetrievalReview
+        from tests.support.retrieved_review_world import (
+            Rec,
+            Rendering,
+            World,
+            ms,
+            search_state,
+        )
+        from tests.support.review_seam import stamped
+
+        dates = {"r-b-mar": "2026-03-10"}
+
+        class Dated(World):
+            def doc(self, vrid: str, record_id: str | None = None) -> dict[str, Any]:
+                doc = super().doc(vrid, record_id)
+                if doc["_key"] in dates:
+                    doc["sourceCreatedAtTimestamp"] = doc["sourceLastModifiedTimestamp"] = ms(dates[doc["_key"]])
+                return doc
+
+        world = Dated({
+            "va": Rec("va", ("r-a",), created="2026-01-10", score=0.9),
+            "vb": Rec("vb", ("r-b-jul", "r-b-mar"), created="2026-07-10", score=0.8),
+        })
+        seen: list[Any] = []
+
+        async def review(context: Any, call_id: str, results: Any) -> RetrievalReview:  # noqa: ANN401
+            seen.append(results)
+            await results.admission.admit(["vb"])
+            return RetrievalReview(cite_as={"vb": "r-b-mar"})
+
+        monkeypatch.setenv(DATE_FILTER_SAFETY_NET_ENV_VAR, "true")
+        monkeypatch.setattr(edition_services, "review_retrieved", stamped(review))
+        with Rendering():
+            text = await timeline.execute_timeline_search(search_state(world), "q", start="2026-01-01", end="2026-03-31")
+        assert isinstance(text, str)
+        assert "vb" in seen[0].outside_dates
+        assert "Record ID: r-b-mar" in self._period(text, "March 2026")
+        assert "outside your dates" not in text and "r-b-jul" not in text
+
+    @pytest.mark.asyncio
+    async def test_a_match_outside_the_dates_whose_chosen_copy_is_outside_too_stays_listed(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Negative control for the test above: a chosen copy dated outside the span keeps the record listed as
+        outside the dates, under the copy the review chose."""
+        from app import edition_services
+        from app.modules.retrieval.retrieved_review import RetrievalReview
+        from tests.support.retrieved_review_world import (
+            Rec,
+            Rendering,
+            World,
+            ms,
+            search_state,
+        )
+        from tests.support.review_seam import stamped
+
+        dates = {"r-b-aug": "2026-08-10"}
+
+        class Dated(World):
+            def doc(self, vrid: str, record_id: str | None = None) -> dict[str, Any]:
+                doc = super().doc(vrid, record_id)
+                if doc["_key"] in dates:
+                    doc["sourceCreatedAtTimestamp"] = doc["sourceLastModifiedTimestamp"] = ms(dates[doc["_key"]])
+                return doc
+
+        world = Dated({
+            "va": Rec("va", ("r-a",), created="2026-01-10", score=0.9),
+            "vb": Rec("vb", ("r-b-jul", "r-b-aug"), created="2026-07-10", score=0.8),
+        })
+
+        async def review(context: Any, call_id: str, results: Any) -> RetrievalReview:  # noqa: ANN401
+            await results.admission.admit(["vb"])
+            return RetrievalReview(cite_as={"vb": "r-b-aug"})
+
+        monkeypatch.setenv(DATE_FILTER_SAFETY_NET_ENV_VAR, "true")
+        monkeypatch.setattr(edition_services, "review_retrieved", stamped(review))
+        with Rendering():
+            text = await timeline.execute_timeline_search(search_state(world), "q", start="2026-01-01", end="2026-03-31")
+        assert isinstance(text, str)
+        outside = text.split("outside your dates", 1)[1]
+        assert "Record ID: r-b-aug" in outside
+        assert "r-b-" not in text.split("outside your dates", 1)[0]
+
+    @pytest.mark.asyncio
     async def test_the_copy_the_second_review_chose_is_cited_and_filed_by_its_date(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:

@@ -66,6 +66,7 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.outside_dates import (
     OUTSIDE_DATES_SEARCH_LIMIT,
+    outside_bounds,
     outside_dates_for_model,
     outside_dates_pointer,
     pick_outside_dates,
@@ -604,14 +605,16 @@ async def _review_timeline(
     deadline: ReviewDeadline,
     *,
     date_field: str,
+    span: dict[str, int],
     narrowing: list[str] | None,
     requery: Callable[[list[str]], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]],
 ) -> tuple[_Collected, list[Any], str | None, str | None]:
     """``collected`` and the matches outside the dates (``picked``) after the review, before anything of them is
     rendered or remembered: the records it keeps in every period and in the list, the copy it chose to cite and
     the hits of the narrowed second search it asked for, filed by their record's date as the whole-span search's
-    are. Returns them with the notice to show, and the notice standing for the whole call when a strict
-    request's review failed."""
+    are; a match outside the dates whose chosen copy is dated inside ``span`` moves into the timeline with its hits.
+    Returns them with the notice to show, and the notice standing for the whole call when a strict request's review
+    failed."""
     buckets = collected.hits
     records: dict[str, Any] = {}
     for bucket in buckets:
@@ -658,11 +661,17 @@ async def _review_timeline(
             moved_hits += [hit for hit in bucket.results if _hit_key(hit)[0] == vrid]
             bucket.results = [hit for hit in bucket.results if _hit_key(hit)[0] != vrid]
     kept = [bucket for bucket in kept if bucket.period is not None or bucket.results]
-    picked = [
-        dataclasses.replace(o, record=chosen[o.virtual_record_id], record_id=record_id_of(chosen[o.virtual_record_id]) or o.record_id)
-        if o.virtual_record_id in chosen else o
-        for o in keep_items(review, picked, key=lambda o: o.virtual_record_id)
-    ]
+    outside: list[Any] = []
+    for o in keep_items(review, picked, key=lambda o: o.virtual_record_id):
+        doc = chosen.get(o.virtual_record_id)
+        if doc is None:
+            outside.append(o)
+        elif outside_bounds(doc, span):
+            outside.append(dataclasses.replace(o, record=doc, record_id=record_id_of(doc) or o.record_id))
+        else:
+            moved_records[o.virtual_record_id] = doc
+            moved_hits += o.hits
+    picked = outside
     if again.hits or moved_hits:
         periodic = [b for b in kept if b.period is not None]
         undated = next((b for b in kept if b.period is None), None) or _PeriodHits(None, [], {})
@@ -798,7 +807,7 @@ async def execute_timeline_search(
 
             collected, picked, review_notice_text, dropped = await _review_timeline(
                 state, review_call_id, review_admissions, collected, picked, deadline,
-                date_field=date_field, narrowing=scope.virtual_record_ids, requery=_requery,
+                date_field=date_field, span=span, narrowing=scope.virtual_record_ids, requery=_requery,
             )
             if dropped is not None:
                 return dropped
