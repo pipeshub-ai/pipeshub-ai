@@ -21,6 +21,7 @@ from typing import (
 import openai
 import requests
 from langchain_core.embeddings import Embeddings
+from langchain_openai.embeddings import OpenAIEmbeddings
 from langchain_core.utils import convert_to_secret_str, get_from_dict_or_env
 from langchain_core.utils.utils import (
     from_env,
@@ -599,6 +600,65 @@ def _build_jina_embeddings() -> type:
             return await to_thread_settled(lambda: self.embed_query(text))
 
     return JinaEmbeddings
+
+
+class AsymmetricOpenAIEmbeddings(OpenAIEmbeddings):
+    """OpenAIEmbeddings subclass that sends ``input_type`` via ``extra_body``.
+
+    Asymmetric embedding endpoints (such as NVIDIA NIM) require ``input_type``
+    to distinguish document passages (``"passage"``) from search queries
+    (``"query"``).
+    """
+
+    document_input_type: str = "passage"
+    query_input_type: str = "query"
+
+    def _with_input_type(
+        self, kwargs: dict[str, Any], default_input_type: str
+    ) -> dict[str, Any]:
+        merged = dict(kwargs)
+        base_extra = (
+            self.model_kwargs.get("extra_body")
+            if isinstance(self.model_kwargs, dict)
+            else None
+        )
+        caller_extra = merged.get("extra_body")
+        extra_body: dict[str, Any] = {}
+        if isinstance(base_extra, dict):
+            extra_body.update(base_extra)
+        if isinstance(caller_extra, dict):
+            extra_body.update(caller_extra)
+        extra_body.setdefault("input_type", default_input_type)
+        merged["extra_body"] = extra_body
+        return merged
+
+    def embed_documents(
+        self, texts: list[str], chunk_size: int | None = None, **kwargs: Any
+    ) -> list[list[float]]:
+        return super().embed_documents(
+            texts,
+            chunk_size=chunk_size,
+            **self._with_input_type(kwargs, self.document_input_type),
+        )
+
+    async def aembed_documents(
+        self, texts: list[str], chunk_size: int | None = None, **kwargs: Any
+    ) -> list[list[float]]:
+        return await super().aembed_documents(
+            texts,
+            chunk_size=chunk_size,
+            **self._with_input_type(kwargs, self.document_input_type),
+        )
+
+    def embed_query(self, text: str, **kwargs: Any) -> list[float]:
+        return super().embed_query(
+            text, **self._with_input_type(kwargs, self.query_input_type)
+        )
+
+    async def aembed_query(self, text: str, **kwargs: Any) -> list[float]:
+        return await super().aembed_query(
+            text, **self._with_input_type(kwargs, self.query_input_type)
+        )
 
 
 def __getattr__(name: str) -> Any:  # noqa: ANN401
