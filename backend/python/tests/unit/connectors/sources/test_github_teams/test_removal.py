@@ -6,12 +6,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
+from app.connectors.core.base.connector.failure_notices import SyncRunState
 from app.connectors.core.registry.filters import FilterCollection
+from app.connectors.sources.github.connector import GithubConnector
 from app.connectors.sources.github_teams.comments import (
     CommentsHelper,
     attachment_key,
@@ -353,6 +355,7 @@ def test_full_sync_coverage_names_the_sync_window() -> None:
 
     c = GitHubTeamsConnector.__new__(GitHubTeamsConnector)
     c.sync_filters = FilterCollection()
+    c.projects = SimpleNamespace(failures=[])
     assert GitHubTeamsConnector.full_sync_coverage(c).window_start_ms is None
     start = 1_790_000_000_000
     c.sync_filters = FilterCollection(filters=[Filter(
@@ -679,3 +682,52 @@ class TestStubTitlesFromBeforeLinksStoppedCarryingThem:
         c.data_entities_processor.batch_update_nodes = AsyncMock(side_effect=RuntimeError("down"))
         await CommentsHelper(c).settle_stored_attachments("1001-work-items")
         c.data_entities_processor.note_kept_records.assert_called_once()
+
+
+def test_a_full_sync_with_a_failed_step_reports_incomplete_coverage() -> None:
+    """Without it the platform unlinks what the failed repository did not write."""
+    c = GitHubTeamsConnector.__new__(GitHubTeamsConnector)
+    c.sync_filters = FilterCollection()
+    c.projects = SimpleNamespace(failures=["org/b: boom"])
+    assert GitHubTeamsConnector.full_sync_coverage(c).complete is False
+
+
+def test_the_incomplete_error_is_the_platforms_and_the_notice_class() -> None:
+    """Raised as the notice class alone, the runner took the run for cut off and owed a full sync every time."""
+    from app.connectors.core.base.connector.connector_service import IncompleteSyncError
+    from app.connectors.core.base.connector.failure_notices import SyncIncompleteError
+    from app.connectors.sources.github_teams.connector import GitHubSyncIncompleteError
+
+    assert issubclass(GitHubSyncIncompleteError, IncompleteSyncError)
+    assert issubclass(GitHubSyncIncompleteError, SyncIncompleteError)
+
+
+async def test_run_sync_raises_the_platforms_incomplete_error_when_a_repo_failed() -> None:
+    from app.connectors.core.base.connector.connector_service import IncompleteSyncError
+
+    for cls in (GitHubTeamsConnector, GithubConnector):
+        c = cls.__new__(cls)
+        c.run_state = SyncRunState()
+        c.logger = MagicMock()
+        c.record_sync_point = MagicMock()
+        c.data_entities_processor = MagicMock()
+        c.repos = MagicMock()
+        c.repos.timestamps.cancel = AsyncMock()
+        c.runtime = MagicMock()
+        c.runtime.refresh_token_if_needed = AsyncMock()
+        c.runtime.log_rate_budget = AsyncMock()
+        c.users = MagicMock()
+        c.users.sync_users = AsyncMock()
+        c.drop_authenticator_link_if_listed = AsyncMock()
+        c._register_authenticated_identity = AsyncMock()
+        c._require_scope_filter = MagicMock()
+        c.creator_email = "a@b.c"
+        c.ensure_creator_user_app_relation = AsyncMock()
+        c.projects = MagicMock()
+        c.projects.sync_all_repos = AsyncMock()
+        c.projects.failures = ["org/b: boom"]
+        c.config_service, c.connector_id = MagicMock(), "c1"
+        with patch(f"{cls.__module__}.load_connector_filters", AsyncMock(return_value=(FilterCollection(), FilterCollection()))), \
+                patch.object(cls, "notify", AsyncMock(), create=True), \
+                pytest.raises(IncompleteSyncError):
+            await cls.run_sync(c)
