@@ -338,3 +338,41 @@ class TestNothingRelevant:
         assert not is_nothing_relevant(
             SelectedEvidence(units=[{}], language="en", reranked=True, top_score=5.0, all_below_floor=False), turn,
         )
+
+
+class TestStageTimings:
+    """``evidence.selected`` says where the retrieval time went, as durations and counts only."""
+
+    STAGES = ("query_embed_ms", "first_stage_ms", "permission_check_ms", "rerank_ms", "cut_ms")
+
+    @pytest.mark.asyncio
+    async def test_the_line_carries_each_stage_and_no_content(self, caplog) -> None:
+        units, records, access = _world(readable=5, denied=0)
+        plan = _plan(reranker=SpyReranker())
+        plan.timings_ms.update({"query_embed_ms": 11, "first_stage_ms": 22, "permission_check_ms": 33})
+        with caplog.at_level(logging.INFO, logger="app.modules.retrieval.context.evidence"):
+            await select_evidence(units, readable=access, records=records, plan=plan)
+        [line] = [r for r in caplog.records if r.getMessage() == "evidence.selected"]
+        fields = {name: getattr(line, name, None) for name in self.STAGES}
+        assert fields["query_embed_ms"] == 11 and fields["first_stage_ms"] == 22 and fields["permission_check_ms"] == 33
+        assert isinstance(fields["rerank_ms"], int) and isinstance(fields["cut_ms"], int)
+        assert "tides" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_the_search_records_its_stages_on_the_plan(self) -> None:
+        from app.modules.retrieval.retrieval_service import _evidence_timed
+        from app.utils.stage_timer import span
+
+        plan = _plan()
+
+        class _Service:
+            @_evidence_timed
+            async def search_with_filters(self, queries, *, evidence_for=None):  # noqa: ANN202
+                for name in ("embed", "vector", "access", "access"):
+                    with span(name):
+                        pass
+                return {"evidencePlan": plan}
+
+        await _Service().search_with_filters(["q"], evidence_for="q")
+        assert set(plan.timings_ms) == {"query_embed_ms", "first_stage_ms", "permission_check_ms"}
+        assert all(isinstance(v, int) and v >= 0 for v in plan.timings_ms.values())

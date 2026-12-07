@@ -98,6 +98,13 @@ def _omp_threads_per_encode() -> int:
     return int(raw) if raw.isdecimal() and int(raw) > 0 else 2
 
 
+def _openvino_threads() -> int:
+    """Threads the OpenVINO embedder runs one encode on: ``EMBEDDING_SERVER_THREADS``, else as torch does. Encodes on
+    the one compiled model wait for each other, so this, not the encode slots, is what spreads an encode over cores."""
+    raw = (os.getenv("EMBEDDING_SERVER_THREADS") or "").strip()
+    return int(raw) if raw.isdecimal() and int(raw) > 0 else _omp_threads_per_encode()
+
+
 def _planned_slots() -> int | None:
     """``PIPESHUB_CAPACITY_PROFILE=auto`` only: this process's share of the plan's encode slots, else ``None``."""
     from app.capacity.runtime import current_plan
@@ -833,7 +840,7 @@ class ModelManager:
         from app.services.openvino.encoder import OpenVinoUnavailable, attach_openvino
 
         try:
-            attach_openvino(model, model_name, Path(HF_HUB_CACHE) / "openvino", threads=_omp_threads_per_encode())
+            attach_openvino(model, model_name, Path(HF_HUB_CACHE) / "openvino", threads=_openvino_threads())
         except OpenVinoUnavailable as exc:
             logger.error("embedding.openvino_unavailable", extra={"error_class": type(exc).__name__})
             decision = precision_selector.downgrade_for_boot(type(exc).__name__)

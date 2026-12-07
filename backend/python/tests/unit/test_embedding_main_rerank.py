@@ -126,3 +126,50 @@ class TestOpenVinoRuntime:
 
         assert decision is downgraded
         assert got.max_seq_length == 8192
+
+
+class TestOpenVinoThreads:
+    """The OpenVINO embedder's threads per encode: EMBEDDING_SERVER_THREADS, else what torch uses (OMP_NUM_THREADS)."""
+
+    def _attached_threads(self, monkeypatch) -> int:
+        from app.embedding_main import ModelManager
+        from app.utils.embedding_precision import INT8, PrecisionDecision
+
+        seen = []
+        monkeypatch.setattr("app.services.openvino.encoder.attach_openvino", lambda *a, **k: seen.append(k["threads"]))
+        ModelManager()._attach_openvino(MagicMock(max_seq_length=512), "BAAI/bge-m3", PrecisionDecision(INT8, "t", "1", INT8))
+        return seen[0]
+
+    def test_the_embedder_setting_decides(self, monkeypatch) -> None:
+        monkeypatch.setenv("OMP_NUM_THREADS", "2")
+        monkeypatch.setenv("EMBEDDING_SERVER_THREADS", "14")
+        assert self._attached_threads(monkeypatch) == 14
+
+    @pytest.mark.parametrize("value", [None, "", "0", "many"])
+    def test_without_a_valid_setting_it_runs_as_today(self, monkeypatch, value) -> None:
+        monkeypatch.setenv("OMP_NUM_THREADS", "3")
+        if value is None:
+            monkeypatch.delenv("EMBEDDING_SERVER_THREADS", raising=False)
+        else:
+            monkeypatch.setenv("EMBEDDING_SERVER_THREADS", value)
+        assert self._attached_threads(monkeypatch) == 3
+
+    def test_the_compiled_model_runs_one_encode_on_that_many_threads(self, monkeypatch) -> None:
+        import sys
+        import types
+
+        from app.services.openvino.encoder import attach_openvino
+
+        compiled_with = []
+
+        class _Core:
+            def compile_model(self, model, device, config):  # noqa: ANN202
+                compiled_with.append((device, config))
+                return MagicMock(inputs=[])
+
+        monkeypatch.setitem(sys.modules, "openvino", types.SimpleNamespace(Core=_Core))
+        transformer = MagicMock()
+        transformer.auto_model.parameters.return_value = []
+        attach_openvino([transformer], "BAAI/bge-m3", MagicMock(), threads=14,
+                        build=lambda *a, **k: (object(), "path"))
+        assert compiled_with == [("CPU", {"INFERENCE_NUM_THREADS": "14", "PERFORMANCE_HINT": "LATENCY"})]

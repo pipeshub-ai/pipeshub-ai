@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -65,6 +66,9 @@ class EvidencePlan:
     reranker: IReranker | None = None
     floor: float | None = None
     rerank_timeout_s: float = RERANK_TIMEOUT_S
+    # The search's own stages for this query, in milliseconds (``query_embed_ms``, ``first_stage_ms``,
+    # ``permission_check_ms``): set by retrieval, logged with the cut.
+    timings_ms: dict[str, int] = field(default_factory=dict, compare=False)
 
     @property
     def search_limit(self) -> int:
@@ -203,12 +207,14 @@ async def select_evidence(
 
     ranked = rank_units(admitted, plan.first_stage)
     result.counts["first_stage"] = len(ranked)
+    started = time.perf_counter()
     if plan.language == "en" and plan.rerank_top_n:
         reranked = await _rerank(plan, ranked[: plan.rerank_top_n], records)
         if reranked is not None:
             ranked = reranked
             result.reranked = True
             result.top_score = max(unit[RERANK_SCORE_KEY] for unit in ranked)
+    reranked_at = time.perf_counter()
     if result.reranked and plan.floor is not None:
         above = [unit for unit in ranked if unit[RERANK_SCORE_KEY] >= plan.floor]
         result.all_below_floor = not above
@@ -226,6 +232,9 @@ async def select_evidence(
         extra={
             "language": plan.language, "reranked": result.reranked, "unreadable_dropped": unreadable,
             **{f"units_{key}": value for key, value in result.counts.items()},
+            **plan.timings_ms,
+            "rerank_ms": round((reranked_at - started) * 1000),
+            "cut_ms": round((time.perf_counter() - reranked_at) * 1000),
         },
     )
     return result

@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import dataclasses
+import functools
 import logging
 import math
 import os
@@ -16,7 +17,7 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -158,7 +159,7 @@ from app.utils.llm import (
     require_embeddings_placement,
 )
 from app.utils.query_instruction import instruct_query
-from app.utils.stage_timer import span, spanned
+from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
 from harness_core.knowledge.publications import (
     Publication,
@@ -637,6 +638,30 @@ def _naming_rate_limits() -> Iterator[None]:
         raise QueryEmbeddingRateLimitedError from exc
 
 
+
+# The search's spans an evidence plan reports, as the names its log fields take.
+_EVIDENCE_STAGES: Final = {"embed": "query_embed_ms", "vector": "first_stage_ms", "access": "permission_check_ms"}
+
+
+def _evidence_timed(search: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """For a search with an evidence plan, the time of its query embedding, vector search and permission checks on
+    the plan (``EvidencePlan.timings_ms``), which ``evidence.selected`` logs. Any other search runs as before."""
+
+    @functools.wraps(search)
+    async def timed(self: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        if not kwargs.get("evidence_for"):
+            return await search(self, *args, **kwargs)
+        with nested_spans() as spans:
+            result = await search(self, *args, **kwargs)
+        plan = result.get("evidencePlan") if isinstance(result, dict) else None
+        if plan is not None:
+            plan.timings_ms.update(
+                {field: round(sum(spans.get(name, ()))) for name, field in _EVIDENCE_STAGES.items()}
+            )
+        return result
+
+    return timed
+
 class RetrievalService:
     # Local models may load or download on first use, so their queries get no deadline.
     # A class default, so an instance built without __init__ (as some tests do) has it too.
@@ -949,6 +974,7 @@ class RetrievalService:
         return formatted_results
 
     @search_trace.traced_call
+    @_evidence_timed
     async def search_with_filters(
         self,
         queries: list[str],
