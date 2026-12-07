@@ -20,9 +20,10 @@ name: Scheduled Bug Sweep
 # One-time setup: the default GITHUB_TOKEN cannot create security advisories —
 # no Actions permission key covers them (security-events is code scanning only).
 # Add a fine-grained personal access token as the SWEEP_TOKEN secret with
-# "Issues: write" and "Repository security advisories: write". Without it,
-# issues are still filed, and any security finding fails the run visibly
-# rather than being dropped or filed publicly.
+# "Issues: write" and "Repository security advisories: write". It does all of
+# the filing: the job itself holds no write permission, because the AI review
+# runs in it. Without the secret, dry runs still work and a live run files
+# nothing and fails, saying why.
 #
 # This repository is public, so its logs and artifacts are public. The router
 # never prints a security finding, and nothing containing one is uploaded. The
@@ -50,9 +51,10 @@ jobs:
   sweep:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Read only: the AI review runs in this job, and it reads text anyone can
+    # write. Filing uses SWEEP_TOKEN, which only the filing step holds.
     permissions:
       contents: read
-      issues: write
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -270,10 +272,8 @@ jobs:
           # The action starts Claude in auto mode, where a classifier rather than
           # a rule approves calls (WebFetch included, which could send what the
           # reviewer read anywhere); dontAsk denies anything no rule allows.
-          # Glob and Grep are left off the allow list: a bare entry approves them
-          # for any path. They still run inside the checkout, which needs no
-          # approval, and blockReadsOutsideWorkingDirectories fences Read, Grep
-          # and Glob to it. /proc is denied because it holds this process's
+          # blockReadsOutsideWorkingDirectories fences Read, Grep and Glob to the
+          # checkout, whatever the allow list says. /proc is denied because it holds this process's
           # environment, API key and job token included. .git is denied in case
           # it ever comes back: the action writes the token into its config.
           settings: '{"permissions": {"blockReadsOutsideWorkingDirectories": true, "deny": ["Read(//proc/**)", "Read(//sys/**)", "Read(./.git/**)"]}}'
@@ -283,7 +283,7 @@ jobs:
             --tools "Read,Grep,Glob"
             --permission-mode dontAsk
             --setting-sources user
-            --allowedTools "Read(./**)"
+            --allowedTools "Read,Grep,Glob"
             --disallowedTools Bash
             --json-schema '{"type":"object","additionalProperties":false,"required":["findings"],"properties":{"scanned":{"type":"object"},"findings":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["kind","title","file","line","severity","summary","failure_scenario"],"properties":{"kind":{"enum":["security","bug"]},"title":{"type":"string"},"file":{"type":"string"},"line":{"type":"integer","minimum":1},"severity":{"enum":["critical","high","medium","low"]},"area":{"enum":["python","javascript","connectors","sdk","performance","agent_builder",""]},"summary":{"type":"string"},"failure_scenario":{"type":"string"},"suggested_fix":{"type":"string"},"cwe":{"type":"string"}}}}}}'
 
@@ -339,16 +339,19 @@ jobs:
       - name: File findings
         if: steps.report.outputs.exists == 'true'
         env:
-          # SWEEP_TOKEN can create advisories; github.token cannot. Falling back
-          # keeps issue filing working on a repo that has not set the secret,
-          # while a security finding then fails the run rather than vanishing.
+          # SWEEP_TOKEN files everything: the job token is read only. A dry run
+          # only reads, so the job token does for one without the secret.
           GITHUB_TOKEN: ${{ secrets.SWEEP_TOKEN || github.token }}
           SWEEP_TOKEN_SET: ${{ secrets.SWEEP_TOKEN != '' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
         run: |
           if [ "$SWEEP_TOKEN_SET" != "true" ]; then
-            echo "::warning::SWEEP_TOKEN is not set; security findings cannot be filed as advisories on this run"
+            if [ "$DRY_RUN" != "true" ]; then
+              echo "::error::SWEEP_TOKEN is not set, and this job's own token cannot file anything. Add the secret (see the top of this workflow) and run again."
+              exit 1
+            fi
+            echo "::warning::SWEEP_TOKEN is not set; a live run would fail until it is"
           fi
           if [ "$DRY_RUN" = "true" ]; then
             python3 .github/scripts/route_sweep_findings.py sweep-findings.json --dry-run
