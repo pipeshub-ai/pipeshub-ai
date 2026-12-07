@@ -43413,7 +43413,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `install_licensed`: a key was installed since the code was sent, so the trial is not, and the procurement site is not asked."
+          description: "`reasonCode` `install_licensed`: a key was installed since the code was sent, so the trial is not installed. Found before the procurement site is asked, the site is not asked. Found as the trial key is about to be written (a key installed while the site answered), the site has already answered and its trial key is not installed; the key in force stays."
           content:
             application/json:
               schema:
