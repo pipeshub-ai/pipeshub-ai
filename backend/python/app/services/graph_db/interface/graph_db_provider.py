@@ -8735,10 +8735,11 @@ class IGraphDBProvider(ABC):
         """``kh_skip_rows`` for a browse below a start (``flatten=False``), for a backend whose browse page costs otherwise than its flatten."""
         return self.kh_skip_rows
 
-    async def get_knowledge_hub_warm_samples(self) -> list[dict[str, str]]:
+    async def get_knowledge_hub_warm_samples(self) -> list[dict[str, str | None]]:
         """Samples for warming the listing statements' plans, in order of preference, at most one per App: each a user
         and an App, record group and record that user can browse (``userId``, ``orgId``, ``appId``, ``groupId``,
-        ``recordId``). Empty when the backend has no use for it. The caller drops a sample whose App the user has
+        ``recordId``); a collection's ``groupId`` is None and its record lies directly under the App. Empty when the
+        backend has no use for it. The caller drops a sample whose App the user has
         switched off (demo data), which only it can read."""
         return []
 

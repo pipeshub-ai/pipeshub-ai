@@ -878,7 +878,7 @@ functions:
             AND n.doc->>'pendingVirtualRecordId' = k.v AND n.doc->>'indexingStatus' IN ('IN_PROGRESS', 'QUEUED', 'NOT_STARTED')
             AND (p_visibility = 0 OR (n.doc @> '{"isDeleted": true}') = (p_visibility = 2)) LIMIT 1000)) m
         LIMIT 1000;
-# ---- the duplicate copies that owe a stage, by due time (graph_0033) --------------------------------------------------------------------
+# ---- the duplicate copies that owe a stage, by due time (graph_0034) --------------------------------------------------------------------
 # One page of the org's records that owe p_stage's enrichment and are due at or before p_due, in (due, id) order after (p_after_due, p_after_id), by the
 # stage's partial index (nodes_record_classify_owed_due, nodes_record_entities_owed_due), keyed by the jsonb value (numbers order numerically; a due time
 # that is not a number sorts after every number, so it is never due). Row-level security keeps the due bound and the keyset (not leakproof) out of a
