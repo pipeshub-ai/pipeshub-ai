@@ -2304,3 +2304,14 @@ class TestTokenizerRace:
             gc.collect()
         assert spy.copies == 0
         assert not [w for w in caught if "never awaited" in str(w.message)]
+
+
+@pytest.mark.parametrize(("ai_mode", "expected"), [
+    (None, 900.0), ("", 900.0), ("cloud", 900.0), (" cloud ", 900.0),
+    ("cpu", 0.0), ("gpu_small", 0.0), ("gpu_large", 0.0),
+])
+def test_a_private_install_keeps_its_models_loaded(ai_mode: str | None, expected: float) -> None:
+    from app.embedding_main import default_model_idle_seconds
+
+    # Every chat question is embedded here; a CPU reload took 51 s on the first question after 15 idle minutes.
+    assert default_model_idle_seconds(ai_mode) == expected

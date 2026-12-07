@@ -194,7 +194,18 @@ if QUERY_RESERVED_SLOTS < 0:
 # next request loads it again (a cold load takes a few seconds for bge-large on
 # a warm disk cache). 0 keeps every loaded model for the life of the process.
 _ENV_MODEL_IDLE_SECONDS = (os.getenv("EMBEDDING_SERVER_MODEL_IDLE_SECONDS") or "").strip()
-MODEL_IDLE_SECONDS = float(_ENV_MODEL_IDLE_SECONDS) if _ENV_MODEL_IDLE_SECONDS else 900.0
+
+
+def default_model_idle_seconds(ai_mode: str | None) -> float:
+    """An install held to a Private mode embeds every chat question here, and a CPU reload takes close to a minute,
+    so its models stay loaded; otherwise idle models are dropped after 15 minutes."""
+    return 0.0 if (ai_mode or "").strip() not in ("", "cloud") else 900.0
+
+
+MODEL_IDLE_SECONDS = (
+    float(_ENV_MODEL_IDLE_SECONDS) if _ENV_MODEL_IDLE_SECONDS
+    else default_model_idle_seconds(os.getenv("PIPESHUB_AI_MODE"))
+)
 if MODEL_IDLE_SECONDS < 0:
     raise ValueError(
         f"EMBEDDING_SERVER_MODEL_IDLE_SECONDS must be at least 0, got {MODEL_IDLE_SECONDS}"
