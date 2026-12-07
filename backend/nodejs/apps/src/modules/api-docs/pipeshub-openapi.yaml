@@ -3632,6 +3632,7 @@ components:
           type: array
           minItems: 1
           maxItems: 8
+          description: Option ids are distinct within a block; a block that repeats one is refused, and with it the whole write it came in (400).
           items:
             type: object
             required: [id]
@@ -14514,6 +14515,13 @@ components:
         The server checks every id against the card it saved; a set with any id
         the card does not offer is ignored and the reply is read from its text.
         Optional: a server that does not read it answers from the text.
+
+        After a card whose options name records, the reply is not read from
+        its text: the stored reply, and what the model reads, is rebuilt from
+        the ids that checked, each picked option written by its number
+        (`Option 2`), so words the client sent about an option are not kept.
+        When the ids do not check there, the reply says only that a choice was
+        made.
       items:
         type: object
         required: [questionUuid, optionIds]
@@ -56610,7 +56618,9 @@ paths:
         '409':
           description: |
             A choice from an answer's choices was already used, or is being
-            used by another request.
+            used by another request. A choice is also refused while another
+            task of this conversation is still running (`RUN_ACTIVE`): it was
+            not used, and can be sent again once that task ends.
           content:
             application/json:
               schema:
@@ -63485,7 +63495,9 @@ paths:
         '409':
           description: |
             A choice from an answer's choices was already used, or is being
-            used by another request.
+            used by another request. A choice is also refused while another
+            task of this conversation is still running (`RUN_ACTIVE`): it was
+            not used, and can be sent again once that task ends.
           content:
             application/json:
               schema:
