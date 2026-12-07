@@ -675,7 +675,8 @@ env_unquoted() {
 # A value the operator typed into .env, written so that this script can source it and Compose reads the same
 # value: as it is when it is plain, otherwise in single quotes, where neither expands anything. Fails, printing
 # nothing, for a value that cannot be written that way: one with a quote, a $ or a backtick inside, a
-# backslash between double quotes, or a trailing comment.
+# backslash between double quotes, a trailing comment, or an odd number of trailing backslashes (the last one
+# escapes Compose's closing quote: "unterminated quoted value").
 sourceable_env_value() {
   local v="$1"
   if [[ ${#v} -ge 2 && "$v" == \'*\' ]]; then
@@ -689,6 +690,8 @@ sourceable_env_value() {
     v="${v%"${v##*[![:space:]]}"}"
   fi
   [[ "$v" != *[\'\"\$\`]* ]] || return 1
+  local trailing="${v##*[!\\]}"
+  (( ${#trailing} % 2 == 0 )) || return 1
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
 }
 
@@ -696,8 +699,8 @@ sourceable_env_value() {
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
 # is the installer's too and needs no entry here.
 INSTALLER_OWNED_ENV_KEYS=(
-  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_EXTRA_PROFILES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
-  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT
+  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
 )
 
 # Render an optional knob for .env: the operator's value when one is set,
@@ -3693,7 +3696,7 @@ ENVFILE
       _old_val="$(grep -E "^${_old_key}=" "$_backup" | tail -1 | cut -d= -f2-)"
       if ! _old_val="$(sourceable_env_value "$_old_val")"; then
         # Never print the value: these are secrets.
-        warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick or comment); copy it from $(basename "$_backup") by hand."
+        warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
         continue
       fi
       [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
@@ -3725,8 +3728,11 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 # ==============================================================================
 header "Deployment summary"
 
-# Source .env so all variables are available for display (and for launch)
+# Source .env so all variables are available for display (and for launch). PROJECT_NAME is this script's: a line of
+# that name in .env must not change the -p the launch uses (.env records it as COMPOSE_PROJECT_NAME, persisted above).
+_project_name="$PROJECT_NAME"
 set -a; . "$ENV_FILE"; set +a
+PROJECT_NAME="$_project_name"
 
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
