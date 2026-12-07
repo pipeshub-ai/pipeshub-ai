@@ -70,13 +70,23 @@ const NO_LOCAL_MODEL = 'no_local_model';
 /** Opaque name of the stored document: sha256 of its ciphertext, of "" when nothing is stored. */
 export const docDigest = aiModelsDocDigest;
 
-/** Opaque name of a diff against one stored document under one contract version. */
+/**
+ * Opaque name of a diff against one stored document under one contract version, for one requested mode and
+ * overrides: two requests with the same diff but other overrides (one set to its mode's default) store different
+ * settings, so they confirm with different hashes.
+ */
 export function diffHash(
   diff: AiModeDiff,
   digest: string,
+  target: { mode: AiMode; overrides: Overrides },
   contractVersion: number = CONTRACT_VERSION,
 ): string {
-  return canonicalDigest({ contractVersion, diff, docDigest: digest });
+  return canonicalDigest({
+    contractVersion,
+    diff,
+    docDigest: digest,
+    target: { mode: target.mode, overrides: target.overrides },
+  });
 }
 
 /** The mode stored in the document, or null when none (or one this version cannot read) is stored. */
@@ -126,8 +136,9 @@ export const STRICTEST_PRIVATE_MODE: AiMode = PRIVATE_MODES[0] as AiMode;
 export const MODE_POLICY_KEY = 'mode';
 
 /**
- * Whether calls of `modelType` to this entry stay local: a model that runs inside PipesHub with no endpoint of its own,
- * or one declared local whose provider sends requests to an address the admin set that names a local host.
+ * Whether calls of `modelType` to this entry stay local: a model that runs inside PipesHub on a private server, whatever
+ * its endpoint says, or one declared local whose provider sends requests to an address the admin set that names a
+ * local host.
  */
 export function entryIsLocal(
   modelType: string,
@@ -227,8 +238,10 @@ export function modelBlockers(
 }
 
 /**
- * The mode in force now, before any change: the stored one, lifted to the deployment floor when that is cloud.
- * A stored mode this version cannot read (`unreadable`) is held to the strictest Private mode, never cloud.
+ * The mode in force now, before any change: the stored one, replaced by the deployment floor when that is cloud.
+ * A stored mode this version cannot read (`unreadable`) is held to the strictest Private mode whatever the floor,
+ * as the run pin holds it, never cloud. The floor runs with no overrides, as the Python resolver runs it: a stored
+ * cloud mode's overrides do not apply to it.
  */
 export function currentMode(
   stored: StoredAiMode | null,
@@ -239,9 +252,11 @@ export function currentMode(
     return { mode: stored.mode, overrides: stored.overrides };
   }
   if (!stored && unreadable !== null) {
-    return { mode: floor ?? STRICTEST_PRIVATE_MODE, overrides: {} };
+    return { mode: STRICTEST_PRIVATE_MODE, overrides: {} };
   }
-  return { mode: floor ?? 'cloud', overrides: stored?.overrides ?? {} };
+  return floor
+    ? { mode: floor, overrides: {} }
+    : { mode: 'cloud', overrides: stored?.overrides ?? {} };
 }
 
 function policyChanges(

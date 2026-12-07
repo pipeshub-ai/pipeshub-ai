@@ -53,6 +53,8 @@ class FakeConfig:
         self.feed_live = feed_live
         self.heartbeats = 0
         self.gate: asyncio.Event | None = None
+        # Set once a gated read has captured the document and failure it will answer, before it waits on the gate.
+        self.held = asyncio.Event()
 
     def add_change_listener(self, listener: Callable[..., object]) -> None:
         self.listeners.append(listener)
@@ -70,6 +72,7 @@ class FakeConfig:
         document, fail = self.document, self.fail
         if self.gate is not None:
             gate, self.gate = self.gate, None
+            self.held.set()
             await gate.wait()
         if fail is not None:
             raise fail
@@ -125,9 +128,11 @@ async def test_the_floor_beats_a_stored_cloud(clock: Clock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stored_private_mode_is_kept_over_the_floor(clock: Clock) -> None:
-    resolved = await resolver(FakeConfig(clock, doc("gpu_large")), clock, env_mode="cpu").resolve(ORG)
-    assert (resolved.mode, resolved.source) == ("gpu_large", "stored")
+@pytest.mark.parametrize(("stored", "floor"), [("gpu_large", "cpu"), ("cpu", "gpu_large"), ("gpu_small", "gpu_small")])
+async def test_a_stored_private_mode_is_kept_whatever_the_floor(clock: Clock, stored: str, floor: str) -> None:
+    """The floor only keeps the deployment off cloud: a stored Private mode below or above it is the org's choice."""
+    resolved = await resolver(FakeConfig(clock, doc(stored, keepMax=6)), clock, env_mode=floor).resolve(ORG)
+    assert (resolved.mode, resolved.source, resolved.overrides) == (stored, "stored", {"keepMax": 6})
 
 
 @pytest.mark.asyncio
@@ -249,6 +254,21 @@ async def test_a_failed_read_with_nothing_known_refuses(clock: Clock) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [[], [{"aiMode": {"mode": "cpu"}}], "cpu", 7])
+async def test_a_document_that_is_not_an_object_is_a_failed_read_never_nothing_saved(clock: Clock, stored: object) -> None:
+    with pytest.raises(AiModeUnavailable) as caught:
+        await resolver(FakeConfig(clock, stored), clock).resolve(ORG)  # type: ignore[arg-type]
+    assert caught.value.kind == "transient"
+    config = FakeConfig(clock, doc("gpu_small"))
+    modes = resolver(config, clock)
+    await modes.resolve(ORG)
+    clock.now += 1
+    config.document = stored  # type: ignore[assignment]
+    resolved = await modes.resolve(ORG)
+    assert (resolved.mode, resolved.degraded) == ("gpu_small", True)
+
+
+@pytest.mark.asyncio
 async def test_reads_finishing_out_of_order_never_install_the_older_value(clock: Clock) -> None:
     config = FakeConfig(clock, doc("cpu"))
     modes = resolver(config, clock)
@@ -256,7 +276,7 @@ async def test_reads_finishing_out_of_order_never_install_the_older_value(clock:
     config.document, config.gate = doc("cloud"), asyncio.Event()
     gate = config.gate
     slow = asyncio.ensure_future(modes.resolve(ORG))
-    await asyncio.sleep(0)
+    await config.held.wait()
     clock.now += 1
     config.document = doc("cpu")
     assert (await modes.resolve(ORG)).mode == "cpu"  # read B, started later, finishes first
@@ -274,7 +294,7 @@ async def test_a_read_started_before_an_invalidation_is_not_used_as_an_observati
     config.gate = asyncio.Event()
     gate = config.gate
     in_flight = asyncio.ensure_future(modes.resolve(ORG))
-    await asyncio.sleep(0)
+    await config.held.wait()
     clock.now += 1
     config.document = doc("cpu")
     config.announce()  # the PUT lands while the read that saw cloud is still in flight
@@ -290,8 +310,8 @@ async def test_a_read_started_before_an_invalidation_is_not_used_as_an_observati
 @pytest.mark.asyncio
 async def test_a_stale_read_finishing_late_never_replaces_the_orgs_private_mode(clock: Clock) -> None:
     """An org on gpu_large briefly switched to cloud and back. A read that saw the brief cloud and finished after the
-    switch back must not replace the gpu_large observation: a failed read then answers gpu_large, the org's own mode,
-    not the strictest mode the fallback would otherwise pick."""
+    switch back is not an observation: a failed read then answers a Private mode, never cloud. The gpu_large
+    observation predates both announced changes, so it is the strictest one, not gpu_large."""
     config = FakeConfig(clock, doc("gpu_large"))
     modes = resolver(config, clock)
     assert (await modes.resolve(ORG)).mode == "gpu_large"
@@ -302,7 +322,7 @@ async def test_a_stale_read_finishing_late_never_replaces_the_orgs_private_mode(
     config.gate = asyncio.Event()
     gate = config.gate
     in_flight = asyncio.ensure_future(modes.resolve(ORG))
-    await asyncio.sleep(0)
+    await config.held.wait()
     clock.now += 1
     config.document = doc("gpu_large")
     config.announce()
@@ -311,7 +331,24 @@ async def test_a_stale_read_finishing_late_never_replaces_the_orgs_private_mode(
     clock.now += 1
     config.fail = ConnectionError("kv down")
     resolved = await modes.resolve(ORG)
-    assert (resolved.mode, resolved.degraded) == ("gpu_large", True)
+    assert (resolved.mode, resolved.degraded) == ("cpu", True)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_after_an_announced_change_never_answers_the_replaced_private_mode(clock: Clock) -> None:
+    """The org was gpu_large with web search on, then saved gpu_small: the gpu_large observation predates the change,
+    so a failed read answers the strictest Private mode with no overrides, not the replaced policy."""
+    config = FakeConfig(clock, doc("gpu_large", webSearch=True))
+    modes = resolver(config, clock)
+    assert (await modes.resolve(ORG)).mode == "gpu_large"
+    clock.now += 1
+    config.document = doc("gpu_small")
+    config.announce()
+    clock.now += 1
+    config.fail = ConnectionError("kv down")
+    resolved = await modes.resolve(ORG)
+    assert (resolved.mode, resolved.degraded, resolved.source) == ("cpu", True, "lkg")
+    assert resolved.policy.web_search_default is False
 
 
 @pytest.mark.asyncio
@@ -356,6 +393,32 @@ async def test_a_change_feed_silent_for_too_long_counts_as_dead(clock: Clock) ->
     config.fail = ConnectionError("kv down")
     with pytest.raises(AiModeUnavailable):
         await modes.resolve(ORG)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fails_at", "cloud"), [(29.0, True), (31.0, False)])
+async def test_the_change_feed_is_judged_live_when_the_read_fails_not_when_it_began(
+    clock: Clock, fails_at: float, cloud: bool
+) -> None:
+    """The feed last delivered with the cloud observation; the resolve begins 29 s later, while it still counts as
+    live, and its read fails at ``fails_at``: past 30 s the feed is dead, and cloud is no longer a fallback."""
+    config = FakeConfig(clock, doc("cloud"))
+    seen = clock.now
+    config.change_feed_seen_at = lambda: seen  # type: ignore[method-assign]
+    modes = resolver(config, clock)
+    assert (await modes.resolve(ORG)).mode == "cloud"
+    clock.now = seen + 29
+    config.fail, config.gate = ConnectionError("kv down"), asyncio.Event()
+    gate = config.gate
+    in_flight = asyncio.ensure_future(modes.resolve(ORG))
+    await config.held.wait()
+    clock.now = seen + fails_at
+    gate.set()
+    if cloud:
+        assert ((await in_flight).mode, (await in_flight).degraded) == ("cloud", True)
+    else:
+        with pytest.raises(AiModeUnavailable):
+            await in_flight
 
 
 @pytest.mark.asyncio

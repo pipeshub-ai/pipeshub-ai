@@ -76,6 +76,7 @@ export default function AIModelsPage() {
         onRefresh={() => {
           void manager.loadProviders();
           void manager.loadModels();
+          void aiMode.reload();
         }}
       />
       {manager.dialogs}

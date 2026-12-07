@@ -719,8 +719,10 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
-  # Private AI modes (Settings → AI Models → Mode): every AI call stays on models marked local.
-  # Off until released; a mode already saved keeps its rules either way.
+  # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
+  # the mode and its settings and moves model defaults and roles to models marked local after a health
+  # check. Model calls are not yet restricted by the mode. Off by default; a mode already saved stays
+  # saved either way.
   privateAiModes: false
   # "true" lets the Nextcloud connector use an http:// server URL; its app password is sent with
   # every request, so leave empty (https only) unless the network is trusted.

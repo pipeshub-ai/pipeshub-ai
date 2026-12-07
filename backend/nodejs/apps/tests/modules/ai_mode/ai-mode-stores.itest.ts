@@ -59,6 +59,8 @@ function describeStore(name: string, variable: string, open: (raw: string) => St
         saved[key] = process.env[key]
         process.env[key] = value
       }
+      // Saved like the keys above, so the deployment floor the process started with comes back after the suite.
+      saved.PIPESHUB_AI_MODE = process.env.PIPESHUB_AI_MODE
       delete process.env.PIPESHUB_AI_MODE
       // A store of its own, not the process singleton another suite may hold open on another backend.
       kvs = new (KeyValueStoreService as unknown as new (c: unknown) => KeyValueStoreService)(loadConfigurationManagerConfig())
@@ -118,9 +120,10 @@ function describeStore(name: string, variable: string, open: (raw: string) => St
     it('never overwrites a write that landed during the checks', async () => {
       const p = await preview('cpu')
       const concurrent = { ...SEED(), llm: [...SEED().llm, localEntry('mk-added')] }
-      backend.on('POST', HEALTH, () => {
-        void kvs.set(configPaths.aiModels, encrypt(concurrent))
-        return { status: 200, body: {}, delayMs: 300 }
+      // The check answers only once the competing write has committed, so the save always comes after it.
+      backend.on('POST', HEALTH, async () => {
+        await kvs.set(configPaths.aiModels, encrypt(concurrent))
+        return { status: 200, body: {} }
       })
       const r = await put('cpu', p.diffHash)
       const events = sseEvents(r.text)

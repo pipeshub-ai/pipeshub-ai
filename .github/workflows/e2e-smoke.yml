@@ -252,7 +252,7 @@ jobs:
           SMTP_PORT: '1025'
         run: npm run test:e2e:smoke 2>&1
 
-      # The spec adds its own local model (the web-fixtures stand-in) and puts the mode, the
+      # The spec adds its own local model (the web-fixtures stand-in) and puts the mode, the roles, the
       # default model and the model list back afterwards. E2E_PRIVATE_AI_MODES=1 makes a stack
       # without the switch fail instead of skip.
       - name: Run the AI mode browser test

@@ -78,6 +78,8 @@ async function applyMode(api: APIRequestContext, mode: string, overrides: Record
 const LANE_PROMISES_MODES = process.env.E2E_PRIVATE_AI_MODES === '1';
 
 test.describe('AI mode', () => {
+  // The tests share one org's mode, roles and models: one at a time even where the config runs files fully parallel.
+  test.describe.configure({ mode: 'default' });
   test.skip(
     !LANE_PROMISES_MODES && !process.env.WEB_FIXTURES_CONNECTOR_URL,
     "needs the integration stack's web-fixtures service (WEB_FIXTURES_CONNECTOR_URL unset)",
@@ -85,6 +87,7 @@ test.describe('AI mode', () => {
 
   let before: AiModeStatus;
   let priorDefault: string | undefined;
+  let priorRoles: Record<string, unknown> | undefined;
   let modelKey: string | undefined;
   const friendlyName = `E2E Local ${Date.now().toString(36)}`;
 
@@ -99,6 +102,11 @@ test.describe('AI mode', () => {
       test.skip(true, 'PIPESHUB_PRIVATE_AI_MODES is off on this stack');
     }
     priorDefault = (await listLlms(apiContext)).find((m) => m.isDefault)?.modelKey;
+    const roles = await apiContext.get(`${MODELS_API}/roles`);
+    expect(roles.ok(), `reading the model roles failed: ${roles.status()} ${await roles.text()}`).toBe(true);
+    priorRoles = ((await roles.json()) as { modelRoles?: Record<string, unknown> }).modelRoles ?? {};
+    // The tests pick Private · CPU from its card, which a stack already on CPU shows as current, without the button.
+    if (before.effective.mode === 'cpu') await applyMode(apiContext, 'cloud', {}, before.contractVersion);
 
     const added = await apiContext.post(`${MODELS_API}/providers`, {
       data: {
@@ -124,7 +132,13 @@ test.describe('AI mode', () => {
     if (now.stored?.mode !== target || JSON.stringify(now.stored?.overrides ?? {}) !== JSON.stringify(before.stored?.overrides ?? {})) {
       await applyMode(apiContext, target, before.stored?.overrides ?? {}, now.contractVersion);
     }
-    // A preset re-points roles and defaults and switching back does not undo that (by design).
+    // A preset re-points roles and defaults and switching back does not undo that (by design). The roles go back
+    // before the model is deleted: deleting it would otherwise drop every role the preset moved onto it.
+    if (priorRoles) {
+      const restored = await apiContext.put(`${MODELS_API}/roles`, { data: { roles: priorRoles } });
+      expect(restored.ok(), `restoring the model roles failed: ${restored.status()} ${await restored.text()}`).toBe(true);
+      priorRoles = undefined;
+    }
     if (priorDefault && (await listLlms(apiContext)).find((m) => m.isDefault)?.modelKey !== priorDefault) {
       const restored = await apiContext.put(`${MODELS_API}/default/llm/${priorDefault}`);
       expect(restored.ok(), `restoring the default model failed: ${restored.status()} ${await restored.text()}`).toBe(true);
@@ -144,7 +158,7 @@ test.describe('AI mode', () => {
     await expect(section).toBeVisible();
     const cpu = page.getByTestId('ai-mode-card-cpu');
     await expect(cpu, 'the CPU card is not available: check the embedder counts as local').toContainText('Available');
-    await expect(cpu).toContainText('Every AI call stays on models you mark as local. Web search off by default.');
+    await expect(cpu).toContainText('Model calls are not yet restricted by the mode.');
 
     await cpu.getByRole('button', { name: 'Use this mode' }).click();
     const dialog = page.getByRole('dialog', { name: 'Switch to Private · CPU' });

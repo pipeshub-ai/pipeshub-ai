@@ -11,7 +11,7 @@ import {
   AiModelsDocumentChanged,
   aiModelsDocDigest,
 } from '../../../../src/modules/configuration_manager/services/aiModelsConfig.repository';
-import { ConflictError } from '../../../../src/libs/errors/http.errors';
+import { ConflictError, InternalServerError } from '../../../../src/libs/errors/http.errors';
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types';
 
 function identityCipher() {
@@ -181,4 +181,25 @@ describe('AiModelsConfigRepository', () => {
   it('has no whole-document replace: a writer that rebuilt the document would drop the stored mode', () => {
     expect((AiModelsConfigRepository.prototype as unknown as Record<string, unknown>).replace).to.equal(undefined);
   });
+
+  // JSON.parse's message quotes the start of the decrypted settings: the error that leaves the repository must not.
+  for (const [name, call] of [
+    ['read', (repo: AiModelsConfigRepository) => repo.read()],
+    ['readWithDigest', (repo: AiModelsConfigRepository) => repo.readWithDigest()],
+    ['mutate', (repo: AiModelsConfigRepository) => repo.mutate(() => undefined)],
+  ] as const) {
+    it(`${name} fails unreadable stored settings with wording that does not quote them`, async () => {
+      const store = { get: async () => 'encrypted:{"apiKey":"sk-stored-secret"', compareAndSet: async () => true };
+      const error = await call(new AiModelsConfigRepository(store as any)).then(
+        () => expect.fail('an unreadable document must fail the call'),
+        (e: unknown) => e as Error & { cause?: unknown },
+      );
+      expect(error).to.be.instanceOf(InternalServerError);
+      expect(error.message).to.equal('The stored AI model settings could not be read.');
+      expect(error.cause).to.be.instanceOf(SyntaxError);
+      for (const text of [error.message, String(error.stack), String((error.cause as Error).message)]) {
+        expect(text).to.not.contain('sk-stored-secret');
+      }
+    });
+  }
 });

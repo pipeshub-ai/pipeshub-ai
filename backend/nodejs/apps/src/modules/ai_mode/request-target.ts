@@ -7,8 +7,8 @@
  * - `"self"`: the model runs inside PipesHub, in the calling process or in
  *   PipesHub's own model server for the builder (`selfServers`, the
  *   deployment's address, never the entry's); local without a declaration
- *   while that address is private. A self entry that names an `endpoint` is
- *   judged by it instead.
+ *   while that address is private. The entry's own `endpoint`, if any, is
+ *   never read: those clients do not read it.
  * - null, an unknown provider or a model type with no builder: never local,
  *   whatever the entry's `endpoint` says.
  */
@@ -24,6 +24,12 @@ interface ProviderTargets {
 export const SELF = 'self';
 
 const PROVIDER_TARGETS: ProviderTargets = TABLE;
+
+// Fireworks embeddings fall back to the vendor's address for an endpoint that is
+// not a full http(s) URL (Python `_fireworks_base_url`), so only a full URL can
+// keep them local.
+const FULL_URL_ONLY = new Set(['embedding/fireworks']);
+const FULL_URL = /^https?:\/\//i;
 
 /** The client builder that serves `modelType` (`chat` for llm, slm, reasoning and multiModal), or null. */
 export function builderFor(modelType: unknown): string | null {
@@ -55,12 +61,22 @@ export function targetAddress(
   configuration: unknown,
 ): unknown {
   const field = targetField(modelType, provider);
-  if (field === null || !configuration || typeof configuration !== 'object') {
+  if (
+    field === null ||
+    field === SELF ||
+    !configuration ||
+    typeof configuration !== 'object'
+  ) {
     return undefined;
   }
-  return (configuration as Record<string, unknown>)[
-    field === SELF ? 'endpoint' : field
-  ];
+  const address = (configuration as Record<string, unknown>)[field];
+  if (
+    FULL_URL_ONLY.has(`${builderFor(modelType) ?? ''}/${String(provider)}`) &&
+    !(typeof address === 'string' && FULL_URL.test(address))
+  ) {
+    return undefined;
+  }
+  return address;
 }
 
 /** Whether PipesHub's own model server for `modelType`'s builder is at a private address; true when the builder runs models in process. */
@@ -75,18 +91,16 @@ export function selfServerIsLocal(modelType: unknown): boolean {
   return isLocalEndpoint(process.env[server.env] || server.default);
 }
 
-/** Whether this model runs inside PipesHub and names no endpoint of its own: local with no declaration. */
+/** Whether this model runs inside PipesHub on a private server: local with no declaration, whatever its `endpoint` says. */
 export function runsInsidePipesHub(
   modelType: unknown,
   provider: unknown,
-  configuration: unknown,
+  // Kept so callers pass the entry as they do to `sendsToLocalAddress`; a self client never reads it.
+  _configuration?: unknown,
 ): boolean {
-  if (targetField(modelType, provider) !== SELF) return false;
-  const endpoint =
-    configuration && typeof configuration === 'object'
-      ? (configuration as Record<string, unknown>)['endpoint']
-      : undefined;
-  return !endpoint && selfServerIsLocal(modelType);
+  return (
+    targetField(modelType, provider) === SELF && selfServerIsLocal(modelType)
+  );
 }
 
 /** Whether calls of `modelType` to this provider and configuration reach a private address, or stay inside PipesHub. */

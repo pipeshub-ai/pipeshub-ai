@@ -2,7 +2,8 @@
  * Deployment settings of the AI modes, read from the environment at each call.
  * `PIPESHUB_PRIVATE_AI_MODES` (default off, from the contract) offers the
  * Private modes; `PIPESHUB_AI_MODE` names the deployment's floor, a Private
- * mode below which no stored mode is read.
+ * mode it runs instead of cloud: it replaces a stored or default cloud mode and
+ * cloud cannot be chosen, while a stored Private mode, whichever it is, is kept.
  */
 import { parseEnvFlag } from '../../libs/utils/env-flags';
 import { DEPLOYMENT_ONLY, isPrivateMode, type AiMode } from './contract';

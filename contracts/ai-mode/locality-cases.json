@@ -116,5 +116,19 @@
     {"input": "http://%31%30.0.0.1", "local": false, "why": "percent-encoded digits"},
     {"input": "http://user%40x@10.0.0.1", "local": false, "why": "percent-encoded user info"},
     {"input": "http://", "local": false, "why": "no host"}
+  ],
+  "entryDescription": "Whole model entries, judged through provider-targets.json the same way by Python (backend/python/app/ai_mode/provider_targets.py, entry_is_local) and Node (request-target.ts and entryIsLocal): the address a provider's client really dials decides, not what the entry says. `embeddingServer` sets EMBEDDING_SERVER_URL for the case (absent: unset, the default http://localhost:8002).",
+  "entryCases": [
+    {"modelType": "embedding", "provider": "default", "configuration": {"model": "m"}, "local": true, "why": "runs on PipesHub's embedding server at its default address"},
+    {"modelType": "embedding", "provider": "huggingFace", "configuration": {"model": "m", "endpoint": "https://models.example.com/v1"}, "local": true, "why": "the client never reads endpoint: the private embedding server decides"},
+    {"modelType": "embedding", "provider": "sentenceTransformers", "configuration": {"model": "m", "endpoint": "http://10.1.2.3:8000/v1"}, "locality": "local", "embeddingServer": "https://embeddings.example.com", "local": false, "why": "a private endpoint the client never reads does not make a public embedding server local"},
+    {"modelType": "embedding", "provider": "default", "configuration": {"model": "m"}, "embeddingServer": "http://embedding-server:8002", "local": true, "why": "a single-label server name is private"},
+    {"modelType": "stt", "provider": "whisper", "configuration": {"model": "m", "endpoint": "https://models.example.com/v1"}, "embeddingServer": "https://embeddings.example.com", "local": true, "why": "runs in process"},
+    {"modelType": "embedding", "provider": "fireworks", "configuration": {"model": "m", "endpoint": "http://10.1.2.3:8000/v1"}, "locality": "local", "local": true, "why": "a full private URL is dialled as given"},
+    {"modelType": "embedding", "provider": "fireworks", "configuration": {"model": "m", "endpoint": "http://10.1.2.3:8000/v1/embeddings"}, "locality": "local", "local": true, "why": "a trailing /embeddings is dropped, the host stays"},
+    {"modelType": "embedding", "provider": "fireworks", "configuration": {"model": "m", "endpoint": "10.1.2.3:8000"}, "locality": "local", "local": false, "why": "no scheme: the client falls back to the vendor's address"},
+    {"modelType": "embedding", "provider": "fireworks", "configuration": {"model": "m", "endpoint": "localhost:8000/v1"}, "locality": "local", "local": false, "why": "no scheme: the client falls back to the vendor's address"},
+    {"modelType": "embedding", "provider": "fireworks", "configuration": {"model": "m", "endpoint": "ftp://10.1.2.3/v1"}, "locality": "local", "local": false, "why": "not http(s): the client falls back to the vendor's address"},
+    {"modelType": "llm", "provider": "ollama", "configuration": {"model": "m", "endpoint": "localhost:11434"}, "locality": "local", "local": true, "why": "a bare host is judged as written for a client with no vendor fallback"}
   ]
 }

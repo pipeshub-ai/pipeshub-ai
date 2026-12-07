@@ -34,6 +34,7 @@ export const AI_MODE_ERROR_CODES = [
   'HEALTH_CHECK_FAILED',
   'LOCALITY_NOT_PRIVATE',
   'AI_MODE_SAVE_FAILED',
+  'AI_MODE_PUBLISH_FAILED',
 ] as const;
 export type KnownAiModeErrorCode = (typeof AI_MODE_ERROR_CODES)[number];
 

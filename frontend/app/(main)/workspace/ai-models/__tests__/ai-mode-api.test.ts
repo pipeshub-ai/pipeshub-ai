@@ -167,6 +167,27 @@ describe('AiModeApi.apply', () => {
   });
 });
 
+describe('AiModeApi.apply before the request goes out', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('reports a session that cannot be refreshed as a failure to retry, not as a save in doubt', async () => {
+    // The token ran out while the preview was open, and the refresh gets no answer.
+    useAuthStore.setState({ accessToken: jwtExpiringIn(-1), isAuthenticated: true });
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const outcome = AiModeApi.apply(REQUEST);
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(await outcome).toMatchObject({ kind: 'refused', refusal: { code: 'unavailable' } });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/ai-mode'))).toBe(false);
+  });
+});
+
 /** A stream the test feeds by hand; it errors like a browser's body when the request aborts. */
 function handFedStream(signal: AbortSignal | null | undefined) {
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;

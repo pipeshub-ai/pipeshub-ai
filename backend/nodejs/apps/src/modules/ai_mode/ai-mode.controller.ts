@@ -39,6 +39,8 @@ import {
   AI_MODES,
   CONTRACT_VERSION,
   isPrivateMode,
+  REPOINT,
+  requiredModelTypes,
   validateOverrides,
   type AiMode,
   type Overrides,
@@ -76,6 +78,7 @@ export const AI_MODE_ERROR_CODES = {
   cardBlocked: 'AI_MODE_CARD_BLOCKED',
   settingsLocked: 'AI_MODE_SETTINGS_LOCKED',
   diffChanged: 'AI_MODE_DIFF_CHANGED',
+  publishFailed: 'AI_MODE_PUBLISH_FAILED',
   healthCheckFailed: 'HEALTH_CHECK_FAILED',
 } as const;
 
@@ -192,9 +195,8 @@ function cardsFor(
   env: Env,
 ): Record<string, { state: CardState; reasons: string[] }> {
   const offered = privateModesAvailable(env);
-  // The advice is true only while a change would still move the language model to a local one, which the change
-  // health-checks first. Once calls already go to a local model (for instance after a switch whose check passed),
-  // no change checks it again, so the advice would mislead.
+  // The advice names a move: it is given only while a change would still move the language model to a local one
+  // (which the change health-checks first, as it does the local models it keeps).
   const llmCheckPending = !entryIsLocal('llm', defaultEntry(doc, 'llm'));
   const cards: Record<string, { state: CardState; reasons: string[] }> = {};
   for (const mode of AI_MODES) {
@@ -241,10 +243,10 @@ export const getAiMode =
       const source =
         stored && (isPrivateMode(stored.mode) || !floor)
           ? 'stored'
-          : floor
-            ? 'env'
-            : unreadable !== null
-              ? 'unknown'
+          : unreadable !== null
+            ? 'unknown'
+            : floor
+              ? 'env'
               : 'default';
       const editionReasons = await aiModeCardBlockers(currentOrg());
       res.status(200).json({
@@ -362,7 +364,11 @@ export const previewAiMode =
       const { diff } = plan(doc, body, env);
       res
         .status(200)
-        .json({ diff, diffHash: diffHash(diff, digest), docDigest: digest });
+        .json({
+          diff,
+          diffHash: diffHash(diff, digest, body),
+          docDigest: digest,
+        });
     } catch (error) {
       next(error);
     }
@@ -379,10 +385,11 @@ function startStream(res: Response): void {
   res.flushHeaders();
 }
 
+/** Tells the LLM consumers to reload; false, logged, when the broker did not take the event. */
 async function publishLlmConfigured(
   eventService: AiConfigEventProducer,
   appConfig: AppConfig,
-): Promise<void> {
+): Promise<boolean> {
   // The embedder is never moved by a mode, so only the LLM consumers reload.
   const event: Event = {
     eventType: EventType.LLMConfiguredEvent,
@@ -395,18 +402,55 @@ async function publishLlmConfigured(
     await eventService.start();
     await eventService.publishEvent(event);
     await eventService.stop();
+    return true;
   } catch (error) {
     logger.error('broker.event.publish_failed', {
       event_type: event.eventType,
       error,
     });
+    return false;
   }
 }
 
-/** The models a diff moves something to, once each, with the type they are checked as. */
+/**
+ * The job's last event. A saved mode reaches the query rewriter's cached LLM only through the reload event, so a
+ * failed publish is reported, not answered as done; sending the same request again publishes it again.
+ */
+async function finish(
+  res: Response,
+  eventService: AiConfigEventProducer,
+  appConfig: AppConfig,
+  done: Record<string, unknown>,
+): Promise<void> {
+  if (await publishLlmConfigured(eventService, appConfig)) {
+    writeSse(res, 'done', done);
+  } else {
+    markRequestError(res, 'unavailable');
+    writeSse(res, 'error', { code: AI_MODE_ERROR_CODES.publishFailed });
+  }
+  res.end();
+}
+
+const entryOf = (
+  doc: AIModelsConfig | null,
+  modelType: string,
+  modelKey: string,
+) =>
+  (
+    (doc as Record<string, unknown> | null)?.[
+      modelType
+    ] as AIModelsConfig['llm']
+  )?.find((m) => m?.modelKey === modelKey);
+
+/**
+ * The models a change must find answering, once each, with the type they are checked as: what the diff moves
+ * something to, and the models it keeps as a default or a role for each type the target mode requires and moves
+ * (a local model kept from an earlier switch may have gone away since).
+ */
 function checkTargets(
   doc: AIModelsConfig | null,
   diff: AiModeDiff,
+  mode: AiMode,
 ): Array<{ modelType: string; modelKey: string }> {
   const seen = new Set<string>();
   const out: Array<{ modelType: string; modelKey: string }> = [];
@@ -418,6 +462,23 @@ function checkTargets(
   for (const { modelType, to } of diff.defaults) add(modelType, to);
   for (const { role, to } of diff.roles)
     add(doc?.modelRoles?.[role]?.modelType, to);
+  const kept = requiredModelTypes(mode).filter((t) =>
+    REPOINT.targets.includes(t),
+  );
+  for (const modelType of kept) {
+    const current = defaultEntry(doc, modelType);
+    if (current && !diff.defaults.some((d) => d.modelType === modelType))
+      add(modelType, current.modelKey);
+  }
+  const movedRoles = new Set(diff.roles.map((r) => r.role));
+  for (const [role, assigned] of Object.entries(doc?.modelRoles ?? {})) {
+    if (
+      !movedRoles.has(role) &&
+      kept.includes(assigned?.modelType) &&
+      entryOf(doc, assigned.modelType, assigned.modelKey)
+    )
+      add(assigned.modelType, assigned.modelKey);
+  }
   return out;
 }
 
@@ -453,6 +514,13 @@ export const updateAiMode =
     let keepAlive: NodeJS.Timeout | undefined;
     try {
       const body = req.body as ModeRequest;
+      // Attached before the first await, so a client that leaves during the reads below is seen too. An object,
+      // not a `let`: the close listener sets it while the job awaits. A socket's close is emitted outside any
+      // request: the listener runs in the request it was attached in.
+      const client = { aborted: false };
+      onBound(res, 'close', () => {
+        if (!res.writableEnded) client.aborted = true;
+      });
       const repo = new AiModelsConfigRepository(store);
       const { config: doc, digest } = await repo.readWithDigest();
       await refuseUnlessAllowed(body, doc, currentOrg(), env);
@@ -464,15 +532,15 @@ export const updateAiMode =
         diff.defaults.length === 0
       ) {
         startStream(res);
-        writeSse(res, 'done', {
+        // Nothing to save, but an earlier change's reload event may never have been delivered.
+        await finish(res, eventService, appConfig, {
           changed: false,
           mode: body.mode,
           docDigest: digest,
         });
-        res.end();
         return;
       }
-      if (diffHash(diff, digest) !== body.confirmDiffHash) {
+      if (diffHash(diff, digest, body) !== body.confirmDiffHash) {
         throw new AiModeError(
           AI_MODE_ERROR_CODES.diffChanged,
           'The AI model settings changed since this preview. Preview the change again.',
@@ -482,12 +550,6 @@ export const updateAiMode =
 
       startStream(res);
       streaming = true;
-      // An object, not a `let`: the close listener sets it while the job awaits.
-      const client = { aborted: false };
-      // A socket's close is emitted outside any request: the listener runs in the request it was attached in.
-      onBound(res, 'close', () => {
-        if (!res.writableEnded) client.aborted = true;
-      });
       // The tick only writes a comment to this response, so it carries no org (the detached_work rule).
       keepAlive = detachedInterval(
         () => res.write(': keep-alive\n\n'),
@@ -499,16 +561,12 @@ export const updateAiMode =
       };
 
       writeSse(res, 'progress', { step: 'validating' });
-      const targets = checkTargets(doc, diff);
+      const targets = checkTargets(doc, diff, body.mode);
       if (targets.length > 0)
         writeSse(res, 'progress', { step: 'health_check' });
       for (const { modelType, modelKey } of targets) {
         if (client.aborted) return;
-        const entry = (
-          (doc as Record<string, unknown> | null)?.[
-            modelType
-          ] as AIModelsConfig['llm']
-        )?.find((m) => m.modelKey === modelKey);
+        const entry = entryOf(doc, modelType, modelKey);
         let health: Awaited<ReturnType<typeof healthCheckModel>> | undefined;
         try {
           health =
@@ -585,25 +643,25 @@ export const updateAiMode =
         overrides: body.overrides,
         contractVersion: CONTRACT_VERSION,
       };
-      let reconciled = false;
-      // The digest of what this job stored, taken from its own write: a read after the save could fail, or see a
-      // later writer's document, and the save has landed either way.
-      let savedDigest: string | null = null;
-      const recordingSave: AiModelsSave = async (...args) => {
-        const wrote = await save(...args);
-        if (wrote) savedDigest = aiModelsDocDigest(args[2]);
-        return wrote;
+      const changed = changedParts(diff);
+      // The digest of the last write this job tried, taken before the save, whose reply can be lost. Only the last
+      // can have landed: once one lands, the next attempt finds a document other than the confirmed one and stops.
+      const tried: { digest?: string } = {};
+      const recordingSave: AiModelsSave = (...args) => {
+        tried.digest = aiModelsDocDigest(args[2]);
+        return save(...args);
       };
+      let reconciled: { audited: boolean } | null = null;
       try {
         await aiModelsRepository(
           store,
           recordingSave,
           by,
-          changedParts(diff),
+          changed,
         ).mutateIfDigest(digest, (fresh) => {
           // The digest pins the document, so this is the diff that was confirmed and checked.
           const again = plan(fresh, body, env).diff;
-          if (diffHash(again, digest) !== body.confirmDiffHash)
+          if (diffHash(again, digest, body) !== body.confirmDiffHash)
             throw new AiModelsDocumentChanged();
           applyRepoints(fresh, again);
           (fresh as Record<string, unknown>).aiMode = {
@@ -616,23 +674,31 @@ export const updateAiMode =
           };
         });
       } catch (error) {
-        if (error instanceof AiModelsDocumentChanged) {
+        // The write may have landed even though the call failed (a store can apply a compare-and-set and lose its
+        // reply; etcd and PostgreSQL then answer false, and the retry finds this job's own document as a change):
+        // read what is stored before answering.
+        const reread = tried.digest
+          ? await repo.readWithDigest().catch(() => null)
+          : null;
+        const ours = !!reread && reread.digest === tried.digest;
+        const conflict = error instanceof AiModelsDocumentChanged;
+        if (conflict && !ours) {
           markRequestError(res, 'conflict');
           fail({ code: AI_MODE_ERROR_CODES.diffChanged });
           return;
         }
-        // The write may have landed even though the call failed: read what is stored before answering.
-        const reread = await repo.readWithDigest().catch(() => null);
         const after = reread?.config ?? null;
-        const landed = storedAiMode(after);
         const appliedHash = (
           after as {
             aiMode?: { appliedPreset?: { diffHash?: unknown } };
           } | null
         )?.aiMode?.appliedPreset?.diffHash;
-        if (!(
-          matchesTarget(landed, body) && appliedHash === body.confirmDiffHash
-        )) {
+        // A later writer may have kept this job's mode: the change landed under that writer's document.
+        const confirmed =
+          !conflict &&
+          matchesTarget(storedAiMode(after), body) &&
+          appliedHash === body.confirmDiffHash;
+        if (!reread || !(ours || confirmed)) {
           const errorClass = classifyRequestError(error, 500);
           markRequestError(res, errorClass);
           logger[levelFor(errorClass)]('ai_mode.save.failed', {
@@ -647,19 +713,35 @@ export const updateAiMode =
           });
           return;
         }
-        reconciled = true;
-        savedDigest = reread?.digest ?? null;
+        // The landed write's audit entry (and the deployment revision moved with it) went with the failed call:
+        // record them now through the same save, as a compare-and-set of the stored document onto itself.
+        const stored = reread.ciphertext as string;
+        let audited = false;
+        let failure: unknown;
+        try {
+          audited = await save(by, stored, stored, after, changed);
+        } catch (error) {
+          failure = error;
+        }
+        if (!audited) {
+          logger.error('ai_mode.save.unaudited', {
+            error_class:
+              failure === undefined
+                ? 'conflict'
+                : classifyRequestError(failure, 500),
+          });
+        }
+        reconciled = { audited };
       }
 
       writeSse(res, 'progress', { step: 'publishing' });
-      await publishLlmConfigured(eventService, appConfig);
-      writeSse(res, 'done', {
+      await finish(res, eventService, appConfig, {
         changed: true,
         mode: body.mode,
-        docDigest: savedDigest ?? aiModelsDocDigest(null),
-        ...(reconciled ? { reconciled: true, audited: false } : {}),
+        // The digest of this job's own write, never of a reread: a later writer's document may be stored by now.
+        docDigest: tried.digest ?? aiModelsDocDigest(null),
+        ...(reconciled ? { reconciled: true, ...reconciled } : {}),
       });
-      res.end();
     } catch (error) {
       if (!streaming) {
         next(error);
