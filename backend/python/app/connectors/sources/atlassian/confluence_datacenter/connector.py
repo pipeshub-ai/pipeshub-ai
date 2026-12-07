@@ -642,10 +642,12 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
             # The users linked now and the accounts listed this run, by address, to tell when an address moved to
             # another account.
-            stored: dict[str, list[AppUser]] = defaultdict(list)
-            for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True):
-                if u.email and u.source_user_id and u.id:
-                    stored[u.email.lower()].append(u)
+            # Guests too: ``get_all_app_users`` lists org members only, and a link of a user with no org membership
+            # (written as a guest by another connector) changes hands the same way. A failed read raises.
+            stored: dict[str, list[Any]] = defaultdict(list)
+            for link in await self.data_entities_processor.get_app_user_links(self.connector_id):
+                if link.email and link.source_user_id and link.id:
+                    stored[link.email.lower()].append(link)
             listed: dict[str, list[AppUser]] = defaultdict(list)  # in listing order
             held_back: list[AppUser] = []  # listed users whose address's one link names another account
 
