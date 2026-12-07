@@ -62,6 +62,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(return_value=[])
 
     dsp = MagicMock()
     cs = MagicMock()

@@ -3,6 +3,7 @@
 import json
 import logging
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -37,7 +38,11 @@ def _connector(cls=JiraDataCenterConnector) -> JiraDataCenterConnector:
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     cs = MagicMock()
     cs.get_config = AsyncMock()
-    return cls(logging.getLogger("t"), dep, MagicMock(), cs, "c", "team", "u")
+    c = cls(logging.getLogger("t"), dep, MagicMock(), cs, "c", "team", "u")
+    # The store's links (guests included) are the stored users the test sets.
+    dep.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in c._stored_app_users])
+    return c
 
 
 def _ticket(**overrides) -> TicketRecord:
@@ -459,6 +464,22 @@ class TestAnAddressGivenToANewAccount:
         assert calls.mock_calls == [call.remove("c", "node-old"), call.link(listed)]
         assert c._stored_app_users == near, "the old account no longer counts as linked this run"
 
+    async def test_a_guest_link_given_to_a_new_account_loses_the_old_accounts_grants(self) -> None:
+        """A user with no org membership (a guest another connector wrote) is not among the stored org members, but
+        their link changes hands the same way: it is read from the store's links, guests included."""
+        member = _linked("m-key", "m@x.com", "node-m")
+        c, calls = self._linking([member])
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="node-m", source_user_id="m-key", email="m@x.com"),
+            SimpleNamespace(id="node-guest", source_user_id="JIRAUSER10001", email="g@x.com"),
+        ])
+        listed = [member, _linked("JIRAUSER10900", "g@x.com")]
+
+        await c._link_app_users(listed)
+
+        assert calls.mock_calls == [call.remove("c", "node-guest"), call.link(listed)]
+        assert c._stored_app_users == [member]
+
     async def test_the_link_pass_between_syncs_strips_before_it_links(self) -> None:
         """The link pass reads the stored links itself, so an instance that ran no sync still strips first."""
         old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
@@ -658,6 +679,22 @@ class TestAnAccountWhoseAddressChanged:
         calls.remove.assert_not_awaited()
         calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["JIRAUSER1"]), "generation": 1, "base": 0})
         assert c._stored_app_users == [other], "nothing later this run resolves the account to its old address"
+
+    async def test_a_guest_at_the_old_address_is_withdrawn_the_same_way(self) -> None:
+        """The user at a@x.com is a guest (no org membership), so only the store's links show it."""
+        other = _linked("o", "o@x.com", "node-o")
+        listed = [_linked("JIRAUSER1", "b@x.com"), _linked("o", "o@x.com")]
+        c, calls = self._linking([other], listed)
+        c.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="node-o", source_user_id="o", email="o@x.com"),
+            SimpleNamespace(id="node-guest", source_user_id="JIRAUSER1", email="a@x.com"),
+        ])
+
+        await c._link_app_users(listed)
+
+        assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "withdraw", "link"]
+        calls.withdraw.assert_awaited_once_with("c", "node-guest")
+        assert c._stored_app_users == [other]
 
     @pytest.mark.parametrize(("cut", "unfinished"), [(True, False), (False, True)], ids=["cut", "unfinished"])
     async def test_a_read_not_complete_withdraws_nothing(self, cut: bool, unfinished: bool) -> None:

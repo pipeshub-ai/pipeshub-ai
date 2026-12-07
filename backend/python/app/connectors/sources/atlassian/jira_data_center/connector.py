@@ -2375,10 +2375,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         for user in jira_users:
             if user.email and user.source_user_id:
                 listed[user.email.lower()].append(user)
-        stored: dict[str, list[AppUser]] = defaultdict(list)
-        for user in self._stored_app_users:
-            if user.email and user.source_user_id and user.id:
-                stored[user.email.lower()].append(user)
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
         changes = [
@@ -2390,24 +2393,29 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html): on a complete
         # read, an address no account is listed with whose one link names an account listed once, at another address,
         # holds nothing. Its grants and its link go, by node: a stale link would still resolve the account to it.
-        moved: list[AppUser] = []
+        # Guests count as any stored user (the stored view includes them).
+        moved: list[Any] = []
         if self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut:
             addresses: dict[str, int] = defaultdict(int)
             for user in jira_users:
                 if user.email and user.source_user_id:
                     addresses[user.source_user_id] += 1
-            moved = [links[0] for email, links in stored.items()
-                     if email not in listed and len(links) == 1 and addresses.get(links[0].source_user_id) == 1]
+            moved = [held[0] for email, held in stored.items()
+                     if email not in listed and len(held) == 1 and addresses.get(held[0].source_user_id) == 1]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
-        linked = {u.source_user_id for u in self._stored_app_users}
+        linked = {link.source_user_id for link in links}
         if again := ({new.source_user_id for _old, new in changes} & linked) | {u.source_user_id for u in moved}:
             self._newly_listed_user_keys = await self._note_people_to_reread(again)
         for old in replaced:
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
         for old in moved:
             await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, old.id)
-        self._stored_app_users = [u for u in self._stored_app_users if u not in replaced and u not in moved]
+        gone = {old.source_user_id for old in replaced}
+        left_ids = {old.id for old in moved}
+        self._stored_app_users = [
+            u for u in self._stored_app_users if u.source_user_id not in gone and u.id not in left_ids
+        ]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser]) -> None:

@@ -34,6 +34,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
@@ -132,6 +133,9 @@ def _make_connector():
     # The role list kept for security levels (roles_for_levels): nothing kept yet.
     connector.issues_sync_point.read_sync_point = AsyncMock(return_value={})
     connector.issues_sync_point.update_sync_point = AsyncMock()
+    # The store's links (guests included) are the stored users the test sets.
+    dep.get_app_user_links = AsyncMock(side_effect=lambda _cid: [
+        SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email) for u in connector._stored_app_users])
     return connector
 
 
@@ -1523,6 +1527,25 @@ class TestFetchUsersPhases:
 
         assert calls.mock_calls == [call.remove("conn-jira-cov", "node-old"), call.link(listed)]
         assert connector._stored_app_users == near  # the old account no longer counts as linked this run
+
+    @pytest.mark.asyncio
+    async def test_a_guest_link_given_to_a_new_account_loses_the_old_accounts_grants(self) -> None:
+        """A user with no org membership (a guest another connector wrote) is not among the stored org members, but
+        their link changes hands the same way: it is read from the store's links, guests included."""
+        def user(sid: str, email: str) -> AppUser:
+            return AppUser(id=f"node-{sid}", app_name=Connectors.JIRA, connector_id="c", source_user_id=sid, email=email, full_name=sid)
+        member = user("m", "m@x.com")
+        connector, calls = self._linking_connector([member])
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id="node-m", source_user_id="m", email="m@x.com"),
+            SimpleNamespace(id="node-guest", source_user_id="old", email="g@x.com"),
+        ])
+        listed = [member, user("new", "g@x.com")]
+
+        await connector._link_app_users(listed)
+
+        assert calls.mock_calls == [call.remove("conn-jira-cov", "node-guest"), call.link(listed)]
+        assert connector._stored_app_users == [member]
 
     @pytest.mark.asyncio
     async def test_a_replaced_account_is_not_resolved_on_a_user_list_cut_short(self) -> None:
