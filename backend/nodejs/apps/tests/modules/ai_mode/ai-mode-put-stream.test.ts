@@ -82,7 +82,8 @@ describe('PUT /ai-mode: the change stream', function () {
 
   describe('the embedder PipesHub runs itself', () => {
     // The default embedder (and the huggingFace and sentenceTransformers ones) runs in PipesHub's own embedding
-    // server, so it is local with no mark and no endpoint; one given an endpoint is judged by that endpoint.
+    // server, so it is local with no mark while that server's address is private, whatever endpoint the entry names:
+    // their clients never read it.
     const DEFAULT_EMBEDDER = { modelKey: 'emb-default', provider: 'default', isDefault: true, isMultimodal: false, configuration: { model: 'default' } }
     for (const mode of ['cpu', 'gpu_small', 'gpu_large']) {
       it(`is accepted under ${mode}: the preview and the change go through and the embedder stays`, async () => {
@@ -99,13 +100,15 @@ describe('PUT /ai-mode: the change stream', function () {
       })
     }
     for (const provider of ['huggingFace', 'sentenceTransformers']) {
-      it(`blocks a Private mode when the ${provider} embedder is given a public endpoint, and allows it without one`, async () => {
-        const embedder = { ...DEFAULT_EMBEDDER, provider, configuration: { model: 'bge', endpoint: 'https://models.example.com/v1' } }
+      it(`judges the ${provider} embedder by the embedding server, not by an endpoint its client never reads`, async () => {
+        const embedder = { ...DEFAULT_EMBEDDER, provider, configuration: { model: 'bge', endpoint: 'http://10.1.2.3:8000/v1' }, locality: 'local' }
         seedModels(kv, { ...SEED(), embedding: [embedder] })
+        process.env.EMBEDDING_SERVER_URL = 'https://embeddings.example.com'
         const refused = await call(s, 'POST', '/ai-mode/preview', { mode: 'cpu', overrides: {}, contractVersion: 1 })
         expect(refused.status, refused.text).to.equal(409)
         expect(refused.json.error.details.reasons).to.deep.equal(['EMBEDDING_NOT_LOCAL'])
-        seedModels(kv, { ...SEED(), embedding: [{ ...embedder, configuration: { model: 'bge' } }] })
+        process.env.EMBEDDING_SERVER_URL = 'http://embedding-server:8002'
+        seedModels(kv, { ...SEED(), embedding: [{ ...embedder, configuration: { model: 'bge', endpoint: 'https://models.example.com/v1' } }] })
         await preview('cpu')
       })
     }
