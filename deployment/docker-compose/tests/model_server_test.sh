@@ -204,6 +204,10 @@ PATH="$TMP_ROOT/own-group:$PATH"
       done
       ports="$(printf '%s' "$json" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"][sys.argv[1]]; print([(p.get("host_ip"), p.get("published")) for p in s["ports"]])' "$svc")"
       check "$svc publishes its port on the private address only" "$ports" "[('10.0.0.5', '8080')]"
+      swap="$(printf '%s' "$json" | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"][sys.argv[1]]; print(s.get("memswap_limit"), s["deploy"]["resources"]["limits"]["memory"])' "$svc")"
+      read -r memswap memory <<<"$swap"
+      [[ "$memswap" != None && "$memswap" == "$memory" ]] && pass "$svc gets no swap (memswap_limit equals its memory limit)" \
+        || fail "$svc gets no swap (memswap_limit equals its memory limit; got $swap)"
       health="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["healthcheck"]["test"])' "$svc")"
       check "$svc has a health check" "$health" "/health"
     done

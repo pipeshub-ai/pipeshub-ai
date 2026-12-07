@@ -1790,7 +1790,9 @@ services:
   # llama.cpp, pinned by digest. Only the app reaches it, on an internal network, with a key. The flags keep one
   # conversation's cached prompt from serving another: no host-RAM prompt cache and no idle-slot cache, no KV shifting
   # (it would reuse text past the conversation salt), a KV buffer per slot, and no /slots endpoint (it shows prompts).
-  # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers.
+  # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers. It gets
+  # no swap either (memswap_limit equals the memory limit): every token reads all the weights, so one swapped page
+  # stalls the answer. This needs no --mlock and no memlock ulimit.
   # Never add --slot-save-path, --props, -lv or --swa-full.
   # ---------------------------------------------------------------------------
   local-llm:
@@ -1854,6 +1856,7 @@ services:
         limits:
           memory: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
           pids: 4096
+    memswap_limit: ${LOCAL_LLM_MEMORY_LIMIT:-12G}
 
   arango:
     <<: *hardened

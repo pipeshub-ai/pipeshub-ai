@@ -100,3 +100,6 @@ HTTPS.
 - The flags in `docker-compose.yml` keep conversations' cached prompts apart (no host-RAM prompt cache, no idle-slot
   cache, no KV shifting, one KV buffer per slot, no `/slots` endpoint). Do not add `--slot-save-path`, `--props`,
   `-lv` or `--swa-full`.
+- The weights stay in memory: they load into anonymous memory (`-lm none`, no mmap) and the server gets no swap
+  (`memswap_limit` equals `MEMORY_LIMIT`). Every token reads all the weights, so swapped-out weights slow an answer to
+  a crawl. Keep `MEMORY_LIMIT` above the model plus its KV cache; past it the server is restarted, not swapped.

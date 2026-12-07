@@ -867,6 +867,17 @@ def test_the_model_server_adds_back_no_capability_and_asks_for_no_priority(name:
     assert "--prio" not in command
 
 
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_servers_weights_stay_in_memory(name: str) -> None:
+    """Every token reads all the weights, so one page of them on swap stalls the answer (0.2 tokens/s). They load
+    into anonymous memory (-lm none), and the server gets no swap: memory + swap equals its memory limit."""
+    svc = _llama_services()[name]
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "-lm none" in command
+    assert svc.get("memswap_limit") is not None
+    assert str(svc["memswap_limit"]) == str(_limits(svc)["memory"])
+
+
 def test_on_one_box_the_local_model_server_outweighs_the_other_services() -> None:
     """The same-host server keeps chat ahead with a CPU weight; the standalone package, alone on its machine, has none."""
     services = _llama_services()

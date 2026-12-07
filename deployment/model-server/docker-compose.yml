@@ -7,7 +7,8 @@
 # The flags keep one conversation's cached prompt from serving another: no host-RAM prompt cache and no idle-slot
 # cache, no KV shifting (it would reuse text past PipesHub's conversation salt), a KV buffer per slot, and no /slots
 # endpoint (it shows prompts). The KV cache stays f16 (no --cache-type-k/v). Weights load into anonymous memory
-# (-lm none). The port is published on the private address only. Never add --slot-save-path, --props, -lv or
+# (-lm none) and get no swap (memswap_limit equals the memory limit): every token reads all the weights, so one swapped
+# page stalls the answer. The port is published on the private address only. Never add --slot-save-path, --props, -lv or
 # --swa-full.
 name: ${COMPOSE_PROJECT_NAME:-pipeshub-model-server}
 
@@ -39,6 +40,7 @@ x-llama: &llama
       limits:
         memory: ${MEMORY_LIMIT:-56G}
         pids: 4096
+  memswap_limit: ${MEMORY_LIMIT:-56G}
 
 x-flags: &flags
   - "-m"

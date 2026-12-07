@@ -80,7 +80,8 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
-              LOCAL_LLM_THREADS LOCAL_LLM_GID; do
+              LOCAL_LLM_THREADS LOCAL_LLM_GID \
+              LOCAL_LLM_MEMORY_LIMIT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -898,6 +899,9 @@ fi
 # the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
 # The local model server's own user and group: not a login user's, so no user's `pkill` can stop it.
 LOCAL_LLM_SERVER_UID=10001
+# The bundled server's weights and both slots' KV cache, held in memory (it gets no swap). Measured for Gemma 4 E4B
+# Q4_0 with 2 x 8K slots, both near full: 5.6 GiB of anonymous memory.
+LOCAL_LLM_RESIDENT_MB=6144
 
 apply_ai_mode() {
   local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
@@ -917,6 +921,16 @@ apply_ai_mode() {
       group_is_only_mine "$gid" || die "The local model's key would be readable by group ${gid}, which other accounts share, \
 which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
 user, 0600), or set LOCAL_LLM_GID to a group only you are in."
+    fi
+    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
+    # memory from the other services or kills them. Sizes Compose takes but this cannot read are left to Docker.
+    local limit_mb
+    if limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")"; then
+      (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
+${LOCAL_LLM_RESIDENT_MB} MB the local model holds in memory (it gets no swap). Raise it in .env or unset it (default 12G)."
+      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
+Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
   PIPESHUB_AI_MODE="$(ai_mode_floor)"

@@ -2530,6 +2530,11 @@ EOF
         || fail "the local model server runs without $flag"
     done
     check "the local model server publishes no port" "$cmd" "| None |"
+    swap="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+      | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(s.get("memswap_limit"), s["deploy"]["resources"]["limits"]["memory"])')"
+    read -r memswap memory <<<"$swap"
+    [[ "$memswap" != None && "$memswap" == "$memory" ]] && pass "the local model server gets no swap (memswap_limit equals its memory limit)" \
+      || fail "the local model server gets no swap (memswap_limit equals its memory limit; got $swap)"
     secret="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"]["local_llm_api_key"])')"
     check "the server's key is a file secret (a read-only service takes no other kind)" "$secret" "'file':"
@@ -2546,6 +2551,27 @@ EOF
     && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
   out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
   check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+)
+
+# The bundled model server gets no swap, so --ai-mode cpu refuses a memory limit below what the model holds, or one
+# the machine does not have, before it writes the mode.
+(
+  work="$TMP_ROOT/ai-mode-memory"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=4G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "a model memory limit below what the model holds is refused" || pass "a model memory limit below what the model holds is refused"
+  check "the refusal names the setting and the need" "$out" "LOCAL_LLM_MEMORY_LIMIT (4G) is below the"
+  [[ "$(cat "$work/.env")" != *"PIPESHUB_AI_MODE=cpu"* ]] && pass "a refused limit writes no AI mode" \
+    || fail "a refused limit writes no AI mode"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=100000G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "a model memory limit larger than the machine is refused" || pass "a model memory limit larger than the machine is refused"
+  check "the refusal says the machine is too small" "$out" "less than the local model's LOCAL_LLM_MEMORY_LIMIT (100000G)"
+  (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a model memory limit that holds the model is accepted" || fail "a model memory limit that holds the model is accepted"
 )
 
 # --ai-mode cpu as root: the key file goes to the model server's own user (10001), 0600, and the server runs with
