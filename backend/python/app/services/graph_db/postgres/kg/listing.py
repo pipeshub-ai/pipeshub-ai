@@ -406,6 +406,17 @@ def browse_scopes(links: str | None) -> list[tuple[str, str]]:
     return scopes
 
 
+# Whether the connector's stored depths (kg_0035, ``kg.depth``) may be read: positive depth_ready, read in the page's snapshot with its rows.
+DEPTH_READY = "/* pipeshub:kg.listing_depth_ready */ SELECT coalesce((SELECT depth_ready > 0 FROM kg.projection_state WHERE org_id = $1 AND app_sk = $2), false)"
+
+
+def depth_scopes(depth: int) -> list[tuple[str, str]]:
+    """The live rows of the connector ``$2`` within ``depth`` hops by their stored depth, as :func:`page_sql`'s ``scopes``: one range of records_depth_name per depth, and the
+    rows the walk from the connector does not reach (0: a record the hierarchy does not place, which each row's way up decides) as one more. Every range is an equality on
+    the index, so no statistics can turn one into a read of the connector's order (as a range of NULLs did, with statistics from before the depths were written)."""
+    return [(ROWS, f"r.app_sk = $2 AND {LIVE} AND r.hdepth = {int(k)}") for k in (*range(1, depth + 1), 0)]
+
+
 def keyed_scope(keys: str) -> list[tuple[str, str]]:
     """The live rows of the connector ``$2`` among the sks ``keys``, as :func:`page_sql`'s ``scopes``: each read by its key in a subquery of its own (a LIMIT keeps the planner
     from flattening it into a join that reads the connector by an index of the order instead)."""

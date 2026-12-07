@@ -1,0 +1,61 @@
+"""kg: the stored hierarchy depth of a row (kg.records.hdepth), whether a connector's depths may be read (kg.projection_state.depth_ready), the trigger that marks them
+stale in the writer's transaction, their vetted writers and the index a depth-bounded listing reads by name"""
+from alembic import op
+from db.lib.ddl import ensure_partitioned_index
+from db.lib.run_sql import run_sql
+from db.lib.vetted import run_vetted
+
+revision = "kg_0035"
+down_revision = "kg_0034"
+branch_labels = None
+depends_on = None
+older_code_compatible = ("adds nullable columns, an index, writers no release calls and a trigger on kg.records and kg.links that only clears depth_ready, a column "
+                         "no release reads; older code writes the rows as before and the trigger keeps every depth it could change marked stale")
+
+WRITERS = ("w_depth_set", "w_depth_pending", "w_depth_ready")
+# nullable, no default: db.migrate adds it before the upgrade's transaction, so that the index below is built online too
+ONLINE_COLUMNS = [{"table": "kg.records", "name": "hdepth", "type": "smallint"}]
+# A connector's live listing rows by depth, then in the listing's name order (as records_list_name_asc, kg_0009): one range per depth of a bound, merged in that order
+# (kg.listing.depth_scopes), the rows the walk from the connector does not reach (0) among them, so that every range is an equality on the index.
+LIVE = "kind IN (2, 3) AND NOT deleted AND NOT placeholder AND NOT alien"
+ONLINE_INDEXES = [{"table": "kg.records", "name": "records_depth_name", "cols": 'org_id, app_sk, hdepth, substring(name_sort FROM 1 FOR 1024) ASC NULLS LAST, (id COLLATE "C")',
+                   "where": LIVE}]
+TRIGGERS = [(f"kg_{t}_depth_{e}", f"kg.{t}") for t in ("records", "links") for e in ("insert", "update", "delete")]
+
+
+def upgrade():
+    run_sql(__file__)
+    # db.migrate builds ONLINE_INDEXES before this transaction without blocking writers; here it is found valid (a new install builds it, empty)
+    for ix in ONLINE_INDEXES:
+        ensure_partitioned_index(op.get_bind(), **ix, blocking=True)
+    run_vetted(__file__, *WRITERS)
+
+
+def downgrade():
+    # Exactly what this revision added, by name: the triggers, their functions and exemption, the writers (pins and registry rows), the index and the columns.
+    for name, table in TRIGGERS:
+        op.execute(f"DROP TRIGGER {name} ON {table}")
+    op.execute("DROP TRIGGER kg_projection_depth_restore ON kg.projection_state")
+    op.execute("DELETE FROM kernel.trigger_exemptions WHERE proc = 'kg.depth_stale()'::regprocedure")
+    op.execute("DROP FUNCTION kg.depth_stale()")
+    op.execute("DROP FUNCTION kg.depth_restored()")
+    names = ", ".join(f"'{n}'" for n in WRITERS)
+    op.execute(f"""
+DO $$
+DECLARE
+  mine oid[];
+  f oid;
+BEGIN
+  SELECT coalesce(array_agg(oid), '{{}}') INTO mine FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname IN ({names});
+  DELETE FROM kernel.vetted_write_pins WHERE proc::oid = ANY(mine);
+  DELETE FROM kernel.function_registry WHERE proc::oid = ANY(mine);
+  FOREACH f IN ARRAY mine LOOP
+    EXECUTE format('DROP FUNCTION %s RESTRICT', f::regprocedure);
+  END LOOP;
+END $$""")
+    op.execute("SELECT kernel._sync_vetted_privs('kg.records'::regclass)")
+    op.execute("SELECT kernel._sync_vetted_privs('kg.projection_state'::regclass)")
+    for ix in ONLINE_INDEXES:
+        op.execute(f"DROP INDEX IF EXISTS kg.{ix['name']}")
+    op.execute("ALTER TABLE kg.projection_state DROP COLUMN depth_ready")
+    op.execute("ALTER TABLE kg.records DROP COLUMN hdepth")

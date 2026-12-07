@@ -60,12 +60,16 @@ CALLS = {   # name -> (arguments of one call, the table, a count query for one o
     "kg.w_projection_delete": ((5,), "kg.projection_state"),
     "kg.w_classes_delete": (([7],), "kg.scope_classes"),
     "kg.w_class_literals_delete": (([5], [7]), "kg.class_literals"),
+    "kg.w_depth_set": (([11], [3], ["rec"], [3], [2]), "kg.records"),
+    "kg.w_depth_pending": ((5, -7), "kg.projection_state"),
+    "kg.w_depth_ready": ((5, -7, 7), "kg.projection_state"),
 }
 CASTS = {   # the arguments psycopg cannot type from a list of Nones, or that are not what it sends
     "kg.w_counts_add": ["%s::bigint[]", "%s::smallint[]", "%s::bigint[]", "%s::smallint[]", "%s::boolean[]", "%s::text[]", "%s::text[]", "%s::bigint[]"],
     "kg.w_listing_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::boolean[]", "%s::boolean[]", "%s::boolean[]", "%s::bytea[]"],
     "kg.w_trash_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::bigint[]", "%s::text[]"],
     "kg.w_pc_top_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::boolean[]"],
+    "kg.w_depth_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::smallint[]"],
     "kg.w_grant_marks_set": ["%s::bigint[]", "%s::bigint[]", "%s::text[]", "%s::boolean[]", "%s::bigint[]"],
     "kg.w_grant_parent_set": ["%s::bigint[]", "%s::bigint[]", "%s::text[]", "%s::bigint[]"],
     "kg.w_kb_listing_set": ["%s::bigint[]", "%s::smallint[]", "%s::text[]", "%s::smallint[]", "%s::text[]", "%s::text[]", "%s::bigint[]", "%s::bigint[]", "%s::bigint[]",
@@ -134,9 +138,12 @@ def test_every_kg_table_requires_the_per_org_policy_and_is_plain_with_org_first_
         assert keys and [k for k in keys if k[1] != "org_id"] == [], keys
 
 
-# kg.w_grant_marks_set and kg.w_grant_parent_set update rows only (they make none): their org isolation is
-# test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_columns_stay
-@pytest.mark.parametrize("name", [n for n in CALLS if not n.endswith(("_delete", "_ack", "_done", "_touch", "_release")) and n not in ("kg.w_grant_marks_set", "kg.w_grant_parent_set")])
+# kg.w_grant_marks_set, kg.w_grant_parent_set, kg.w_depth_pending and kg.w_depth_ready update rows only (they make none): their org isolation is
+# test_grant_marks_are_written_to_the_row_of_the_session_org_and_the_other_columns_stay and test_depth_tokens_are_written_to_the_row_of_the_session_org_only
+UPDATE_ONLY = ("kg.w_grant_marks_set", "kg.w_grant_parent_set", "kg.w_depth_pending", "kg.w_depth_ready")
+
+
+@pytest.mark.parametrize("name", [n for n in CALLS if not n.endswith(("_delete", "_ack", "_done", "_touch", "_release")) and n not in UPDATE_ONLY])
 def test_a_set_writes_the_session_org_and_leaves_the_other_orgs_row_as_it_was(pdb, name):
     args, table = CALLS[name]
     with conn(pdb) as c:
@@ -284,6 +291,10 @@ BAD = {
                         ([5], [1], [7], [4], [False], [None], [None], [2]), ([5], [2], [None], [None], [None], ["x" * 65], [None], [2]), ([5], [2], [None], [None], [None], [None], ["bogus"], [2]),
                         ([5], [1], [7], [3], [False], [None], [None], [None]), (None, [1], [7], [3], [False], [None], [None], [2])],
     "kg.w_counts_delete": [([None],), (None,), ([1] * 5001,)],
+    "kg.w_depth_set": [([11, 12], [3], ["s"], [3], [1]), ([11], [4], ["s"], [3], [1]), ([11], [3], [""], [3], [1]), ([11], [3], ["s"], [3], [-1]),
+                       ([None], [3], ["s"], [3], [1]), ([11], [3], ["s"], [3], [1, 2]), (None, [3], ["s"], [3], [1]), ([11], [3], ["s"], [3], [None])],
+    "kg.w_depth_pending": [(0, -7), (5, 7), (5, 0), (None, -7), (5, None)],
+    "kg.w_depth_ready": [(0, -7, 7), (5, 7, 7), (5, -7, -7), (5, -7, 0), (None, -7, 7), (5, None, 7), (5, -7, None)],
     "kg.w_analyze_request": [(-1,), (None,)],
     "kg.w_projection_set": [(-1, 1, "shadow", None, None, None), (5, 1, "bogus", None, None, None), (5, -1, "shadow", None, None, None), (5, 1, "shadow", "x" * 129, None, None), (None, 1, "shadow", None, None, None)],
 }
@@ -787,4 +798,69 @@ def test_a_write_of_the_records_adds_its_counter_deltas_in_the_writers_org_and_t
         assert call(c, "kg.w_counts_delete", ORG_A, (ids,)) == [(2,)]
         assert call(c, "kg.w_counts_add", ORG_A, ([5], [0], [None], [None], [None], [None], [None], [0])) == [(1,)]
         assert counters(c, ORG_A) == [(0, None, None, 0, True)]
+        clean(c)
+
+
+def test_depth_tokens_are_written_to_the_row_of_the_session_org_only(pdb):
+    """kg.w_depth_pending and kg.w_depth_ready update the connector's projection_state row of the session's org and make none; ready takes only where its pending token stands."""
+    with conn(pdb) as c:
+        clean(c)
+        assert call(c, "kg.w_depth_pending", ORG_A, (5, -7)) == [(0,)]                       # no projection state: nothing made
+        for org in (ORG_A, ORG_B):
+            call(c, "kg.w_projection_set", org, CALLS["kg.w_projection_set"][0])
+        assert call(c, "kg.w_depth_pending", ORG_A, (5, -7)) == [(1,)]
+        assert call(c, "kg.w_depth_ready", ORG_B, (5, -7, 7)) == [(0,)]                      # the other org's row holds no token
+        assert call(c, "kg.w_depth_ready", ORG_A, (5, -8, 8)) == [(0,)]                      # another run's token
+        assert call(c, "kg.w_depth_ready", ORG_A, (5, -7, 7)) == [(1,)]
+        got = dict(c.execute("SELECT org_id, depth_ready FROM kg.projection_state").fetchall())
+        assert got == {ORG_A: 7, ORG_B: None}, got
+        clean(c)
+
+
+def _rec(sk: int, app: int, parent: int | None, rid: str) -> tuple:
+    return ([sk], [3], [rid], [3], [app], [None], [parent], *R[7:])
+
+
+def _ready(c, org: str, *apps: int) -> None:
+    for a in apps:
+        call(c, "kg.w_depth_pending", org, (a, -7))
+        call(c, "kg.w_depth_ready", org, (a, -7, 7))
+
+
+def _depths(c) -> dict:
+    return {(r[0], r[1]): r[2] for r in c.execute("SELECT org_id, app_sk, depth_ready FROM kg.projection_state")}
+
+
+def test_a_hierarchy_change_clears_the_depths_of_both_ends_in_the_writers_transaction(pdb):
+    """kg.depth_stale(): a row added, moved or deleted, and a hierarchy link added or removed, clear depth_ready for the connectors at both ends of each edge (the row's own,
+    its parent's, its children's) in the session's org; a write of anything else (a depth, a group link) and the other org's connectors keep it."""
+    with conn(pdb) as c:
+        clean(c)
+        for org in (ORG_A, ORG_B):
+            for app in (5, 6, 8):
+                call(c, "kg.w_projection_set", org, (app, 1, "shadow", None, None, None))
+        a, b = ORG_A, ORG_B
+        call(c, "kg.w_records_upsert", a, _rec(60, 6, None, "p6"))                 # nothing ready yet: nothing to clear
+        _ready(c, a, 5, 6, 8)
+        _ready(c, b, 5, 6, 8)
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 60, "c5"))                   # a new row of 5 under a row of 6
+        assert _depths(c) == {(a, 5): None, (a, 6): None, (a, 8): 7, (b, 5): 7, (b, 6): 7, (b, 8): 7}, _depths(c)
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_depth_set", a, ([50], [3], ["c5"], [3], [2]))                # a depth is no hierarchy change
+        call(c, "kg.w_links_set", a, ([60], [2], [50]))                            # a group link either
+        assert _depths(c)[(a, 5)] == 7 and _depths(c)[(a, 6)] == 7
+        call(c, "kg.w_records_upsert", a, _rec(80, 8, None, "p8"))
+        _ready(c, a, 5, 6, 8)
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 80, "c5"))                   # moved from under 6 to under 8
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, None], _depths(c)
+        _ready(c, a, 5, 6, 8)
+        call(c, "kg.w_links_set", a, ([60], [1], [50]))                            # a hierarchy link from 6's row to 5's
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, 7], _depths(c)
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_links_delete", a, ([60], [1], [50]))
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, 7], _depths(c)
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_records_delete", a, ([80],))                                 # 8's row goes: its child of 5 dangles
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, 7, None], _depths(c)
+        assert all(_depths(c)[(b, x)] == 7 for x in (5, 6, 8))
         clean(c)
