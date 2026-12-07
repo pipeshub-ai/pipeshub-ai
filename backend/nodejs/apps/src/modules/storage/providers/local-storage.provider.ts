@@ -1307,9 +1307,8 @@ class LocalStorageAdapter implements StorageServiceInterface {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
         // The caller decides whether a missing tree is fine; a silent success
         // here let rows be pointed at files that were never there.
-        throw new StorageNotFoundError('Source prefix does not exist in local storage', {
-          src: sourcePrefix,
-        });
+        // No path in the error: its metadata reaches the error line, and paths hold record names.
+        throw new StorageNotFoundError('Source prefix does not exist in local storage');
       }
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError('Failed to rename tree in local storage', {

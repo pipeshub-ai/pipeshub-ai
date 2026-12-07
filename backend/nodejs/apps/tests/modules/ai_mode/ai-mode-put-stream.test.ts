@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as userAdminService from '../../../src/modules/user_management/services/user-admin.service'
@@ -160,6 +161,23 @@ describe('PUT /ai-mode: the change stream', function () {
     expect((checks[0]!.body as any).configuration.endpoint).to.equal('http://ollama.internal:11434')
     expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
     expect(r.text).to.not.contain('sk-mk-cloud-secret')
+  })
+
+  it('GET /ai-mode names the document it read with the digest a preview and the job use', async () => {
+    const read = async () => {
+      const r = await call(s, 'GET', '/ai-mode')
+      expect(r.status, r.text).to.equal(200)
+      return r.json
+    }
+    const before = await read()
+    const p = await preview('cpu')
+    expect(before.docDigest).to.equal(p.docDigest)
+    expect(before.docDigest).to.equal(docDigest(kv.values.get(configPaths.aiModels)))
+    const done = sseEvents((await put('cpu', p.diffHash)).text).at(-1)!
+    const after = await read()
+    expect(after.stored.mode).to.equal('cpu')
+    expect(after.docDigest).to.equal(done.data.docDigest)
+    expect(after.docDigest).to.not.equal(before.docDigest)
   })
 
   it('answers a repeat of the stored mode with one done{changed:false}, whatever the hash, and writes nothing', async () => {
@@ -338,6 +356,8 @@ describe('PUT /ai-mode: the change stream', function () {
   })
 
   it('a client that leaves while the settings are first read stops the job before anything is saved', async () => {
+    // The handler is called directly, so the response's close is emitted while the first read is held, and the
+    // assertions run after the handler has returned.
     const p = await preview('cpu')
     const before = kv.values.get(configPaths.aiModels)
     const realGet = kv.get.bind(kv)
@@ -345,31 +365,41 @@ describe('PUT /ai-mode: the change stream', function () {
     const started = new Promise<void>((resolve) => (reading = resolve))
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
+    let first = true
     sinon.stub(kv, 'get').callsFake(async (key: string) => {
-      if (key === configPaths.aiModels && reading) {
-        const first = reading
-        reading = undefined as never
-        first()
+      if (first) {
+        first = false
+        reading()
         await held
       }
       return realGet(key)
     })
-    const controller = new AbortController()
-    const sent = fetch(`${s.origin}/api/v1/configurationManager/ai-mode`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: p.diffHash }),
-      signal: controller.signal,
-    }).catch(() => undefined)
+    sinon.stub(health, 'healthCheckModel').resolves({ ok: true, message: 'healthy' } as never)
+    const res: any = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      setHeader: () => undefined,
+      flushHeaders: () => undefined,
+      write: () => true,
+      end: () => {
+        res.writableEnded = true
+      },
+    })
+    const save = sinon.stub().resolves(true)
+    const events = { start: sinon.stub().resolves(), publishEvent: sinon.stub().resolves(), stop: sinon.stub().resolves() }
+    const handler = updateAiMode(kv as never, save, events as never, buildConfig('http://127.0.0.1:1') as never)
+    const req: any = { user: { userId: ADMIN, orgId: 'o' }, headers: {}, body: { mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: p.diffHash } }
+    const next = sinon.stub()
+    const done = runWithOrgContext(makeOrgContext({ orgId: 'o', userId: ADMIN, kind: 'user', source: 'jwt' }), () =>
+      handler(req, res, next as never),
+    )
     await started
-    controller.abort()
-    await sent
-    // Let the server see the socket close before the read returns.
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    res.emit('close')
     release()
-    await new Promise((resolve) => setTimeout(resolve, 800))
+    await done
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    expect(save.called).to.equal(false)
     expect(kv.values.get(configPaths.aiModels)).to.equal(before)
-    expect(published()).to.deep.equal([])
+    expect(events.publishEvent.called).to.equal(false)
   })
 
   describe('a save whose reply was lost', () => {
@@ -438,6 +468,25 @@ describe('PUT /ai-mode: the change stream', function () {
       expect(done.event, r.text).to.equal('done')
       expect(done.data).to.include({ reconciled: true, docDigest: docDigest(ours) })
       expect(done.data.docDigest).to.not.equal(docDigest(later))
+    })
+
+    it('one that answers false and cannot be read back ends AI_MODE_SAVE_FAILED, never AI_MODE_DIFF_CHANGED', async () => {
+      const p = await preview('cpu')
+      const realGet = kv.get.bind(kv)
+      let readsAfter = -1
+      firstCas(async (key, next) => {
+        kv.values.set(key, next)
+        readsAfter = 0
+        return false
+      })
+      // The repository's retry reads this job's own document (and stops); the reread after it fails.
+      sinon.stub(kv, 'get').callsFake(async (key: string) => {
+        if (readsAfter >= 0 && ++readsAfter > 1) throw new Error('store unreachable')
+        return realGet(key)
+      })
+      const r = await put('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'AI_MODE_SAVE_FAILED' } })
+      expect(storedModels(kv).aiMode.mode).to.equal('cpu')
     })
 
     it("one that lost to another writer's document still ends AI_MODE_DIFF_CHANGED and keeps that document", async () => {

@@ -325,7 +325,7 @@ async def read_effective_ai_models(
     if document is None or isinstance(document, dict):
         return document
     # A document that is not an object holds no readable mode: a failed read, never "nothing saved" (cloud).
-    raise ValueError("/services/aiModels does not hold a JSON object")
+    raise ValueError("the stored AI model settings are not a JSON object")
 
 
 def get_group_membership_resolver(container: Any) -> "GroupMembershipResolver":  # noqa: ANN401 - an untyped dependency-injection object

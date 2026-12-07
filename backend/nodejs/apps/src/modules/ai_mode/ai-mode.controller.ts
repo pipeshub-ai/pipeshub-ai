@@ -27,7 +27,10 @@ import {
   Event,
   EventType,
 } from '../configuration_manager/services/kafka_events.service';
-import type { AIModelsConfig } from '../configuration_manager/types/ai-models.types';
+import type {
+  AIModelConfiguration,
+  AIModelsConfig,
+} from '../configuration_manager/types/ai-models.types';
 import { healthCheckModel } from '../configuration_manager/utils/ai-model-health';
 import {
   aiModelsRepository,
@@ -48,6 +51,7 @@ import {
 import {
   CARD_REASONS,
   applyRepoints,
+  bucketOf,
   computeDiff,
   currentMode,
   defaultEntry,
@@ -55,6 +59,7 @@ import {
   entryIsLocal,
   hasNonLocalSelection,
   modelBlockers,
+  roleEntries,
   storedAiMode,
   unreadableStoredMode,
   type AiModeDiff,
@@ -235,7 +240,9 @@ export const getAiMode =
   async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const floor = floorOf(env);
-      const doc = await new AiModelsConfigRepository(store).read();
+      const { config: doc, digest } = await new AiModelsConfigRepository(
+        store,
+      ).readWithDigest();
       const stored = storedAiMode(doc);
       // A stored mode this version cannot read is reported as unknown (an extensible `source`), never as cloud.
       const unreadable = stored ? null : unreadableStoredMode(doc);
@@ -277,6 +284,8 @@ export const getAiMode =
         custom:
           Object.keys(stored?.overrides ?? {}).length > 0 ||
           (isPrivateMode(current.mode) && hasNonLocalSelection(doc)),
+        // The same name a preview gives the document, so a client can tell two reads saw one document.
+        docDigest: digest,
       });
     } catch (error) {
       next(error);
@@ -362,13 +371,11 @@ export const previewAiMode =
       ).readWithDigest();
       await refuseUnlessAllowed(body, doc, currentOrg(), env);
       const { diff } = plan(doc, body, env);
-      res
-        .status(200)
-        .json({
-          diff,
-          diffHash: diffHash(diff, digest, body),
-          docDigest: digest,
-        });
+      res.status(200).json({
+        diff,
+        diffHash: diffHash(diff, digest, body),
+        docDigest: digest,
+      });
     } catch (error) {
       next(error);
     }
@@ -435,12 +442,8 @@ const entryOf = (
   doc: AIModelsConfig | null,
   modelType: string,
   modelKey: string,
-) =>
-  (
-    (doc as Record<string, unknown> | null)?.[
-      modelType
-    ] as AIModelsConfig['llm']
-  )?.find((m) => m?.modelKey === modelKey);
+): AIModelConfiguration | undefined =>
+  bucketOf(doc, modelType).find((m) => m.modelKey === modelKey);
 
 /**
  * The models a change must find answering, once each, with the type they are checked as: what the diff moves
@@ -471,13 +474,13 @@ function checkTargets(
       add(modelType, current.modelKey);
   }
   const movedRoles = new Set(diff.roles.map((r) => r.role));
-  for (const [role, assigned] of Object.entries(doc?.modelRoles ?? {})) {
+  for (const [role, { modelType, modelKey }] of roleEntries(doc)) {
     if (
       !movedRoles.has(role) &&
-      kept.includes(assigned?.modelType) &&
-      entryOf(doc, assigned.modelType, assigned.modelKey)
+      kept.includes(modelType) &&
+      entryOf(doc, modelType, modelKey)
     )
-      add(assigned.modelType, assigned.modelKey);
+      add(modelType, modelKey);
   }
   return out;
 }
@@ -682,7 +685,8 @@ export const updateAiMode =
           : null;
         const ours = !!reread && reread.digest === tried.digest;
         const conflict = error instanceof AiModelsDocumentChanged;
-        if (conflict && !ours) {
+        // With a write tried and no reread, it may have landed: that is the unknown outcome below, not a conflict.
+        if (conflict && (!tried.digest || (reread && !ours))) {
           markRequestError(res, 'conflict');
           fail({ code: AI_MODE_ERROR_CODES.diffChanged });
           return;

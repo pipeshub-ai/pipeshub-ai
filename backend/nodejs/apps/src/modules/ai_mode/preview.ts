@@ -154,7 +154,8 @@ export function entryIsLocal(
   );
 }
 
-const bucketOf = (
+/** A type's entries, skipping any that is not an object with a `modelKey`. */
+export const bucketOf = (
   doc: AIModelsConfig | null | undefined,
   modelType: string,
 ): AIModelConfiguration[] => {
@@ -202,7 +203,8 @@ const entryName = (entry: AIModelConfiguration): string => {
   return entry.modelFriendlyName ?? named ?? entry.modelKey;
 };
 
-const roleEntries = (
+/** The role assignments that name a model type and key, by role name. */
+export const roleEntries = (
   doc: AIModelsConfig | null | undefined,
 ): Array<[string, { modelType: string; modelKey: string }]> => {
   const roles = doc?.modelRoles;

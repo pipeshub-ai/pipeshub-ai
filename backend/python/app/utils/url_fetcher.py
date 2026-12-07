@@ -72,6 +72,10 @@ class FetchError(Exception):
         self.status_code = status_code
 
 
+class BlockedAddressError(FetchError):
+    """The URL names, or resolves to, an address or host name the policy refuses."""
+
+
 class UnresolvableHostError(FetchError):
     """The hostname has no addresses here — as opposed to addresses that are not allowed."""
 
@@ -204,7 +208,7 @@ def literal_ip(host: str) -> IPAddress | None:
         pass
     try:
         return ipaddress.ip_address(socket.inet_aton(host))
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, ValueError):  # ValueError: an embedded NUL
         return None
 
 
@@ -261,15 +265,14 @@ def _check_static(
         raise FetchError("URL has an invalid port") from e
 
     if refuses_hostname(hostname):
-        raise FetchError(f"Blocked unsafe URL hostname: {hostname}")
+        raise BlockedAddressError(f"Blocked unsafe URL hostname: {hostname}")
 
-    try:
-        literal_ip = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal_ip = None
-    if literal_ip is not None and refuses_address(literal_ip):
-        raise FetchError(f"Blocked unsafe URL address: {literal_ip}")
-    return parsed.scheme, hostname, port, literal_ip
+    # The legacy spellings too (2852039166 is 169.254.169.254): the resolver reads them as
+    # addresses, so a check that only knows dotted quads would pass them where nothing resolves (save time).
+    address = literal_ip(hostname)
+    if address is not None and refuses_address(address):
+        raise BlockedAddressError(f"Blocked unsafe URL address: {address}")
+    return parsed.scheme, hostname, port, address
 
 
 def _public_rule(
@@ -341,7 +344,7 @@ def resolve_http_target(
         except ValueError:
             continue
         if refuses_address(ip):
-            raise FetchError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
+            raise BlockedAddressError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
         if ip not in addresses:
             addresses.append(ip)
 

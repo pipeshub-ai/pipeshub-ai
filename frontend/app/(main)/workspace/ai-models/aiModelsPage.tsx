@@ -51,7 +51,6 @@ export default function AIModelsPage() {
               onReload={() => void aiMode.reload()}
               configuredModels={manager.configuredModels}
               overrideSpecs={AI_MODE_OVERRIDE_SPECS}
-              onApplied={() => void manager.loadModels()}
             />
             {manager.capabilitySection === 'text_generation' ? (
               <ModelRolesSection configuredModels={manager.configuredModels} />

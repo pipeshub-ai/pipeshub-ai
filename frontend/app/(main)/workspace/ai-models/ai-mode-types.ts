@@ -70,6 +70,8 @@ export interface AiModeStatus {
   /** Cards in display order: the known modes first, then any the server added. */
   cards: Array<{ mode: string } & AiModeCard>;
   custom: boolean;
+  /** Opaque name of the settings document this answer was read from, as a preview names it; absent from older servers. */
+  docDigest?: string;
 }
 
 export interface AiModeDiff {
@@ -209,6 +211,7 @@ export function readAiModeStatus(raw: unknown): AiModeStatus {
     contractVersion: versionOf(body.contractVersion),
     cards,
     custom: body.custom === true,
+    ...(str(body.docDigest) ? { docDigest: str(body.docDigest) } : {}),
   };
 }
 

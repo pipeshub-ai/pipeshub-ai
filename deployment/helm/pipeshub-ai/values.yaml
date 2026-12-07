@@ -1278,8 +1278,9 @@ vectorDb:
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
-  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32). It replaces
-  # qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections; existing ones keep their size.
+  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
+  # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
+  # existing ones keep their size.
   qdrantWalCapacityMb: ""
   # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
   # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
@@ -1513,6 +1514,8 @@ neo4j:
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
     # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
     NEO4J_dbms_cypher_min__replan__interval: "30m"
+    # Transaction logs are read only to recover after a crash: keep two files, not the default of days of them.
+    NEO4J_db_tx__log_rotation_retention__policy: "2 files"
 
 # Parsing in its own pods (off by default; the chart then renders exactly as
 # without this block). When enabled, a Deployment and ClusterIP Service named

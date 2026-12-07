@@ -197,7 +197,7 @@ describe('AiModelsConfigRepository', () => {
       expect(error).to.be.instanceOf(InternalServerError);
       expect(error.message).to.equal('The stored AI model settings could not be read.');
       expect(error.cause).to.be.instanceOf(SyntaxError);
-      for (const text of [error.message, String(error.stack), String((error.cause as Error).message)]) {
+      for (const text of [error.message, String(error.stack), (error.cause as Error).message]) {
         expect(text).to.not.contain('sk-stored-secret');
       }
     });

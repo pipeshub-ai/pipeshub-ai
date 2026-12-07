@@ -189,6 +189,16 @@ def frozen_heap() -> Iterator[None]:
     gc.unfreeze()
 
 
+@pytest.fixture(autouse=True)
+def _heap_left_unfrozen() -> Iterator[None]:
+    """A service lifespan freezes the process's heap for good (``freeze_startup_heap``). In a test worker that would keep
+    every later test's garbage of that moment out of collection, so a test that froze more is followed by an unfreeze."""
+    was_frozen = gc.get_freeze_count()
+    yield
+    if gc.get_freeze_count() > was_frozen:
+        gc.unfreeze()
+
+
 _LEAK_PREFIX = "pipeshub_"
 
 
@@ -290,3 +300,12 @@ def _bind_unit_test_fixtures() -> None:
 
 
 _bind_unit_test_fixtures()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_waiting_backfill_state() -> None:
+    """The sweep keeps the waiting-marker backfill's progress per organisation in the module: a test starts with none."""
+    import app.indexing_main as im
+
+    im._BACKFILL_STATES.clear()
+    im._BACKFILL_CLEAN_CYCLES.clear()
