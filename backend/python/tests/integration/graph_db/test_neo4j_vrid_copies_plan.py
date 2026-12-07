@@ -21,7 +21,7 @@ from tests.support import it_backends
 pytestmark = [pytest.mark.integration, pytest.mark.neo4j_only, pytest.mark.timeout(900)]
 
 ORG, OTHER = "org-vcp-a", "org-vcp-b"
-PER_ORG = 40_000
+RECORDS_EACH = 40_000
 VRIDS = 20_000
 ASKED = 1_000
 # The seek reads about 25 db hits per vrid; the scan read 80,000 per vrid.
@@ -59,7 +59,7 @@ async def test_copies_are_sought_per_vrid_not_scanned(monkeypatch: pytest.Monkey
                     CREATE (:Record {id: $p + right('000000' + toString(i), 6), orgId: $org, connectorId: 'app-vcp',
                                      virtualRecordId: 'sv-' + right('000000' + toString(i % $v), 6),
                                      indexingStatus: 'COMPLETED', isDeleted: false, recordType: 'FILE'})""",
-                    parameters={"n": PER_ORG, "org": org, "p": prefix, "v": VRIDS})
+                    parameters={"n": RECORDS_EACH, "org": org, "p": prefix, "v": VRIDS})
         await q("CALL db.awaitIndexes(300)")
         asked = sorted(f"sv-{i:06d}" for i in range(0, VRIDS, VRIDS // ASKED))
 
