@@ -770,7 +770,7 @@ WORD_LOSS_MAX = 0.01
 REASONS = (
     "none", "prefilter", "budget", "deadline", "service_busy", "shadow_busy", "service_down", "unsupported",
     "version_mismatch", "mode_fast", "timeout", "error", "malformed", "cap_hit", "small_grid", "word_loss",
-    "collect_error", "spool_full", "invalid_input",
+    "collect_error", "spool_full", "invalid_input", "page_too_large",
 )
 # The reasons that make the result depend on load rather than on the document.
 LOAD_REASONS = ("service_busy", "deadline", "timeout", "service_down", "error")

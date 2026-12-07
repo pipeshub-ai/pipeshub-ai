@@ -65,6 +65,9 @@ MAX_REQUEST_IMAGE_BYTES = 7 * 1024 * 1024  # under the endpoint's 8 MiB
 MAX_META_BYTES = 900_000  # under the form parser's 1 MB field limit
 MAX_WORD_CHARS = 256  # a longer word (a dot leader the text layer joined into one word) is cut
 SPOOL_MAX_BYTES = 128 * 1024 * 1024  # per document; past it the boxes are ``spool_full``
+# Pixels of a page rendered at RENDER_SCALE: an A1 sheet fits (16 Mpx). The render, its RGB copy and the resize take about
+# eleven bytes a pixel, so a 5,000-point square page would take over a gigabyte; its boxes are ``page_too_large``.
+RENDER_MAX_PIXELS = 24 * 1024 * 1024
 DEADLINE_MARGIN_S = 5.0
 QUEUE_WAIT_CAP_S = 120.0  # the service's longest wait for a permit; the request timeout covers it
 RECORD_BUDGET_SHARE = 0.8  # the parsing client's read-timeout share of the record budget
@@ -434,6 +437,11 @@ class TableJobCollector:
             return
         if self.bytes >= self._byte_cap:
             rec["reason"] = "spool_full"
+            return
+        # The model's input is the page at scale 2: rendered smaller, the grids are not the measured ones. The text
+        # layer's page is the media box, which holds the rendered crop box, so this bounds the render before it runs.
+        if page_w * page_h * RENDER_SCALE * RENDER_SCALE > RENDER_MAX_PIXELS:
+            rec["reason"] = "page_too_large"
             return
         img, w, h, dx, dy, pw, ph = self._render(page_index)
         if abs(pw - page_w) > 1.0 or abs(ph - page_h) > 1.0:

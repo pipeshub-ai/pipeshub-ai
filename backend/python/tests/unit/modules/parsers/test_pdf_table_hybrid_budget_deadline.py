@@ -84,6 +84,36 @@ def test_prefiltered_and_ceiling_boxes_make_no_crop(spool) -> None:
     assert rec["reason"] == "prefilter" and rec.get("png") is None and col.sent == 0
 
 
+def test_a_page_too_large_to_render_is_skipped_before_it_is_rendered(spool) -> None:
+    from tests.support.table_shadow import FakeDecision, grid_words
+
+    rendered: list[int] = []
+
+    def renderer(index: int) -> tuple:
+        rendered.append(index)
+        raise AssertionError("a 5,000-point page must not be rendered")
+
+    box = (40.0, 20.0, 300.0, 120.0)
+    col = flow.TableJobCollector(spool, "x.pdf", renderer=renderer)
+    col.collect_page(0, 5000.0, 5000.0, [FakeDecision(box)], [], None, grid_words(box))
+    rec = read_index(spool)[0]
+    assert rendered == [] and rec["reason"] == "page_too_large" and rec.get("png") is None and col.sent == 0 and col.errors == 0
+
+
+def test_an_a1_page_is_still_rendered(spool) -> None:
+    from tests.support.table_shadow import FakeDecision, grid_words
+
+    rendered: list[int] = []
+
+    def renderer(index: int) -> tuple:
+        rendered.append(index)
+        raise RuntimeError("stop here")
+
+    box = (40.0, 20.0, 300.0, 120.0)
+    flow.TableJobCollector(spool, "x.pdf", renderer=renderer).collect_page(0, 1684.0, 2384.0, [FakeDecision(box)], [], None, grid_words(box))
+    assert rendered == [0]
+
+
 def test_the_inline_deadline_formula_uses_the_parsing_clients_share_and_the_reserve() -> None:
     # 0.8 of the 5,400 s record budget is 4,320 s; 600 s is reserved for block building
     assert flow.remaining_inline(5400.0, 0.0) == pytest.approx(4320.0 - 600.0)
