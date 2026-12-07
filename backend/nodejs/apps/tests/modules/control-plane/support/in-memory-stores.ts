@@ -40,7 +40,7 @@ import type {
   InstallationRevision,
   InstallationStore,
 } from '../../../../src/modules/control-plane/ports/installation-store';
-import { writeEach } from '../../../../src/modules/control-plane/domain/policy-layer';
+import { assertStorableLayer, writeEach } from '../../../../src/modules/control-plane/domain/policy-layer';
 import type {
   LayerRead,
   LayerWrite,
@@ -227,6 +227,7 @@ export class InMemoryPolicyStore implements PolicyStore, PolicyLayers, PolicySto
         throw new InvalidObject(`the policy layer for ${scope} does not parse`);
       }
     }
+    assertStorableLayer(scope, layer);
     const id = key(tx.orgId, scope);
     const revisionOf = (): number => this.rows.get(id)?.revision ?? 0;
     compareAndSet(revisionOf(), expectedRevision, `policy layer ${scope}`);

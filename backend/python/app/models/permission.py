@@ -3,6 +3,7 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from app.models.stamps import StampedOnce
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -61,7 +62,7 @@ class EntityType(str, Enum):
 ORG_SHARE_PERMISSION_TYPES: tuple[str, ...] = (EntityType.ORG.value, "ORGANIZATION")
 
 
-class Permission(BaseModel):
+class Permission(StampedOnce):
     external_id: Optional[str] = None
     email: Optional[str] = None
     type: PermissionType

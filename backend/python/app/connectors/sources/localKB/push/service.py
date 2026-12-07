@@ -757,7 +757,7 @@ class KbPushService:
                 external_record_id=new_doc, external_revision_id=revision, external_record_group_id=kb_id,
                 parent_external_record_id=parent, version=v.version, origin=OriginTypes.UPLOAD,
                 connector_name=Connectors.KNOWLEDGE_BASE, connector_id=kb_id, mime_type=PUSH_MIME,
-                indexing_status=ProgressStatus.NOT_STARTED.value, size_in_bytes=v.size,
+                indexing_status=ProgressStatus.NOT_STARTED.value, strand_republish=True, size_in_bytes=v.size,
                 source_created_at=source_ts or now, source_updated_at=source_ts or now,
                 uploaded_by=user_id, is_file=True, extension=None, created_at=now, updated_at=now,
                 fetch_signed_url=f"{storage_url}/api/v1/document/internal/{new_doc}/download",
@@ -782,6 +782,7 @@ class KbPushService:
             record.external_record_id = new_doc
             record.external_revision_id = revision
             record.md5_hash = None
+            record.strand_republish = True
             record.indexing_status = ProgressStatus.NOT_STARTED.value
             record.size_in_bytes = v.size
             record.fetch_signed_url = f"{storage_url}/api/v1/document/internal/{new_doc}/download"
