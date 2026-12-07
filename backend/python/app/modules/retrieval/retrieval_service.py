@@ -36,6 +36,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.core.db.errors import DbTimeout
 from app.core.org_context import spawn_in_request
 from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.fastapi_responses import Status
@@ -163,6 +164,7 @@ from app.utils.request_deadline import (
     await_bounded,
     search_access_deadline_seconds,
     seconds_left,
+    track_detached_task,
 )
 from app.utils.stage_timer import span, spanned
 from app.utils.turn_memo import optional_turn_lookups
@@ -267,8 +269,23 @@ def _mark_access_budget_timed_out(exc: BaseException | None = None) -> None:
     """Record a pass-local access budget timeout without conflating non-timeout failures."""
     if (budget := _ACCESS_BUDGET.get()) is None:
         return
-    if exc is None or isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError):
+    if exc is None or _caused_by_timeout(exc):
         budget.timed_out = True
+
+
+def _caused_by_timeout(exc: BaseException) -> bool:
+    """Whether ``exc`` or anything in its ``__cause__`` chain is a wait or statement timeout (``TimeoutError``, ``DbTimeout``).
+
+    A store's statement timeout reaches here wrapped more than once (``PermissionVerificationUnavailableError`` from a
+    provider error from ``DbTimeout``), so the whole chain is read; a chain that loops back on itself stops at the repeat."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, (TimeoutError, DbTimeout)):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
 
 
 @contextmanager
@@ -402,9 +419,10 @@ _NARROWING_REQUEST_SECONDS = 30.0
 class _ChunkSink(dict):
     """Receives the edition's chunked narrowing from the first run (``sink["narrowing"] = plan``) and says so, so the caller can put that run under the deadline."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, deadline: float | None = None) -> None:
         super().__init__()
         self.chunked = asyncio.Event()
+        self.deadline = deadline
 
     def __setitem__(self, key: Any, value: Any) -> None:  # noqa: ANN401
         super().__setitem__(key, value)
@@ -1144,30 +1162,43 @@ class RetrievalService:
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
         (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
         started = time.monotonic()
-        sink = _ChunkSink()
+        deadline = started + _NARROWING_REQUEST_SECONDS
+        sink = _ChunkSink(deadline=deadline)
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "code_vector_scope": code_vector_scope}
-        deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
         first_run = spawn_in_request(self._search_with_filters_once(*args, **opts, _chunk_sink=sink), name="narrowing-first-chunk")
         chunked = spawn_in_request(sink.chunked.wait(), name="narrowing-chunked")
+        timed_out_first = False
         try:
             await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
             if not first_run.done():
-                await asyncio.wait({first_run}, timeout=max(deadline - time.monotonic(), 0.0))
+                first_remaining = max(deadline - time.monotonic(), 0.0)
+                if first_remaining > 0.0:
+                    await asyncio.wait({first_run}, timeout=first_remaining)
+                if not first_run.done():
+                    timed_out_first = True
         finally:
             chunked.cancel()
             if not first_run.done():
                 first_run.cancel()
-                await asyncio.gather(first_run, return_exceptions=True)
-        if first_run.cancelled():
-            # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
-            return {**self._create_empty_response(
-                "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
-            ), "narrowingIncomplete": True}
-        first = first_run.result()
+                if timed_out_first:
+                    track_detached_task(first_run)
+                else:
+                    await asyncio.gather(first_run, return_exceptions=True)
+        if timed_out_first or first_run.cancelled():
+            completed = sink.get("completed_answer")
+            if completed is not None and sink.get("narrowing") is not None:
+                first = completed
+            else:
+                # The first chunk did not finish inside the deadline: the search was cut, not empty, and the answer says so.
+                return {**self._create_empty_response(
+                    "The search did not finish in time. Please try again.", Status.EMPTY_RESPONSE,
+                ), "narrowingIncomplete": True}
+        else:
+            first = first_run.result()
         plan = sink.get("narrowing")
         if plan is None:
             return first
@@ -1397,6 +1428,8 @@ class RetrievalService:
             ) -> dict[str, Any]:
                 if (active_budget := _ACCESS_BUDGET.get()) is not None:
                     active_budget.completed_answer = response
+                if _chunk_sink is not None and _chunk_sink.get("narrowing") is not None:
+                    _chunk_sink["completed_answer"] = response
                 notice_apps = await _get_notice_apps()
                 notices = access_status.notices(notice_apps, empty=is_empty)
                 if target_plan is not None:
@@ -1486,6 +1519,16 @@ class RetrievalService:
                     if narrowing is not None and (narrowing.chunks or narrowing.alternatives):
                         if _chunk_sink is not None:
                             _chunk_sink["narrowing"] = narrowing
+                            # Once chunking is known, cap this pass's optional notices against the narrowing deadline.
+                            if (
+                                _chunk_sink.deadline is not None
+                                and (active_budget := _ACCESS_BUDGET.get()) is not None
+                            ):
+                                active_budget.cap_deadline = (
+                                    _chunk_sink.deadline
+                                    if active_budget.cap_deadline is None
+                                    else min(active_budget.cap_deadline, _chunk_sink.deadline)
+                                )
                         # The whole narrowing's flag marks the first answer (every answer's flag reaches the merged one); it is not folded into the first
                         # alternative, whose own condition must stay as it is: an incomplete condition that names nothing is not applied at all.
                         whole_incomplete = narrowing.incomplete
@@ -2962,6 +3005,10 @@ class RetrievalService:
                 best_shadow = None if attempt_degraded else (asked, returned_vids, accessible)
 
             if attempt_degraded:
+                # Preserve an earlier attempt only when it already has verified hits; otherwise surface
+                # permission-verification unavailability instead of turning a failed retry into an empty answer.
+                if best_surviving <= 0:
+                    best_degraded = True
                 # Retrying would hammer a graph that has just failed to answer.
                 break
 

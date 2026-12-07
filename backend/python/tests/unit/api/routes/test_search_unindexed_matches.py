@@ -407,7 +407,7 @@ async def test_hung_by_name_task_never_triggers_search_timed_out() -> None:
     assert response.status_code == 200
     body = json.loads(response.body)
     assert body["status"] == "success"
-    assert cancelled.is_set()
+    await settle(cancelled.wait())
 
 
 @pytest.mark.asyncio
@@ -511,12 +511,12 @@ async def test_hung_by_name_cleanup_stops_at_budget_and_returns_failed_content_r
                 retrieval_service=retrieval,
                 graph_provider=MagicMock(),
             ))
-        assert cancelled.is_set()
+        await settle(cancelled.wait())
         assert len(search_route._BACKGROUND_TITLE_TASKS) == 1
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if search_route._BACKGROUND_TITLE_TASKS:
+            await settle(asyncio.gather(*list(search_route._BACKGROUND_TITLE_TASKS), return_exceptions=True))
 
     assert search_route._BACKGROUND_TITLE_TASKS == set()
     assert response.status_code == 503
@@ -577,12 +577,12 @@ async def test_hung_by_name_cleanup_after_success_returns_200_and_detaches_task(
                 retrieval_service=retrieval,
                 graph_provider=MagicMock(),
             ))
-        assert cancelled.is_set()
+        await settle(cancelled.wait())
         assert len(search_route._BACKGROUND_TITLE_TASKS) == 1
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if search_route._BACKGROUND_TITLE_TASKS:
+            await settle(asyncio.gather(*list(search_route._BACKGROUND_TITLE_TASKS), return_exceptions=True))
 
     assert search_route._BACKGROUND_TITLE_TASKS == set()
     assert response.status_code == 200

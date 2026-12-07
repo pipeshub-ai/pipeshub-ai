@@ -58,6 +58,7 @@ from app.services.graph_db.common.utils import (
     PermittedEntityRows,
 )
 from app.services.graph_db.taxonomy import taxonomy_links
+from app.utils.request_deadline import await_bounded
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
@@ -339,7 +340,11 @@ async def get_entity_access_context(
                 return ctx
 
             rem = remaining_timeout(deadline)
-            context = await asyncio.wait_for(_resolve(), timeout=rem) if rem is not None else await _resolve()
+            # The caller's wait is bounded on its own (it does not wait on cancellation cleanup); the provider still gets
+            # ``rem`` inside ``_resolve`` so the database read is bounded independently.
+            context = await await_bounded(
+                _resolve(), rem, timeout_message="Could not resolve the user's entity access in time",
+            )
         except TimeoutError as exc:
             raise EntityAccessError("Could not resolve the user's entity access in time") from exc
 

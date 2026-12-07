@@ -225,6 +225,7 @@ from app.services.graph_db.common.team_grant_role import (
     cypher_team_grant_role,
 )
 from app.services.graph_db.common.transaction_timeout import (
+    close_unscheduled,
     deadline_after_timeout,
     remaining_timeout,
     run_with_read_timeout,
@@ -10915,48 +10916,53 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             # Step 3: Determine tasks
             tasks = []
+            try:
+                if scope is None:
+                    self.logger.info("🔍 No scope - querying all connectors and KBs")
+                    tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
+                    tasks.append(kb_task(None))
+                else:
+                    # Scope order, so a virtualRecordId shared by two scoped apps
+                    # resolves to the one named first.
+                    connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
+                    tasks.extend(connector_task(cid) for cid in connectors_to_query)
+                    # Every other id may be a Collection. The KB query matches only
+                    # KB apps the user holds a permission on, so connector ids, ids
+                    # the user cannot reach and NO_KB_SELECTED add nothing.
+                    # An id that arrived under `kb` is always offered to it, even
+                    # when it looks like one of the user's connectors: the caller
+                    # named it as a Collection, and only this query can confirm
+                    # that (app types can be missing or unreadable).
+                    kb_key_ids = {
+                        v for v in (filters.get("kb") or [])
+                        if isinstance(v, str) and v
+                    }
+                    remaining = [
+                        cid for cid in scope
+                        if cid not in connector_app_ids_set or cid in kb_key_ids
+                    ]
+                    if remaining:
+                        tasks.append(kb_task(remaining))
+                    self.logger.info(
+                        "🔍 Scoped - querying %d connectors, %d candidate KB ids",
+                        len(connectors_to_query),
+                        len(remaining),
+                    )
 
-            if scope is None:
-                self.logger.info("🔍 No scope - querying all connectors and KBs")
-                tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
-                tasks.append(kb_task(None))
-            else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
-                connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
-                tasks.extend(connector_task(cid) for cid in connectors_to_query)
-                # Every other id may be a Collection. The KB query matches only
-                # KB apps the user holds a permission on, so connector ids, ids
-                # the user cannot reach and NO_KB_SELECTED add nothing.
-                # An id that arrived under `kb` is always offered to it, even
-                # when it looks like one of the user's connectors: the caller
-                # named it as a Collection, and only this query can confirm
-                # that (app types can be missing or unreadable).
-                kb_key_ids = {
-                    v for v in (filters.get("kb") or [])
-                    if isinstance(v, str) and v
-                }
-                remaining = [
-                    cid for cid in scope
-                    if cid not in connector_app_ids_set or cid in kb_key_ids
-                ]
-                if remaining:
-                    tasks.append(kb_task(remaining))
-                self.logger.info(
-                    "🔍 Scoped - querying %d connectors, %d candidate KB ids",
-                    len(connectors_to_query),
-                    len(remaining),
-                )
+                # Step 5: Execute all tasks in parallel
+                if not tasks:
+                    self.logger.warning("No tasks to execute")
+                    return {}
 
-            # Step 5: Execute all tasks in parallel
-            if not tasks:
-                self.logger.warning("No tasks to execute")
-                return {}
+                gather_timeout = remaining_timeout(deadline)
+            except BaseException:
+                close_unscheduled(tasks)
+                raise
 
             self.logger.debug(f"Executing {len(tasks)} parallel queries...")
             results = await run_with_read_timeout(
                 asyncio.gather(*tasks, return_exceptions=True),
-                remaining_timeout(deadline),
+                gather_timeout,
             )
             failed = next((r for r in results if isinstance(r, Exception)), None)
             if raise_on_error and failed is not None:

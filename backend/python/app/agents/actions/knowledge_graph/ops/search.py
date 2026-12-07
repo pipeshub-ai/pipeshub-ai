@@ -124,6 +124,7 @@ from app.utils.pattern_match import (
     split_hint_entries,
 )
 from app.utils.record_access import knowledge_user_id_of
+from app.utils.request_deadline import await_bounded
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
@@ -512,7 +513,10 @@ async def _unindexed_title_matches(
         )
 
     try:
-        return await asyncio.wait_for(_lookup(), timeout=_TITLE_LOOKUP_TIMEOUT_SECONDS)
+        # Bounded without waiting on the lookup's cancellation cleanup, so a slow teardown cannot hold the content answer past the deadline.
+        return await await_bounded(
+            _lookup(), _TITLE_LOOKUP_TIMEOUT_SECONDS, timeout_message="Title lookup timed out",
+        )
     except Exception as exc:
         # The content answer stands without it. Text-free: the title check's embedding error is the provider's body.
         log_failure(log, "title_lookup.failed", exc, include_error_text=False)

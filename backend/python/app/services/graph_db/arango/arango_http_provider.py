@@ -259,6 +259,7 @@ from app.services.graph_db.common.team_grant_role import (
     aql_team_grant_role,
 )
 from app.services.graph_db.common.transaction_timeout import (
+    close_unscheduled,
     deadline_after_timeout,
     remaining_timeout,
     run_with_read_timeout,
@@ -29326,43 +29327,49 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     raise_on_error=raise_on_error, **_rem_kw(),
                 )
 
-            if scope is None:
-                tasks.extend(connector_task(cid) for cid in connector_app_ids)
-                tasks.append(kb_task(None))
-            else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
-                connector_set = set(connector_app_ids)
-                connectors_to_query = [cid for cid in scope if cid in connector_set]
-                tasks.extend(connector_task(cid) for cid in connectors_to_query)
-                # Every other id may be a Collection; the KB query matches only
-                # KB apps the user holds a permission on. When app types could
-                # not be read, a KB may have been queried as a connector above,
-                # so it is offered to the KB query as well.
-                # An id that arrived under `kb` is always offered to the KB
-                # query, even when it looks like one of the user's connectors:
-                # the caller named it as a Collection, and only that query can
-                # confirm it (app types can be missing or unreadable).
-                kb_key_ids = {
-                    v for v in (filters.get("kb") or [])
-                    if isinstance(v, str) and v
-                }
-                remaining = [
-                    cid for cid in scope
-                    if cid not in connector_set
-                    or cid in kb_key_ids
-                    or not kb_types_known
-                ]
-                if remaining:
-                    tasks.append(kb_task(remaining))
+            try:
+                if scope is None:
+                    tasks.extend(connector_task(cid) for cid in connector_app_ids)
+                    tasks.append(kb_task(None))
+                else:
+                    # Scope order, so a virtualRecordId shared by two scoped apps
+                    # resolves to the one named first.
+                    connector_set = set(connector_app_ids)
+                    connectors_to_query = [cid for cid in scope if cid in connector_set]
+                    tasks.extend(connector_task(cid) for cid in connectors_to_query)
+                    # Every other id may be a Collection; the KB query matches only
+                    # KB apps the user holds a permission on. When app types could
+                    # not be read, a KB may have been queried as a connector above,
+                    # so it is offered to the KB query as well.
+                    # An id that arrived under `kb` is always offered to the KB
+                    # query, even when it looks like one of the user's connectors:
+                    # the caller named it as a Collection, and only that query can
+                    # confirm it (app types can be missing or unreadable).
+                    kb_key_ids = {
+                        v for v in (filters.get("kb") or [])
+                        if isinstance(v, str) and v
+                    }
+                    remaining = [
+                        cid for cid in scope
+                        if cid not in connector_set
+                        or cid in kb_key_ids
+                        or not kb_types_known
+                    ]
+                    if remaining:
+                        tasks.append(kb_task(remaining))
 
-            if not tasks:
-                self.logger.warning(f"No queries to execute for user {user_id} with filters {filters}")
-                return {}
+                if not tasks:
+                    self.logger.warning(f"No queries to execute for user {user_id} with filters {filters}")
+                    return {}
+
+                gather_timeout = remaining_timeout(deadline)
+            except BaseException:
+                close_unscheduled(tasks)
+                raise
 
             results = await run_with_read_timeout(
                 asyncio.gather(*tasks, return_exceptions=True),
-                remaining_timeout(deadline),
+                gather_timeout,
             )
             failed = next((r for r in results if isinstance(r, Exception)), None)
             if raise_on_error and failed is not None:

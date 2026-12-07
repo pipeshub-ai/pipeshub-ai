@@ -1200,27 +1200,45 @@ async def test_narrowing_blocked_notice_lookup_preserves_verified_results(
             if narrow_vals in (["c2"], ["vr2"]):
                 return [[p2]]
             if must.get("virtualRecordId") == ["vr1", "vr2"]:
-                return [[_point("vr1"), p2]]
+                # Distinct fusion ranking (vr2 before vr1) so assertions distinguish the
+                # completed fusion answer from the chunk-merged [vr1, vr2] fallback.
+                p1_fused = _point("vr1")
+                p1_fused.score = 0.85
+                p2.score = 0.95
+                return [[p2, p1_fused]]
             return [[_point("vr1")]]
 
         return AsyncMock(side_effect=_q)
 
-    # 1a. Blocked notice lookup in a later chunk pass when remaining narrowing time (0.35s) < notice default (2.0s):
-    #     bounded notice work cancels cleanly inside pass reserve and preserves Chunk 2 results.
-    orig_narrowing_seconds = mod._NARROWING_REQUEST_SECONDS
+    async def _drain_detached() -> None:
+        pending = [*list(mod._BACKGROUND_NOTICE_TASKS), *list(deadline_mod._DETACHED_TIMED_OUT_TASKS)]
+        if pending:
+            await settle(asyncio.gather(*pending, return_exceptions=True))
+
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+    real_wait = asyncio.wait
+
     orig_notice_timeout = mod._notice_timeout
     monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "15.0")
-    monkeypatch.setattr(mod, "_NARROWING_REQUEST_SECONDS", 0.35)
 
+    # 1a. Blocked notice lookup in a later chunk pass when remaining narrowing time (0.35s) < notice default (2.0s):
+    #     event-coordinated timeout cancels bounded notice work inside pass reserve and preserves Chunk 2 results.
+    notice_blocked = asyncio.Event()
     allow_cleanup = asyncio.Event()
     notice_cancelled = asyncio.Event()
     notice_calls = 0
+    seen_timeouts: list[float] = []
 
     async def blocked_read_apps_from_call2(_gp: object, _ids: object) -> list[dict[str, object]]:
         nonlocal notice_calls
         notice_calls += 1
         if notice_calls == 1:
+            now[0] = 129.65  # Leave 0.35s of the 30s narrowing window before Chunk 2 starts.
             return []
+        notice_blocked.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -1229,13 +1247,28 @@ async def test_narrowing_blocked_notice_lookup_preserves_verified_results(
             raise
         return []
 
+    async def _wait_notice_timeout(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is not None:
+            seen_timeouts.append(timeout)
+            if timeout == pytest.approx(0.20, abs=0.02):
+                await notice_blocked.wait()
+                return set(), set(fs)
+            return await real_wait(fs, timeout=None, return_when=return_when)
+        return await real_wait(fs, timeout=None, return_when=return_when)
+
     chunk_only_plan = VectorNarrowing(key="recordGroupIds", values=["v1", "v2"], chunks=[["c1"], ["c2"]])
     mock_vector_db_service.query_nearest_points = _pass_vectors()
     try:
         with (
-            deadline_mod.deadline_after(15.0),
+            deadline_mod.deadline_after(50.0),
             patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=chunk_only_plan)),
             patch.object(access_status, "read_apps", AsyncMock(side_effect=blocked_read_apps_from_call2)),
+            patch.object(asyncio, "wait", side_effect=_wait_notice_timeout),
         ):
             chunk_res = await settle(service.search_with_filters(
                 queries=["how do I roll back"], user_id="u1", org_id="o1",
@@ -1244,26 +1277,33 @@ async def test_narrowing_blocked_notice_lookup_preserves_verified_results(
         assert chunk_res["status"] == Status.SUCCESS.value
         assert {h["metadata"]["virtualRecordId"] for h in chunk_res["searchResults"]} == {"vr1", "vr2"}
         assert "accessNotices" not in chunk_res
-        await asyncio.sleep(0)
-        assert notice_cancelled.is_set()
+        assert any(t == pytest.approx(0.20) for t in seen_timeouts)
+        await settle(notice_cancelled.wait())
+        assert mod._BACKGROUND_NOTICE_TASKS
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await _drain_detached()
     assert mod._BACKGROUND_NOTICE_TASKS == set()
     assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
 
     # 1b. Blocked notice lookup in the fusion pass when remaining narrowing time < notice default:
     #     fusion result survives cleanly without leaking tasks.
+    now[0] = 100.0
+    notice_blocked.clear()
     allow_cleanup.clear()
     notice_cancelled.clear()
     notice_calls = 0
+    seen_timeouts.clear()
 
     async def blocked_read_apps_on_fusion(_gp: object, _ids: object) -> list[dict[str, object]]:
         nonlocal notice_calls
         notice_calls += 1
-        if notice_calls <= 2:
+        if notice_calls == 1:
             return []
+        if notice_calls == 2:
+            now[0] = 129.65  # Leave 0.35s of the 30s narrowing window before Fusion starts.
+            return []
+        notice_blocked.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -1275,58 +1315,134 @@ async def test_narrowing_blocked_notice_lookup_preserves_verified_results(
     mock_vector_db_service.query_nearest_points = _pass_vectors()
     try:
         with (
-            deadline_mod.deadline_after(15.0),
+            deadline_mod.deadline_after(50.0),
             patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
             patch.object(access_status, "read_apps", AsyncMock(side_effect=blocked_read_apps_on_fusion)),
+            patch.object(asyncio, "wait", side_effect=_wait_notice_timeout),
         ):
             res = await settle(service.search_with_filters(
                 queries=["how do I roll back"], user_id="u1", org_id="o1",
                 filter_groups={"projectApps": ["app1"]},
             ))
         assert res["status"] == Status.SUCCESS.value
+        assert "narrowingIncomplete" not in res
+        assert [h["metadata"]["virtualRecordId"] for h in res["searchResults"]] == ["vr2", "vr1"]
         assert {h["metadata"]["virtualRecordId"] for h in res["searchResults"]} == {"vr1", "vr2"}
         assert "accessNotices" not in res
-        await asyncio.sleep(0)
-        assert notice_cancelled.is_set()
+        assert any(t == pytest.approx(0.20) for t in seen_timeouts)
+        await settle(notice_cancelled.wait())
+        assert mod._BACKGROUND_NOTICE_TASKS
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await _drain_detached()
     assert mod._BACKGROUND_NOTICE_TASKS == set()
     assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
 
     # 2. Even when an outer pass timeout wins the race while trailing optional notices wait,
     #    budget.completed_answer preserves the already-verified fusion result and cancels the notice cleanly.
+    now[0] = 100.0
+    notice_blocked.clear()
     allow_cleanup.clear()
     notice_cancelled.clear()
     notice_calls = 0
-    monkeypatch.setattr(mod, "_NARROWING_REQUEST_SECONDS", 0.25)
+    seen_timeouts.clear()
     monkeypatch.setattr(mod, "_notice_timeout", lambda: 10.0)
+
+    async def _wait_outer_pass_timeout(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is not None:
+            seen_timeouts.append(timeout)
+            if timeout == pytest.approx(0.35, abs=0.02):
+                await notice_blocked.wait()
+                return set(), set(fs)
+            return await real_wait(fs, timeout=None, return_when=return_when)
+        return await real_wait(fs, timeout=None, return_when=return_when)
+
     mock_vector_db_service.query_nearest_points = _pass_vectors()
     try:
         with (
-            deadline_mod.deadline_after(15.0),
+            deadline_mod.deadline_after(50.0),
             patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
             patch.object(access_status, "read_apps", AsyncMock(side_effect=blocked_read_apps_on_fusion)),
+            patch.object(asyncio, "wait", side_effect=_wait_outer_pass_timeout),
         ):
             raced = await settle(service.search_with_filters(
                 queries=["how do I roll back"], user_id="u1", org_id="o1",
                 filter_groups={"projectApps": ["app1"]},
             ))
         assert raced["status"] == Status.SUCCESS.value
+        assert "narrowingIncomplete" not in raced
+        assert [h["metadata"]["virtualRecordId"] for h in raced["searchResults"]] == ["vr2", "vr1"]
         assert {h["metadata"]["virtualRecordId"] for h in raced["searchResults"]} == {"vr1", "vr2"}
-        for _ in range(3):
-            await asyncio.sleep(0)
-        assert notice_cancelled.is_set()
+        await settle(notice_cancelled.wait())
+        assert mod._BACKGROUND_NOTICE_TASKS or deadline_mod._DETACHED_TIMED_OUT_TASKS
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await _drain_detached()
+    assert mod._BACKGROUND_NOTICE_TASKS == set()
+    assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
+
+    # 2b. First-chunk stall during optional notices recovers sink["completed_answer"] once chunking is known.
+    now[0] = 100.0
+    notice_blocked.clear()
+    allow_cleanup.clear()
+    notice_cancelled.clear()
+    seen_timeouts.clear()
+
+    async def blocked_read_apps_on_first_chunk(_gp: object, _ids: object) -> list[dict[str, object]]:
+        notice_blocked.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            notice_cancelled.set()
+            await allow_cleanup.wait()
+            raise
+        return []
+
+    async def _wait_first_chunk_timeout(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is not None:
+            seen_timeouts.append(timeout)
+            if timeout == pytest.approx(mod._NARROWING_REQUEST_SECONDS):
+                await notice_blocked.wait()
+                now[0] = 130.0
+                return set(), set(fs)
+            return await real_wait(fs, timeout=None, return_when=return_when)
+        return await real_wait(fs, timeout=None, return_when=return_when)
+
+    mock_vector_db_service.query_nearest_points = _pass_vectors()
+    try:
+        with (
+            deadline_mod.deadline_after(50.0),
+            patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+            patch.object(access_status, "read_apps", AsyncMock(side_effect=blocked_read_apps_on_first_chunk)),
+            patch.object(asyncio, "wait", side_effect=_wait_first_chunk_timeout),
+        ):
+            first_raced = await settle(service.search_with_filters(
+                queries=["how do I roll back"], user_id="u1", org_id="o1",
+                filter_groups={"projectApps": ["app1"]},
+            ))
+        assert first_raced["status"] == Status.SUCCESS.value
+        assert first_raced["narrowingIncomplete"] is True
+        assert [h["metadata"]["virtualRecordId"] for h in first_raced["searchResults"]] == ["vr1"]
+        await settle(notice_cancelled.wait())
+        assert mod._BACKGROUND_NOTICE_TASKS or deadline_mod._DETACHED_TIMED_OUT_TASKS
+    finally:
+        allow_cleanup.set()
+        await _drain_detached()
     assert mod._BACKGROUND_NOTICE_TASKS == set()
     assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
 
     # 3. Available notices keep connector scope, demo exclusions, response status/message, and degraded_notice registration.
-    monkeypatch.setattr(mod, "_NARROWING_REQUEST_SECONDS", orig_narrowing_seconds)
+    now[0] = 100.0
     monkeypatch.setattr(mod, "_notice_timeout", orig_notice_timeout)
     seen_notice_ids: list[list[str]] = []
 
@@ -1367,3 +1483,81 @@ async def test_narrowing_blocked_notice_lookup_preserves_verified_results(
     expected_notice = [{"code": "connector_syncing", "connectorId": "app1", "connectorName": "Conn-app1", "firstSync": True}]
     assert avail_res["accessNotices"] == expected_notice
     assert registered == expected_notice
+
+
+async def test_nested_db_timeout_cause_marks_access_budget_timed_out_and_handles_cycles() -> None:
+    from app.core.db.errors import DbTimeout
+
+    nested_db_timeout = PermissionVerificationUnavailableError("outer")
+    mid = RuntimeError("provider")
+    mid.__cause__ = DbTimeout("statement_timeout")
+    nested_db_timeout.__cause__ = mid
+
+    with mod._access_budget_scope(fresh=True) as budget:
+        assert budget is not None
+        mod._mark_access_budget_timed_out(nested_db_timeout)
+        assert budget.timed_out is True
+
+    cyclic_a = RuntimeError("a")
+    cyclic_b = RuntimeError("b")
+    cyclic_a.__cause__ = cyclic_b
+    cyclic_b.__cause__ = cyclic_a
+
+    with mod._access_budget_scope(fresh=True) as budget:
+        assert budget is not None
+        mod._mark_access_budget_timed_out(cyclic_a)
+        assert budget.timed_out is False
+
+
+async def test_wider_retry_timeout_returns_503_when_attempt_zero_has_no_verified_hits(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_NARROW_ACCESS_FALLBACK", "0")
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
+    )
+    service.graph_provider.get_records_by_record_ids = AsyncMock(return_value=[dict(_RECORD)])
+
+    # Attempt 0 gets a full denied batch (0 surviving); wider retry (Attempt 1) times out -> 503.
+    denied_points = [_point(f"denied-{i}") for i in range(40)]
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=[[denied_points], [denied_points]])
+
+    check_calls = 0
+
+    async def deny_then_timeout(*_a: object, **_kw: object) -> AccessCheck:
+        nonlocal check_calls
+        check_calls += 1
+        if check_calls == 1:
+            return AccessCheck(node_ids=frozenset(), records_by_vrid={})
+        raise TimeoutError("wider retry check timed out")
+
+    service.graph_provider.check_access = AsyncMock(side_effect=deny_then_timeout)
+
+    res = await service.search_with_filters(
+        queries=["how do I roll back"], user_id="u1", org_id="o1", limit=10,
+    )
+    assert check_calls == 2
+    assert res["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert res["status_code"] == 503
+
+    # When Attempt 0 already has verified hits, a timed-out wider retry preserves Attempt 0's hits.
+    check_calls = 0
+    partial_points = [_point("vr1"), *(_point(f"denied-{i}") for i in range(39))]
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=[[partial_points], [partial_points]])
+
+    async def partial_then_timeout(*_a: object, virtual_record_ids=(), **_kw: object) -> AccessCheck:
+        nonlocal check_calls
+        check_calls += 1
+        if check_calls == 1:
+            granted = {v: "rec1" for v in virtual_record_ids if v == "vr1"}
+            return AccessCheck(node_ids=frozenset(granted.values()), records_by_vrid=granted)
+        raise TimeoutError("wider retry check timed out")
+
+    service.graph_provider.check_access = AsyncMock(side_effect=partial_then_timeout)
+
+    kept = await service.search_with_filters(
+        queries=["how do I roll back"], user_id="u1", org_id="o1", limit=10,
+    )
+    assert check_calls == 2
+    assert kept["status"] == Status.SUCCESS.value
+    assert [h["metadata"]["virtualRecordId"] for h in kept["searchResults"]] == ["vr1"]

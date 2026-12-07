@@ -339,14 +339,24 @@ async def test_failed_shared_walk_is_evicted_when_waiters_already_left() -> None
             raise RuntimeError("late graph failure")
         return ROWS
 
+    read_task = asyncio.create_task(ds.read_within(
+        scope, "k", flaky_walk, PERIODS[0], raise_on_error=True, logger=logging.getLogger(), timeout=0.05,
+    ))
+    await settle(started.wait())
+    walk = scope._reads["k"]
+    assert not walk.done()
+
+    await settle(asyncio.wait({read_task}))
+    assert read_task.done()
     with pytest.raises(TimeoutError):
-        await settle(ds.read_within(
-            scope, "k", flaky_walk, PERIODS[0], raise_on_error=True, logger=logging.getLogger(), timeout=0.05,
-        ))
-    assert started.is_set()
+        read_task.result()
+    assert not walk.done()
+
     release_failure.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await settle(asyncio.wait({walk}))
+    assert walk.done()
+    with pytest.raises(RuntimeError, match="late graph failure"):
+        walk.result()
     assert "k" not in scope._reads
 
     assert await settle(ds.read_within(

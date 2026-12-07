@@ -348,6 +348,6 @@ async def test_hung_access_context_inside_unindexed_title_matches_times_out_clea
         result = await settle(search_mod._unindexed_title_matches(state, "Enterprise pricing", ["wiki"], log))
 
     assert result is None
-    assert started_cancel.is_set()
+    await settle(started_cancel.wait())
     failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING, *SENTINELS)
     assert_text_free(caplog.records)

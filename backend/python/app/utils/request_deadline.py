@@ -38,6 +38,7 @@ __all__ = [
     "search_access_deadline_seconds",
     "search_deadline_seconds",
     "seconds_left",
+    "track_detached_task",
 ]
 
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
@@ -118,6 +119,15 @@ def _track_detached(task: asyncio.Task[Any], pool: set[asyncio.Task[Any]]) -> No
             finished.exception()
 
     task.add_done_callback(_finish)
+
+
+def track_detached_task(
+    task: asyncio.Task[Any],
+    *,
+    task_pool: set[asyncio.Task[Any]] | None = None,
+) -> None:
+    """Keep a cancelled timed-out task referenced until it finishes and retrieve any exception."""
+    _track_detached(task, _DETACHED_TIMED_OUT_TASKS if task_pool is None else task_pool)
 
 
 async def await_bounded(

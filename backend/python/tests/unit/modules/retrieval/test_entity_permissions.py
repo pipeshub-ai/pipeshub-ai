@@ -2143,8 +2143,10 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
             raise
         raise AssertionError("slow_context should not complete without cancellation")
 
+    from tests.support.settle import settle
+
     graph.get_entity_access_context = AsyncMock(side_effect=slow_context)
     with pytest.raises(EntityAccessError) as exc_info:
         await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=0.05)
-    assert cancelled.is_set()
+    await settle(cancelled.wait())
     assert isinstance(exc_info.value.__cause__, TimeoutError)

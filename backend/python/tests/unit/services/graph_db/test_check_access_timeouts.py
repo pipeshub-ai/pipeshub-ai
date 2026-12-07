@@ -953,7 +953,7 @@ async def test_neo4j_memoized_kh_access_v3_isolates_short_timeout_from_required_
     async def query_by_timeout(*_args: object, **kwargs: object) -> list[dict[str, object]]:
         t = kwargs.get("timeout")
         seen_timeouts.append(t if isinstance(t, float) else None)
-        if isinstance(t, float) and t < 0.2:
+        if isinstance(t, float):
             notice_started.set()
             await release_notice.wait()
             raise TimeoutError("notice budget exhausted")
@@ -964,8 +964,9 @@ async def test_neo4j_memoized_kh_access_v3_isolates_short_timeout_from_required_
     with for_org("org1", job="t"):
         turn_tasks = begin_turn()
         try:
+            # Exceeds settle's 20s backstop so the event-controlled callback, not a real timer, produces the timeout.
             short_notice = asyncio.create_task(
-                provider.get_knowledge_hub_access_v3("uk1", "org1", timeout=0.05),
+                provider.get_knowledge_hub_access_v3("uk1", "org1", timeout=30.0),
             )
             await settle(notice_started.wait())
 
@@ -981,7 +982,7 @@ async def test_neo4j_memoized_kh_access_v3_isolates_short_timeout_from_required_
                 short_notice.result()
 
             assert None in seen_timeouts
-            assert any(t is not None and t < 0.2 for t in seen_timeouts)
+            assert any(t is not None and 0 < t <= 30.0 for t in seen_timeouts)
         finally:
             await end_turn(turn_tasks)
 

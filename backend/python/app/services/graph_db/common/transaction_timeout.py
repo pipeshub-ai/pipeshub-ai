@@ -11,7 +11,7 @@ from time import monotonic as _monotonic
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterator
+    from collections.abc import Awaitable, Iterable, Iterator
 
 _T = TypeVar("_T")
 
@@ -62,6 +62,15 @@ def remaining_timeout(deadline: float | None) -> float | None:
     if left <= 0:
         raise TimeoutError("Graph read timeout exhausted")
     return left
+
+
+def close_unscheduled(awaitables: "Iterable[object]") -> None:
+    """Close unstarted coroutines and cancel pending futures when a batch aborts before gathering."""
+    for item in awaitables:
+        if inspect.iscoroutine(item):
+            item.close()
+        elif isinstance(item, asyncio.Future) and not item.done():
+            item.cancel()
 
 
 async def run_with_read_timeout(

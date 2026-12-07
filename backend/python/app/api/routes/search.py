@@ -594,12 +594,19 @@ def _track_background_title_task(task: asyncio.Future[Any]) -> None:
 async def _cancel_and_drain_by_name(
     task: asyncio.Future[Any],
     left: float | None,
+    *,
+    cutoff: float | None = None,
 ) -> None:
-    """Cancel ``task`` and drain briefly inside the route margin; detach if still pending."""
+    """Cancel ``task`` and drain briefly inside the route margin; detach if still pending.
+
+    ``cutoff`` is the absolute ``time.monotonic()`` deadline for optional title work: the drain never runs past it, so a
+    caller that already spent its wait budget cancels and tracks the task without a second wait."""
     if not task.done():
         task.cancel()
     cleanup_wait = min(_BY_NAME_CLEANUP_WAIT_SECONDS, _by_name_wait_budget(left))
-    if not task.done():
+    if cutoff is not None:
+        cleanup_wait = min(cleanup_wait, cutoff - time.monotonic())
+    if not task.done() and cleanup_wait > 0.0:
         await asyncio.wait({task}, timeout=cleanup_wait)
     if not task.done():
         _track_background_title_task(task)
@@ -788,15 +795,18 @@ async def search(
                         await _cancel_and_drain_by_name(by_name_task, seconds_left())
                     else:
                         matches = None
+                        # One absolute cutoff for all optional title work after the search: the post-search wait and
+                        # any cleanup share it, so cleanup never takes a second budget from response finalization.
+                        title_cutoff = time.monotonic() + _by_name_wait_budget(seconds_left())
                         if not by_name_task.done():
                             await asyncio.wait(
                                 {by_name_task},
-                                timeout=_by_name_wait_budget(seconds_left()),
+                                timeout=max(0.0, title_cutoff - time.monotonic()),
                             )
                         if by_name_task.done():
                             matches = by_name_task.result()
                         else:
-                            await _cancel_and_drain_by_name(by_name_task, seconds_left())
+                            await _cancel_and_drain_by_name(by_name_task, seconds_left(), cutoff=title_cutoff)
                             log_failure(
                                 logger,
                                 "title_lookup.failed",
