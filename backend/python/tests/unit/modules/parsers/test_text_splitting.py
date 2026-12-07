@@ -128,7 +128,6 @@ class TestHindiRecordsTakeEnglishRules:
             # After a label separator or opening bracket, with no space.
             ("नाम:डॉ. शर्मा आए। अगला वाक्य।", ["नाम:डॉ. शर्मा आए। ", "अगला वाक्य।"]),
             ("लेखक (डॉ. वर्मा) आए। अगला वाक्य।", ["लेखक (डॉ. वर्मा) आए। ", "अगला वाक्य।"]),
-            ("नाम-डॉ. शर्मा आए। अगला वाक्य।", ["नाम-डॉ. शर्मा आए। ", "अगला वाक्य।"]),
             # Everyday words that are also letter names or units, inside a dotted run or after a number.
             ("इसे जी.आई. डायट कहते हैं.", ["इसे जी.आई. डायट कहते हैं."]),
             ("लेखक डी. के. गुप्ता हैं. अंत.", ["लेखक डी. के. गुप्ता हैं. ", "अंत."]),
@@ -150,6 +149,8 @@ class TestHindiRecordsTakeEnglishRules:
             "ध्यान में रखते हुए कि. यथासाध्य काम करें.",
             "मैंने चाय पी. फिर सो गया.",
             "उसने कहा हाँ जी. फिर चला गया.",
+            # A hyphenated word suffix is not an initial ("माँ-सी" is "mother-like").
+            "उसका व्यवहार माँ-सी. अगला वाक्य यहाँ है।",
         ],
     )
     def test_sentence_ending_in_an_everyday_word_that_is_also_a_letter_name_is_cut(self, text: str) -> None:
@@ -323,6 +324,9 @@ class TestScriptTerminators:
         assert split_into_sentences("श्लोक एक ।।१।। श्लोक दो ।।२।। अंत।", "hi") == [
             "श्लोक एक ।।१।। ", "श्लोक दो ।।२।। ", "अंत।",
         ]
+
+    def test_verse_number_after_a_closing_bracket_stays_whole(self) -> None:
+        assert split_into_sentences("(श्लोक एक ॥)1 अगला। अंत।", "en") == ["(श्लोक एक ॥)1 अगला। ", "अंत।"]
 
     @pytest.mark.parametrize("language", ["hi", "en"])
     def test_single_danda_before_a_digit_ends_a_sentence(self, language: str) -> None:

@@ -39,8 +39,10 @@ _SCRIPT_TERMINATOR_RE = re.compile(f"[{_SCRIPT_TERMINATORS}]")
 # Possessive, so ।।२ cannot backtrack into a cut between the two dandas; anchored at the start of a run, so a run
 # followed by a digit is tried once, not once per character (quadratic: 200,000 dandas and a digit took 69 s).
 _SCRIPT_BOUNDARY_RE = re.compile(
-    f"(?<![{_SCRIPT_TERMINATORS}])[{_SCRIPT_TERMINATORS}]++[\"'”’»)\\]」』〉》】）]*+"
-    "(?!(?:(?<=[॥։])|(?<=।।))\\d)\\s*"
+    # The verse-number exception is judged at the terminator, before any closing bracket ("॥)1" stays whole).
+    f"(?<![{_SCRIPT_TERMINATORS}])[{_SCRIPT_TERMINATORS}]++"
+    "(?!(?:(?<=[॥։])|(?<=।।))[\"'”’»)\\]」』〉》】）]*\\d)"
+    "[\"'”’»)\\]」』〉》】）]*+\\s*"
 )
 # English rules end a sentence at the "." after a Devanagari or Bengali initial or abbreviation ("जॉन एफ. कैनेडी",
 # "बी.ए. किया", "डॉ. शर्मा", "মো. আব্দুল"). Those half sentences took top-1 from the right paragraph for Hindi
@@ -56,7 +58,7 @@ _ABBREVIATIONS = frozenset(
 # only in a dotted run or after a number ("जी.आई.", "डी. के.", "१८० कि.", "से. मी.").
 _AMBIGUOUS_ABBREVIATIONS = frozenset("आई के से कि मी पी जी ओ কে কি আর ও এ সে জি".split())
 _ABBREVIATION_END_RE = re.compile(
-    r"(?:([.\d])\s*|[\s(\[\"'\u201c\u2018:;,/\-\u2013\u2014])([\u0900-\u0963\u0966-\u097f\u0980-\u09e3\u09e6-\u09ff]+)\.\s*$"
+    r"(?:([.\d])\s*|[\s(\[\"'\u201c\u2018:;,/\u2013\u2014])([\u0900-\u0963\u0966-\u097f\u0980-\u09e3\u09e6-\u09ff]+)\.\s*$"
 )
 # Text with no Devanagari or Bengali letter has none of the tokens above: it skips the rejoin.
 _INDIC_LETTER_RE = re.compile(r"[\u0900-\u09ff]")
