@@ -6506,6 +6506,40 @@ components:
               format: int64
               nullable: true
               description: When the next attempt is due, in epoch milliseconds.
+    ConnectorOAuthCallbackFailure:
+      type: object
+      description: The body of a failed connector sign-in (`400`, or `503` for `temporarily_unavailable`).
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        redirectUrl:
+          type: string
+          description: Where the web app would send the user next
+          example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
+        error:
+          type: string
+          description: |
+            The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
+            `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
+            `user_sign_in_failed` (a user's own sign-in), `server_error`, or `temporarily_unavailable`
+            (`503`: the provider or PipesHub's own storage could not respond; try again). A `server_error` raised by
+            PipesHub itself may mark the connector as signed out (one the provider reports does not); every other
+            failure leaves its signed-in state as it was.
+            If only the final status write failed (`temporarily_unavailable`), the new tokens may already be
+            saved, so don't assume the old token is still in use.
+          example: access_denied
+        errorMessage:
+          type: string
+          description: Only when PipesHub itself failed (`server_error`, or `temporarily_unavailable` from its own storage) or for `user_sign_in_failed`. A readable reason for the failed sign-in.
+        message:
+          type: string
+          description: A readable reason to show the user (`errorMessage`, or a generic one).
+      required:
+        - success
+        - redirectUrl
+        - error
+        - message
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -31533,7 +31567,7 @@ components:
                     auth:
                       type: object
                       nullable: true
-                      description: The credential fields the calling user saved for a non-OAuth instance, returned as stored (an API token is not masked). Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
+                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
 security:
   - bearerAuth: []
@@ -38326,9 +38360,9 @@ paths:
           in: query
           required: false
           description: |
-            Page number (1-based). Defaults to 1 when omitted. The validator accepts any
-            run of digits, but `0` and values above 90071992547409
-            (`Number.MAX_SAFE_INTEGER / 100`) then fail in the handler with `500`.
+            Page number (1-based). Defaults to 1 when omitted. A positive integer without a
+            leading zero; `0`, `01` or a value above 90071992547409
+            (`Number.MAX_SAFE_INTEGER / 100`) is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -38338,8 +38372,8 @@ paths:
           in: query
           required: false
           description: |
-            Number of users per page. Defaults to 25, capped at 100 (`101` and above is a `400`).
-            `0` passes validation and then fails in the handler with `500`.
+            Number of users per page. Defaults to 25, capped at 100. `0`, a leading zero or `101`
+            and above is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -44543,9 +44577,8 @@ paths:
         - `search` — case-insensitive substring match on group name
         - `createdAfter` / `createdBefore` — filter by creation date (`YYYY-MM-DD`)
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getAllUserGroups
       security:
         - bearerAuth: []
@@ -44554,7 +44587,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -44562,7 +44595,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of groups per page. Outside 1-100 or not a number is a `500`.
+          description: Number of groups per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -45269,9 +45302,8 @@ paths:
         carries each member's id, name and address, so a service account here
         would be fully identifiable — and its id is what binds an agent to it.
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -45287,7 +45319,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -45295,7 +45327,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of users per page. Outside 1-100 or not a number is a `500`.
+          description: Number of users per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -70253,7 +70285,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Result of exchanging the code. `success` is false when the provider refused it.
+          description: The code was exchanged and the connector is signed in (`success` is true).
           content:
             application/json:
               schema:
@@ -70265,22 +70297,7 @@ paths:
                   redirectUrl:
                     type: string
                     description: Where the web app would send the user next
-                    example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
-                  error:
-                    type: string
-                    description: |
-                      Only when `success` is `false`. The provider's own code when
-                      it was passed in `error`, otherwise one of `invalid_state`,
-                      `instance_not_found`, `config_not_found`,
-                      `oauth_config_fetch_error`, `invalid_token`, `server_error`, or
-                      `temporarily_unavailable` (PipesHub's own storage did not respond; try again). The
-                      connector's signed-in state is left as it was (an existing sign-in is not cleared), but if
-                      only the final status write failed, the new tokens may already be saved, so don't assume
-                      the old token is still in use.
-                    example: "access_denied"
-                  errorMessage:
-                    type: string
-                    description: Only when `error` is `server_error` or `temporarily_unavailable`. A readable reason for the failed sign-in.
+                    example: "https://pipeshub.mycompany.com/workspace/connectors/c1"
                 required:
                   - success
         '400':
@@ -70291,7 +70308,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid credentials
           content:
@@ -70313,6 +70332,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector
+            service being unreachable is answered with the standard error body instead.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Filters --------------------
   /connectors/{connectorId}/filters:
@@ -73482,7 +73511,7 @@ paths:
             /instances/{instance_id}/oauth/authorize endpoint to authenticate.`); `auth` is missing or empty
             (`Credentials are required.`) or not an object (`auth must be an object.`); `auth` holds a field
             the toolset does not declare (`Unexpected credential fields for this toolset: ...`); or a field
-            the auth type requires is missing (`Invalid authentication configuration: ...`). The path id
+            the auth type requires is missing (`Invalid authentication configuration: ...`). A field sent as the mask `••••••••` is refused (`A masked value cannot be saved. Enter the value again.`). The path id
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
@@ -73586,7 +73615,7 @@ paths:
             validator has dropped unlisted fields (`Credentials are required.`, checked before the instance
             is looked up); the instance uses OAuth (`OAuth toolsets sign in through the OAuth flow. Use
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
-            (`Unexpected credential fields for this toolset: ...`). The path id contains `/`, `\`, `?`, `#`,
+            (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").

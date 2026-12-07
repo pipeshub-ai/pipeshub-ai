@@ -6621,6 +6621,7 @@
     "viewCitations": "Ver las citas",
     "preview": "Vista previa",
     "fileDetails": "Detalles del archivo",
+    "recordDetails": "Detalles del registro",
     "openNamedInSource": "Abrir {{name}} en el origen"
   },
   "agentBuilder": {
