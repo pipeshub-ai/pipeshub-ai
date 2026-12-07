@@ -103,7 +103,7 @@ class TestJiraCloudSimDeletionPaths:
         gone = _delete(w, 2)
         # the run's own searches come first; the id listings after them fail
         await run_case(w, [free_plan_audit(max_times=PERSISTENT), page_token(SEARCH_RX, mode, after_n=searches)],
-                       f"free plan, listing {mode}", gone=gone, fires=False)
+                       f"free plan, listing {mode}", gone=gone, fires=SEARCH_RX, gone_kept=True)
 
     @pytest.mark.parametrize("kind", ["500"])
     async def test_tc_jcsim_delx_005b_free_plan_listing_fails_whole(self, jira_cloud_world: JiraCloudWorld, kind: str) -> None:
@@ -119,7 +119,8 @@ class TestJiraCloudSimDeletionPaths:
         rule = {"500": lambda: fault(SEARCH_RX, 500, **later), "drop": lambda: drop(SEARCH_RX, **later),
                 "malformed": lambda: malformed(SEARCH_RX, **later),
                 "empty": lambda: shaped(SEARCH_RX, {"path": "$", "value": {}}, **later)}[kind]()
-        await run_case(w, [free_plan_audit(max_times=PERSISTENT), rule], f"free plan, listing {kind}", gone=gone, fires=False)
+        await run_case(w, [free_plan_audit(max_times=PERSISTENT), rule], f"free plan, listing {kind}", gone=gone, fires=SEARCH_RX,
+                       gone_kept=True)
 
     async def test_tc_jcsim_delx_006_free_plan_moved_issue_is_not_gone(self, jira_cloud_world: JiraCloudWorld) -> None:
         w = jira_cloud_world
@@ -164,6 +165,8 @@ class TestJiraCloudSimDeletionPaths:
         parents = {str(t["parent_id"]): [i for i, c in index.items() if str(c["parent_id"]) == str(t["parent_id"])]
                    for t in index.values() if t["parent_id"] and str(t["parent_id"]) in index}
         parent, children = next((p, c) for p, c in parents.items() if len(c) >= 1)
-        w.sim.rest("DELETE", f"/issue/{index[parent]['key']}", deleteSubtasks="false", ok=(400,))
+        # Sub-tasks go with their parent (Jira refuses the delete without deleteSubtasks); an epic's stories stay.
+        w.sim.rest("DELETE", f"/issue/{index[parent]['key']}", deleteSubtasks="true")
+        assert parent not in w.sim.expected()["ticket_index"], "the parent was not deleted"
         await clean(w, "after a parent was deleted (incremental)")
         assert children, "the parent had no child"

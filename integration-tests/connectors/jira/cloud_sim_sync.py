@@ -7,6 +7,7 @@ records named by their external ids)."""
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from connectors.jira.cloud_sim_world import (
@@ -89,26 +90,32 @@ def calls(w: JiraCloudWorld) -> dict[str, int]:
 
 
 async def run_case(w: JiraCloudWorld, rule: dict[str, Any] | list[dict[str, Any]], label: str, *, full: bool = False,
-                   when: str = "sync", gone: set[str] | frozenset[str] = frozenset(), fires: bool = True,
-                   before: dict[str, set[str]] | None = None) -> tuple[str | None, int]:
+                   when: str = "sync", gone: set[str] | frozenset[str] = frozenset(), fires: bool | str = True,
+                   before: dict[str, set[str]] | None = None, gone_kept: bool = False) -> tuple[str | None, int]:
     """One faulted run, then the safety checks, then a clean run that must equal Jira.
 
-    SAFETY (never excused): the fault fired (``fires``); no record and no access the oracle still holds is lost (``gone``:
-    external ids Jira removed, which a run may or may not have removed yet); nobody reads what Jira does not show them (no
-    LEAK, DUPLICATE or misfiled record), whatever the outcome; the next clean sync succeeds and equals Jira.
+    SAFETY (never excused): the fault fired (``fires``; a pattern: a fault on a path it matches fired); no record and no
+    access the oracle still holds is lost (``gone``: external ids Jira removed, which a run may or may not have removed yet,
+    unless ``gone_kept``: the faulted run could not have learnt they are gone, so it must keep them); nobody reads what
+    Jira does not show them (no LEAK, DUPLICATE or misfiled record), whatever the outcome; the next clean sync succeeds and
+    equals Jira.
     Returns (the faulted run's outcome, how many times the fault fired)."""
     rules = rule if isinstance(rule, list) else [rule]
     before = before if before is not None else await w.holdings()
     w.faults(*rules)
     outcome = await w.restart() if when == "init" else await w.sync(full=full)
-    if fires:
+    if fires is True:
         fired = end_faults(w)
     else:
-        fired = len(w.sim.call("GET", "/_sim/faults/log") or [])
+        log = w.sim.call("GET", "/_sim/faults/log") or []
+        fired = len(log)
         w.sim.call("DELETE", "/_sim/faults")
         w._fault_rules = []
+        if isinstance(fires, str):
+            assert any(re.search(fires, e["path"]) for e in log), f"{label}: no fault on {fires} fired"
     after = await w.holdings()
-    lost = {who: sorted(before[who] - after.get(who, set()) - set(gone)) for who in before}
+    excused = set() if gone_kept else set(gone)
+    lost = {who: sorted(before[who] - after.get(who, set()) - excused) for who in before}
     lost = {who: v for who, v in lost.items() if v}
     assert not lost, f"{label}: a run lost records or access Jira still gives: {lost}"
     problems = await w.differences()

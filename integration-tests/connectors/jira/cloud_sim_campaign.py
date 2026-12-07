@@ -80,7 +80,6 @@ class Campaign:
         self.n = 0
         self.names = w.emails()
         self.edited = ""
-        self.before: dict[str, set[str]] | None = None
         self.unread = False
         self.partial: set[tuple[str, str]] = set()
         self.gone: set[str] = set()
@@ -110,8 +109,8 @@ class Campaign:
         """One faulted run; returns how many times the fault fired. Raises on any safety failure."""
         w = self.w
         label = f"{kind} on {endpoint}"
-        if self.before is None:
-            self.before = await w.holdings()
+        # Fresh each run: access one incomplete run gave must not be lost by the next one either.
+        before = await w.holdings()
         self.change()
         w.faults(rule)
         outcome = await w.restart() if when == "init" else await w.sync(full=full)
@@ -119,7 +118,7 @@ class Campaign:
         self.ran.add((endpoint, kind))
         # SAFETY 1: nothing lost, in any outcome. A listed fail-closed pair may lose access, never a record.
         after = await w.holdings()
-        lost_all = {who: sorted(self.before[who] - after.get(who, set()) - self.gone) for who in self.before}
+        lost_all = {who: sorted(before[who] - after.get(who, set()) - self.gone) for who in before}
         lost_all = {who: v for who, v in lost_all.items() if v}
         assert not lost_all.get("records"), f"{label}: a run lost records it could not have seen gone: {lost_all['records']}"
         if lost_all:
@@ -131,7 +130,7 @@ class Campaign:
             assert not bad, f"{label}: a run that took access away gave access Jira does not give: {bad[:10]}"
             assert succeeded(await w.sync()), f"{label}: the next clean sync did not succeed"
             await w.assert_matches_source(f"{label}: after the refusal ended")
-            self.before, self.unread = None, False
+            self.unread = False
             return fired
         if succeeded(outcome):
             # SAFETY 2: a success shows no one what Jira does not show them.
@@ -151,7 +150,7 @@ class Campaign:
                 logger.warning("%s: success with the change unread (%d denied, edit read: %s)", label, len(denied),
                                not unread_edit)
             else:
-                self.before, self.unread = None, False
+                self.unread = False
         else:
             # SAFETY 3: what a run that did not succeed gave is what Jira itself gives: no one reads what Jira does not
             # show them, and nothing is stored twice.
@@ -166,7 +165,7 @@ class Campaign:
         if self.unread:
             assert succeeded(await self.w.sync()), f"{label}: the next clean sync did not succeed"
             await self.w.assert_matches_source(f"{label}: after Jira answered again")
-            self.before, self.unread = None, False
+            self.unread = False
 
     def assert_outcomes(self, listed: set[tuple[str, str]], what: str) -> None:
         """OUTCOME: the cases that ended as a success with part of the change unread are exactly ``listed``, and those that took

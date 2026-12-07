@@ -423,6 +423,8 @@ class JiraCloudWorld:
         self.connector_type = CONNECTOR_TYPE
         self.comment_records = True     # the comparison also holds comment records
         self._fault_rules: list[dict[str, Any]] = []
+        # The Jira account the connector signs in as (``start``): the probes ask Jira as it for the creator.
+        self.account = SYNC_ACCOUNT
 
     # ---- set-up ---------------------------------------------------------------------------------------
 
@@ -443,6 +445,7 @@ class JiraCloudWorld:
         if prepare:
             self.sim.mutate(*prepare)
         self.switches_on = dict(switches or {})
+        self.account = user
         self.scope = Scope()
         self.scope.projects_in, self.scope.projects_out = _project_scope(filters)
         self.filters = filters
@@ -669,12 +672,12 @@ class JiraCloudWorld:
     # ---- the comparison --------------------------------------------------------------------------------
 
     def probes(self) -> dict[str, dict[str, Any]]:
-        """Jira's answer for each probed e-mail (the creator is the sync account: the connector maps it to them)."""
-        users = {u["email"].lower() for u in self.sim.users()} | {SYNC_ACCOUNT}
+        """Jira's answer for each probed e-mail (the creator is the account the connector signs in as: it maps that to them)."""
+        users = {u["email"].lower() for u in self.sim.users()} | {self.account.lower()}
         out: dict[str, dict[str, Any]] = {}
         visitors = self.visitor_ids()
         for email in self.people:
-            asked = SYNC_ACCOUNT if email.lower() == CREATOR_EMAIL.lower() else email
+            asked = self.account if email.lower() == CREATOR_EMAIL.lower() else email
             out[email] = self.sim.access(asked) if asked.lower() in users else {"active": False, "licensed": False,
                                                                                  "jira_ids": []}
             out[email] = {**out[email], "visitor_ids": visitors}
@@ -710,7 +713,7 @@ class JiraCloudWorld:
             for email, acc in access.items():
                 if not reads_signed_in(acc, tid):
                     continue  # a visitor reads no restricted comment
-                asked = SYNC_ACCOUNT if email.lower() == CREATOR_EMAIL.lower() else email
+                asked = self.account if email.lower() == CREATOR_EMAIL.lower() else email
                 seen = self.sim.rest("GET", f"/issue/{tid}/comment", as_=asked, maxResults=1000)["comments"]
                 for c in seen:
                     if str(c["id"]) in restricted:

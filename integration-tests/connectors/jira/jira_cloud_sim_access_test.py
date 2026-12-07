@@ -213,10 +213,6 @@ class TestJiraCloudSimAccess:
         w.sim.switches(guard_prevent_anonymous=False)
         await self._run(w, "gate opened again")
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError,
-                       reason="a group Jira no longer lists keeps its stored members, so a scheme that still names it keeps "
-                              "admitting them: jira_cloud/connector.py _sync_user_groups never removes a group; no open "
-                              "pull request")
     async def test_tc_jcsim_acl_010_group_deleted(self, jira_cloud_world: JiraCloudWorld) -> None:
         w = jira_cloud_world
         project, who = await self._begin(w)
@@ -224,7 +220,14 @@ class TestJiraCloudSimAccess:
                  {"op": "grant", "project": project, "holder": "group", "parameter": "doomed"})
         await self._run(w, "after a group was granted")
         w.mutate({"op": "group_delete", "group": "doomed"})
-        await self._run(w, "after the group was deleted")
+        assert succeeded(await w.sync())
+        # Only this last comparison is expected to fail; set-up and the sync itself must still pass.
+        try:
+            await w.assert_matches_source("after the group was deleted")
+        except AssertionError:
+            pytest.xfail("a group Jira no longer lists keeps its stored members, so a scheme that still names it keeps "
+                         "admitting them: jira_cloud/connector.py _sync_user_groups never removes a group")
+        pytest.fail("a deleted group's members now lose access: drop the expected failure")
 
     async def test_tc_jcsim_acl_011_level_on_an_issue(self, jira_cloud_world: JiraCloudWorld) -> None:
         w = jira_cloud_world
