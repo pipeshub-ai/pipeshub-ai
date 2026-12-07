@@ -15745,7 +15745,9 @@ class OutlookCalendarContactsDataSource:
                 # next_url carries the query; only the headers (e.g. Prefer) are passed again.
                 next_config = MessagesRequestBuilder.MessagesRequestBuilderGetRequestConfiguration()
                 if headers:
-                    next_config.headers = headers
+                    next_config.headers = HeadersCollection()  # a fresh one: the default is shared
+                    for key, value in headers.items():
+                        next_config.headers.add(key, value)
                 response = await self.client.users.by_user_id(user_id).messages.with_url(next_url).get(
                     request_configuration=next_config
                 )
