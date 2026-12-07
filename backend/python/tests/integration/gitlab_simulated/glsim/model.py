@@ -96,6 +96,35 @@ class Membership:
 
 
 @dataclass(eq=False)
+class Milestone:
+    """A project's own milestone (``project_id``) or a group's (``group_id``), as GitLab lists them."""
+
+    id: int
+    iid: int
+    title: str
+    created_at: float
+    updated_at: float
+    state: str = "active"  # active | closed
+    start_date: str | None = None
+    due_date: str | None = None
+
+
+@dataclass(eq=False)
+class Iteration:
+    """Iterations belong to groups; a project lists those of its groups. ``state``: 1 upcoming, 2 current, 3 closed."""
+
+    id: int
+    iid: int
+    sequence: int
+    title: str | None
+    created_at: float
+    updated_at: float
+    state: int = 2
+    start_date: str | None = None
+    due_date: str | None = None
+
+
+@dataclass(eq=False)
 class Group:
     id: int
     path: str
@@ -105,6 +134,8 @@ class Group:
     members: dict[int, Membership] = field(default_factory=dict)
     shared_with: dict[int, int] = field(default_factory=dict)  # invited group id -> max level
     deleted: bool = False
+    milestones: dict[int, Milestone] = field(default_factory=dict)
+    iterations: dict[int, Iteration] = field(default_factory=dict)
 
     @property
     def full_path(self) -> str:
@@ -205,6 +236,7 @@ class Project:
     branches: dict[str, str] = field(default_factory=dict)
     uploads: dict[tuple[str, str], bytes] = field(default_factory=dict)
     old_paths: list[str] = field(default_factory=list)  # redirect routes after a rename or transfer
+    milestones: dict[int, Milestone] = field(default_factory=dict)
 
     @property
     def path_with_namespace(self) -> str:
@@ -339,6 +371,24 @@ class World:
         i = Issue(self.next_id(), iid, p, title, description, author, t, t, **kw)
         p.issues[iid] = i
         return i
+
+    def add_milestone(self, owner: Project | Group, title: str, *, state: str = "active", due_date: str | None = None) -> Milestone:
+        t = self.clock.tick()
+        m = Milestone(self.next_id(), max(owner.milestones, default=0) + 1, title, t, t, state=state, due_date=due_date)
+        owner.milestones[m.iid] = m
+        return m
+
+    def delete_milestone(self, owner: Project | Group, milestone: Milestone) -> None:
+        """GitLab deletes a milestone outright: it leaves every listing."""
+        owner.milestones.pop(milestone.iid, None)
+
+    def add_iteration(self, group: Group, title: str | None, *, state: int = 2, start_date: str | None = None,
+                      due_date: str | None = None) -> Iteration:
+        t = self.clock.tick()
+        iid = max(group.iterations, default=0) + 1
+        it = Iteration(self.next_id(), iid, iid, title, t, t, state=state, start_date=start_date, due_date=due_date)
+        group.iterations[iid] = it
+        return it
 
     def touch(self, item: Any) -> None:  # noqa: ANN401
         item.updated_at = self.clock.tick()

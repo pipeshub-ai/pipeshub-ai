@@ -1816,6 +1816,9 @@
       "uploadFailedNamedRetry": "Nepodařilo se přiložit {{name}}. Zkuste to prosím znovu.",
       "unsupportedType": "Nepodporovaný typ souboru: {{names}}. Podporované typy: {{types}}.",
       "fileTooLarge": "Soubor je příliš velký: {{names}}. Maximální velikost je {{maxMb}} MB na soubor.",
+      "filesTooLarge": "Soubory jsou příliš velké: {{groups}}.",
+      "filesTooLargeGroup": "{{names}} (maximálně {{maxMb}} MB)",
+      "filesTooLargeSeparator": "; ",
       "tooManyFiles": "Nejvýše {{max}} příloh na zprávu.",
       "pasteTruncated": "\n\n[Obsah byl zkrácen – vložený text překročil maximální velikost přílohy.]",
       "uploading": "Nahrávání…",
@@ -2114,6 +2117,8 @@
       "kindAction": "Akce",
       "showMore": "Zobrazit další ({{count}})",
       "askAdmin": "Požádejte správce o připojení",
+      "askOwner": "Osobní akce. Požádejte vlastníka agenta, aby ji změnil.",
+      "ownerUnchecked": "Nepodařilo se ověřit, kdo to může připojit. Zkuste to za chvíli znovu.",
       "serviceAccount": "Tento agent používá vlastní připojení. Požádejte správce, aby v nástroji Agent Builder připojil {{tools}}.",
       "toolsetUnavailable": "Přihlášení zde nelze spustit. Připojte ho v části Pracovní prostor → Akce.",
       "connectedAskAgain": "Připojeno. Zeptejte se znovu, abyste ho použili.",
@@ -2277,6 +2282,12 @@
         "done": "Hotovo",
         "error": "Selhalo"
       }
+    },
+    "webSearchOff": {
+      "title": "Vyhledávání na webu je vypnuto",
+      "adminBody": "Správce vypnul vyhledávání na webu pro vaši organizaci. Znovu jej zapněte v Workspace → Vyhledávání na webu.",
+      "memberBody": "Vyhledávání na webu je pro vaši organizaci vypnuto, takže odpovědi nemohou používat web.",
+      "openSettings": "Otevřít nastavení vyhledávání na webu"
     },
     "webSearchSetup": {
       "title": "Vyhledávání na webu zatím není nastaveno",
@@ -3591,7 +3602,8 @@
         "schedules": "Plány",
         "memories": "Vzpomínky",
         "aiSettings": "Nastavení AI",
-        "agentActivity": "Aktivita agentů"
+        "agentActivity": "Aktivita agentů",
+        "license": "Licence"
       }
     },
     "actions": {
@@ -4580,7 +4592,9 @@
           "queuedTooltip": "Čeká na volný slot pro synchronizaci. Spustí se automaticky, jakmile se některý uvolní.",
           "removing": "Odebírání",
           "removingTooltip": "Tato instance se maže."
-        }
+        },
+        "limited": "Omezeno",
+        "limitedTooltip": "Přístup k tomuto konektoru je omezen. Vidět ho nebo otevřít jeho obsah mohou jen lidé, které jeho omezení povoluje. Jako správce ho vidíte zde, abyste ho mohli spravovat."
       },
       "localFsDesktop": {
         "offlineToast": "Pro synchronizaci otevřete desktopovou aplikaci PipesHub na počítači, který tuto složku vlastní.",
@@ -5932,6 +5946,8 @@
       "verifyingConnection": "Ověřování připojení...",
       "sendImages": "Odesílat obrázky do LLM",
       "sendImagesDescription": "Určuje, zda se při vyhledávání na webu odesílají obrázky do LLM",
+      "enabledTitle": "Povolit vyhledávání na webu",
+      "enabledDescription": "Vypněte vyhledávání na webu bez smazání nastavených poskytovatelů. Znovu jej zapněte, abyste je mohli používat.",
       "imageSettingsTitle": "Obrázky",
       "imageSettingsDescription": "Co asistent uvidí z obrázků na webových stránkách, které čte",
       "maxImages": "Nejvýše obrázků na stránku",
@@ -5947,6 +5963,8 @@
         "saveSuccessDescription": "Vaše změny byly úspěšně použity.",
         "saveError": "Nepodařilo se uložit nastavení vyhledávání na webu",
         "imagesEnabled": "Obrázky budou odesílány do LLM",
+        "enabled": "Vyhledávání na webu povoleno",
+        "disabled": "Vyhledávání na webu zakázáno",
         "imagesDisabled": "Obrázky nebudou odesílány do LLM",
         "maxImagesUpdated": "Bude odesláno až {{count}} obrázků na stránku",
         "updateError": "Nepodařilo se aktualizovat nastavení",
@@ -5985,6 +6003,10 @@
         "deleteConfiguration": "Smazat konfiguraci"
       },
       "duckduckgoWarning": "Na sdílených serverech může být blokován nebo omezován. Pro týmy nedoporučujeme.",
+      "disabledNotice": {
+        "title": "Vyhledávání na webu je vypnuto.",
+        "description": "Vaši poskytovatelé jsou uloženi, ale nepoužívají se. Zapněte Povolit vyhledávání na webu, abyste je mohli znovu používat."
+      },
       "notSetUp": {
         "title": "Vyhledávání na webu zatím není nastaveno.",
         "description": "Vyberte níže poskytovatele a zapněte ho. Do té doby nikdo ve vaší organizaci nemůže v chatu vyhledávat na webu."
@@ -6708,6 +6730,63 @@
         "write": "nejprve se zeptá uživatele",
         "destructive": "blokováno, pokud to pravidla akcí agenta nepovolí"
       }
+    },
+    "license": {
+      "title": "Licence",
+      "subtitle": "Nainstalujte licenční klíč pro tuto instalaci a podívejte se, co pokrývá.",
+      "loadFailed": "Stav licence se nepodařilo načíst. Obnovte stránku a zkuste to znovu.",
+      "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
+      "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "statusTitle": "Stav",
+      "status": {
+        "active": "Aktivní",
+        "expiring": "Brzy končí",
+        "grace": "V ochranné lhůtě",
+        "expired": "Vypršela",
+        "pending": "Začne později",
+        "none": "Žádný licenční klíč"
+      },
+      "type": {
+        "trial": "Zkušební",
+        "pro": "Pro",
+        "development": "Vývojová"
+      },
+      "notForProduction": "Není pro produkční provoz",
+      "unlimitedSeats": "Neomezeně",
+      "fields": {
+        "type": "Typ",
+        "licensee": "Držitel licence",
+        "seats": "Uživatelé",
+        "endDate": "Končí",
+        "graceEndsAt": "Ochranná lhůta končí",
+        "upcoming": "Další klíč začíná",
+        "permissionSync": "Synchronizace oprávnění"
+      },
+      "on": "Zapnuto",
+      "off": "Vypnuto",
+      "notEnforced": "Tato verze zatím licenční klíč nevyžaduje, takže všechny funkce zůstávají zapnuté.",
+      "installTitle": "Nainstalovat licenční klíč",
+      "installDescription": "Vložte obsah souboru s licenčním klíčem, nebo soubor nahrajte. Který klíč se právě používá, ukazuje stav na této stránce.",
+      "keyLabel": "Licenční klíč",
+      "keyPlaceholder": "Sem vložte soubor s licenčním klíčem",
+      "upload": "Nahrát soubor",
+      "install": "Nainstalovat klíč",
+      "getTrial": "Získat zkušební klíč",
+      "requestExtension": "Požádat o prodloužení o 14 dní",
+      "toasts": {
+        "installed": "Licenční klíč byl nainstalován",
+        "alreadyInstalled": "Tento licenční klíč už je nainstalovaný"
+      },
+      "errors": {
+        "badSignature": "Podpis tohoto klíče nesouhlasí. Soubor mohl být po vydání změněn, nebo ho nevydal PipesHub. Vložte soubor přesně tak, jak jste ho obdrželi.",
+        "wrongAddress": "Tento klíč je pro jinou webovou adresu. Klíč funguje jen na adrese, kterou otevírají vaši uživatelé (nastavené jako FRONTEND_PUBLIC_URL). Požádejte o klíč vydaný pro adresu této instalace.",
+        "expired": "Platnost tohoto klíče už skončila. Získejte nový klíč a nainstalujte ho.",
+        "malformed": "Toto není soubor s licenčním klíčem. Vložte celý soubor včetně úvodní a koncové složené závorky.",
+        "generic": "Licenční klíč se nepodařilo nainstalovat. Zkuste to znovu.",
+        "fileRead": "Soubor se nepodařilo přečíst. Zkuste to znovu, nebo klíč vložte."
+      },
+      "startsOn": "Tento klíč začíná platit {{date}}.",
+      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj."
     }
   },
   "filePreview": {
@@ -6731,6 +6810,7 @@
     "viewCitations": "Zobrazit citace",
     "preview": "Náhled",
     "fileDetails": "Podrobnosti o souboru",
+    "recordDetails": "Podrobnosti záznamu",
     "openNamedInSource": "Otevřít {{name}} ve zdroji"
   },
   "agentBuilder": {
@@ -7382,6 +7462,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "Knihovna dokumentů SharePoint",
         "LINK": "Odkaz",
         "PROJECT": "Projekt",
+        "RELEASE": "Vydání",
+        "ITERATION": "Iterace",
         "PULL_REQUEST": "Pull request",
         "MEETING": "Schůzka",
         "PRODUCT": "Produkt",
@@ -7704,40 +7786,6 @@
       "intentIn": "Než jsem začal pracovat, hledal jsem „{{subject}}“ v {{places}}.",
       "questionNearIn": "Hledal jsem v {{places}} a o „{{subject}}“ jsem nic nenašel. Mysleli jste něco z tohoto?",
       "questionNoneIn": "Hledal jsem v {{places}} a o „{{subject}}“ jsem nic nenašel. Jak mám pokračovat?"
-    }
-  },
-  "apiError": {
-    "cancelled": "Požadavek byl zrušen.",
-    "timedOut": "Vypršel časový limit požadavku. Zkuste to prosím znovu.",
-    "network": "Chyba sítě. Zkontrolujte prosím připojení.",
-    "sessionExpired": "Relace vypršela. Přihlaste se prosím znovu.",
-    "forbidden": "K této akci nemáte oprávnění.",
-    "notFound": "Požadovaný prostředek nebyl nalezen.",
-    "invalidRequest": "Neplatný požadavek. Zkontrolujte prosím zadané údaje.",
-    "uploadTooLarge": "Nahrávaný obsah je příliš velký. Zkuste menší soubor nebo méně souborů.",
-    "conflict": "Došlo ke konfliktu. Zkuste to prosím znovu.",
-    "busy": "PipesHub je teď vytížený. Zkuste to prosím znovu za několik sekund.",
-    "busyIn_one": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundu.",
-    "busyIn_few": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
-    "busyIn_many": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
-    "busyIn_other": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekund.",
-    "serverError": "Chyba serveru. Zkuste to prosím znovu později.",
-    "unexpected": "Došlo k neočekávané chybě.",
-    "paymentRequired": "Vyžaduje to změnu tarifu nebo fakturace. Obraťte se na správce pracovního prostoru.",
-    "gone": "Toto už není k dispozici.",
-    "preconditionFailed": "Od otevření se to změnilo. Obnovte stránku a zkuste to znovu.",
-    "unsupportedMediaType": "Tento typ souboru nebo obsahu není podporován.",
-    "notImplemented": "Server to zatím nepodporuje.",
-    "uploadFailed": "Nahrání se nepodařilo. Zkuste to prosím znovu, a pokud se to nedaří, obraťte se na správce.",
-    "stream": {
-      "sessionExpired": "Vaše relace vypršela. Přihlaste se znovu, abyste mohli pokračovat.",
-      "forbidden": "K tomuto nemáte přístup. Pokud ho potřebujete, požádejte správce pracovního prostoru.",
-      "offline": "Nepodařilo se spojit s PipesHub. Zkontrolujte připojení k internetu a zkuste to znovu.",
-      "interrupted": "Spojení s PipesHub se přerušilo dřív, než se akce dokončila. Zkuste to prosím znovu.",
-      "unavailable": "PipesHub má teď potíže. Zkuste to prosím znovu za minutu.",
-      "chatInterrupted": "Odpověď byla přerušena dřív, než byla hotová. Klikněte na Vygenerovat znovu nebo odešlete zprávu znovu.",
-      "chatUnavailable": "PipesHub teď nemohl odpovědět. Zkuste to prosím znovu za minutu.",
-      "uploadStalled": "PipesHub přestal odpovídat dřív, než se toto nahrávání dokončilo. Nahrajte prosím tyto soubory znovu."
     }
   },
   "errorToast": {
@@ -11288,6 +11336,81 @@
     "deniedTitle": "Nic nebylo propojeno",
     "deniedLine": "Odkaz je zrušen. Tuto stránku můžete zavřít.",
     "otherOrg": "Tento odkaz je určen pro jinou organizaci. Přihlaste se k účtu PipesHub té organizace, jejíž bot ve Slacku odkaz poslal."
+  },
+  "licenseNotices": {
+    "dismiss": "Zavřít",
+    "developmentKey": "Tato instalace běží na vývojovém licenčním klíči. Není určena pro produkční provoz.",
+    "grace_one": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} den, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
+    "grace_few": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dny, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
+    "grace_many": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dne, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
+    "grace_other": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dní, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
+    "installKey": "Nainstalovat licenční klíč",
+    "limited_one": "{{count}} celofiremní konektor je omezený na osobu, která ho vytvořila, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
+    "limited_few": "{{count}} celofiremní konektory jsou omezené na osoby, které je vytvořily, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
+    "limited_many": "{{count}} celofiremního konektoru je omezeno na osoby, které je vytvořily, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
+    "limited_other": "{{count}} celofiremních konektorů je omezeno na osoby, které je vytvořily, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Nic nebylo smazáno.",
+    "restoring": {
+      "admin_one": "Obnovuje se přístup: {{count}} konektor provádí úplnou synchronizaci, která vrátí jeho přístup.",
+      "admin_few": "Obnovuje se přístup: {{count}} konektory provádějí úplné synchronizace, které vrátí jejich přístup.",
+      "admin_many": "Obnovuje se přístup: {{count}} konektoru provádí úplné synchronizace, které vrátí jejich přístup.",
+      "admin_other": "Obnovuje se přístup: {{count}} konektorů provádí úplné synchronizace, které vrátí jejich přístup.",
+      "member": "Přístup k některým firemním zdrojům se obnovuje. Do té doby můžou být vaše výsledky neúplné.",
+      "queued": "čeká na synchronizaci",
+      "syncing": "synchronizuje se",
+      "waiting": "čeká"
+    },
+    "memberLimited": "Některé firemní zdroje teď nejsou ve vašich výsledcích. Pokud je potřebujete, obraťte se na správce.",
+    "memberRestoring": "Přístup k některým firemním zdrojům se obnovuje, takže vaše výsledky můžou být zatím neúplné.",
+    "connector": {
+      "affected": "Bude omezen",
+      "affectedTooltip": "Tento konektor přebírá přístupová práva ze svého zdroje, k čemuž je potřeba licenční klíč. Bez něj od {{date}} uvidí jeho obsah jen osoba, která ho vytvořila. Nic se nesmaže.",
+      "affectedTooltipKeyLater": "Váš licenční klíč začíná platit {{start}}, až po konci ochranné lhůty po upgradu {{date}}. Mezi těmito daty uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže.",
+      "affectedTooltipKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Od {{date}}, kdy končí ochranná lhůta po upgradu, uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže.",
+      "limited": "Omezený",
+      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže obsah tohoto konektoru vidí jen osoba, která ho vytvořila. Přístup obnovíte instalací klíče. Nic nebylo smazáno.",
+      "restoring": "Obnovuje se přístup",
+      "restoringTooltip": "Licenční klíč je nainstalovaný. Přístup se vrátí, jakmile skončí úplná synchronizace tohoto konektoru."
+    },
+    "graceKeyStartsLater": "Váš licenční klíč začíná platit {{start}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Pokud lhůta skončí dřív, uvidí jejich obsah až do začátku platnosti klíče jen osoby, které je vytvořily.",
+    "graceKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou omezené na osoby, které je vytvořily, i po začátku platnosti klíče. Nic se nesmaže.",
+    "graceKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
+    "openLicensePage": "Otevřít nastavení licence",
+    "seatsOver": "Počet aktivních uživatelů ve vaší instalaci: {{used}}. Vaše licence jich pokrývá {{seats}}. Nové uživatele lze přidávat do {{date}}.",
+    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat, dokud některé uživatele neodeberete nebo nenainstalujete klíč pro více uživatelů."
+  },
+  "apiError": {
+    "cancelled": "Požadavek byl zrušen.",
+    "timedOut": "Vypršel časový limit požadavku. Zkuste to prosím znovu.",
+    "network": "Chyba sítě. Zkontrolujte prosím připojení.",
+    "sessionExpired": "Relace vypršela. Přihlaste se prosím znovu.",
+    "forbidden": "K této akci nemáte oprávnění.",
+    "notFound": "Požadovaný prostředek nebyl nalezen.",
+    "invalidRequest": "Neplatný požadavek. Zkontrolujte prosím zadané údaje.",
+    "uploadTooLarge": "Nahrávaný obsah je příliš velký. Zkuste menší soubor nebo méně souborů.",
+    "conflict": "Došlo ke konfliktu. Zkuste to prosím znovu.",
+    "busy": "PipesHub je teď vytížený. Zkuste to prosím znovu za několik sekund.",
+    "busyIn_one": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundu.",
+    "busyIn_few": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
+    "busyIn_many": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekundy.",
+    "busyIn_other": "PipesHub je teď vytížený. Zkuste to prosím znovu za {{count}} sekund.",
+    "serverError": "Chyba serveru. Zkuste to prosím znovu později.",
+    "unexpected": "Došlo k neočekávané chybě.",
+    "paymentRequired": "Vyžaduje to změnu tarifu nebo fakturace. Obraťte se na správce pracovního prostoru.",
+    "gone": "Toto už není k dispozici.",
+    "preconditionFailed": "Od otevření se to změnilo. Obnovte stránku a zkuste to znovu.",
+    "unsupportedMediaType": "Tento typ souboru nebo obsahu není podporován.",
+    "notImplemented": "Server to zatím nepodporuje.",
+    "uploadFailed": "Nahrání se nepodařilo. Zkuste to prosím znovu, a pokud se to nedaří, obraťte se na správce.",
+    "stream": {
+      "sessionExpired": "Vaše relace vypršela. Přihlaste se znovu, abyste mohli pokračovat.",
+      "forbidden": "K tomuto nemáte přístup. Pokud ho potřebujete, požádejte správce pracovního prostoru.",
+      "offline": "Nepodařilo se spojit s PipesHub. Zkontrolujte připojení k internetu a zkuste to znovu.",
+      "interrupted": "Spojení s PipesHub se přerušilo dřív, než se akce dokončila. Zkuste to prosím znovu.",
+      "unavailable": "PipesHub má teď potíže. Zkuste to prosím znovu za minutu.",
+      "chatInterrupted": "Odpověď byla přerušena dřív, než byla hotová. Klikněte na Vygenerovat znovu nebo odešlete zprávu znovu.",
+      "chatUnavailable": "PipesHub teď nemohl odpovědět. Zkuste to prosím znovu za minutu.",
+      "uploadStalled": "PipesHub přestal odpovídat dřív, než se toto nahrávání dokončilo. Nahrajte prosím tyto soubory znovu."
+    }
   },
   "dataExplorer": {
     "title": "Průzkumník dat",

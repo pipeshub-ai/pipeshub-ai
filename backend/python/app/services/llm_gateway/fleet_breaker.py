@@ -271,13 +271,21 @@ class FleetBreaker:
             raise FleetBreakerUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
     async def admit(self, pk: str, cls: str, job: str = "") -> Admission:
-        """May a call go out? ``job`` is the waiting job's stage-state key ('' for a caller with none)."""
+        """May a call go out? ``job`` is the waiting job's stage-state key ('' for a caller with none).
+
+        A failed read is tried once more before ``FleetBreakerUnavailable`` reaches the caller: a worker loop held up by
+        CPU-bound work times the read out while Redis is healthy. Admitting twice is safe: a closed breaker writes nothing,
+        the waiting set is a set, and a trial granted to a lost first reply is held by its lease, so the retry is refused.
+        The re-read keeps the full op timeout: a shorter one would cancel redis-py mid-read and drop the connection. A
+        trial granted to a lost re-read reply has no owner to settle it; its lease lapses after ``TRIAL_LEASE_MS``, the
+        same bound as a lost first reply. An unreachable Redis now pauses the call after two op timeouts, not one."""
         token = uuid.uuid4().hex
-        code, retry_ms, granted = await self._run(
-            lua.ADMIT,
-            [self._key(pk, cls, "br"), self._key(pk, cls, "waiting"), self._key(pk, cls, "trials")],
-            job, self._now(), BASE_COOLDOWN_MS, TRIAL_LEASE_MS, STALE_WAITING_MS, UNCLAIMED_TRIAL_MS, token,
-        )
+        keys = [self._key(pk, cls, "br"), self._key(pk, cls, "waiting"), self._key(pk, cls, "trials")]
+        args = (job, self._now(), BASE_COOLDOWN_MS, TRIAL_LEASE_MS, STALE_WAITING_MS, UNCLAIMED_TRIAL_MS, token)
+        try:
+            code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args)
+        except FleetBreakerUnavailable:
+            code, retry_ms, granted = await self._run(lua.ADMIT, keys, *args)
         return Admission(int(code), int(retry_ms) / 1000.0, _s(granted))
 
     async def settle(self, pk: str, cls: str, outcome: str, *, token: str = "", was_closed: bool = True) -> Settlement:

@@ -438,8 +438,14 @@ class CollectionConfig:
     # collection's quantization only then, and stores that ignore the default
     # quantization refuse one that was chosen.
     quantization_configured: bool = False
+    # The most write-ahead log the collection needs, in MB. Qdrant creates it with the smaller of this and
+    # QDRANT_WAL_CAPACITY_MB and cannot change it afterwards; only Qdrant sizes a log per collection, so the other
+    # stores ignore the field.
+    wal_capacity_mb: int | None = None
 
     def __post_init__(self) -> None:
+        if self.wal_capacity_mb is not None and self.wal_capacity_mb < 1:
+            raise ValueError("wal_capacity_mb must be at least 1")
         binary_chosen = self.binary_encoding is not None or self.binary_query_encoding is not None
         if binary_chosen and self.quantization != QuantizationType.BINARY:
             raise ValueError("binary_encoding and binary_query_encoding need quantization=binary")

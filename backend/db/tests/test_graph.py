@@ -1629,7 +1629,7 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 # ---- indexes built and dropped outside the upgrade's transaction (db.migrate's online step) ------------------------------------------------
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
           "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm")
-ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app")      # graph_0026, on graph.edges, which holds no rows here
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_holder")      # graph_0026, graph_0032, on graph.edges, which holds no rows here
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
 

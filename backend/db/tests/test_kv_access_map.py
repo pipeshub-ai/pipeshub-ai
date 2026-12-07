@@ -32,7 +32,12 @@ from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
 # REST paths of the Salesforce API, not key-value keys
-NOT_KEYS = ("app/sources/external/salesforce/", "app/sources/client/salesforce/", "app/connectors/sources/salesforce/")
+NOT_KEYS = (
+    "app/sources/external/salesforce/",
+    "app/sources/client/salesforce/",
+    "app/connectors/sources/salesforce/",
+    "app/ee/permission_sync/salesforce.py",  # the connector's permission reading, moved into ee/
+)
 
 # the role each service connects as (process_monitor.sh: its own login when set; the configuration-only services use the kv login)
 SERVICES = {
@@ -98,6 +103,9 @@ READS = {
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),  # indexing_main.py::_bind_fleet_state, at start
         # the class admission's live numbers: indexing_main.py::lifespan attaches the store (attach_parse_admission_config)
         "/services/indexing/parseAdmission": ("app/modules/parse_engine/admission.py::LiveAdmissionConfig.refresh", "ADMISSION_CONFIG_KEY"),
+        # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
+        "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
+        "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -142,9 +150,12 @@ _COMMON_NOT_READ = {
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
-                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS"},
+                 "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS",
+                 "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
+                 "/services/recordIndex/backfill": "the root of the backfill checkpoints: the keys under it are in READS"},
     "kv": {**_COMMON_NOT_READ,
            "state:*": "runtime locks, leases and retry counters: the message consumers (connectors, indexing, query)",
+           "/services/recordIndex/*": "the record index's attribute catalog and backfill checkpoints: the connectors service, query and indexing",
            "/services/scopeFields*": "register_scope_generation runs in connectors_main, indexing_main and query_main only",
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",

@@ -34,6 +34,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 
+from app import edition_services
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -93,6 +94,7 @@ from app.config.constants.arangodb import (
     MimeTypes,
     OriginTypes,
     ProgressStatus,
+    sanitize_content_type,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
@@ -432,8 +434,9 @@ def get_mime_type_from_record(record: Record) -> str:
         str: The MIME type
     """
     # Try to get mime_type from record
-    if hasattr(record, 'mime_type') and record.mime_type:
-        return record.mime_type
+    stored = sanitize_content_type(getattr(record, 'mime_type', None))
+    if stored:
+        return stored
 
     # Try to guess from record_name or name attribute
     record_name = getattr(record, 'record_name', None) or getattr(record, 'name', None)
@@ -3310,8 +3313,13 @@ async def reindex_single_record(
             # Only after the provider's access and disabled checks, so a caller
             # without access cannot learn from a 409 that the record exists.
             await require_connector_not_locked_for_record(record_id, graph_provider)
+            await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
 
             event_data = result.get("eventData")
+            if event_data and event_data.get("topic") == "record-events":
+                # A single file: clear any terminal status so the consumer's COMPLETED gate does not skip the event (promoted
+                # to QUEUED once published). Only after the checks above, so a refused reindex leaves the record as it was.
+                await graph_provider.update_indexing_status_for_record_ids([record_id], ProgressStatus.NOT_STARTED.value)
             event_published = False
             if event_data and request_body and request_body.get("force") is True:
                 mark_user_forced_reindex(event_data)
@@ -3448,6 +3456,7 @@ async def reindex_record_group(
 
         # Publish reindex event (router is responsible for event publishing)
         connector_id = result.get("connectorId")
+        await edition_services.admit_reindex(request, connector_id=connector_id)
         connector_name = result.get("connectorName")
         user_key = result.get("userKey")
         depth = result.get("depth", depth)
@@ -3759,6 +3768,8 @@ async def reindex_connector(
                 status_code=409,
                 detail=f"The connector '{instance.get('name', connector_id)}' is currently disabled. Enable it and try again.",
             )
+
+        await edition_services.admit_reindex(request, connector_id=connector_id)
 
         connector_type = instance.get("type", "")
         connector_normalized = connector_type.replace(" ", "").lower()
@@ -4510,7 +4521,8 @@ async def get_active_connector_instances(request: Request) -> dict[str, Any]:
             )
         connectors = await connector_registry.get_active_connector_instances(
             user_id=user_id,
-            org_id=org_id
+            org_id=org_id,
+            is_admin=is_request_admin(request),
         )
         return {
             "success": True,
@@ -4552,7 +4564,8 @@ async def get_inactive_connector_instances(request: Request) -> dict[str, Any]:
             )
         connectors = await connector_registry.get_inactive_connector_instances(
             user_id=user_id,
-            org_id=org_id
+            org_id=org_id,
+            is_admin=is_request_admin(request),
         )
         return {
             "success": True,
@@ -5667,7 +5680,8 @@ async def create_connector_instance(
                 raise_on_error=True,
             )
         except ValueError as e:
-            logger.error("create_connector_instance rejected: %s", e, exc_info=True)
+            # The admin's input (a taken name, an unknown type): answered with a 400, not a fault.
+            logger.warning("create_connector_instance rejected: %s", e)
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=_setup_failure_message(e)

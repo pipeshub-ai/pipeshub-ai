@@ -1154,6 +1154,14 @@ KV_MATRIX = [
                                                                  "/services/agentHarness/workerCredential", "/services/agentHarness/roleCredentials/scrape",
                                                                  "/services/agentHarness/components/egressProxy", "/services/agentHarness/approvals",
                                                                  "/services/controlPlane/credentials/o1/i1/u1", "/services/controlPlane/bindings/o1/b1")],
+    # the record index (platform_0021): the catalog is written by connectors and read by query and indexing; the backfill
+    # checkpoints are indexing's; kv touches neither
+    ("connectors", "/services/recordIndex/catalog/o1/jira-1", True, True), ("query", "/services/recordIndex/catalog/o1/jira-1", True, False),
+    ("indexing", "/services/recordIndex/catalog/o1/jira-1", True, False), ("indexing", "/services/recordIndex/backfill/o1/jira-1", True, True),
+    ("connectors", "/services/recordIndex/backfill/o1/jira-1", True, True),           # the org purge deletes the checkpoints
+    ("indexing", "/services/recordIndex/catalogx", False, False),
+    ("connectors", "/services/recordIndex/catalog/o1/jira-1/00000", True, True), ("query", "/services/recordIndex/catalog/o1/jira-1/00000", True, False),
+    *[("kv", k, False, False) for k in ("/services/recordIndex/catalog/o1/jira-1", "/services/recordIndex/backfill/o1/jira-1")],
     # the class admission's live numbers: indexing reads them; kv never does
     ("indexing", "/services/indexing/parseAdmission", True, False), ("kv", "/services/indexing/parseAdmission", False, False),
     ("indexing", "/services/indexing/parseAdmissionx", False, False),
@@ -1440,6 +1448,43 @@ def test_platform_0014_turns_enforce_on_for_an_upgraded_install_unless_the_opera
     assert run_migrate(url, "downgrade", "platform_0013", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     r = run_migrate(url, PG_KV_ACCESS="shadow")                                  # the escape hatch is applied after the upgrade
     assert r.returncode == 0 and mode() is False and "WARNING key-value access by prefix is in shadow mode" in r.stdout, r.stdout
+
+
+def test_platform_0021_downgrades_to_the_matrix_of_platform_0020_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    page, checkpoint = "/services/recordIndex/catalog/o1/jira-1/00000", "/services/recordIndex/backfill/o1/jira-1"
+    assert run_migrate(url, "downgrade", "platform_0020", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (page,))
+    with _as(cluster, name, "indexing") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (checkpoint,))
+    with _as(cluster, name, "indexing") as c:                                    # platform_0013's, 0016's and 0018's grants are kept
+        c.execute(UPSERT, ("/migrations/pdf_page_limit_audit",))
+        c.rollback()
+        c.execute(UPSERT, ("/services/vectorStorage/autotune/rebuildClaim",))
+        c.rollback()
+        c.execute(UPSERT, ("/services/indexing/pointsRepair/o1",))
+        c.rollback()
+    with _as(cluster, name, "connectors") as c:                                  # platform_0017's, 0019's and 0020's
+        c.execute(UPSERT, ("/services/janitor/heartbeat/state",))
+        c.rollback()
+        c.execute(UPSERT, ("/services/licence/affected",))
+        c.rollback()
+        c.execute(UPSERT, ("/services/licence/connectors",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        c.execute(UPSERT, (page,))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:
+        c.execute(UPSERT, (checkpoint,))
+        c.rollback()
 
 
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):
