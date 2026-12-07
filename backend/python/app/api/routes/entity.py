@@ -1,7 +1,6 @@
-import json
 import re
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,6 +14,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.api.middlewares.caller_role import fetch_caller_role
+from app.api.request_body import json_object
 from app.api.routes.control_plane_directory import directory_events
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -83,6 +83,7 @@ async def get_services(request: Request) -> Dict[str, Any]:
 TEAM_NAME_TAKEN = "A team with this name already exists. Choose a different name."
 TEAM_NAME_REQUIRED = "Give the team a name."
 ROLE_WRITE_FAILED = action_failed("update these people's roles")
+TEAM_CHANGED_MEANWHILE = "Someone else changed this team at the same time. Refresh the page and try again."
 
 
 def _clean_team_name(raw: object) -> str:
@@ -288,14 +289,44 @@ async def _owner_rules_allow(
     return role_changes
 
 
-async def _principals_changed() -> None:
-    """Move the viewer-scope version after a team write. Runs in `finally`, so it must not raise: with no org bound
-    (`current_org_id` asserts one) the global counter moves, which is wider and therefore safe."""
+async def _principals_changed(user_ids: Iterable[str] = ()) -> None:
+    """Move the viewer-scope version after a team write, and the permission epoch of each person whose teams it
+    changed (`user_ids`, their user ids), so a reader check stored before it is not used after it. Runs in `finally`,
+    so it must not raise: with no org bound (`current_org_id` asserts one) the global counter moves, which is wider
+    and therefore safe."""
     try:
         org_id: str | None = current_org_id()
     except (MissingOrgContext, SystemContextNotAllowed, AssertionError):
         org_id = None
-    await notify_principals_changed(org_id)
+    await notify_principals_changed(org_id, user_ids=[u for u in user_ids if isinstance(u, str) and u])
+
+
+# A team's members are read this many at a time before it is deleted, to move each one's permission epoch.
+def _member_key(edge: Mapping[str, object]) -> str | None:
+    """The graph key of the user a permission edge comes from. ArangoDB names an end ``_from: "users/<key>"``, Neo4j
+    ``from_collection`` and ``from_id``; PostgreSQL gives both."""
+    users = CollectionNames.USERS.value
+    if edge.get("from_id"):
+        return str(edge["from_id"]) if edge.get("from_collection") == users else None
+    collection, _, key = str(edge.get("_from") or "").partition("/")
+    return key if collection == users and key else None
+
+
+async def _team_member_user_ids(graph_provider: "IGraphDBProvider", team_id: str) -> list[str]:
+    """The user ids of a team's members: the users with a permission edge into it, service accounts included.
+
+    Raising: members who could not be read are not none. Taken for none, their epochs would not move when the team
+    goes, and each would go on reading what it gave them until the verdicts stored before lapse."""
+    edges = await graph_provider.get_edges_to_node(
+        f"{CollectionNames.TEAMS.value}/{team_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+    )
+    keys = sorted({key for edge in edges or [] if (key := _member_key(edge))})
+    if not keys:
+        return []
+    users = await graph_provider.get_nodes_by_field_in(
+        CollectionNames.USERS.value, "id", keys, ["id", "userId"], raise_on_error=True,
+    )
+    return sorted({str(u["userId"]) for u in users or [] if isinstance(u, dict) and u.get("userId")})
 
 
 @router.post("/team", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_WRITE))])
@@ -305,8 +336,7 @@ async def create_team(request: Request) -> JSONResponse:
     graph_provider = services["graph_provider"]
     logger = services["logger"]
 
-    body = await request.body()
-    body_dict = json.loads(body.decode('utf-8'))
+    body_dict = json_object(await request.body())
     logger.info(f"Creating team: {body_dict}")
 
     user_info = {
@@ -408,7 +438,7 @@ async def create_team(request: Request) -> JSONResponse:
         raise HTTPException(status_code=500, detail=action_failed("create this team")) from e
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
-        await _principals_changed()
+        await _principals_changed([creator_mongo_id, *member_mongo_ids])
     logger.info(f"Team created successfully: {team_body}")
 
     # The team is committed by now. The providers answer None to a failed read, and
@@ -524,8 +554,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         action="update",
     )
 
-    body = await request.body()
-    body_dict = json.loads(body.decode('utf-8'))
+    body_dict = json_object(await request.body())
 
     # Filter out None values to avoid overwriting with null
     updates = {
@@ -540,6 +569,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         updates["description"] = body_dict.get("description")
 
     members_written = False       # the version moves only when a membership write was attempted
+    changed_people: set[str] = set()
     try:
         # Handle member additions and removals (Mongo userId on wire; resolve once)
         add_user_roles = body_dict.get("addUserRoles", [])  # Array of {userId, role}
@@ -567,6 +597,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
             mongo_id = user_role.get("userId")
             if mongo_id:
                 unique_mongo_ids.add(mongo_id)
+        changed_people = unique_mongo_ids
 
         mongo_to_key: dict[str, str] = {}
         if unique_mongo_ids:
@@ -615,10 +646,9 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
             })
 
         applied: list[str] = []       # logged once the transaction commits, not for an attempt it rolls back
-        role_conflict: BaseException | None = None
 
         async def write_update(tx_store: "TransactionStore") -> None:
-            nonlocal members_written, role_conflict
+            nonlocal members_written
             applied.clear()
             txn = tx_store.txn
             # The team node first: every team edit writes it before anything else, so its write lock (Neo4j, PostgreSQL)
@@ -645,15 +675,14 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                     )
                 except Exception as e:
                     if graph_provider.is_write_conflict(e):
-                        role_conflict = e
                         raise  # the transaction's owner runs the whole block again
                     raise HTTPException(status_code=500, detail=ROLE_WRITE_FAILED) from e
                 applied.append(f"Updated {len(updated_permissions)} user roles in batch")
             if user_team_edges:
                 members_written = True
-                if await graph_provider.batch_create_edges(
-                    user_team_edges, CollectionNames.PERMISSION.value, transaction=txn,
-                ):
+                # through the store: a team membership is a grant the reaper counts, written under the org's lock (and its members'
+                # flagged memberships kept), as create_team writes it
+                if await tx_store.batch_create_edges(user_team_edges, CollectionNames.PERMISSION.value):
                     applied.append(f"Added {len(user_team_edges)} users to team {team_id}")
 
         # One unit: a write that fails partway leaves the team as it was. Each write is keyed by the
@@ -664,10 +693,14 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         except HTTPException:
             raise
         except Exception as e:
-            # The transaction already logged the failure when it rolled back. A role write that kept
-            # colliding answers what main answered for it.
-            detail = ROLE_WRITE_FAILED if e is role_conflict else "Failed to update team"
-            raise HTTPException(status_code=500, detail=detail) from e
+            # The transaction already logged the failure when it rolled back. A write that kept colliding with
+            # another edit of the team is a 409 the person can retry, as Node answers its own exhausted writes; the
+            # code tells Node's audit it is not the 409 of a taken name.
+            if graph_provider.is_write_conflict(e):
+                raise HTTPException(
+                    status_code=409, detail={"reasonCode": "team_changed_meanwhile", "message": TEAM_CHANGED_MEANWHILE},
+                ) from e
+            raise HTTPException(status_code=500, detail="Failed to update team") from e
         for line in applied:
             logger.info(line)
 
@@ -696,7 +729,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
     finally:
         # Members may have been added, removed or re-roled before an error: move the version either way.
         if members_written:
-            await _principals_changed()
+            await _principals_changed(changed_people)
 
 @router.delete("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_WRITE))])
 async def delete_team(request: Request, team_id: str) -> JSONResponse:
@@ -729,15 +762,14 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     )
 
     logger.info(f"Deleting team: {team_id}")
-
+    members: list[str] = []
     try:
-        # Delete all permission edges using interface method
+        # Read before the edges go: each member loses what the team gave them.
+        members = await _team_member_user_ids(graph_provider, team_id)
         await graph_provider.delete_all_team_permissions(team_id=team_id)
-
-        # Delete the team
-        result = await graph_provider.delete_nodes([team_id], CollectionNames.TEAMS.value)
-        if not result:
-            raise HTTPException(status_code=404, detail="Team not found")
+        # On ArangoDB a plain node delete leaves the team's own grants (team -> record, app,
+        # agent) behind, so its edges are removed with it.
+        await graph_provider.delete_nodes_and_edges([team_id], CollectionNames.TEAMS.value)
         # No member list: Node drops every cached membership that lists the team.
         await directory_events(request).team_membership_changed(org_id, team_id, [])
 
@@ -754,7 +786,7 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
         logger.error(f"Error in delete_team: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to delete team")
     finally:
-        await _principals_changed()
+        await _principals_changed(members)
 
 @router.get("/user/teams", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
 async def get_user_teams(

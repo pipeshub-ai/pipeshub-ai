@@ -13,12 +13,12 @@ import (
 
 func TestHandwritten_ConversationLifecycle(t *testing.T) {
 	ctx := context.Background()
-	s := newClient()
+	s := newSessionClient()
 
 	chat, err := s.Conversations.StreamChat(ctx, components.ConversationStreamRequest{
 		Query:    "Reply with the single word OK.",
 		ChatMode: components.ConversationStreamRequestChatModeInternalSearch,
-	})
+	}, nil)
 	require.NoError(t, err)
 	events := readAll(t, chat.ConversationStreamSSEEvent)
 	conversationID := createdConversationID(t, events)

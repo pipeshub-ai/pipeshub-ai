@@ -233,11 +233,13 @@ async def _decide(db, org: str, ids: list[str], access: dict) -> kg_read.Decisio
 
 
 async def _case(layer: KgLayer, prov, db, *, literal_kind: int | None = None) -> Case:
-    """The first (viewer, node) of the generated worlds that kg admits; with ``literal_kind``, one whose class names a literal of that kind."""
+    """The first (viewer, node) of the generated worlds that kg admits; with ``literal_kind``, one whose class names a literal of that kind.
+    The worlds are stored and promoted one at a time, in order, until one holds such a case: the case found is the one a store of every world finds
+    first, and the test pays for the worlds up to it, not for all of them (storing and promoting 30 worlds cost each test about 16 s)."""
     for seed in (20261030, 7, 11):
         worlds = gen.generate("proptest", seed, 30)
-        await layer.preload(worlds)
         for w in worlds:
+            await layer.preload([w])
             ns = await layer._ns(w)
             org = _hex(ns.org)
             ids = [ns.id(n) for n in targets(w)]
@@ -363,8 +365,88 @@ async def test_a_literal_kg_cannot_vouch_for_never_admits_and_the_node_takes_the
     d = await _decide(pg_db, c.org, c.ids, c.access)
     assert c.x in d.walk and c.x not in d.admit
     await _same_as_walk(pg_provider, c)
-    # without the child check the flag alone admits (what the earlier read did): the check is what stops it
+    # without the child check the flag alone admits (what the earlier read did): the check is what stops it. Nothing was written since, so the answers kept for this
+    # epoch would hide the patched statement: they go first.
     _replace(monkeypatch, "LITERALS", "(r.kind <> 3 OR coalesce(", "(true OR coalesce(")
+    kg_read.LITERALS_KEPT.by_org.clear()
+    assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit
+
+
+async def _epoch(db, org: str) -> int:
+    with _bound(org):
+        return await db.run(lambda tx: tx.fetchval(kg_read.EPOCH, org))
+
+
+class _CommitsBeforeLiterals:
+    """A read unit whose LITERALS statement runs only after ``write`` has committed from another connection: a write between the epoch and the literals."""
+
+    def __init__(self, tx: Any, write: str, *args: Any) -> None:  # noqa: ANN401
+        self._tx, self._write, self._args = tx, write, args
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._tx, name)
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if sql == kg_read.LITERALS:
+            await _admin(self._write, *self._args)
+        return await self._tx.fetchrow(sql, *args)
+
+
+async def test_the_literals_are_read_once_per_epoch_and_again_after_any_write_to_the_records_or_the_links(layer, pg_provider, pg_db, monkeypatch) -> None:
+    """kg_0034: what kg vouches for of a literal is kept per org for the epoch of the org's kg writes. At the same epoch a decision reads no literal again (a statement
+    that cannot run is never run) and decides as before; a write to kg.records or to kg.links alone moves the epoch, and the next decision reads them again."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    first = await _decide(pg_db, c.org, c.ids, c.access)
+    assert c.x in first.admit
+    kept = dict(kg_read.LITERALS_KEPT.at(c.org, await _epoch(pg_db, c.org)))
+    assert c.lit in kept and kept[c.lit] is not None
+    broken = "/* pipeshub:test.literals_never */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::bigint[] IS NOT NULL"
+    with monkeypatch.context() as m:
+        m.setattr(kg_read, "LITERALS", broken)
+        again = await _decide(pg_db, c.org, c.ids, c.access)
+    assert (again.admit, again.deny, again.walk) == (first.admit, first.deny, first.walk)
+    await _admin("INSERT INTO kg.links (org_id, parent_sk, kind, child_sk) VALUES ($1, $2, 1, 99000001) ON CONFLICT DO NOTHING", c.org, c.lit)
+    for table, write in (("links", "UPDATE kg.links SET kind = kind WHERE org_id = $1 AND parent_sk = $2"),
+                         ("records", "UPDATE kg.records SET leaf = leaf WHERE org_id = $1 AND sk = $2")):
+        assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit           # read and kept at the current epoch
+        before = await _epoch(pg_db, c.org)
+        await _admin(write, c.org, c.lit)
+        assert await _epoch(pg_db, c.org) > before, table
+        with monkeypatch.context() as m:
+            m.setattr(kg_read, "LITERALS", broken)
+            with pytest.raises(asyncpg.DivisionByZeroError):      # the literals are read again
+                await _decide(pg_db, c.org, c.ids, c.access)
+    await _admin("DELETE FROM kg.links WHERE org_id = $1 AND parent_sk = $2 AND child_sk = 99000001", c.org, c.lit)
+    unchanged = await _epoch(pg_db, c.org)
+    await _admin("UPDATE kg.records SET leaf = leaf WHERE org_id = $1 AND sk = -1", c.org)      # a statement that touches no row
+    assert await _epoch(pg_db, c.org) == unchanged
+
+
+async def test_a_write_committed_between_the_epoch_and_the_literals_is_never_kept_under_the_older_epoch(layer, pg_provider, pg_db) -> None:
+    """A unit that reads each statement at a new commit (read committed) can read the literals after a write the epoch it read did not see: the answer it read is
+    used, never kept under that epoch. In one snapshot the same write is not seen by either read, so the answer is kept under the epoch it belongs to."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    stale = "UPDATE kg.records SET leaf = NULL WHERE org_id = $1 AND sk = $2"
+
+    async def ask(tx) -> tuple[int, dict]:
+        e = await tx.fetchval(kg_read.EPOCH, c.org)
+        return e, await kg_read.literals(_CommitsBeforeLiterals(tx, stale, c.org, c.lit), c.org, [c.lit])
+    with _bound(c.org):
+        epoch, got = await pg_db.run(ask)
+    assert got[c.lit] is None                                            # read committed: the literals saw the write
+    assert c.lit not in kg_read.LITERALS_KEPT.at(c.org, epoch)           # and were not kept under the epoch before it
+    assert await _epoch(pg_db, c.org) > epoch
+    assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).walk
+    await _admin("UPDATE kg.records SET leaf = false WHERE org_id = $1 AND sk = $2", c.org, c.lit)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    with _bound(c.org):
+        epoch, got = await pg_db.run(ask, isolation="repeatable_read")
+    assert got[c.lit] is not None                                         # one snapshot: the write is not seen
+    assert kg_read.LITERALS_KEPT.at(c.org, epoch).get(c.lit) == got[c.lit]        # kept under the epoch that snapshot read
+    assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).walk        # a later unit reads the new epoch, and the literals again
+    await _admin("UPDATE kg.records SET leaf = false WHERE org_id = $1 AND sk = $2", c.org, c.lit)
     assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit
 
 
@@ -536,7 +618,9 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
     wants = {
         "by id": (kg_read.BY_ID, [ids], ("records_id", "Index Cond: ((org_id = ", "id = q.id", "coll = 1"), {"records_id", "node_keys_org_id_sk_key"}),
         "classes": (kg_read.CLASSES, [[1, 2, 3]], ("scope_classes_pkey", "Index Cond: ((org_id = ", "id = q.id"), {"scope_classes_pkey"}),
-        "literals": (kg_read.LITERALS, [sks], ("records_pkey", "Index Cond: ((org_id = ", "sk = q.sk", "records_parent", "links_pkey"), {"records_pkey", "records_parent", "links_pkey"}),
+        # records_id: the seeks of a literal's id in the other collections
+        "literals": (kg_read.LITERALS, [sks], ("records_pkey", "Index Cond: ((org_id = ", "sk = q.sk", "records_parent", "links_pkey", "records_id"),
+                     {"records_pkey", "records_parent", "links_pkey", "records_id"}),
     }
     levels = await _btree_levels(set(KEY_OF))
     for state in ("fresh", "analysed"):
@@ -629,6 +713,7 @@ async def test_the_read_profile_ends_with_the_read_on_its_pooled_connection(pg_r
                         return await settings(tx)
                     if broken:
                         m.setattr(kg_read, "LITERALS", "/* pipeshub:test.literals_fail */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::bigint[] IS NOT NULL")
+                        kg_read.LITERALS_KEPT.by_org.clear()          # the answer the read above kept for this epoch would hide the failing statement
                         with pytest.raises(asyncpg.DivisionByZeroError):
                             await db.run(listing)
                     else:

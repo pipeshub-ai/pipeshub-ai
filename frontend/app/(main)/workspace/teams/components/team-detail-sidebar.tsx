@@ -5,10 +5,13 @@ import { Box, Flex, Text, Badge, Button } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import {
   WorkspaceRightPanel,
   FormField,
+  LabeledTextArea,
+  LabeledTextField,
   SearchableCheckboxDropdown,
   AvatarCell,
   PaginatedMembersList,
@@ -63,12 +66,9 @@ export function TeamDetailSidebar({
           }),
           duration: 3000,
         }),
-      deleteFailed: () =>
-        addToast({
-          variant: 'error',
-          title: i18n.t('workspace.teams.edit.deleteError', 'Failed to delete team'),
-          duration: 5000,
-        }),
+      deleteFailed: (error: unknown) => {
+        toastApiFailure(error, i18n.t('workspace.teams.edit.deleteError', 'Failed to delete team'));
+      },
     }),
     [addToast, i18n]
   );
@@ -84,6 +84,7 @@ export function TeamDetailSidebar({
     closeDetailPanel,
     setEditTeamName,
     setEditTeamDescription,
+    validation,
     isDeleting,
     isDeleteConfirmOpen,
     setIsDeleteConfirmOpen,
@@ -132,7 +133,7 @@ export function TeamDetailSidebar({
           : t('workspace.teams.edit.edit', 'Edit Team')
       }
       secondaryLabel={t('workspace.teams.edit.cancel', 'Cancel')}
-      primaryDisabled={isEditMode && isSavingEdit}
+      primaryDisabled={isEditMode && (isSavingEdit || !validation.isValid)}
       primaryLoading={isSavingEdit}
       onPrimaryClick={handlePrimaryClick}
       onSecondaryClick={handleSecondaryClick}
@@ -153,43 +154,19 @@ export function TeamDetailSidebar({
         {/* Team Name */}
         <FormField
           label={t('workspace.teams.detail.nameLabel', 'Team Name')}
+          required={isEditMode}
+          error={isEditMode ? validation.errorFor('name') : undefined}
         >
-          {(control) => (
-            <input
-              {...control}
-              type="text"
-              value={isEditMode ? editTeamName : detailTeam?.name ?? ''}
-              onChange={(e) => {
-                if (isEditMode) setEditTeamName(e.target.value);
-              }}
-              readOnly={!isEditMode}
-              style={{
-                width: '100%',
-                height: 44, // the touch-target minimum; also ~12px around the 20px line
-                padding: '0 12px',
-                backgroundColor: 'var(--color-surface)',
-                border: '1px solid var(--slate-a5)',
-                borderRadius: 'var(--radius-2)',
-                fontSize: 14,
-                lineHeight: '20px',
-                fontFamily: 'var(--default-font-family)',
-                color: 'var(--slate-12)',
-                outline: 'none',
-                boxSizing: 'border-box',
-                cursor: isEditMode ? 'text' : 'default',
-              }}
-              onFocus={(e) => {
-                if (isEditMode) {
-                  e.currentTarget.style.border = '2px solid var(--accent-8)';
-                  e.currentTarget.style.padding = '0 11px';
-                }
-              }}
-              onBlur={(e) => {
-                e.currentTarget.style.border = '1px solid var(--slate-a5)';
-                e.currentTarget.style.padding = '0 12px';
-              }}
-            />
-          )}
+          <LabeledTextField
+            value={isEditMode ? editTeamName : detailTeam?.name ?? ''}
+            onChange={(e) => {
+              if (!isEditMode) return;
+              setEditTeamName(e.target.value);
+              validation.clearServerError('name');
+            }}
+            onBlur={() => validation.touch('name')}
+            readOnly={!isEditMode}
+          />
         </FormField>
 
         {/* Team Description */}
@@ -198,56 +175,32 @@ export function TeamDetailSidebar({
             'workspace.teams.detail.descriptionLabel',
             'Team Description'
           )}
+          error={isEditMode ? validation.errorFor('description') : undefined}
         >
-          {(control) => (
-            <textarea
-              {...control}
-              value={
-                isEditMode
-                  ? editTeamDescription
-                  : detailTeam?.description ?? ''
-              }
-              onChange={(e) => {
-                if (isEditMode) setEditTeamDescription(e.target.value);
-              }}
-              readOnly={!isEditMode}
-              placeholder={
-                isEditMode
-                  ? t(
-                      'workspace.teams.detail.descriptionPlaceholder',
-                      'Describe the purpose of this team'
-                    )
-                  : ''
-              }
-              rows={4}
-              style={{
-                width: '100%',
-                minHeight: 88,
-                padding: '10px 12px',
-                backgroundColor: 'var(--color-surface)',
-                border: '1px solid var(--slate-a5)',
-                borderRadius: 'var(--radius-2)',
-                fontSize: 14,
-                lineHeight: '20px',
-                fontFamily: 'var(--default-font-family)',
-                color: 'var(--slate-12)',
-                outline: 'none',
-                boxSizing: 'border-box',
-                resize: 'vertical',
-                cursor: isEditMode ? 'text' : 'default',
-              }}
-              onFocus={(e) => {
-                if (isEditMode) {
-                  e.currentTarget.style.border = '2px solid var(--accent-8)';
-                  e.currentTarget.style.padding = '9px 11px';
-                }
-              }}
-              onBlur={(e) => {
-                e.currentTarget.style.border = '1px solid var(--slate-a5)';
-                e.currentTarget.style.padding = '10px 12px';
-              }}
-            />
-          )}
+          <LabeledTextArea
+            value={
+              isEditMode
+                ? editTeamDescription
+                : detailTeam?.description ?? ''
+            }
+            onChange={(e) => {
+              if (!isEditMode) return;
+              setEditTeamDescription(e.target.value);
+              validation.clearServerError('description');
+            }}
+            onBlur={() => validation.touch('description')}
+            readOnly={!isEditMode}
+            placeholder={
+              isEditMode
+                ? t(
+                    'workspace.teams.detail.descriptionPlaceholder',
+                    'Describe the purpose of this team'
+                  )
+                : ''
+            }
+            rows={4}
+            style={{ minHeight: 88 }}
+          />
         </FormField>
 
         {/* Created By section box */}
@@ -322,6 +275,8 @@ export function TeamDetailSidebar({
               );
               const isCurrentMemberUser = isSameAsCurrentUser(member);
               const canEditRole = isEditMode && !isCurrentMemberUser && !isPendingRemove;
+              const memberName =
+                member.userName?.trim() || member.userEmail?.trim() || member.userId || 'Unknown';
               return (
                 <Flex
                   align="center"
@@ -334,12 +289,7 @@ export function TeamDetailSidebar({
                 >
                   <Box style={{ flex: 1, minWidth: 0 }}>
                     <AvatarCell
-                      name={
-                        member.userName?.trim() ||
-                        member.userEmail?.trim() ||
-                        member.userId ||
-                        'Unknown'
-                      }
+                      name={memberName}
                       email={member.userEmail}
                       avatarSize={28}
                       isSelf={isCurrentMemberUser}
@@ -365,22 +315,28 @@ export function TeamDetailSidebar({
                       </Badge>
                     )}
                     {isEditMode && !isCurrentMemberUser && (
-                      <Text
+                      <Button
+                        variant="ghost"
                         size="1"
+                        color={isPendingRemove ? undefined : 'red'}
                         onClick={() => handleRemoveUser(member.userId)}
-                        style={{
-                          color: isPendingRemove
-                            ? 'var(--accent-11)'
-                            : 'var(--red-11)',
-                          cursor: 'pointer',
-                          fontWeight: 500,
-                          paddingLeft: 4,
-                        }}
+                        aria-label={
+                          isPendingRemove
+                            ? t('workspace.teams.edit.undoRemoveAria', {
+                                name: memberName,
+                                defaultValue: 'Undo removing {{name}}',
+                              })
+                            : t('workspace.teams.edit.removeAria', {
+                                name: memberName,
+                                defaultValue: 'Remove {{name}}',
+                              })
+                        }
+                        style={{ fontWeight: 500, cursor: 'pointer' }}
                       >
                         {isPendingRemove
                           ? t('workspace.teams.edit.undo', 'Undo')
                           : t('workspace.teams.edit.remove', 'Remove')}
-                      </Text>
+                      </Button>
                     )}
                   </Flex>
                 </Flex>

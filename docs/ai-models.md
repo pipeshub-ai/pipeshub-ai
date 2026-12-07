@@ -79,7 +79,7 @@ sequenceDiagram
   end
 ```
 
-`GET /v1/models` and `GET /api/v1/models` on the query service, and the same paths on the Node app, list configured models in the OpenAI model-list shape. The payload has ids and a `task`. It does not include API keys or endpoints.
+`GET /v1/models` and `GET /api/v1/models` on the query service, and the same paths on the Node app, list configured models in the OpenAI model-list shape. The payload has ids and a `task`. It does not include API keys or endpoints. Both ask for `config:read` on an OAuth or personal access token, and refuse service tokens.
 
 ## Decision models
 

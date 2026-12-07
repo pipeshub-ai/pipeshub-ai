@@ -28,6 +28,7 @@ import {
   findModelEntry,
 } from '../services/aiModelsConfig.repository';
 import { AIModelConfiguration, AIModelsConfig } from '../types/ai-models.types';
+import { handleBackendError } from '../../../libs/errors/backend-error';
 import {
   AI_PUBLIC_CONFIG_KEYS,
   mergeAiModelCredentials,
@@ -37,6 +38,7 @@ import {
   CREDENTIAL_REENTRY_REQUIRED,
   pickAiModelCredentials,
 } from '../utils/maskConfigSecrets';
+import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import {
   aiModelsRepository,
   plainAiModelsSave,
@@ -116,7 +118,7 @@ async function healthCheckModel(
     contextLength?: number | null;
     becomesActive?: boolean;
   },
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: boolean; message: string; unavailable?: Error }> {
   const options: AICommandOptions = {
     uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(modelType)}`,
     method: HttpMethod.POST,
@@ -131,6 +133,10 @@ async function healthCheckModel(
   const response = (await new AIServiceCommand(options).execute()) as AIServiceResponse;
   if (response?.statusCode === 200) {
     return { ok: true, message: 'healthy' };
+  }
+  const unavailable = unavailableBeforeCheck(response, 'check the AI model');
+  if (unavailable) {
+    return { ok: false, message: unavailable.message, unavailable };
   }
   const data = (response?.data ?? {}) as { message?: string; error?: { message?: string } };
   return {
@@ -188,6 +194,10 @@ export function discoverAIModels(
         },
       };
       const response = (await new AIServiceCommand(options).execute()) as AIServiceResponse;
+      // An error answer, JSON or not (a proxy's page), is mapped, so it keeps the envelope and Retry-After.
+      if (response.statusCode >= 400) {
+        throw handleBackendError(response, 'discover AI models');
+      }
       res.status(response?.statusCode ?? 502).json(response?.data ?? { status: 'error' });
     } catch (error) {
       next(error);
@@ -491,6 +501,8 @@ export function rotateConnectionCredentials(
           becomesActive: false,
         },
       );
+      // The AI service refused before checking (its sign-in 503): relayed as that 503, not as a bad key.
+      if (health.unavailable) throw health.unavailable;
       if (!health.ok) {
         res.status(400).json({ status: 'error', message: health.message });
         return;

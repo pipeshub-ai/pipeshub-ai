@@ -553,6 +553,8 @@ class TestStreamError:
     @pytest.mark.asyncio
     async def test_fetch_for_stream_chains_the_cause(self) -> None:
         connector = _make_connector()
+        # An API key is not renewed, so the refusal stands.
+        connector.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})
         datasource = _use_datasource(connector, MagicMock())
         datasource.document = AsyncMock(
             return_value=GraphQLResponse(success=False, message="Unauthorized", status_code=401))
@@ -1066,11 +1068,6 @@ class TestSyncFailureMessage:
         assert "Reconnect Linear" in message
         assert "SECRET" not in message
 
-    def test_rate_limit(self) -> None:
-        message = LinearConnector._sync_failure_message(LinearRateLimited("RATELIMITED", 400))
-        assert "rate limit" in message
-        assert "next run continues" in message
-
     def test_anything_else_is_quoted_and_cut_short(self) -> None:
         message = LinearConnector._sync_failure_message(RuntimeError("x" * 500))
         assert "x" * 200 in message
@@ -1100,6 +1097,7 @@ class TestRunSync:
             [(team_group, [alice, guest])], [(_team_rg(), [])]))
         connector._remove_stale_teams = AsyncMock()
         connector._sync_issues_for_teams = AsyncMock(return_value=(set(full_sync_team_ids), list(failed)))
+        connector._sync_cycles_for_teams = AsyncMock()
         connector._sync_attachments = AsyncMock()
         connector._sync_documents = AsyncMock()
         connector._sync_projects_for_teams = AsyncMock()
@@ -1220,8 +1218,8 @@ class TestRunSync:
         self._prepare(connector)
         order = MagicMock()
         for name in (
-            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_attachments", "_sync_documents",
-            "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
+            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
+            "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
             "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
         ):
             order.attach_mock(getattr(connector, name), name)
@@ -1229,12 +1227,14 @@ class TestRunSync:
         await self._run(connector)
 
         assert [c[0] for c in order.mock_calls] == [
-            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_attachments", "_sync_documents",
-            "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
+            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
+            "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
             "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
         ]
         connector._remove_stale_teams.assert_called_once_with({"team-1"})
         connector._sync_comment_activity.assert_called_once_with({"team-1"})
+        [(team, _)] = connector._sync_cycles_for_teams.call_args.args[0]
+        assert team.external_group_id == "team-1"
         # Nothing was read from the beginning, so reconciliation is not forced.
         connector._reconcile.assert_called_once_with({"team-1"}, forced=False)
         connector.notify.assert_not_awaited()
@@ -1345,8 +1345,8 @@ class TestRunSync:
             await self._run(connector)
 
         connector._sync_deleted_issues.assert_not_awaited()
-        connector.notify.assert_awaited_once()
-        assert "rate limit" in connector.notify.await_args.kwargs["message"]
+        # The next run continues where the limit stopped this one: nobody has anything to fix.
+        connector.notify.assert_not_awaited()
 
 
 class TestChangeProbe:

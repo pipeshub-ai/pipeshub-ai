@@ -1,6 +1,6 @@
 """Jira Data Center issue security levels against a real Neo4j and ArangoDB.
 
-Requires the graph stack from deployment/docker-compose/docker-compose.integration.graph-db.yml.
+Requires the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml.
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 
 Jira shows an issue to a user who can browse its project and, when the issue has a security
@@ -27,7 +27,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.sources.atlassian.core.jira_issue_security import (
+from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
     SchemeKnowledge,
 )

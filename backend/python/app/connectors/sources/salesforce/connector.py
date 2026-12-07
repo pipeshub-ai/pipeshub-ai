@@ -28,13 +28,19 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.base.connector.failure_notices import (
+    note_token_accepted,
+    switched_off_after_rejection,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     raise_for_stream_fetch,
@@ -115,6 +121,8 @@ from app.models.blocks import (
     GroupType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory, state_category_of
+from app.connectors.utils.value_mapper import map_status
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationRecipientRole,
@@ -131,6 +139,7 @@ from app.connectors.core.base.token_service.startup_service import startup_servi
 from app.connectors.utils.html_utils import embed_html_images_as_base64
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
+from app.utils.oauth_config import normalize_salesforce_instance_url
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -317,7 +326,7 @@ class SalesforceOpportunity(BaseModel):
     Type: Optional[str] = None
     OwnerId: Optional[str] = None
     IsWon: Optional[bool] = None
-    IsClosed: Optional[bool] = None
+    IsClosed: bool | None = None
     IsDeleted: Optional[bool] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
@@ -357,6 +366,7 @@ class SalesforceCase(BaseModel):
     Contact: Optional[Dict[str, Any]] = None
     CreatedBy: Optional[Dict[str, Any]] = None
     IsDeleted: Optional[bool] = None
+    IsClosed: bool | None = None
     SystemModstamp: Optional[str] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
@@ -928,6 +938,12 @@ class SalesforceConnector(BaseConnector):
         # it was asked to (a full sync that skipped a record must not unlink it).
         self._problems = SyncProblems()
         self._read_everything = True
+        # A user whose access could not be read kept stored grants: the licence gate must not lift on this run.
+        self.kept_unread_access = False
+        # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
+        self._soql_cut = False
+        # This run's user listing, for the authenticator's link; None until the user sync builds one.
+        self._user_listing: SourceUserListing | None = None
 
         # Shared HTTP client; created in init(), closed in cleanup().
         # Re-using a single client avoids per-call TCP connection overhead.
@@ -973,16 +989,26 @@ class SalesforceConnector(BaseConnector):
         if not response.success:
             self._raise_failed_request(response, "SOQL query", q[:300])
 
-        yield list(response.data.get("records") or [])
+        yield self._soql_records(response)
 
         while not response.data.get("done", True):
             next_url = response.data.get("nextRecordsUrl")
             if not next_url:
+                self._soql_cut = True
                 break
             response = await self.data_source.soql_query_next(next_url=next_url)
             if not response.success:
                 self._raise_failed_request(response, "SOQL pagination", next_url)
-            yield list(response.data.get("records") or [])
+            yield self._soql_records(response)
+
+    def _soql_records(self, response: SalesforceResponse) -> list[SalesforceRawRecord]:
+        """The records of one query page. A page without its ``records``, or that does not say whether
+        it is the last (``done``), marks the query as cut."""
+        records = response.data.get("records")
+        if not isinstance(records, list) or not isinstance(response.data.get("done"), bool):
+            self._soql_cut = True
+            self.logger.warning("A Salesforce query page has no records list or does not say whether more follow")
+        return list(records or [])
 
     def _raise_failed_request(self, response: SalesforceResponse, what: str, where: str) -> None:
         """Log what Salesforce answered, then raise the stream error for its status from the
@@ -1154,6 +1180,13 @@ class SalesforceConnector(BaseConnector):
             if not instance_url:
                 self.logger.error("Salesforce instance URL not found in configuration.")
                 return False
+            # API calls go only to the saved Instance URL host, which must be a Salesforce
+            # host. Apps saved before this check are checked again here.
+            try:
+                instance_url = normalize_salesforce_instance_url(instance_url)
+            except ValueError:
+                self.logger.error("Salesforce instance URL is not a Salesforce host; refusing to connect.")
+                return False
 
             # Initialize Salesforce client
             self.api_version = config.get("apiVersion", DEFAULT_API_VERSION)
@@ -1204,6 +1237,8 @@ class SalesforceConnector(BaseConnector):
                 return False
 
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Salesforce connection test failed: {e}", exc_info=True)
             return False
 
@@ -2606,6 +2641,8 @@ class SalesforceConnector(BaseConnector):
     async def _register_authenticated_identity(self, api_version: str) -> None:
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         try:
             user_id = await self._authenticated_user_id()
             if not user_id:
@@ -2618,18 +2655,27 @@ class SalesforceConnector(BaseConnector):
             self.logger.debug("Could not read the authenticated Salesforce user: %s", e)
             return
         user = user or {}
-        await self.register_authenticated_source_user(user.get("Email"), user.get("Id"))
+        await self.register_authenticated_source_user(
+            user.get("Email"), user.get("Id"),
+            listing=self._user_listing,
+        )
 
     async def run_sync(self) -> None:
         """One sync (see _run_sync). A sync that stops tells the connector's creator and the
         org admins why, then raises; one that finished with problems sends one warning."""
         self._problems = SyncProblems()
         self._read_everything = True
+        self.kept_unread_access = False
+        self._user_listing = None
+        await self.drop_authenticator_link_if_listed()
         try:
             await self._run_sync()
         except Exception as e:
-            await self._notify(stopped_sync_notice(e))
+            stopped = stopped_sync_notice(e)
+            if stopped.type is not NotificationType.CONNECTOR_AUTH_ERROR or not await switched_off_after_rejection(self, e):
+                await self._notify(stopped)
             raise
+        note_token_accepted(self)
         notice = self._problems.notice()
         if notice is not None:
             await self._notify(notice)
@@ -2643,7 +2689,7 @@ class SalesforceConnector(BaseConnector):
                 severity=notice.severity,
                 title=self._notification_title(notice.event),
                 message=notice.message,
-                recipient_user_ids=[self.created_by] if self.created_by else None,
+                recipient_user_ids=self._notification_recipients(None, None)[0] if self.created_by else None,
                 recipient_roles=[NotificationRecipientRole.ADMIN],
             )
             if outcome == NotificationOutcome.FAILED:
@@ -2659,6 +2705,8 @@ class SalesforceConnector(BaseConnector):
             "be read. Syncs fail until this is fixed; sign in to Salesforce again from the "
             "connector's settings.",
         ))
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a record it could not read did not see all of Salesforce:
@@ -2726,7 +2774,6 @@ class SalesforceConnector(BaseConnector):
                     )
 
                 api_version = await self._get_api_version()
-                await self._register_authenticated_identity(api_version)
 
                 # A full sync clears every checkpoint: track what it writes (see _full_run_parents).
                 deals_point = await self.records_sync_point.read_sync_point(DEALS_SYNC_POINT_KEY) or {}
@@ -2753,10 +2800,20 @@ class SalesforceConnector(BaseConnector):
                 else:
                     soql_query = f"{base_soql} ORDER BY LastModifiedDate ASC"
                     self.logger.debug("Full user sync: no previous sync point, fetching all users")
+                self._soql_cut = False
+                # A full read lists every user whatever the status; an incremental one only the changed ones.
+                listing = self._user_listing = SourceUserListing(includes_inactive=not last_sync_ts_ms)
                 inactive_user_ids = await self._sync_users(
-                    self._soql_query_paginated(api_version=api_version, q=soql_query),
+                    self._soql_query_paginated(api_version=api_version, q=soql_query), listing,
                 )
+                if self._soql_cut:
+                    listing.cut("the user query said more follows with no way to continue")
+                else:
+                    listing.finish()
+                    if last_sync_ts_ms:
+                        await self._settle_authenticator(api_version, listing)
                 await self._withdraw_ineligible_users(api_version, inactive_user_ids)
+                await self._register_authenticated_identity(api_version)
                 await self.user_sync_point.update_sync_point(
                     USERS_SYNC_POINT_KEY,
                     {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -2977,7 +3034,7 @@ class SalesforceConnector(BaseConnector):
                 base_cases_soql = (
                     "SELECT Id, CaseNumber, Subject, Status, Priority, Type, OwnerId, Owner.Email, "
                     "Owner.Name, AccountId, Contact.Email, Contact.Name, CreatedBy.Email, "
-                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp FROM Case"
+                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case"
                 )
                 _case_extra_where: list[str] = _date_bound_conditions(
                     "CreatedDate", opp_case_created_after_ms, opp_case_created_before_ms
@@ -3338,7 +3395,7 @@ class SalesforceConnector(BaseConnector):
         )
 
     async def _sync_users(
-        self, user_records_pages: SalesforceRawPageStream,
+        self, user_records_pages: SalesforceRawPageStream, listing: SourceUserListing | None = None,
     ) -> set[str]:
         """Sync users from Salesforce, committing each Salesforce page in its own
         transaction.  Per-page commit semantics: a crash mid-stream leaves earlier
@@ -3354,6 +3411,9 @@ class SalesforceConnector(BaseConnector):
                 if not page:
                     continue
                 parsed_users = [SalesforceUser.model_validate(r) for r in page]
+                if listing is not None:
+                    for u in parsed_users:
+                        listing.add_row(u.Email, u.Id)
                 app_users = []
                 for u in parsed_users:
                     if u.IsActive is not False and u.UserType in READER_USER_TYPES:
@@ -3431,6 +3491,29 @@ class SalesforceConnector(BaseConnector):
             self._problems.note(unreadable_list("active users"))
             return None
         return emails
+
+    async def _settle_authenticator(self, api_version: str, listing: SourceUserListing) -> None:
+        """An incremental user read lists only changed users, so the authenticator's own User row is
+        looked up by email, active or not: found, they are PRESENT; not found, ABSENT. A lookup that
+        fails or is cut leaves them UNKNOWN."""
+        email = await self.authenticator_email()
+        if not email or listing.presence(email) is not Presence.UNKNOWN:
+            return
+        quoted = email.replace("\\", "\\\\").replace("'", "\\'")
+        cut_before, self._soql_cut = self._soql_cut, False
+        try:
+            found = await self._fetch_first_record(
+                api_version=api_version, soql=f"SELECT Id FROM User WHERE Email = '{quoted}' LIMIT 1",
+            )
+        except Exception as e:
+            self.logger.warning("Could not look up the authenticator among the Salesforce users: %s", e)
+            return
+        finally:
+            lookup_cut, self._soql_cut = self._soql_cut, cut_before or self._soql_cut
+        if found:
+            listing.settle(email, Presence.PRESENT)
+        elif not lookup_cut:  # a lookup cut before any record arrived did not show they are absent
+            listing.settle(email, Presence.ABSENT)
 
     async def _withdraw_ineligible_users(self, api_version: str, inactive_user_ids: set[str]) -> None:
         """Take the connector away from users who cannot sign in to Salesforce: inactive and
@@ -3767,6 +3850,19 @@ class SalesforceConnector(BaseConnector):
         )
         return deal_record
 
+    @staticmethod
+    def _case_state_category(case_row: SalesforceCase) -> StateCategory | None:
+        """IsClosed is set by the org's own case status definitions, so it decides
+        done; an open case's status names only how far it got."""
+        if case_row.IsClosed is None:
+            return None
+        if case_row.IsClosed:
+            return StateCategory.DONE
+        category = state_category_of(map_status(case_row.Status))
+        if category in (None, StateCategory.DONE.value, StateCategory.CANCELLED.value):
+            return StateCategory.OPEN
+        return StateCategory(category)
+
     def _build_case_record(self, case_row: SalesforceCase) -> TicketRecord:
         """
         Build a TicketRecord (CASE) from a raw Salesforce Case API row.
@@ -3808,6 +3904,7 @@ class SalesforceConnector(BaseConnector):
             connector_id=self.connector_id,
             mime_type=MimeTypes.BLOCKS.value,
             status=case_row.Status,
+            state_category=self._case_state_category(case_row),
             priority=case_row.Priority,
             type=case_row.Type,
             assignee=owner.get("Name"),
@@ -4005,7 +4102,7 @@ class SalesforceConnector(BaseConnector):
                 soql = (
                     "SELECT Id, CaseNumber, Subject, Status, Priority, Type, OwnerId, Owner.Email, "
                     "Owner.Name, AccountId, Contact.Email, Contact.Name, CreatedBy.Email, "
-                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp FROM Case "
+                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
@@ -6470,6 +6567,9 @@ class SalesforceConnector(BaseConnector):
         Products are not shared record by record: the product group's readers are the
         users whose permission sets grant Read on Product2 (``_sync_product_readers``).
         """
+        # These edges are written straight to the store, so the processor's licence gate is asked here.
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return
         # 1. Users who can sign in: active, not frozen and of a type that is someone's account.
         sf_users: List[Dict[str, str]] = []
         async for page in self._soql_query_paginated(api_version=api_version, q=READERS_SOQL):
@@ -6609,6 +6709,7 @@ class SalesforceConnector(BaseConnector):
                 len(unknown_users),
             )
             self._problems.note(ACCESS_KEPT)
+            self.kept_unread_access = True
         org_by_node_id: dict[str, str | None] = {
             (n.get("id") or n.get("_key")): n.get("orgId")
             for n in salesforce_records + salesforce_record_groups
@@ -6742,9 +6843,10 @@ class SalesforceConnector(BaseConnector):
     ) -> None:
         """Grant the product group to the users who may read Product2 in Salesforce: an
         exact list that replaces the stored one. When it cannot be read, the stored
-        grants stay."""
+        grants stay, and the sync may not lift a licence limit (``kept_unread_access``)."""
         readers = await eligibility.product_reader_ids()
         if readers is None:
+            self.kept_unread_access = True
             return
         permissions = [
             Permission(email=u["Email"], type=PermissionType.READ, entity_type=EntityType.USER)
@@ -6832,6 +6934,7 @@ class SalesforceConnector(BaseConnector):
                 entity_type=EntityType.USER,
             )
             await self.data_entities_processor.upsert_permission_edge(
+                connector_id=self.connector_id,
                 from_id=user.id,
                 from_collection=CollectionNames.USERS.value,
                 to_id=record_group.id,
@@ -6874,6 +6977,7 @@ class SalesforceConnector(BaseConnector):
                 entity_type=EntityType.USER,
             )
             await self.data_entities_processor.upsert_permission_edge(
+                connector_id=self.connector_id,
                 from_id=user.id,
                 from_collection=CollectionNames.USERS.value,
                 to_id=record.id,

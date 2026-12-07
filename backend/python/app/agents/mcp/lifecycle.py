@@ -22,9 +22,11 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_shared_dcr_client_path,
     get_mcp_user_instance_path,
     get_mcp_user_instances_prefix,
+    get_mcp_user_tool_rules_prefix,
 )
 from app.agents.mcp import service as mcp_service
 from app.config.configuration_service import delete_config_or_raise
+from app.core.org_context import org_of
 from app.utils import error_class
 
 if TYPE_CHECKING:
@@ -75,19 +77,26 @@ async def _list(config_service: ConfigurationService, prefix: str) -> list[str]:
         return []
 
 
-async def purge_instance_credentials(config_service: ConfigurationService, instance_id: str) -> list[str]:
-    """Every user's and agent's credentials for the instance, its shared DCR client and any
-    authorization still in flight. The admin's static OAuth app config is kept.
+async def purge_instance_credentials(
+    config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
+) -> list[str]:
+    """Every user's and agent's credentials for the instance, every user's own tool rules for it,
+    its shared DCR client and any
+    authorization still in flight; with ``CONTROL_PLANE_CREDENTIALS`` on, every binding made on it is
+    revoked too (audited as ``user_id``). The admin's static OAuth app config is kept.
 
     Not best-effort: raises when anything may still be stored (a listing that failed, a delete the
-    store refused), after trying every key, so a new target is never saved next to the old one's
-    secrets.
+    store refused, a revoke the binder did not confirm), after trying everything, so a new target is
+    never saved next to the old one's secrets.
     """
+    from app.harness.credentials.legacy_records import legacy_records
+
+    instance_id = instance["_id"]
     refresh_service = _refresh_service()
     if refresh_service:
         refresh_service.cancel_refresh_tasks_for_instance(instance_id)
 
-    unlisted: list[Exception] = []
+    failures: list[Exception] = []
 
     async def listed(prefix: str) -> list[str]:
         try:
@@ -95,11 +104,17 @@ async def purge_instance_credentials(config_service: ConfigurationService, insta
         except Exception as e:
             # Still delete what was found, then raise: a server delete has already dropped the record, so
             # nothing could reach these keys later.
-            unlisted.append(e)
+            failures.append(e)
             return []
 
     keys = await listed(get_mcp_instance_credentials_prefix(instance_id))
     keys.append(get_mcp_shared_dcr_client_path(instance_id))
+    rules_prefix = get_mcp_user_tool_rules_prefix()
+    for key in await listed(rules_prefix):
+        # /services/mcp/user-tool-rules/{userId}/{instanceId}
+        parts = key[len(rules_prefix):].strip("/").split("/") if key.startswith(rules_prefix) else []
+        if len(parts) == 2 and parts[1] == instance_id:
+            keys.append(key)
     for key in await listed(get_mcp_oauth_states_prefix()):
         try:
             state = await config_service.get_config(key, default=None, raise_on_error=True)
@@ -110,9 +125,18 @@ async def purge_instance_credentials(config_service: ConfigurationService, insta
             continue
         if isinstance(state, dict) and state.get("instanceId") == instance_id:
             keys.append(key)
-    await error_class.attempt_each(keys, lambda key: delete_config_or_raise(config_service, key), "MCP credentials")
-    if unlisted:
-        raise unlisted[0]
+    try:
+        await error_class.attempt_each(keys, lambda key: delete_config_or_raise(config_service, key), "MCP credentials")
+    except Exception as e:
+        failures.append(e)
+    # Last, and even when a delete failed: with the sign-in states gone no new sign-in for the old target can start,
+    # and one that was saved before this point is revoked here.
+    try:
+        await legacy_records(config_service).revoke_instance(org_of(instance) or "", instance_id, user_id=user_id)
+    except Exception as e:
+        failures.append(e)
+    if failures:
+        raise error_class.first_to_raise(failures)
     return keys
 
 
@@ -121,7 +145,7 @@ async def delete_instance_data(config_service: ConfigurationService, instance: d
     removed: list[str] = []
     await _delete(config_service, mcp_service.instance_record_path(instance), removed)
     try:
-        removed += await purge_instance_credentials(config_service, instance["_id"])
+        removed += await purge_instance_credentials(config_service, instance)
     except Exception as e:
         logger.warning(f"Could not remove every credential of MCP instance {instance['_id']}: {e}")
     await _delete(config_service, get_mcp_oauth_client_config_path(instance["_id"]), removed)
@@ -154,7 +178,8 @@ async def remove_owner_credentials(
 
 
 async def remove_user_mcp_data(config_service: ConfigurationService, org_id: str, user_id: str) -> list[str]:
-    """Everything of a deleted user's: their personal servers and their credentials on the org's."""
+    """Everything of a deleted user's: their personal servers, their credentials on the org's
+    and their own tool rules."""
     removed: list[str] = []
     for instance in await mcp_service.load_user_instances(config_service, org_id, user_id):
         removed += await delete_instance_data(config_service, instance)
@@ -162,6 +187,11 @@ async def remove_user_mcp_data(config_service: ConfigurationService, org_id: str
     for key in await _list(config_service, get_mcp_user_instances_prefix(org_id, user_id)):
         await _delete(config_service, key, removed)
     removed += await remove_owner_credentials(config_service, org_id, user_id)
+    if user_id and "/" not in user_id:
+        rules_prefix = get_mcp_user_tool_rules_prefix(user_id)
+        for key in await _list(config_service, rules_prefix):
+            if key.startswith(rules_prefix):
+                await _delete(config_service, key, removed)
     return removed
 
 
