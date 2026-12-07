@@ -38,6 +38,7 @@ from app.harness.assembly.assembler import (
     PipesHubRuntimeAssembler,
     first_use_preparer_of,
     late_effect,
+    late_rule,
     lazy_servers,
     load_run_tools,
     run_memory,
@@ -197,7 +198,6 @@ from harness_core.memories import (
     render_memories,
     with_memory,
 )
-from harness_core.provenance.rules import MCP_RULE
 from harness_core.provenance.stamp import ProvenanceStamp
 from harness_core.security.classification import UNCONFIGURED, Classification
 from harness_core.skills.materializer import TarSkillMaterializer
@@ -390,6 +390,12 @@ def engine_lazy_tools_threshold() -> int:
     if not raw.isdigit():
         raise ValueError(f"{ENGINE_LAZY_TOOLS_THRESHOLD}={raw!r} must be a whole number of tools")
     return int(raw)
+
+
+def engine_late_rule(registry: ToolRegistry, lazy: LazyMcpServers) -> Callable[[str], ProvenanceRule | None]:
+    """The engine stamp's rule for a tool its port admits mid-run (``engine_lazy_port``'s ``late``), from the same
+    ``late_effect``, so whatever the port runs is recorded by its kind."""
+    return lambda name: late_rule(registry, name, lazy)
 
 
 def engine_lazy_port(
@@ -1047,7 +1053,7 @@ class PipesHubEngineAssembler:
             provenance=ProvenanceStamp.for_tools(
                 [*served, *catalog.deferred()], rules, journal=claim.journal_accepts(PROVENANCE_RECORDS),
                 sources_of=call_provenance, log=log,
-                late_rule=(lambda name: MCP_RULE if lazy.owns(name) else None) if lazy is not None else None,
+                late_rule=engine_late_rule(registry, lazy) if lazy is not None else None,
                 # WP83-FU-3: a page from an address only the org reaches is not public.
                 review=PageReview(reachability, log=log) if reachability is not None else None,
             ),

@@ -14,6 +14,7 @@ from app.utils.logger import (
     AccessLogRedactionFilter,
     HealthCheckFilter,
     HttpxSuccessFilter,
+    Neo4jRecoveredConnectionFilter,
     RedactingFormatter,
     _install_console_handler,
     _route_root_handlers,
@@ -694,3 +695,64 @@ class TestRootHandlersUseProvider:
         create_logger("t_root_once_b").handlers.clear()
         # The root handlers are not routed again, and a service logger has no console handler.
         assert len(provider.defaults_seen) == calls
+
+
+# ---------------------------------------------------------------------------
+# Neo4jRecoveredConnectionFilter
+# ---------------------------------------------------------------------------
+_DEFUNCT = "[#%04X]  _: <CONNECTION> error: Failed to read from defunct connection %s (%s): %r"
+
+
+def _neo4j_record(msg: str = _DEFUNCT, level: int = logging.ERROR) -> logging.LogRecord:
+    return logging.LogRecord("neo4j.io", level, __file__, 1, msg, (1, "x", "y", "z"), None)
+
+
+class TestNeo4jRecoveredConnectionFilter:
+    """The driver retries a dropped connection itself; its own ERROR line is the recovered case."""
+
+    @pytest.fixture(autouse=True)
+    def _neo4j_level(self) -> object:
+        logger = logging.getLogger("neo4j.io")
+        before = logger.level
+        yield logger
+        logger.setLevel(before)
+
+    def test_a_dropped_connection_is_a_warning(self, _neo4j_level: logging.Logger) -> None:
+        _neo4j_level.setLevel(logging.INFO)
+        record = _neo4j_record()
+
+        assert Neo4jRecoveredConnectionFilter().filter(record) is True
+        assert (record.levelno, record.levelname) == (logging.WARNING, "WARNING")
+
+    def test_the_downgraded_line_still_obeys_the_configured_level(self, _neo4j_level: logging.Logger) -> None:
+        # The logger let it through as an ERROR; as a WARNING it is below LOG_LEVEL=ERROR.
+        _neo4j_level.setLevel(logging.ERROR)
+
+        assert Neo4jRecoveredConnectionFilter().filter(_neo4j_record()) is False
+
+    @pytest.mark.parametrize(
+        "msg,level",
+        [
+            ("Unable to retrieve routing information", logging.ERROR),
+            (_DEFUNCT, logging.WARNING),
+            (_DEFUNCT, logging.DEBUG),
+        ],
+    )
+    def test_any_other_line_is_left_as_it_is(self, msg: str, level: int, _neo4j_level: logging.Logger) -> None:
+        _neo4j_level.setLevel(logging.ERROR)
+        record = _neo4j_record(msg, level)
+
+        assert Neo4jRecoveredConnectionFilter().filter(record) is True
+        assert record.levelno == level
+
+    def test_it_is_installed_on_the_driver_logger(self) -> None:
+        assert any(isinstance(f, Neo4jRecoveredConnectionFilter) for f in logging.getLogger("neo4j.io").filters)
+
+    def test_end_to_end_the_driver_error_is_emitted_as_a_warning(
+        self, _neo4j_level: logging.Logger, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        _neo4j_level.setLevel(logging.INFO)
+        with caplog.at_level(logging.INFO, logger="neo4j.io"):
+            _neo4j_level.error(_DEFUNCT, 1, "x", "y", "z")
+
+        assert [r.levelname for r in caplog.records if r.name == "neo4j.io"] == ["WARNING"]

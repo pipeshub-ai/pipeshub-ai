@@ -235,9 +235,18 @@ describe('log-redaction.utils', () => {
       expect(out.endsWith('&page=4')).to.equal(true)
     })
 
+    // The `@` is encoded, so the user info reads as a host and a port that is
+    // not a number: the readings disagree, and none of the URL is shown.
     for (const url of [
       'https://user:hunter2%40host/x?page=1',
       'https://user:hunter2%40host/x?code=FAKE-auth-code',
+    ]) {
+      it(`redacts the whole URL when its password's \`@\` is encoded: ${url}`, () => {
+        expect(redactSensitiveQueryParams(url)).to.equal('<redacted-url>')
+      })
+    }
+
+    for (const url of [
       'https://user%3Ahunter2@host/x?page=1',
     ]) {
       it(`redacts a password whose \`@\` or \`:\` is encoded, with a query: ${url}`, () => {
@@ -292,7 +301,6 @@ describe('log-redaction.utils', () => {
     for (const url of [
       'https://user:hunter2@db.example.com/x',
       'mongodb://root:hunter2@mongo:27017/db',
-      'mongodb://root:hunter2@mongo1:27017,mongo2:27017/db?replicaSet=rs0',
       'redis://:hunter2@redis:6379/0',
       'amqp://guest:hunter2@rabbit:5672/vhost',
       'postgres://app:p@ss:hunter2@pg/db',
@@ -303,6 +311,14 @@ describe('log-redaction.utils', () => {
         expect(out).to.contain('REDACTED')
       })
     }
+
+    it('redacts a multi-host connection string whole: its host list is not a host and port', () => {
+      expect(
+        redactSensitiveQueryParams(
+          'mongodb://root:hunter2@mongo1:27017,mongo2:27017/db?replicaSet=rs0',
+        ),
+      ).to.equal('<redacted-url>')
+    })
 
     it('redacts the password of a percent-encoded userinfo URL with no query', () => {
       const url = 'https://alice:hunter2@db.example.com'
@@ -368,13 +384,16 @@ describe('log-redaction.utils', () => {
       expect(decodeAll(out)).to.not.contain('hunter2')
     })
 
-    for (const [url, password, expected] of [
-      ['postgres://app:sec/ret@pg/db', 'sec/ret', 'postgres://app:REDACTED@pg/db'],
-      ['mongodb://root:ab/cd==@mongo:27017/db', 'ab/cd', 'mongodb://root:REDACTED@mongo:27017/db'],
-      ['redis://:p/ass@redis:6379/0', 'p/ass', 'redis://:REDACTED@redis:6379/0'],
+    // A `/` in the password ends the authority for a browser and not for a
+    // lenient parser, so the readings disagree about the host: nothing of the
+    // URL is shown.
+    for (const [url, password] of [
+      ['postgres://app:sec/ret@pg/db', 'sec/ret'],
+      ['mongodb://root:ab/cd==@mongo:27017/db', 'ab/cd'],
+      ['redis://:p/ass@redis:6379/0', 'p/ass'],
     ]) {
       it(`redacts a password holding a \`/\`: ${url!.split(':')[0]}`, () => {
-        expect(redactSensitiveQueryParams(url)).to.equal(expected)
+        expect(redactSensitiveQueryParams(url)).to.equal('<redacted-url>')
         for (const logged of [
           `/debug?db=${url}`,
           `/debug?db=${encodeURIComponent(url)}`,
@@ -507,8 +526,8 @@ describe('log-redaction.utils', () => {
       "http://localhost:3001?q=a+b&email=a@b.com",
       "http://localhost:3001?page=1;email=a@b.com",
     ]) {
-      it(`still reads a port with an \`@\` in a query pair as a port: ${url}`, () => {
-        expect(redactSensitiveQueryParams(url)).to.equal(url)
+      it(`redacts a port followed by an \`@\` in a query pair, which may end the user info: ${url}`, () => {
+        expect(redactSensitiveQueryParams(url)).to.equal('<redacted-url>')
       })
     }
 

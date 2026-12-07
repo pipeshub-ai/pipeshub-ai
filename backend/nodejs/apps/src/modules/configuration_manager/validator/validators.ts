@@ -349,6 +349,7 @@ export const platformSettingsSchema = z.object({
       .object({
         featureFlags: z.record(z.string(), z.boolean()).optional(),
         fileUploadMaxSizeBytes: z.number().int().positive().optional(),
+        responseLanguage: z.string().trim().max(64).optional(),
       })
       .strict()
       .optional()
@@ -372,6 +373,14 @@ export const platformSettingsSchema = z.object({
       .optional()
       .describe(
         'Durable agent harness rollout; modelFamilies null allows every model family',
+      ),
+    responseLanguage: z
+      .string()
+      .trim()
+      .max(64)
+      .optional()
+      .describe(
+        'Language agents answer in, e.g. "Hindi"; empty clears it, left out keeps the stored value',
       ),
   }),
 });
@@ -939,10 +948,24 @@ export const updateDefaultWebSearchProviderSchema = z.object({
 
 export const webSearchSettingsSchema = z
   .object({
-    includeImages: z.boolean(),
+    includeImages: z.boolean().optional(),
     maxImages: z.number().check(integerCheck()).min(1).max(500).optional(),
+    enabled: z.boolean().optional(),
   })
   .superRefine((settings, ctx) => {
+    // An enable-only update leaves the image settings as stored.
+    if (
+      settings.includeImages === undefined &&
+      settings.enabled === undefined
+    ) {
+      // Same issue and message as before `enabled` existed, so a client sees no change.
+      ctx.addIssue({
+        code: 'invalid_type',
+        expected: 'boolean',
+        path: ['includeImages'],
+        message: 'Include images is required.',
+      });
+    }
     if (settings.includeImages && settings.maxImages === undefined) {
       ctx.addIssue({
         code: 'custom',

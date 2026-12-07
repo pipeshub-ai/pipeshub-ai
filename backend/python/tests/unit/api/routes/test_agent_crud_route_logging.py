@@ -378,6 +378,20 @@ def test_service_account_knowledge_that_cannot_be_checked_is_a_text_free_503(gra
     failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
 
 
+def test_knowledge_that_cannot_be_checked_is_a_text_free_503(graph: InMemoryGraph, caplog) -> None:
+    # Any agent's knowledge is checked to exist, not only a service agent's.
+    graph.fail("get_org_apps", ConnectionError(SENTINEL))
+
+    response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={
+        "name": "Helper", "knowledge": [{"connectorId": "c1"}],
+    })
+
+    assert response.status_code == 503
+    assert SENTINEL not in response.text
+    assert _loud(caplog) == [EVENT]
+    failure_line(_records(caplog), EVENT, "unavailable", logging.WARNING, SENTINEL)
+
+
 def test_an_mcp_write_failing_on_update_keeps_its_cause(graph: InMemoryGraph, caplog) -> None:
     real = graph.batch_upsert_nodes
 
@@ -488,6 +502,7 @@ def test_a_service_agents_credentials_that_cannot_be_removed_leave_the_delete_do
 
 
 def test_a_knowledge_limit_that_cannot_be_sized_does_not_block_the_create(graph: InMemoryGraph, caplog) -> None:
+    graph.add_apps("c1")
     graph.get_selection_nodes = AsyncMock(side_effect=ConnectionError(SENTINEL))
 
     response = _client(graph).post(f"{BASE}/create", headers=as_user("alice"), json={

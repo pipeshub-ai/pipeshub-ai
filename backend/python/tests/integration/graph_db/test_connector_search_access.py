@@ -29,7 +29,7 @@ NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "connector_search_access_it"
 
-# The collections the search map reads; the connector gate reads apps, teams, userAppRelation and orgAppRelation.
+# The collections the search map reads; the connector gate reads apps, teams and userAppRelation, and the role walk orgAppRelation.
 _DOC_COLLECTIONS = (
     "users", "records", "recordGroups", "groups", "roles", "organizations", "anyone", "apps", "teams",
 )

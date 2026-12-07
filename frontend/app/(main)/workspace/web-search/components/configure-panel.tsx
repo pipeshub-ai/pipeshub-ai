@@ -1,5 +1,6 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { useTranslation } from 'react-i18next';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Flex, Text, Button, TextField, Callout } from '@radix-ui/themes';
@@ -261,16 +262,7 @@ export function ConfigurePanel({
                     <MaterialIcon name="key" size={16} color="var(--slate-11)" />
                   </TextField.Slot>
                   <TextField.Slot side="right">
-                    <span
-                      onClick={() => setShowKey((v) => !v)}
-                      style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-                    >
-                      <MaterialIcon
-                        name={showKey ? 'visibility_off' : 'visibility'}
-                        size={16}
-                        color="var(--slate-11)"
-                      />
-                    </span>
+                    <PasswordRevealButton shown={showKey} onToggle={() => setShowKey((v) => !v)} />
                   </TextField.Slot>
                 </SecretTextField>
                 {field.helperText && (

@@ -739,7 +739,31 @@ def test_the_stamps_and_r13_are_written_in_one_upsert_to_the_row_of_the_session_
 
 
 def counters(c, org: str) -> list[tuple]:
-    return [tuple(r) for r in c.execute("SELECT facet, record_type, origin, n, folded FROM kg.counts WHERE org_id = %s ORDER BY id", (org,))]
+    return [tuple(r) for r in c.execute("SELECT facet, record_type, origin, n, folded FROM kg.counts WHERE org_id = %s AND app_sk <> 0 ORDER BY id", (org,))]
+
+
+def write_marks(c, org: str) -> list[tuple]:
+    return [tuple(r) for r in c.execute("SELECT facet, n, folded FROM kg.counts WHERE org_id = %s AND app_sk = 0 ORDER BY id", (org,))]
+
+
+def test_every_statement_that_writes_the_records_or_the_links_adds_one_write_mark_in_its_org(pdb):
+    """kg_0034: each statement of a vetted writer that changes rows of kg.records or kg.links adds one mark (facet 0 under app_sk 0, n 1) in the writer's org and
+    transaction, under the per-org policy; a statement that touches no row adds none, and the counts of every connector are what they were."""
+    with conn(pdb) as c:
+        clean(c)
+        c.execute("DELETE FROM kg.counts")
+        call(c, "kg.w_records_upsert", ORG_A, rec_args((11, rec_values(deleted=False)), (12, rec_values(id="rec-2", deleted=False))))
+        assert write_marks(c, ORG_A) == [(0, 1, False)] and write_marks(c, ORG_B) == []                     # one statement, two rows: one mark
+        call(c, "kg.w_links_set", ORG_A, ([11], [1], [12]))
+        call(c, "kg.w_links_delete", ORG_A, ([11], [1], [12]))
+        call(c, "kg.w_links_delete", ORG_A, ([11], [1], [12]))                                  # nothing left to delete: no mark
+        call(c, "kg.w_records_delete", ORG_B, ([11],))                                          # another org's key: nothing of A's is touched
+        assert write_marks(c, ORG_A) == [(0, 1, False)] * 3 and write_marks(c, ORG_B) == []
+        assert counters(c, ORG_A) == [] and counters(c, ORG_B) == []                            # live, not decided yet: no count, marks or not
+        call(c, "kg.w_records_delete", ORG_A, ([11, 12],))
+        assert write_marks(c, ORG_A) == [(0, 1, False)] * 4
+        clean(c)
+        c.execute("DELETE FROM kg.counts")
 
 
 def test_a_write_of_the_records_adds_its_counter_deltas_in_the_writers_org_and_the_fold_writers_replace_them(pdb):
@@ -758,7 +782,7 @@ def test_a_write_of_the_records_adds_its_counter_deltas_in_the_writers_org_and_t
         assert counters(c, ORG_A) == [(1, None, None, 1, False)]
         call(c, "kg.w_records_delete", ORG_A, ([11],))
         assert counters(c, ORG_A) == [(1, None, None, 1, False), (1, None, None, -1, False)]
-        ids = [r[0] for r in c.execute("SELECT id FROM kg.counts WHERE org_id = %s", (ORG_A,))]
+        ids = [r[0] for r in c.execute("SELECT id FROM kg.counts WHERE org_id = %s AND app_sk <> 0", (ORG_A,))]
         assert call(c, "kg.w_counts_delete", ORG_B, (ids,)) == [(0,)]                                # another org's ids are not theirs to delete
         assert call(c, "kg.w_counts_delete", ORG_A, (ids,)) == [(2,)]
         assert call(c, "kg.w_counts_add", ORG_A, ([5], [0], [None], [None], [None], [None], [None], [0])) == [(1,)]
