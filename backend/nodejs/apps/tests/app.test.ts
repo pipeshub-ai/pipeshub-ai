@@ -1176,6 +1176,8 @@ describe('Application', () => {
         '/api/v1/missing.json',
         '/mcp',
         '/mcp/nope',
+        '/MCP/nope',
+        '/API/v1/does-not-exist',
       ]) {
         it(`answers a JSON 404, not the shell, for ${reqPath}`, () => {
           const res = callFallback(reqPath);
@@ -1187,7 +1189,7 @@ describe('Application', () => {
         });
       }
 
-      for (const reqPath of ['/sign-in', '/mcp-servers', '/api-toolsets', '/apiary']) {
+      for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {
           const res = callFallback(reqPath);
           expect(res.statusCode).to.equal(200);
