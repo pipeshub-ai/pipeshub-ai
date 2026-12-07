@@ -13,7 +13,8 @@ A call yields one :class:`GraphCallSample`:
   time ``run`` took minus the server's ``result_available_after``: connection acquisition plus one network round trip.
   ``None`` where it cannot be told apart.
 * ``loop_late_ms``: how long the event loop took to run a zero-delay callback scheduled when the call started, that is how
-  far behind the loop was while this call began. It is a probe, not the lateness of the resume itself.
+  far behind the loop was while this call began. It is a probe, not the lateness of the resume itself. The calls that start in
+  the same pass of the loop share one callback, timed from the first of them.
 * ``client_ms``: ``wall - server - pool``, floored at 0: result decoding, retries, session handling, waiting on the loop.
 * ``rows``, ``error`` (the exception's class name, never its text), ``writes`` and the server's update ``counters`` when the
   driver reports them (a hook can compare them with what a statement was meant to change).
@@ -47,8 +48,7 @@ import queue
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from app.utils import db_query_log
 
@@ -102,9 +102,10 @@ def metrics_enabled() -> bool:
     return os.environ.get("GRAPH_CALL_METRICS", "").strip().lower() not in _OFF
 
 
-@dataclass(frozen=True, slots=True)
-class GraphCallSample:
-    """One finished graph call: statement name and numbers, nothing the statement carried."""
+class GraphCallSample(NamedTuple):
+    """One finished graph call: statement name and numbers, nothing the statement carried.
+
+    A tuple, so it is immutable and cheap to build: one is made per graph call."""
 
     backend: str
     statement: str
@@ -499,6 +500,19 @@ class _NoCall:
 
 
 _NOOP = _NoCall()
+_PROBE_CONTEXT = contextvars.Context()  # the probe reads no context variable: no copy of the caller's context per call
+# The calls started in this pass of each loop, waiting for its one probe. Only that loop's thread touches its entry.
+# shortcut: a loop closed with its probe still queued stays here (one entry per such loop, never in a running service); use a
+# WeakKeyDictionary if short-lived loops ever make graph calls.
+_PROBES: dict[asyncio.AbstractEventLoop, list[GraphCall]] = {}
+
+
+def _probe(loop: asyncio.AbstractEventLoop, scheduled: float, calls: list[GraphCall]) -> None:
+    if _PROBES.get(loop) is calls:
+        del _PROBES[loop]
+    late_ms = (loop.time() - scheduled) * 1000.0
+    for call in calls:
+        call._late_ms = late_ms
 
 
 def not_measured() -> _NoCall:
@@ -528,11 +542,12 @@ class GraphCall:
         self._token = _CALL.set(self)
         loop = asyncio._get_running_loop()  # None, not an error, outside a loop
         if loop is not None:
-            loop.call_soon(self._probe, loop, loop.time())
+            batch = _PROBES.get(loop)
+            if batch is None:
+                batch = _PROBES[loop] = []
+                loop.call_soon(_probe, loop, loop.time(), batch, context=_PROBE_CONTEXT)
+            batch.append(self)
         self.started = time.perf_counter()
-
-    def _probe(self, loop: asyncio.AbstractEventLoop, scheduled: float) -> None:
-        self._late_ms = (loop.time() - scheduled) * 1000.0
 
     def note_server(self, server_ms: float | None, pool_ms: float | None = None) -> None:
         """What the driver reported; a retried call adds its attempts up."""
@@ -554,8 +569,10 @@ class GraphCall:
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> None:
         wall_ms = (time.perf_counter() - self.started) * 1000.0
-        with contextlib.suppress(ValueError):
+        try:
             _CALL.reset(self._token)
+        except ValueError:  # exited in another context than it entered; nothing of this call is bound there
+            pass
         try:
             self._finish(wall_ms, exc_type)
         except Exception:  # measuring never breaks the query
