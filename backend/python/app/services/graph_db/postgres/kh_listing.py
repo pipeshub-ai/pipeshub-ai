@@ -58,7 +58,7 @@ WITHIN_MAX = 10_000
 DEPTH_SCOPES_MAX = 8
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
-NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
+NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order with the search as a mark
 NAME_PROOF_MAX = 50_000     # rows (by key, live or not) a name search reads at most to prove it matches more than NAME_HITS_MAX (``_kh_name_hits``)
 NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) that size the proof: at least three quarters distinct rows, half of them live and matched
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
@@ -477,6 +477,7 @@ class KhListingMixin(PgBase):
         scope: list[int] | None = None
         deep: tuple[list[int], list[int], int] | None = None      # a depth bound too wide to carry as rows: each row's way up is part of the conditions
         crumbs: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+        named = None
         if scoped:
             # a start of this connector that is live, not hidden by a group above it and that the viewer may open (else the flatten's 404, as the browse's)
             if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or await self._kq(lambda tx: hidden_among(tx, org, hidden, [start["sk"]]), transaction) or start_id not in await admit([start_id]):
@@ -491,6 +492,11 @@ class KhListingMixin(PgBase):
             scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
             scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction)
+            # A search the index could not narrow walks the order with the search as a mark, as a depth bound too wide to carry: as a condition, one statement read the
+            # connector until it found a window of matches (a rare one, the whole connector), past the scan budget.
+            # shortcut: not in name order, whose window past a boundary reads the name index from the connector's start (``kgl.after``), so windows to a rare match
+            # read the connector quadratically; upgrade with the stored, indexed name prefix ``kgl.after`` names.
+            named = filters.get("search_query") if scope is None and sort_field != "name" else None
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
         if author_ids := kh_author_ids(filters):
@@ -498,19 +504,24 @@ class KhListingMixin(PgBase):
             # record the viewer cannot read.
             authored = await self._kh_author_scope(org, app_sk, author_ids, hidden, admit, transaction)
             scope = authored if scope is None else sorted(set(scope) & set(authored))
-        base, where = where_of(org, app_sk, app_doc, filters, hidden)
+            named = None      # a scope is read by its keys: the search is a condition of that read, not a window mark (``bare`` carries no keys)
+        base, where = where_of(org, app_sk, app_doc, {**filters, "search_query": None} if named else filters, hidden)
+        bare, name_mark = where, None
+        if named:      # the classes' undecided rows are still read with the search as a condition (``_kh_flat_viewer``), its parameter shared with the windows' mark
+            cond = kgl.filters_sql({"search_query": named}, base)
+            where, name_mark = where + cond, cond.removeprefix(" AND ")
         keys = None
         if scope is not None:
             keys = base.add(scope)
             where += f" AND r.sk = ANY({keys}::bigint[])"
         admitted_of = self._kh_admitted_of(sets, gset, admit)
         viewer = await self._kh_flat_viewer(sets, where, base, admit, gset, transaction, keys)
-        admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), where
+        admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), bare if named else where
         # A bound too wide to carry is no condition of the read: each window reads its candidates in the order (at most a window of them, whatever few lie within the
         # bound) and marks the ones that do (``hit``), so no statement reads further than its window and the scan budget below holds between windows.
-        within = kgl.within_sql(pbase, app_id, *deep) if deep is not None else None
+        within = kgl.within_sql(pbase, app_id, *deep) if deep is not None else name_mark
         scopes = None
-        if snapshot and deep is not None and max_depth <= DEPTH_SCOPES_MAX and sort_field == "name" and order == "ASC" and await self._kq(
+        if snapshot and deep is not None and max_depth <= DEPTH_SCOPES_MAX and (sort_field, order) in kgl.DEPTH_SORTS and await self._kq(
                 lambda tx: tx.fetchval(kgl.DEPTH_READY, org, app_sk), transaction):
             # The connector's stored depths are current in this snapshot (``kg.depth``): its rows are read by depth, one range per depth within the bound, and the rows of
             # depth 0 (not reached from the connector) as a range of their own, which each row's way up still decides (the mark). No row deeper than the bound is read. Only in the page's own

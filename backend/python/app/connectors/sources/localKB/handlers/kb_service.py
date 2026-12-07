@@ -77,7 +77,7 @@ from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.common.record_visibility import RecordVisibility, is_live_record
-from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH, RESTORED_AT_FIELD
+from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH, RESTORED_AT_FIELD, STRAND_REPUBLISH_FIELD
 from app.services.storage_documents import KB_UPLOADS_PREFIX, StorageDocuments, StorageUploadError
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
@@ -2444,6 +2444,8 @@ class KnowledgeBaseService:
                 "indexingStatus": ProgressStatus.NOT_STARTED.value,
                 "queuedAtTimestamp": now,
                 RESTORED_AT_FIELD: now,
+                # The upload the stranded sweep may re-send: its seek is keyed on this.
+                STRAND_REPUBLISH_FIELD: True,
             }
             items = [
                 {

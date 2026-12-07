@@ -144,3 +144,13 @@ async def test_store_outage_raises(kit: cases.Kit) -> None:
             yield
 
     await cases.check_store_outage_raises(kit, down)
+
+
+@pytest.mark.parametrize("author", ["sam", "priya"])
+async def test_author_ids_with_a_search_the_name_read_gives_up_on(kit: cases.Kit, monkeypatch: pytest.MonkeyPatch, author: str) -> None:
+    """A search the name index cannot narrow pages with the search as a mark, out of name order; under the Author filter the rows are the
+    author's records only, a condition of the read: Sam wrote no Q record, Priya wrote all five."""
+    await cases.load(kit)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)
+    got = sorted(await cases.listing(kit, "arjun", author_ids=[kit.id(author)], sort_by="updatedAt", q="q"))
+    assert got == ([] if author == "sam" else ["Q1", "Q2", "Q3", "Q4", "Q5"]), got

@@ -291,7 +291,7 @@ def rows_of(pages: list[tuple[Any, ...]]) -> list[str]:
     return [name for page in pages for name in page[0]]
 
 
-async def listing(kit: Kit, viewer: str, *, author_ids: list[str] | None, limit: int = 100, **filters: Any) -> list[str]:  # noqa: ANN401
+async def listing(kit: Kit, viewer: str, *, author_ids: list[str] | None, limit: int = 100, sort_by: str = "name", **filters: Any) -> list[str]:  # noqa: ANN401
     """Every row the global Knowledge listing gives ``viewer`` under the filters, by name, paged by cursor (each page's
     applied filters must still carry the authors)."""
     hub = KnowledgeHubService(logger, kit.provider, _Config())
@@ -300,7 +300,7 @@ async def listing(kit: Kit, viewer: str, *, author_ids: list[str] | None, limit:
     for _ in range(100):
         with kit.scope(kit.org_a):
             page = await hub.get_nodes(
-                user_id=f"tok-{kit.id(viewer)}", org_id=kit.org_a, limit=limit, sort_by="name", sort_order="asc",
+                user_id=f"tok-{kit.id(viewer)}", org_id=kit.org_a, limit=limit, sort_by=sort_by, sort_order="asc",
                 **({"cursor": cursor} if cursor else {"author_ids": author_ids, "flattened": True, **filters}),
             )
         assert page.success, page.error
