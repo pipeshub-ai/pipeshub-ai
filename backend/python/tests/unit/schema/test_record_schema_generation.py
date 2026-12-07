@@ -47,13 +47,14 @@ PINNED = {
     11: "c2f82220969ae267736beffe33e46da205b7a7b49eaf001e113c01a9a8a1e537",  # + sourceAttributes
     # Work-fields builds stamped 11 for their own rule; 12 is above it.
     12: "b6101eee3bcea3edff6dea846da04c33f9c80a5903160f66f7871b25c0d36cc0",  # recordType + RELEASE, ITERATION
-    # Builds of this change made before it moved above main's generation stamped 13, with one of two rules: most of those commits wrote
-    # `375180d3...` (the owed fields without `owedSince`), and a few wrote this one (with it). Neither is pinned as a current rule: the current
-    # generation is above both, so a database stamped 13 is widened to the current rule (RecordSchemaGuard.ensure_wide) whichever it carries.
-    13: "07726cf93e12dd46373b06e8c5c7285393248f88abb7d6817c400cd659471fce",  # an earlier build of the owed-enrichment change (+ classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince)
-    14: "d3a722d5a601892f9b6060acfebdff122b0de81fe36fce725cc9a4999b510529",  # + classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince (an earlier build of this change: its rule before main took 12; stamped 14)
-    # This change on top of main's 12: its owed fields as well (an earlier build had them at 12 with `d3a722d5...`, a rule main's 12 does not share).
-    15: "2d04ee5e4006726a69f9d20a6b6ee86979a87ff3a327d797a565920204484f69",  # + the owed fields, duplicateReconcileToken, owedSince, on top of main's 12
+    # Stamped by builds of the stranded-record sweep change before main took 12 (work fields): databases such builds stamped must still take the merged rule.
+    # The 12 those builds stamped (02953de361203b0e10d95777f35ad0e412c04276adc6dd0aa18ff7747eb132af: + deferralPending, strandRepublish, waitingMarker) collides
+    # with main's 12 above and is recorded here only.
+    13: "f6e24a87e021c59d3c1a2ade836c6a311c97f93d6000b1a0cfb35c23a1d2315e",  # a build of this change: 10 and the sweep fields, before main's 11
+    14: "3efb6c1e25f962d46a5473d43ec9c20429105c51191db3a6caf2e77204874bdc",  # a build of this change: 11 (sourceAttributes) and the sweep fields
+    15: "988730eeda8045bf2d211ba2168a43b5abcaf503fde3a30ac27cc69bf89ea377",  # 12 (main's work fields) and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish)
+    # The stranded-record sweep's fields (15) and the owed-enrichment fields together: the rule that both changes need, landed second.
+    16: "91beec4fb1e71e9e314974733c5106682d9eaa2478ec905dcb7306f4173e8133",  # 15 plus classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

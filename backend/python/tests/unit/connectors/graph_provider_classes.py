@@ -71,7 +71,7 @@ READS = frozenset("""
     get_virtual_record_holders get_virtual_record_ids_for_record_ids get_virtual_record_ids_in_use has_nodes_by_filters
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
-    list_unsupported_page get_records_with_refresh_intent
+    list_unsupported_page get_records_with_refresh_intent get_waiting_record_page get_waiting_split_page mark_waiting_records get_virtual_record_mappings_page
     accepts_owed_copy_fields has_owed_copy_schema_gate
     get_extraction_waiting_page owed_copies_due owed_copies_for_revision stage_states_followers_due
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds

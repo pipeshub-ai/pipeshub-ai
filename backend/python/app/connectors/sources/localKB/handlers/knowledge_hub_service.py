@@ -466,10 +466,11 @@ class KnowledgeHubService:
                 secret,
             )
 
-        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go.
+        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go, both ways
+        # (every row between the cursor and ``resume`` was looked at and is not listed, so the way back starts at ``resume`` too).
         resume = part.get("resume")
-        next_edge = (rows[-1] if rows else None) if direction == "prev" else (resume or (rows[-1] if rows else None))
-        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else None)
+        next_edge = (rows[-1] if rows else resume) if direction == "prev" else (resume or (rows[-1] if rows else None))
+        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else resume)
         next_cursor = issue(next_edge, "next", seen_before + len(rows)) if next_edge and has_next else None
         prev_cursor = issue(prev_edge, "prev", seen_before) if prev_edge and has_prev else None
         return SearchPage(
