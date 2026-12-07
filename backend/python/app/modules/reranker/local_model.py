@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from app.services.resource_governor.probe import effective_cpu_count
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -20,7 +21,8 @@ if TYPE_CHECKING:
 
 logger = create_logger("local_reranker")
 
-# The CPU default: 0.5 s p95 for 16 passages x 320 tokens on 2 cores (OpenVINO int8), +0.01-0.02 nDCG@10 on English.
+# The CPU default: about 18 ms per passage of 320 tokens on 4 threads (OpenVINO int8; 35 ms on 2), +0.01-0.02 nDCG@10
+# on English.
 CPU_RERANKER_MODEL: Final = "cross-encoder/ettin-reranker-32m-v1"
 # Pinned: a new upload of the model must not change scores, files or the code path under a running install.
 CPU_RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
@@ -53,7 +55,8 @@ class LocalReranker:
         cache_root: Path | None = None,
         loader: Callable[[str], Any] | None = None,
     ) -> None:
-        self._threads = threads or _positive_int_env("EMBEDDING_SERVER_RERANK_THREADS", 2)
+        # Never more threads than the CPUs this process may use (affinity, cgroup quota).
+        self._threads = min(threads or _positive_int_env("EMBEDDING_SERVER_RERANK_THREADS", 4), effective_cpu_count())
         self._slots = asyncio.Semaphore(max_concurrency or _positive_int_env("EMBEDDING_SERVER_RERANK_CONCURRENCY", 1))
         self._cache_root = cache_root
         self._loader = loader or self._load

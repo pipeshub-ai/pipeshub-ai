@@ -128,8 +128,27 @@ class TestOpenVinoRuntime:
         assert got.max_seq_length == 8192
 
 
+@pytest.fixture
+def usable_cpus(monkeypatch) -> Iterator:
+    """Set the CPUs this process may use: ``usable_cpus(affinity, quota)``, ``quota`` as cgroup ``cpu.max`` CPUs."""
+    import app.services.resource_governor.probe as probe
+
+    def _set(affinity: int, quota: float | None = None) -> None:
+        monkeypatch.setattr(probe.os, "sched_getaffinity", lambda _pid: set(range(affinity)), raising=False)
+        monkeypatch.setattr(probe, "_cgroup_v2_cpu_quota", lambda: quota)
+        monkeypatch.setattr(probe, "_cgroup_v1_cpu_quota", lambda: None)
+        monkeypatch.delenv("PIPESHUB_CONTAINER_CPUS", raising=False)
+        probe._resolve_effective_cpus.cache_clear()
+
+    _set(64)
+    yield _set
+    probe._resolve_effective_cpus.cache_clear()
+
+
+@pytest.mark.usefixtures("usable_cpus")
 class TestOpenVinoThreads:
-    """The OpenVINO embedder's threads per encode: EMBEDDING_SERVER_THREADS, else what torch uses (OMP_NUM_THREADS)."""
+    """The OpenVINO embedder's threads per encode: EMBEDDING_SERVER_THREADS, else what torch uses (OMP_NUM_THREADS),
+    never more than the CPUs the process may use."""
 
     def _attached_threads(self, monkeypatch) -> int:
         from app.embedding_main import ModelManager
@@ -144,6 +163,19 @@ class TestOpenVinoThreads:
         monkeypatch.setenv("OMP_NUM_THREADS", "2")
         monkeypatch.setenv("EMBEDDING_SERVER_THREADS", "14")
         assert self._attached_threads(monkeypatch) == 14
+
+    @pytest.mark.parametrize(
+        ("affinity", "quota", "expected"),
+        [(16, None, 16), (64, 6.0, 6), (64, 2.5, 2), (8, 12.0, 8), (64, None, 62)],
+        ids=["cpuset", "cpu_max_quota", "fractional_quota", "affinity_under_quota", "whole_host"],
+    )
+    def test_the_setting_is_clamped_to_the_cpus_the_process_may_use(
+        self, monkeypatch, usable_cpus, affinity, quota, expected,
+    ) -> None:
+        # A host-sized value (cores - 2 on a 64-core host) in a container pinned to fewer CPUs or given a quota.
+        monkeypatch.setenv("EMBEDDING_SERVER_THREADS", "62")
+        usable_cpus(affinity, quota)
+        assert self._attached_threads(monkeypatch) == expected
 
     @pytest.mark.parametrize("value", [None, "", "0", "many"])
     def test_without_a_valid_setting_it_runs_as_today(self, monkeypatch, value) -> None:

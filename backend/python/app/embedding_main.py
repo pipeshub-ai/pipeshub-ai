@@ -100,9 +100,12 @@ def _omp_threads_per_encode() -> int:
 
 def _openvino_threads() -> int:
     """Threads the OpenVINO embedder runs one encode on: ``EMBEDDING_SERVER_THREADS``, else as torch does. Encodes on
-    the one compiled model wait for each other, so this, not the encode slots, is what spreads an encode over cores."""
+    the one compiled model wait for each other, so this, not the encode slots, is what spreads an encode over cores.
+    Never more than the CPUs this process may use (affinity, cgroup quota): a value sized to the host oversubscribes a
+    pinned or capped container."""
     raw = (os.getenv("EMBEDDING_SERVER_THREADS") or "").strip()
-    return int(raw) if raw.isdecimal() and int(raw) > 0 else _omp_threads_per_encode()
+    wanted = int(raw) if raw.isdecimal() and int(raw) > 0 else _omp_threads_per_encode()
+    return min(wanted, effective_cpu_count())
 
 
 def _planned_slots() -> int | None:
