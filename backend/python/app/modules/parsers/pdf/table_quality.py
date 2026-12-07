@@ -358,6 +358,7 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
     split = len(split_lines)
     frag = sum(1 for row in c.cells[1:] if row and not row[0][2].strip() and any(t.strip() for _, _, t in row[1:]))
     under = 0
+    wide = False  # a body gap lines up with a header channel that is itself wide
     hch: list[tuple[float, float]] = []
     hl = 8.0
     if len(c.rows) >= 2:
@@ -378,10 +379,13 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
                     ws = [w for w in ln["w"] if x0 - 0.5 <= cx(w) <= x1 + 0.5]
                     for a_, b_ in zip(ws, ws[1:]):
                         ga, gb = float(a_["x1"]), float(b_["x0"])
-                        if gb - ga >= UNDER_SPLIT_GAP * ln["h"] and any(min(gb, hb) > max(ga, ha) for ha, hb in hch):
+                        if gb - ga < UNDER_SPLIT_GAP * ln["h"]:
+                            continue
+                        matched = [(ha, hb) for ha, hb in hch if min(gb, hb) > max(ga, ha)]
+                        if matched:
                             hit = True
+                            wide = wide or any(hb - ha >= WIDE_HEADER_CHANNEL * hl for ha, hb in matched)
             under += hit
-    wide = under >= 1 and len(c.rows) >= 2 and any(b_ - a_ >= WIDE_HEADER_CHANNEL * hl for a_, b_ in hch)
     d: dict[str, Any] = {
         "word_split": split, "xcross": f["xcross"], "fragment_rows": frag / max(1, len(c.cells) - 1), "under_split": under,
     }

@@ -139,3 +139,22 @@ def test_a_line_on_the_edge_of_two_rows_counts_once_as_a_split_line() -> None:
                 [["a", "b"], ["a", "b"]], (xs[0], 0.0, xs[-1], 20.0))
     words = [word("straddling", 90.0, 6.0, 20.0)]  # centre 10: on the edge of both rows, across the cut at 100
     assert tq.defects(c, words, [], [], c.bbox)["word_split"] == 1
+
+
+def _one_stray_gap(body_gap_at: float) -> dict:
+    """A two-column grid cut at 200 whose header has a narrow channel (25-40) and a wide one (60-100) the grid does
+    not cut, and one body row with a gap of three line heights under *body_gap_at*."""
+    header = [word("Alpha", 0.0, 0.0), word("Beta", 40.0, 0.0), word("Gamma", 100.0, 0.0), word("Delta", 250.0, 0.0)]
+    body = [word("x", body_gap_at - 25.0, 12.0), word("y", body_gap_at + 5.0, 12.0)]
+    c = tq.Cand("t", 2, [(0.0, 10.0), (12.0, 22.0)], [[(0.0, 200.0, ""), (200.0, 400.0, "")]] * 2, 2,
+                [["", ""], ["", ""]], (0.0, 0.0, 400.0, 22.0))
+    words = header + body
+    c.f = {"xcross": 0.0}
+    return tq.defects(c, words, [], [], c.bbox)
+
+
+def test_one_stray_body_gap_counts_only_when_the_header_channel_it_lines_up_with_is_wide() -> None:
+    narrow = _one_stray_gap(32.0)  # under the 25-40 channel only
+    assert narrow["under_split"] == 1 and not narrow["strong"]
+    wide = _one_stray_gap(80.0)  # under the 60-100 channel
+    assert wide["under_split"] == 1 and wide["strong"]
