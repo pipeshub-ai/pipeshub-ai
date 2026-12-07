@@ -214,12 +214,6 @@ async function startBranch(slotId: string): Promise<void> {
   }
   const store = useChatStore.getState();
   const branchSlotId = store.createSlot(branchConvId);
-  // createSlot can evict a background primary at the slot limit, which ends the turn before branchConvId is recorded.
-  if (turnOf(slotId)?.turnId !== turnId) {
-    evictBranchSlot(branchSlotId, false);
-    void CompareApi.choose(parentConvId, 'primary').catch(() => undefined);
-    return;
-  }
   store.updateSlot(branchSlotId, { isInitialized: true, hasLoaded: true, isOwner: true, sharedWith: [] });
   patchTurn(slotId, turnId, { phase: 'ready', branchConvId, branchSlotId });
   sendBranch(slotId);

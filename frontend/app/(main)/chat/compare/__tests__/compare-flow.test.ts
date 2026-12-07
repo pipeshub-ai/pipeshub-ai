@@ -32,6 +32,9 @@ const { useCompareStore } = await import('../compare-store');
 const controller = await import('../compare-controller');
 const { columnStatus } = await import('../column-state');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
+const { MAX_SLOTS } = await import('../../types');
+const { queueSend } = await import('../../utils/queued-send');
+const { sendNextQueued } = await import('../../utils/send-when-free');
 
 const fetchMock = vi.fn<typeof fetch>();
 const initialChat = useChatStore.getState();
@@ -481,6 +484,33 @@ describe('leaving the comparison', () => {
     expect(api.count('POST /api/v1/conversations/branch-1/cancel')).toBe(0);
     expect(api.count('POST /api/v1/conversations/conv-1/cancel')).toBe(0);
     expect(events).not.toContain('choose primary');
+  });
+
+  it('keeps both slots of an unchosen turn when the slot limit evicts others', async () => {
+    enableCompare();
+    await runToCompletion();
+    const branchSlotId = turn()!.branchSlotId!;
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+    for (let i = 0; i < MAX_SLOTS * 2; i += 1) useChatStore.getState().createSlot(`conv-fill-${i}`);
+
+    expect(slotOf(primarySlotId)).toBeDefined();
+    expect(slotOf(branchSlotId)).toBeDefined();
+    expect(turn()?.branchSlotId).toBe(branchSlotId);
+    expect(events).not.toContain('choose primary');
+  });
+
+  it('settles the unchosen turn before a queued question goes out', async () => {
+    enableCompare();
+    await runToCompletion();
+    events.length = 0;
+    streams[PRIMARY] = planOf(finish('conv-1', 'Second answer', MODEL_A));
+    expect(queueSend(primarySlotId, { query: 'And Q4?' })).toBe(true);
+
+    expect(sendNextQueued(primarySlotId)).toBe(false);
+
+    await vi.waitFor(() => expect(events).toContain(`stream ${PRIMARY}`));
+    expect(events.indexOf('choose primary')).toBeLessThan(events.indexOf(`stream ${PRIMARY}`));
+    expect(turn()).toBeUndefined();
   });
 
   it('removes a branch that finished being created after the turn was dropped', async () => {
