@@ -680,8 +680,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         """Ids of the accounts that are shared mailboxes, so none is synced as its own user's mailbox.
 
         An account stays a shared mailbox when Exchange can't be read (or the app lost its permission), so the
-        ids from the last listing are used then: an owner grant would replace its holders' access. They are kept
-        in a sync point that a full sync keeps too, so a listing that fails during a full sync still has them.
+        ids from the last listing are used then: synced as a user's mailbox, its owner grant would replace its
+        holders' access. They are kept in a sync point that a full sync keeps too. This only classifies: a failed
+        listing marks the run incomplete, so stored mail keeps its access; without the permission, shared
+        mailboxes are not synced and a full sync unlinks their mail, as when the filter leaves one out.
         """
         key = generate_record_sync_point_key(
             OutlookSyncPointKeys.RECORD_TYPE_SHARED_MAILBOXES, OutlookSyncPointKeys.SEGMENT_SHARED_MAILBOX_INVENTORY, "all",
