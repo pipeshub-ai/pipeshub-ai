@@ -55,7 +55,7 @@ async def check_hidden_collection_grep_scope(graph: IGraphDBProvider) -> None:
     try:
         with for_org(org, job="test"):
             await graph.batch_upsert_nodes([{
-                "_key": org, "name": org, "accountType": "business", "isActive": True, "createdAtTimestamp": 1,
+                "_key": org, "name": org, "accountType": "individual", "isActive": True, "createdAtTimestamp": 1,
             }], ORGS)
             await graph.batch_upsert_nodes([{
                 "_key": key, "orgId": org, "name": f"Name {key}", "type": app_type, "appGroup": app_type,
