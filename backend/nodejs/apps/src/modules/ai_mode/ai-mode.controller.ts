@@ -487,6 +487,13 @@ export const updateAiMode =
     let keepAlive: NodeJS.Timeout | undefined;
     try {
       const body = req.body as ModeRequest;
+      // Attached before the first await, so a client that leaves during the reads below is seen too. An object,
+      // not a `let`: the close listener sets it while the job awaits. A socket's close is emitted outside any
+      // request: the listener runs in the request it was attached in.
+      const client = { aborted: false };
+      onBound(res, 'close', () => {
+        if (!res.writableEnded) client.aborted = true;
+      });
       const repo = new AiModelsConfigRepository(store);
       const { config: doc, digest } = await repo.readWithDigest();
       await refuseUnlessAllowed(body, doc, currentOrg(), env);
@@ -516,12 +523,6 @@ export const updateAiMode =
 
       startStream(res);
       streaming = true;
-      // An object, not a `let`: the close listener sets it while the job awaits.
-      const client = { aborted: false };
-      // A socket's close is emitted outside any request: the listener runs in the request it was attached in.
-      onBound(res, 'close', () => {
-        if (!res.writableEnded) client.aborted = true;
-      });
       // The tick only writes a comment to this response, so it carries no org (the detached_work rule).
       keepAlive = detachedInterval(
         () => res.write(': keep-alive\n\n'),

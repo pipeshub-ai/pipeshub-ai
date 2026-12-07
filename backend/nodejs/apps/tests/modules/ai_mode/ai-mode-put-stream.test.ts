@@ -295,6 +295,41 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(published()).to.deep.equal([])
   })
 
+  it('a client that leaves while the settings are first read stops the job before anything is saved', async () => {
+    const p = await preview('cpu')
+    const before = kv.values.get(configPaths.aiModels)
+    const realGet = kv.get.bind(kv)
+    let reading!: () => void
+    const started = new Promise<void>((resolve) => (reading = resolve))
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    sinon.stub(kv, 'get').callsFake(async (key: string) => {
+      if (key === configPaths.aiModels && reading) {
+        const first = reading
+        reading = undefined as never
+        first()
+        await held
+      }
+      return realGet(key)
+    })
+    const controller = new AbortController()
+    const sent = fetch(`${s.origin}/api/v1/configurationManager/ai-mode`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: p.diffHash }),
+      signal: controller.signal,
+    }).catch(() => undefined)
+    await started
+    controller.abort()
+    await sent
+    // Let the server see the socket close before the read returns.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+    expect(published()).to.deep.equal([])
+  })
+
   it('a save whose reply was lost after it landed ends done{reconciled:true, audited:false} and still publishes', async () => {
     const p = await preview('cpu')
     sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, _expected: unknown, next: unknown) => {
