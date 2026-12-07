@@ -576,6 +576,10 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
     # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
     SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
                 "the prompt library is off for the test org"),
+    # ee/modules/auth/routes/saml.routes.ts (SAML_NOT_AVAILABLE): after the admin check, while the
+    # licence key does not cover SSO. A member is still refused by the admin check first.
+    SwitchedOff(f"{_CM}/authConfig/sso", 403, "SAML single sign-on is not available",
+                "SAML single sign-on is not licensed on this stack"),
 )
 
 # Rows a downstream build adds (helper/suite_extensions.py). Last, so the
