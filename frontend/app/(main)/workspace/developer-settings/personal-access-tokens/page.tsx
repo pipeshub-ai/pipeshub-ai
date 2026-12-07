@@ -1,18 +1,20 @@
 'use client';
 
+import { ListTableSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Flex, Heading, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KnowledgeLimitSummary } from '@/app/components/knowledge-limit';
 import { EntityEmptyState, ConfirmationDialog } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { asArray } from '@/lib/utils/safe';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '../../components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '../../components/settings-page-container';
 import { PatApi } from './api';
 import type { PatListItem } from './types';
 import { CreatePatPanel } from './components/create-pat-panel';
@@ -45,6 +47,7 @@ function formatExpiry(value: string, locale: string | undefined, neverLabel: str
 function PersonalAccessTokensPageContent() {
   const { t, i18n } = useTranslation();
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const addToast = useToastStore((s) => s.addToast);
 
@@ -78,11 +81,7 @@ function PersonalAccessTokensPageContent() {
     try {
       setTokens(await readTokens());
     } catch (err: unknown) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : t('workspace.personalAccessTokens.errorGeneric');
-      setError(message);
+      setError(loadFailureText(t('workspace.personalAccessTokens.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }
@@ -110,12 +109,8 @@ function PersonalAccessTokensPageContent() {
       });
       setRevokeTarget(null);
       void fetchTokens();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.personalAccessTokens.revoke.errorTitle'),
-        duration: 4000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.personalAccessTokens.revoke.errorTitle'));
     } finally {
       setIsRevoking(false);
     }
@@ -170,7 +165,7 @@ function PersonalAccessTokensPageContent() {
         align="start"
         wrap="wrap"
         gap="3"
-        style={{ paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP, paddingBottom: 'var(--space-5)' }}
+        style={{ paddingTop: pagePaddingTop, paddingBottom: 'var(--space-5)' }}
       >
         <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -193,8 +188,8 @@ function PersonalAccessTokensPageContent() {
 
       <Flex direction="column" style={{ flex: 1, minHeight: 0, width: '100%' }}>
         {isLoading && (
-          <Flex align="center" justify="center" style={{ flex: 1, padding: 'var(--space-6)' }}>
-            <LottieLoader variant="loader" size={48} showLabel />
+          <Flex direction="column" style={{ paddingTop: 'var(--space-2)', paddingBottom: 'var(--space-4)' }}>
+            <ListTableSkeleton flex={[2, 2, 1, 1, 1]} actionsWidth={72} rows={8} />
           </Flex>
         )}
 

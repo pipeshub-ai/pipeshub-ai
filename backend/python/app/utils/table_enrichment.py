@@ -28,14 +28,16 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from logging import Logger
 from typing import Any, Optional
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
+from pydantic import ValidationError
 
 from app.core.org_context import spawn_in_request
 from app.exceptions.non_retryable import NonRetryableError
@@ -66,6 +68,7 @@ from app.utils.concurrency import (
     max_table_rows_for_llm,
     table_row_batch_size,
 )
+from app.utils.cooperative_yield import CooperativeYield
 from app.utils.indexing_metrics import (
     note_degraded_rows,
     note_rows_over_budget,
@@ -76,6 +79,10 @@ from app.utils.llm import LLMNotConfiguredError, get_llm_for_role
 from app.utils.streaming import invoke_with_structured_output_and_reflection
 from app.utils.table_row_memory import (
     StoredTable,
+    best_stored_table,
+    dict_row_digest,
+    kept_texts,
+    paced_dict_row_digest,
     previous_row_texts,
     row_digest,
     with_row_digest,
@@ -162,6 +169,9 @@ class TableEnrichmentResult:
     #: The whole table fell back (its summary and headers could not be had). Only this counts
     #: against a record; rows that fell back do not, as before.
     failed: bool = False
+    #: Why a whole-table fallback happened when a model call raised; None when the model's
+    #: answer was the problem. The record is retried only for a call that failed.
+    error: BaseException | None = None
     #: Per data row, the digest its row block stores (``table_row_memory``), so the next update can keep its text; ``None`` for a
     #: row whose text is plain, which is described again then. Empty when no row was described.
     row_digests: list[Optional[str]] = field(default_factory=list)
@@ -620,7 +630,7 @@ async def describe_row_dicts(
     for reason, count in run.rows_by_reason.items():
         note_degraded_rows(reason, count)
     return [
-        t if _usable(t) else indexing_helpers.generate_simple_row_text(rows_data[i])
+        t if _usable(t) else PlainRowText(indexing_helpers.generate_simple_row_text(rows_data[i]))
         for i, t in enumerate(texts)
     ]
 
@@ -739,26 +749,33 @@ async def _summary_and_headers_call(
 
 
 async def _stored_texts_for(rows: Sequence[Sequence[str]], known_header_row_count: Optional[int]) -> Optional[StoredTable]:
-    """The rows of the stored table that can give this one the most texts, when this delivery offered any; ``None`` otherwise (no
-    update, a table the stored version did not have, or two stored tables that tie, where neither is surely this one). Only one
-    stored table is used, so a row equal to one of another table never takes that table's wording. Where the model decides the
-    header, a row is looked for both ways."""
+    """The rows of the stored table that can give this one the most texts (``best_stored_table``), when this delivery offered any;
+    ``None`` otherwise. Where the model decides the header, a row is looked for both ways."""
     tables = await previous_row_texts()
     if not tables:
         return None
     hypotheses = (1 if known_header_row_count else 0,) if known_header_row_count is not None else (0, 1)
-    best, best_shared, tied = None, 0, False
-    for header_rows in hypotheses:
-        header = rows[0] if header_rows else None
-        counts = Counter(row_digest(header, row) for row in rows[header_rows:])
-        for table in tables:
-            # A repeated row counts as many times as both versions hold it, never more than the stored table can give.
-            shared = sum(min(n, len(table.get(digest, ()))) for digest, n in counts.items())
-            if shared > best_shared:
-                best, best_shared, tied = table, shared, False
-            elif shared and shared == best_shared and table is not best:
-                tied = True
-    return None if tied else best
+    return best_stored_table(
+        tables, [[row_digest(rows[0] if header_rows else None, row) for row in rows[header_rows:]] for header_rows in hypotheses]
+    )
+
+
+async def stored_row_texts(
+    rows: Sequence[Mapping[str, Any]], pacer: CooperativeYield | None = None,
+) -> tuple[list[str], list[Optional[str]]]:
+    """For a table given as one dict per row (CSV, Excel): each row's digest, and the text the stored version gave each row
+    (``None`` for a row it did not have, and for every row when this delivery offered none). Only the rows without a text
+    need describing. With ``pacer``, the event loop runs while they are hashed, inside a wide row too."""
+    digests = [dict_row_digest(row) if pacer is None else await paced_dict_row_digest(row, pacer) for row in rows]
+    tables = await previous_row_texts()
+    return digests, kept_texts(best_stored_table(tables, [digests]) if tables else None, digests)
+
+
+class PlainRowText(str):
+    """A row's plain ``column: value`` text, given where the model did not describe the row. Such a row gets no digest, so the
+    next update describes it again instead of keeping the plain text."""
+
+    __slots__ = ()
 
 
 async def enrich_table_grid(
@@ -809,13 +826,14 @@ async def enrich_table_grid(
     if llm is None:
         return _plain_enrichment(rows, header_rows, known_headers or [], degraded=False)
 
-    def whole_table_fallback(reason: str) -> TableEnrichmentResult:
+    def whole_table_fallback(reason: str, error: BaseException | None = None) -> TableEnrichmentResult:
         # The unknown-header path has no header row to trust here: summary and headers
         # are exactly what failed.
         note_table_result(succeeded=False, degraded=True, reason=reason)
         note_degraded_rows(reason, len(rows) - header_rows)
         failed = _plain_enrichment(rows, header_rows, known_headers or [], degraded=True)
         failed.failed = True
+        failed.error = error
         return failed
 
     stored = await _stored_texts_for(rows, known_header_row_count) if describe_rows else None
@@ -833,7 +851,7 @@ async def enrich_table_grid(
         return whole_table_fallback("parse")
     except Exception as e:
         logger.warning(f"Table enrichment call failed: {e}")
-        return whole_table_fallback("error")
+        return whole_table_fallback("error", e)
 
     summary = ((parsed.summary if parsed else "") or "").strip()
     llm_headers = list(parsed.headers) if parsed and parsed.headers else []
@@ -842,7 +860,7 @@ async def enrich_table_grid(
     # headers). Whatever it gave is kept; the missing parts are asked for on their own.
     summary_lost: Optional[str] = None
     if not summary or not (known or llm_headers):
-        followup_error = False
+        followup_error: BaseException | None = None
         try:
             extra = await _summary_and_headers_call(llm, first_batch, known_headers)
         except NonRetryableError:
@@ -851,7 +869,7 @@ async def enrich_table_grid(
             extra = None  # an unusable reply, already reported, not a failed call
         except Exception as e:
             logger.warning(f"Table summary call failed: {e}")
-            extra, followup_error = None, True
+            extra, followup_error = None, e
         if extra is not None:
             if not summary:
                 summary = (extra.summary or "").strip()
@@ -861,9 +879,9 @@ async def enrich_table_grid(
         if not (known or llm_headers) or (not summary and parsed is None and stored is None):
             # Nothing of the first reply to keep (it did not parse), or no header decision on the
             # unknown path, where the header row cannot be told from data: the table falls back.
-            return whole_table_fallback("error" if followup_error else "parse")
+            return whole_table_fallback("error" if followup_error is not None else "parse", followup_error)
         if not summary:
-            summary_lost = "error" if followup_error else "parse"
+            summary_lost = "error" if followup_error is not None else "parse"
 
     if known:
         headers = known_headers or list(llm_headers)
@@ -979,9 +997,7 @@ async def _describe_unmatched(
     batch_size: int,
 ) -> tuple[list[Optional[str]], _Run]:
     """Every data row's description: a row the stored version had keeps its text, the others are described in batches."""
-    left = {digest: iter(texts) for digest, texts in stored.items()}
-    # A repeated row takes the stored texts of its repeats in order, one each; a repeat more than were stored is described.
-    texts: list[Optional[str]] = [next(left.get(digest, iter(())), None) for digest in digests]
+    texts = kept_texts(stored, digests)
     pending = [i for i, text in enumerate(texts) if text is None]
     batches = [pending[i : i + batch_size] for i in range(0, len(pending), batch_size)]
     run = _Run(llm, summary, logger, RetryBudget.for_batches(len(batches)))
@@ -1057,7 +1073,7 @@ async def enrich_tables(
             rows = normalize_grid(grid)
             enriched.append(
                 TableEnrichmentResult(
-                    descriptions=_simple_texts(rows, []), degraded=True, failed=True
+                    descriptions=_simple_texts(rows, []), degraded=True, failed=True, error=result
                 )
             )
             # enrich_table_grid already noted success/failure; gather exceptions did not.
@@ -1148,6 +1164,7 @@ async def _enhance_one_table(
     logger: Logger,
     *,
     describe_rows: bool = True,
+    causes: list[BaseException] | None = None,
 ) -> Optional[bool]:
     """Fill in one TABLE BlockGroup's summary/headers/row text in place.
 
@@ -1199,6 +1216,8 @@ async def _enhance_one_table(
         raise
     except Exception as e:
         logger.warning(f"Table {table_group.index} enrichment failed: {e}")
+        if causes is not None:
+            causes.append(e)
         enrichment = None
 
     def _fallback_text(rb: Any) -> str:  # noqa: ANN401
@@ -1236,7 +1255,40 @@ async def _enhance_one_table(
             rb.data.setdefault("row_natural_language_text", _fallback_text(rb))
 
     # Row or summary fallbacks leave the table counted as enriched; only a table that fell back as a whole fails.
+    if enrichment.failed and enrichment.error is not None and causes is not None:
+        causes.append(enrichment.error)
     return not enrichment.failed
+
+
+_BAD_ANSWER_ERRORS: tuple[type[BaseException], ...] = (
+    ValidationError, OutputParserException, json.JSONDecodeError,
+)
+
+
+def _model_failed(causes: Sequence[BaseException]) -> BaseException | None:
+    """The first failure that was not a bad answer, or None when the model only answered badly.
+
+    An answer that does not parse gets the same answer on a retry. Anything else (the provider
+    down, a rejected key, an error of unknown kind) is kept, so the record is retried and its
+    reason names the model's problem (see ``to_user_reason``).
+    """
+    return next((c for c in causes if not _is_bad_answer(c)), None)
+
+
+def _is_bad_answer(exc: BaseException) -> bool:
+    """Only the error and what it was raised ``from``, every one of them a parse error.
+
+    ``__context__`` is not followed: a timeout or an outage on a reflection retry is raised
+    while the first answer's parse error is being handled, so that parse error is its context.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if not isinstance(current, _BAD_ANSWER_ERRORS):
+            return False
+        seen.add(id(current))
+        current = current.__cause__
+    return True
 
 
 async def enhance_tables_with_llm(
@@ -1276,12 +1328,13 @@ async def enhance_tables_with_llm(
         for table_group in table_groups
     ])
 
+    causes: list[BaseException] = []
     with track_indexing_enrichment(logger, label="block-tables"):
         results = await _gather_limited(
             max_concurrent_tables,
             [
                 lambda table_group=table_group, describe=describe: _enhance_one_table(
-                    table_group, block_containers, llm, logger, describe_rows=describe
+                    table_group, block_containers, llm, logger, describe_rows=describe, causes=causes
                 )
                 for table_group, describe in zip(table_groups, describe_flags)
             ],
@@ -1290,7 +1343,8 @@ async def enhance_tables_with_llm(
         stats = TableEnhancementStats()
         for table_group, result in zip(table_groups, results):
             if isinstance(result, BaseException):
-                logger.error(f"Error enhancing table {table_group.index}: {result}")
+                logger.warning(f"Error enhancing table {table_group.index}: {result}")
+                causes.append(result)
                 stats.attempted += 1
                 stats.failed += 1
             elif result is None:
@@ -1308,8 +1362,17 @@ async def enhance_tables_with_llm(
                 f"{stats.failed} fell back to plain text as a whole"
             )
             if stats.failed == stats.attempted and fail_on_all_errors:
-                raise RuntimeError(
-                    f"All {stats.attempted} tables failed LLM enhancement"
+                cause = _model_failed(causes)
+                if cause is not None:
+                    # Retried, and the record's reason names the model's problem (see to_user_reason).
+                    raise RuntimeError(
+                        f"All {stats.attempted} tables failed LLM enhancement"
+                    ) from cause
+                # The model answered with nothing usable: a retry gets the same answer, and every
+                # table already has its plain-text fallback, so the record is indexed with it.
+                logger.warning(
+                    "All %d tables fell back to plain text: the model's answers could not be used",
+                    stats.attempted,
                 )
 
     return stats

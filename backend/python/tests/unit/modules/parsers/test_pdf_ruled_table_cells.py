@@ -224,7 +224,7 @@ def test_agreeing_model_box_keeps_the_rule_table_object() -> None:
         words = page.extract_words()
         rule = ola._detect_tables(page, PAGE_W, PAGE_H, words, stripe_frames=[])
         assert len(rule) == 1 and shape(rule[0].table_grid) == (6, 2)
-        with patch.object(ola, "_reextract_grid_and_bbox") as reextract:
+        with patch.object(ola, "_reextract_table") as reextract:
             out = ola._prefer_model_tables(page, PAGE_W, PAGE_H, rule, words, [model_box(fx[0].bbox, 1.0)])
         reextract.assert_not_called()
         assert len(out) == 1 and out[0] is rule[0]
@@ -378,7 +378,7 @@ def test_table_ruled_only_horizontally_is_still_re_extracted_from_the_model_box(
         assert len(rule) == 1 and rule[0].table_grid, "the horizontal rules give a rule table"
         bbox = rule[0].bbox
         assert not ola._has_vertical_rules(page, bbox)
-        with patch.object(ola, "_reextract_grid_and_bbox", wraps=ola._reextract_grid_and_bbox) as reextract:
+        with patch.object(ola, "_reextract_table", wraps=ola._reextract_table) as reextract:
             out = ola._prefer_model_tables(page, PAGE_W, PAGE_H, rule, words, [model_box(bbox)])
         reextract.assert_called_once()
         assert [r for r in out if r.type == LayoutRegionType.TABLE]
@@ -454,7 +454,7 @@ def test_agreed_rule_table_with_record_lines_is_not_kept_as_one_row() -> None:
         rule = ola._detect_tables(page, PAGE_W, PAGE_H, words, stripe_frames=[])
         assert len(rule) == 1 and len(rule[0].table_grid) == 2
         assert ola._may_hold_record_lines(rule[0].table_grid)
-        with patch.object(ola, "_reextract_grid_and_bbox", wraps=ola._reextract_grid_and_bbox) as reextract:
+        with patch.object(ola, "_reextract_table", wraps=ola._reextract_table) as reextract:
             ola._prefer_model_tables(page, PAGE_W, PAGE_H, rule, words, [model_box(fx[0].bbox, 1.0)])
         reextract.assert_called_once()
     finally:
@@ -777,7 +777,7 @@ def test_agreed_rule_table_must_keep_the_words_and_have_two_columns() -> None:
         box = model_box(fx[0].bbox)
         all_text = " ".join(w["text"] for w in words)
         for grid in ([["x", "y"], ["z", "w"]], [["a"], ["b"], ["c"]], [[all_text], [""]]):
-            with patch.object(ola, "_reextract_grid_and_bbox", wraps=ola._reextract_grid_and_bbox) as reextract:
+            with patch.object(ola, "_reextract_table", wraps=ola._reextract_table) as reextract:
                 ola._prefer_model_tables(page, PAGE_W, PAGE_H, [_stub_rule(fx[0].bbox, grid)], words, [box])
             reextract.assert_called_once()  # low coverage; a one-column grid; a one-column grid with every word
     finally:
@@ -1800,7 +1800,7 @@ def test_a_box_starting_inside_the_ruled_table_keeps_the_edge_text_of_the_table_
     pdf, page, fx = make_page(draw)
     try:
         x0, y0, x1, y1 = fx[0].bbox
-        grid, own = ola._reextract_grid_and_bbox(page, (x0 + 1.5, y0, x1, y1), PAGE_W, PAGE_H)
+        grid, _, own = ola._reextract_table(page, (x0 + 1.5, y0, x1, y1), PAGE_W, PAGE_H)
         assert own is not None and own[0] <= x0 + 0.5
         assert "7" in " ".join(c or "" for r in grid for c in r)
     finally:

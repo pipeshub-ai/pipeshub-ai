@@ -15,7 +15,8 @@ const api = vi.hoisted(() => ({
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 const picked = vi.hoisted(() => ({ imageFileToLogo: vi.fn() }));
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }) }));
+// The error toasts import the app's i18n setup, which needs initReactI18next.
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }), initReactI18next: { type: '3rdParty', init: () => undefined } }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('@/lib/store/toast-store', () => ({ toast }));
@@ -63,7 +64,8 @@ vi.mock('../../../../components/workspace-right-panel', () => ({
       </div>
     ) : null,
 }));
-vi.mock('../../../../components', async () => ({
+vi.mock('../../../../components', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   // The real wrapper: the panel's fields read the mocked FormField's ids through it.
   FormFieldTextField: (await vi.importActual<typeof import('../../../../components/form-field')>('../../../../components/form-field')).FormFieldTextField,
   FormField: ({ label, description, error, children }: { label: string; description?: string; error?: string; children: React.ReactNode }) => (
@@ -79,6 +81,7 @@ vi.mock('../../../../components', async () => ({
 }));
 
 import { McpInstanceConfigPanel } from '../mcp-instance-config-panel';
+import { refusal } from '../../../../__tests__/refusal';
 import { McpLogoFileError } from '../../../logo-file';
 import { resetMcpLogos } from '../../../logo-store';
 
@@ -220,7 +223,7 @@ describe('McpInstanceConfigPanel logo', () => {
   });
 
   it('keeps the saved server when only its logo fails, and says so', async () => {
-    api.setLogo.mockRejectedValue(new Error('too large'));
+    api.setLogo.mockRejectedValue(refusal(413, 'The logo is too large'));
     const onSaved = vi.fn();
     render(panel(editCustom, onSaved));
     withAdvanced();
@@ -228,7 +231,10 @@ describe('McpInstanceConfigPanel logo', () => {
     await pickFile();
     await save();
 
-    expect(toast.error).toHaveBeenCalledWith('workspace.mcpServers.toasts.logoSaveError', undefined);
+    expect(toast.error).toHaveBeenCalledWith('workspace.mcpServers.toasts.logoSaveError', {
+      description: 'The logo is too large. Reference: req-e9e',
+      showCloseButton: true,
+    });
     expect(onSaved).toHaveBeenCalled();
   });
 

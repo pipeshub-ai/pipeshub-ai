@@ -49,6 +49,8 @@ interface WorkspaceRightPanelProps {
   /** Footer button labels */
   primaryLabel?: string;
   secondaryLabel?: string;
+  /** Material icon shown after the primary label, e.g. 'arrow_forward' for a Continue step. */
+  primaryIconEnd?: string;
   /** Material icon shown before the secondary label, e.g. 'arrow_back' for a Back step. */
   secondaryIcon?: string;
 
@@ -175,6 +177,7 @@ export function WorkspaceRightPanel({
   primaryLabel = 'Submit',
   secondaryLabel = 'Cancel',
   secondaryIcon,
+  primaryIconEnd,
   primaryDisabled = false,
   primaryLoading = false,
   onPrimaryClick,
@@ -230,6 +233,20 @@ export function WorkspaceRightPanel({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onOpenChange]);
 
+  // Focus moves into the drawer when it opens and back to what opened it when it closes, unless the person has
+  // already put it somewhere else (a field inside that focused itself, or a click outside).
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+    return () => {
+      const now = document.activeElement;
+      const lost = now === null || now === document.body || !now.isConnected || Boolean(panel?.contains(now));
+      if (lost && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
     const prev = document.body.style.overflow;
@@ -239,7 +256,19 @@ export function WorkspaceRightPanel({
     };
   }, [open]);
 
-  if (!open || typeof document === 'undefined') return null;
+  // Stay mounted through the exit animation, then unmount.
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    const timer = setTimeout(() => setMounted(false), 200);
+    return () => clearTimeout(timer);
+  }, [open]);
+  const closing = !open;
+
+  if ((!open && !mounted) || typeof document === 'undefined') return null;
 
   return createPortal(
     /**
@@ -251,6 +280,7 @@ export function WorkspaceRightPanel({
         role="presentation"
         aria-hidden
         data-ph-workspace-drawer-backdrop
+        className={`workspace-drawer-backdrop${closing ? ' is-closing' : ''}`}
         onPointerDown={(e) => {
           if (panelRef.current?.contains(e.target as Node)) return;
           if (isInsideToastRegion(e.target)) return;
@@ -260,15 +290,17 @@ export function WorkspaceRightPanel({
           position: 'fixed',
           inset: 0,
           backgroundColor: 'var(--frost-scrim)',
+          pointerEvents: closing ? 'none' : undefined,
         }}
       />
       <Box
         ref={panelRef}
         data-ph-workspace-drawer-panel
-        className="workspace-drawer-frost"
+        className={`workspace-drawer-frost${closing ? ' is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
@@ -280,9 +312,12 @@ export function WorkspaceRightPanel({
           display: 'flex',
           flexDirection: 'column',
           boxShadow: '0 20px 48px 0 rgba(0, 0, 0, 0.25)',
+          outline: 'none',
           ...style,
-          pointerEvents: 'auto',
+          pointerEvents: closing ? 'none' : 'auto',
         }}
+        // A closing drawer is gone for the keyboard too, not only the pointer.
+        inert={closing}
       >
         <VisuallyHidden>
           <span id={titleId}>{title}</span>
@@ -396,6 +431,11 @@ export function WorkspaceRightPanel({
                     loading={primaryLoading}
                   >
                     {primaryLabel}
+                    {primaryIconEnd && (
+                      <span aria-hidden style={{ display: 'inline-flex' }}>
+                        <MaterialIcon name={primaryIconEnd} size={16} />
+                      </span>
+                    )}
                   </LoadingButton>
                 </span>
               </Tooltip>
@@ -408,6 +448,11 @@ export function WorkspaceRightPanel({
                 loading={primaryLoading}
               >
                 {primaryLabel}
+                {primaryIconEnd && (
+                  <span aria-hidden style={{ display: 'inline-flex' }}>
+                    <MaterialIcon name={primaryIconEnd} size={16} />
+                  </span>
+                )}
               </LoadingButton>
             )}
           </Flex>

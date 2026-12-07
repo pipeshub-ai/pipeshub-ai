@@ -10,12 +10,21 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { canSearch } from '../types/web-search.types';
+import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
+import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
   integerCheck,
   urlCheck,
 } from '../../../libs/utils/zod-formats';
+import {
+  DATA_RETENTION_BOUNDS,
+  DATA_RETENTION_KEYS,
+  DataRetentionKey,
+  JANITOR_TASK_NAME,
+  isKnownJanitorTask,
+} from '../../../libs/janitor/data-retention';
 
 export const baseStorageSchema = z.object({
   storageType: z.enum([
@@ -136,13 +145,27 @@ export const storageValidationSchema = z.object({
 });
 
 export const smtpConfigSchema = z.object({
-  body: z.object({
-    host: z.string().min(1, { message: 'SMTP host is required' }),
-    port: z.number().min(1, { message: 'SMTP port is required' }),
-    username: z.string().optional(),
-    password: z.string().optional(),
-    fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
-  }),
+  body: z
+    .object({
+      host: z.string().trim().min(1, { message: 'SMTP host is required' }),
+      port: z.number().min(1, { message: 'SMTP port is required' }),
+      username: z.string().optional(),
+      password: z.string().optional(),
+      fromEmail: z.string().min(1, { message: 'SMTP from is required' }),
+    })
+    .transform((body, ctx) => {
+      // The settings form sends the placeholder back for an unchanged host;
+      // the handler restores the stored one.
+      if (body.host === CONFIG_SECRET_PLACEHOLDER) {
+        return body;
+      }
+      const result = normalizeSmtpHost(body.host, body.port);
+      if ('error' in result) {
+        ctx.addIssue({ code: 'custom', path: ['host'], message: result.error });
+        return z.NEVER;
+      }
+      return { ...body, host: result.host };
+    }),
 });
 
 export const smtpEnabledSchema = z.object({
@@ -236,9 +259,68 @@ export const qdrantConfigSchema = z.object({
   }),
 });
 
+const retentionValue = (key: DataRetentionKey): z.ZodOptional<z.ZodNumber> => {
+  const [low, high] = DATA_RETENTION_BOUNDS[key];
+  return z.number().int().min(low).max(high).optional();
+};
+
+const cleanupSwitch = z
+  .object({ enabled: z.boolean().optional(), dryRun: z.boolean().optional() })
+  .strict()
+  .optional();
+const deleteFraction = z.number().min(0).max(1).optional();
+
+/** The shared `dataRetention` keys; an edition builds its own strict object from this shape plus its keys. */
+export const dataRetentionShape = {
+  fullSyncDelete: z
+    .object({
+      enabled: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      maxDeleteFraction: deleteFraction,
+      minDeletesForValve: z.number().int().min(0).max(1_000_000).optional(),
+      maxDeleteFractionAfterScopeChange: deleteFraction,
+    })
+    .strict()
+    .optional(),
+  indexingOffDeindex: cleanupSwitch,
+  perUserDisconnectDelete: cleanupSwitch,
+  vendorRevoke: z
+    .object({ enabled: z.boolean().optional() })
+    .strict()
+    .optional(),
+  ...(Object.fromEntries(
+    DATA_RETENTION_KEYS.map((key) => [key, retentionValue(key)]),
+  ) as Record<DataRetentionKey, ReturnType<typeof retentionValue>>),
+  tasks: z
+    .record(
+      // A misspelt name would be stored and never read: refused instead.
+      z
+        .string()
+        .regex(JANITOR_TASK_NAME)
+        .refine(isKnownJanitorTask, { message: 'Unknown janitor task' }),
+      z
+        .object({
+          enabled: z.boolean().optional(),
+          dryRun: z.boolean().optional(),
+          includePreexisting: z.boolean().optional(),
+          legacyStubUsers: z.boolean().optional(),
+        })
+        .strict(),
+    )
+    .optional(),
+};
+
+export const dataRetentionSchema = z
+  .object(dataRetentionShape)
+  .strict()
+  .describe(
+    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole (a save without tasks keeps the stored ones)',
+  );
+
 // Platform settings schema (feature flags and upload limits)
 export const platformSettingsSchema = z.object({
   body: z.object({
+    dataRetention: dataRetentionSchema.optional(),
     fileUploadMaxSizeBytes: z
       .number()
       .check(integerCheck())
@@ -267,6 +349,7 @@ export const platformSettingsSchema = z.object({
       .object({
         featureFlags: z.record(z.string(), z.boolean()).optional(),
         fileUploadMaxSizeBytes: z.number().int().positive().optional(),
+        responseLanguage: z.string().trim().max(64).optional(),
       })
       .strict()
       .optional()
@@ -290,6 +373,14 @@ export const platformSettingsSchema = z.object({
       .optional()
       .describe(
         'Durable agent harness rollout; modelFamilies null allows every model family',
+      ),
+    responseLanguage: z
+      .string()
+      .trim()
+      .max(64)
+      .optional()
+      .describe(
+        'Language agents answer in, e.g. "Hindi"; empty clears it, left out keeps the stored value',
       ),
   }),
 });
@@ -531,6 +622,8 @@ export const providerType = z.string().min(1, 'Provider is required');
 // downstream errors like "Vertex AI requires a service account JSON" even when
 // the user uploaded one.
 //
+// Blank is allowed; the value is placed in a hostname, so nothing that could change the host.
+const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
   model: z.string().optional().describe("Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')"),
   modelFriendlyName: z.string().optional().describe("Friendly name for the model (only allowed when model contains a single model name, not comma-separated)"),
@@ -541,7 +634,9 @@ export const configurationSchema = z.object({
   provider: z.string().optional().describe("Provider name"),
   awsAccessKeyId: z.string().optional().describe("AWS access key ID"),
   awsAccessSecretKey: z.string().optional().describe("AWS secret access key"),
-  region: z.string().optional().describe("AWS region"),
+  region: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Region cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("AWS region"),
+    // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
+  location: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Location cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("Provider location"),
   model_kwargs: z.record(z.string(), z.any()).optional().describe("Additional model kwargs"),
   encode_kwargs: z.record(z.string(), z.any()).optional().describe("Additional encoding kwargs"),
   cache_folder: z.string().optional().describe("Cache folder for models"),
@@ -853,10 +948,24 @@ export const updateDefaultWebSearchProviderSchema = z.object({
 
 export const webSearchSettingsSchema = z
   .object({
-    includeImages: z.boolean(),
+    includeImages: z.boolean().optional(),
     maxImages: z.number().check(integerCheck()).min(1).max(500).optional(),
+    enabled: z.boolean().optional(),
   })
   .superRefine((settings, ctx) => {
+    // An enable-only update leaves the image settings as stored.
+    if (
+      settings.includeImages === undefined &&
+      settings.enabled === undefined
+    ) {
+      // Same issue and message as before `enabled` existed, so a client sees no change.
+      ctx.addIssue({
+        code: 'invalid_type',
+        expected: 'boolean',
+        path: ['includeImages'],
+        message: 'Include images is required.',
+      });
+    }
     if (settings.includeImages && settings.maxImages === undefined) {
       ctx.addIssue({
         code: 'custom',

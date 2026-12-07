@@ -33,10 +33,17 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    SyncIncompleteError,
+    SyncRunState,
+    notify_init_failed,
+    reports_failed_sync,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -76,15 +83,16 @@ from app.connectors.sources.github_teams.common.utils import (
     updated_since_filter_field,
 )
 from app.models.entities import Record
-from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.github.github import GitHubClient
 from app.sources.external.github.github_async import GitHubAsyncDataSource
+from app.utils.api_call import ApiCallError
 
 from .comments import CommentsHelper
 from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
 from .filters import FiltersHelper
 from .issue_reconciler import IssueReconciler
 from .issues import IssuesSync
+from .milestones import MilestonesSync
 from .projects import ProjectsSync
 from .pull_requests import PullRequestsSync
 from .record_removal import RecordRemover
@@ -96,14 +104,11 @@ from .users import UsersSync
 
 AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
-_SIGN_IN_REFUSED = (
-    "GitHub refused this connector's sign-in and it could not be refreshed. "
-    "Reconnect it, or replace its token, in the connector's settings."
-)
 
 
 @(
     ConnectorBuilder("GitHub Teams")
+    .as_code_repository()
     .in_group("Github")
     .with_description("Sync content, issues, pull requests, and code from your GitHub organization")
     .with_categories(["Knowledge Management"])
@@ -257,6 +262,8 @@ class GitHubTeamsConnector(BaseConnector):
             data_entities_processor, self.record_remover, self.record_sync_point, connector_id, logger,
         )
 
+        self.run_state = SyncRunState()
+
         # Helper modules — instantiated once, hold a reference back to self
         self.runtime = RuntimeHelper(self)
         self.issue_reconciler = IssueReconciler(
@@ -267,6 +274,7 @@ class GitHubTeamsConnector(BaseConnector):
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
         self.issues = IssuesSync(self)
+        self.milestones = MilestonesSync(self)
         self.pull_requests = PullRequestsSync(self)
         self.comments = CommentsHelper(self)
         self.filters = FiltersHelper(self)
@@ -291,6 +299,9 @@ class GitHubTeamsConnector(BaseConnector):
         except Exception as e:
             self.logger.error("Failed to initialize GitHub Teams client: %s", e, exc_info=True)
             return False
+
+    async def on_background_init_failed(self, error: Exception | None) -> None:
+        await notify_init_failed(self, "GitHub", error)
 
     async def _resolve_creator_identity(self) -> None:
         """Cache the configuring user's GitHub login (best-effort).
@@ -355,15 +366,21 @@ class GitHubTeamsConnector(BaseConnector):
                     if wait
                     else "GitHub gave no time to wait; try again in a few minutes, and wait longer if it fails again."
                 )
-                raise ConnectorInitError(
+                message = (
                     "GitHub's API rate limit for this token is used up for now "
                     f"({response.api_message or response.error}), so the credentials could not be checked. "
                     f"This is not a sign they are wrong. {when}"
                 )
-            return False
+                raise ConnectorInitError(message) from ApiCallError(
+                    message, status_code=response.status_code, retry_after_seconds=wait
+                )
+            # Any other status: raised, so an outage (5xx, a timeout) escapes below and anything else answers False.
+            raise ApiCallError(response.error or "GitHub refused the connection test", status_code=response.status_code)
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error("GitHub Teams connection test failed: %s", e, exc_info=True)
             return False
 
@@ -378,6 +395,8 @@ class GitHubTeamsConnector(BaseConnector):
         Runs after user sync: the email that sync bound the account to is the one its grants
         carry. ``GET /user`` gives only the public profile email, which is empty for most
         accounts and may be a personal address that holds no grant."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self.users.listing)
         if not self.data_source:
             return
         email, source_user_id = None, None
@@ -394,16 +413,21 @@ class GitHubTeamsConnector(BaseConnector):
         await self.register_authenticated_source_user(
             email.strip() if isinstance(email, str) else None,
             str(source_user_id) if source_user_id is not None else None,
+            listing=self.users.listing,
         )
 
+    @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Run a full GitHub sync (users -> repos -> issues/PRs/code)."""
-        self.runtime.sign_in_refused = False
         try:
+            # First, with no source call, so a sync that fails early still removes a link
+            # the creator should not hold.
+            await self.drop_authenticator_link_if_listed()
             self.record_sync_point.org_id = self.data_entities_processor.org_id
             await self.repos.timestamps.cancel()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitHub Teams sync")
+            await self.runtime.log_rate_budget()
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
@@ -415,31 +439,14 @@ class GitHubTeamsConnector(BaseConnector):
             await self.projects.sync_all_repos()
             self.repos.timestamps.schedule()
             if self.projects.failures:
-                raise RuntimeError(
+                raise SyncIncompleteError(
                     "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
                 )
         except Exception as e:
             self.logger.error("Error in GitHub Teams sync: %s", e, exc_info=True)
-            await self._stop_if_sign_in_refused(e)
             raise
 
-    async def _stop_if_sign_in_refused(self, error: Exception) -> None:
-        """Raise the reconnect error, after telling the owner, when GitHub refused this run's sign-in."""
-        if self.runtime.sign_in_refused is True:
-            await self._tell_to_reconnect()
-            raise ConnectorInitError(_SIGN_IN_REFUSED) from error
-
-    async def _tell_to_reconnect(self) -> None:
-        self.logger.error("GitHub sync stopped: GitHub refused the sign-in and it could not be refreshed")
-        try:
-            await self.notify(
-                type=NotificationType.CONNECTOR_AUTH_ERROR,
-                severity=NotificationSeverity.ERROR,
-                title=f"{self.display_name}: needs to be reconnected",
-                message=_SIGN_IN_REFUSED,
-            )
-        except Exception as e:
-            self.logger.warning("The reconnect notice was not sent: %s", type(e).__name__)
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """An issue or pull request last updated before the "updated since" window is not
@@ -519,7 +526,12 @@ class GitHubTeamsConnector(BaseConnector):
     async def cleanup(self) -> None:
         """Release connector resources (background tasks, data source)."""
         self.logger.info("Cleaning up GitHub Teams connector resources.")
+        self.runtime.flush_refusals()
         await self.repos.timestamps.cancel()
+        try:
+            await self.repos.git.close()
+        except Exception as e:
+            self.logger.warning("Failed to close the git content cache: %s", e)
         if self.data_source is not None:
             try:
                 await self.data_source.aclose()

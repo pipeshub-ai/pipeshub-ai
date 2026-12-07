@@ -2,7 +2,7 @@
  * An answer that finishes while the user is looking at something else: when it
  * is announced, when it is not, and where the toast takes them.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@/lib/__tests__/test-i18n';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 
@@ -11,6 +11,7 @@ installMemoryStorage();
 const { useChatStore } = await import('../../store');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
+const { chatExtension } = await import('@/config');
 
 const initialState = useChatStore.getState();
 
@@ -53,6 +54,14 @@ describe('an answer that finishes in a chat the user is not looking at', () => {
     expect(t.title).toBe('Answer ready');
     expect(t.description).toBe('Quarterly revenue');
     expect(t.action).toEqual({ label: 'Open chat', href: '/chat/?conversationId=conv-1' });
+  });
+
+  it('opens the chat at the answer that finished, with its short highlight', () => {
+    const slotId = seed('conv-1');
+
+    notifyAnswerFinishedInBackground(slotId, false, 'answer-7');
+
+    expect(toasts()[0].action?.href).toBe('/chat/?conversationId=conv-1&messageId=answer-7');
   });
 
   it('marks the chat unread', () => {
@@ -175,5 +184,66 @@ describe('an answer that is not announced', () => {
 
     expect(toasts()).toHaveLength(0);
     expect(unread()).toEqual([]);
+  });
+});
+
+describe('the extension hears of every answer of yours that finished (stream.onAnswerReady)', () => {
+  const original = chatExtension.stream.onAnswerReady;
+  const hook = vi.fn();
+  beforeEach(() => {
+    hook.mockReset();
+    chatExtension.stream.onAnswerReady = hook;
+  });
+  afterEach(() => {
+    chatExtension.stream.onAnswerReady = original;
+  });
+
+  it('out of view: told with inView false, the link and the title, and the shared toast still shows', () => {
+    useChatStore.setState({ conversations: [{ id: 'conv-1', title: 'Quarterly revenue' } as never] });
+    notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
+    expect(hook).toHaveBeenCalledWith({
+      conversationId: 'conv-1',
+      answerId: 'answer-7',
+      href: '/chat/?conversationId=conv-1&messageId=answer-7',
+      inView: false,
+      title: 'Quarterly revenue',
+    });
+    expect(toasts()).toHaveLength(1);
+  });
+
+  it('in view: told with inView true (the tab may be hidden), and no toast or dot', () => {
+    notifyAnswerFinishedInBackground(seed('conv-1', {}, 'this'), false);
+    expect(hook).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'conv-1', inView: true }));
+    expect(toasts()).toHaveLength(0);
+    expect(unread()).toEqual([]);
+  });
+
+  it('a stopped run is not told', () => {
+    notifyAnswerFinishedInBackground(seed('conv-1'), true);
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  it('a hook that throws still leaves the unread mark and the toast', () => {
+    hook.mockImplementation(() => {
+      throw new Error('extension broke');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
+    expect(toasts()).toHaveLength(1);
+    expect(unread()).toEqual(['conv-1']);
+    warn.mockRestore();
+  });
+
+  it('an async hook that rejects gets the same warning, and the unread mark and the toast stay', async () => {
+    const failure = new Error('extension broke later');
+    hook.mockImplementation(() => Promise.reject(failure));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    notifyAnswerFinishedInBackground(seed('conv-1'), false, 'answer-7');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warn).toHaveBeenCalledWith('onAnswerReady failed', failure);
+    expect(toasts()).toHaveLength(1);
+    expect(unread()).toEqual(['conv-1']);
+    warn.mockRestore();
   });
 });

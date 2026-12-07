@@ -37,19 +37,28 @@ async def _through_the_424(exc: ProviderUnavailableError) -> LLMUnavailableError
 
 
 @pytest.mark.parametrize("hours", [4.0, 20.0])
-async def test_a_lone_job_survives_an_outage_in_remote_mode(fleet, hours: float) -> None:
-    """Expected: 0 FAILED for 1 h and 4 h; a lone job survives 4 h (13 to 15 sends) and, at 20 h, ends only at the absolute cap."""
+async def test_with_the_opt_in_epoch_a_lone_job_survives_an_outage_in_remote_mode(fleet, hours: float) -> None:
+    """A lone job waits out a 4 h or a 20 h outage: the requests that fail are the ones that open the breaker (3 of the job's,
+    then 2 of its recovery epoch), and the half-open probe is the key's, not the job's. At most 6 sends, no failure."""
+    from app.services.llm_gateway.gateway import llm_job
+
     service_gateway = LLMGateway(4)  # one long-lived gateway in the Extraction process
 
     async def down() -> None:
         raise ConnectionError("provider down")
 
-    h, job = BudgetHarness(fleet), make_job()
+    h, job = BudgetHarness(fleet, recovery_epochs=1), make_job()
     h.seed(job)
     elapsed = 0.0
     while elapsed < hours * HOUR:
+        wait = await h.judge.wait_before_run(job, await h.judge.prior(job))
+        if wait is not None:
+            elapsed += wait
+            h.clock.advance(int(wait * 1000))
+            continue
         try:
-            await service_gateway.call(down, provider="ChatX:m@host")
+            with llm_job(job.state_key, allowance=1):
+                await service_gateway.call(down, provider="ChatX:m@host", probe=lambda _cls: down())
         except ProviderUnavailableError as exc:
             remote = await _through_the_424(exc)
         assert remote.pk and remote.size_class and remote.provider == "ChatX:m@host"
@@ -60,13 +69,10 @@ async def test_a_lone_job_survives_an_outage_in_remote_mode(fleet, hours: float)
             elapsed += paused.delay_s
             h.clock.advance(int(paused.delay_s * 1000))
         except StageFailed as failed:
-            assert elapsed / HOUR > 5.5, f"FAILED after {elapsed / HOUR:.2f} h of outage: {failed}"
-            assert "20 times" in str(failed)
-            return
-    assert hours <= 5.5
+            pytest.fail(f"FAILED after {elapsed / HOUR:.2f} h of outage: {failed}")
     assert h.state(job).status is ProgressStatus.PAUSED
     state = await h.pause_state(job)
-    assert state is not None and state.sends <= 20 and state.charged == 0
+    assert state is not None and state.sends <= 6 and state.charged == 0, state
 
 
 async def _job_key_across_the_wire(job_key: str) -> str:
@@ -104,14 +110,14 @@ def remote_admissions(monkeypatch) -> dict[str, str]:
 @pytest.mark.timeout(900)
 @pytest.mark.parametrize("seed", [62011, 62017])
 @pytest.mark.parametrize("kind", ["fast5xx", "hang"])
-@pytest.mark.parametrize(("jobs", "hours", "max_sends"), [(20, 20, 11), (200, 20, 11), (20, 4, None), (200, 4, None)])
+@pytest.mark.parametrize(("jobs", "hours", "max_sends"), [(20, 20, 6), (200, 20, 6), (20, 4, None), (200, 4, None)])
 async def test_trials_rotate_over_the_jobs_in_remote_mode(fleet, remote_admissions, seed, kind, jobs, hours, max_sends) -> None:
     """A full outage, every call through the Extraction service: the half-open trials rotate over the waiting jobs, so
-    no job is FAILED and none sends more than 11 times in 20 h. Without the job key on the wire one job carried most
-    trials and ended at the absolute cap."""
+    no job is FAILED and none sends more than 6 times in 20 h (3 and one recovery epoch). Without the job key on the wire one job carried most
+    trials."""
     from tests.support.spend_scenarios import no_failure
     from tests.support.spend_sim import run_world
 
-    res = await run_world(fleet, seed, jobs=jobs, outage_s=hours * HOUR, kind=kind)
+    res = await run_world(fleet, seed, jobs=jobs, outage_s=hours * HOUR, kind=kind, recovery_epochs=1)
     no_failure(max_sends=max_sends)(res)
     assert remote_admissions and all(job == crossed for job, crossed in remote_admissions.items())

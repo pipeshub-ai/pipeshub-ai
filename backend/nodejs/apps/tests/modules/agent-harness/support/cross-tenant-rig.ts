@@ -80,6 +80,11 @@ import { InMemoryMembership } from '../../control-plane/support/in-memory-servic
 import { continueAs } from '../../../helpers/request-org-context';
 import { bindingProof, ringBindingKey } from '../../../../src/modules/agent-harness/domain/sandbox-binding';
 import { ensureRigSecretKey } from './rig-secret-key';
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import { DefaultConversationGuards } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
+import { RepositoryConversationHistory } from '../../../../src/modules/enterprise_search/services/conversation/persistence/message-history';
+import { ProjectServiceAccessAdapter } from '../../../../src/modules/projects/services/project-access.adapter';
+import { MongoUserDirectory } from '../../../../src/modules/user_management/services/user-directory.service';
 
 export type Role = 'owner' | 'peer' | 'admin' | 'member' | 'orgAdmin';
 
@@ -232,6 +237,15 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     scopedJwtSecret: 'qa26-scoped',
     storageBackend: 'http://127.0.0.1:9',
     storage: { storageType: 'local' },
+  });
+  // The conversation routes' guards and the turn handlers' dependencies, as the chat container binds them.
+  container
+    .bind(CONVERSATION_TYPES.ConversationGuards)
+    .toConstantValue(new DefaultConversationGuards({ projects: new ProjectServiceAccessAdapter() }));
+  container.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue({
+    feed: new RepositoryConversationHistory(),
+    users: new MongoUserDirectory(),
+    appConfig: container.get('AppConfig'),
   });
   bindAgentHarness(container, {
     sessions: new HarnessChatSessionRepository(),
@@ -567,7 +581,9 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     reviewedBy: null,
     reviewedAt: null,
   });
-  await memories.propose(memory(`mem-user-${tag}`, 'user', `Remembers ${t.privateText}`));
+  // Not a hex neighbour of the other tenant's id: the IDOR sweep guesses `…a` → `…b`, and the memory routes read the
+  // caller's own memories, so that guess would be B's own memory, rightly found.
+  await memories.propose(memory(`mem-user-${tag}-own`, 'user', `Remembers ${t.privateText}`));
   await memories.propose(memory(`mem-agent-${tag}`, 'agent', `Agent remembers ${t.privateText}`));
   // AUDITUI: a download on the org's chain, so the download-audit routes have the org's records to keep.
   await new ChainWorkspaceDownloadAudit(new MongoAuditChainStore(), inMongoTransaction).record({
@@ -599,7 +615,7 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     revision: '1',
     reservationKey: reservation.status === 200 ? `res-${tag}` : `res-${tag}-unreserved`,
     scheduleId: String(json(schedule).schedule.id),
-    memoryId: `mem-user-${tag}`,
+    memoryId: `mem-user-${tag}-own`,
     agentMemoryId: `mem-agent-${tag}`,
     publicationId: `pub-${tag}`,
     unknownRunId: agentRunId,

@@ -148,3 +148,15 @@ async def test_restart_between_syncs_keeps_checkpoints(world, org) -> None:
     await world.sync()
     issue_calls = [c for c in world.api_calls(since=start) if c.path.endswith("/issues")]
     assert issue_calls and all("since" in c.query for c in issue_calls)
+
+
+async def test_milestones_are_releases_and_one_github_deletes_is_withdrawn(world, org) -> None:
+    gh, repo = world.gh, org["repo"]
+    shipped = gh.add_milestone(repo, "v1.0", state="closed")
+    gh.add_milestone(repo, "v2.0")
+    await world.sync()
+    releases = await world.by_type("RELEASE")
+    assert sorted(d["recordName"] for d in releases.values()) == ["v1.0", "v2.0"]
+    gh.delete_milestone(repo, shipped)
+    await world.sync()
+    assert await world.names("RELEASE") == ["v2.0"]

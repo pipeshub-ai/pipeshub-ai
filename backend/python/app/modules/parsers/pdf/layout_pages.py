@@ -105,29 +105,20 @@ def _table_collector(spool_dir: str | None, pdf_path: str):  # noqa: ANN202
         return None
 
 
-def parse_pdf_layout(pdf_bytes: bytes, spool_dir: str | None = None) -> list[ParsedPageData]:
-    """The pages' layout regions. With *spool_dir*, also spool the table jobs of the structure-model shadow run there;
-    that never changes the result and never raises."""
-    _cap_cv2_threads()
-    # The rasteriser reads the file by path.
-    tmp_path: str | None = None
+def _layout_of(pdf_path: str, spool_dir: str | None = None) -> list[ParsedPageData]:
+    pages: list[ParsedPageData] = []
     collector = None
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf", prefix="pipeshub_pdf_") as tmp:
-            tmp_path = tmp.name
-            tmp.write(pdf_bytes)
-            tmp.flush()
-        pages: list[ParsedPageData] = []
-        collector = _table_collector(spool_dir, tmp_path)
-        with pdfplumber.open(tmp_path) as pdf:
-            raster_cache = DocumentRasterCache(tmp_path, num_pages=len(pdf.pages))
+        collector = _table_collector(spool_dir, pdf_path)
+        with pdfplumber.open(pdf_path) as pdf:
+            raster_cache = DocumentRasterCache(pdf_path, num_pages=len(pdf.pages))
             model_rasters = DocumentRasterCache(
-                tmp_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
+                pdf_path, dpi=MODEL_DPI, num_pages=len(pdf.pages), window=MODEL_RASTER_WINDOW_PAGES
             )
             for page_index, page in enumerate(pdf.pages):
                 regions = _drop_unmapped_glyphs(
                     extract_layout_regions(
-                        page, pdf_path=tmp_path, raster_cache=raster_cache, model_raster_cache=model_rasters,
+                        page, pdf_path=pdf_path, raster_cache=raster_cache, model_raster_cache=model_rasters,
                         **({"table_collector": collector, "page_index": page_index} if collector is not None else {}),
                     )
                 )
@@ -147,8 +138,33 @@ def parse_pdf_layout(pdf_bytes: bytes, spool_dir: str | None = None) -> list[Par
         # The collector holds the rendered document open: close it on a failed parse too (the worker outlives it).
         if collector is not None:
             collector.close()
+
+
+def parse_pdf_layout(pdf_bytes: bytes, spool_dir: str | None = None) -> list[ParsedPageData]:
+    """The pages' layout regions. With *spool_dir*, also spool the table jobs of the structure-model shadow run there;
+    that never changes the result and never raises."""
+    _cap_cv2_threads()
+    # The rasteriser reads the file by path.
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf", prefix="pipeshub_pdf_") as tmp:
+            tmp_path = tmp.name
+            tmp.write(pdf_bytes)
+            tmp.flush()
+        return _layout_of(tmp_path, spool_dir)
+    finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
         # The worker outlives the parse: hand its pages, chars and rasters back.
+        _release_freed_memory()
+
+
+def parse_pdf_layout_file(pdf_path: str, spool_dir: str | None = None) -> list[ParsedPageData]:
+    """``parse_pdf_layout`` of a file that is already on disk (a record's spool file): the job carries the path, the
+    worker opens the file read-only and never writes or removes it."""
+    _cap_cv2_threads()
+    try:
+        return _layout_of(pdf_path, spool_dir)
+    finally:
         _release_freed_memory()

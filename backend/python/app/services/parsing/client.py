@@ -45,6 +45,7 @@ from app.services.parsing.interface import (
 )
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.llm import LLMUnavailableError
 from app.utils.table_row_memory import encode_stored_tables, previous_row_texts
 
 if TYPE_CHECKING:
@@ -300,6 +301,14 @@ class ParsingClient(BaseServiceClient):
                     raise DoclingUnavailableError(message)
                 # The service's Docling never received the file: wait for it, as the in-process path does.
                 raise DoclingNotServing(message)
+            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("sent") is False and not earlier_attempt_delivered(response):
+                # The model provider refused before any request left (its circuit is open): carried as the cause, so the
+                # record waits for it without an attempt (``provider_refusal_wait``), as in process. After an earlier 5xx
+                # of this call (which may have sent the file's model calls) it stays counted, like Docling's answer.
+                message = error.get("message", "The model provider could not serve")
+                raise ParsingClientError(code=code, message=message, details=details) from LLMUnavailableError(
+                    message, sent=False, retry_after=details.get("retry_after")
+                )
             if code == ParseErrorCode.PASSWORD_REQUIRED:
                 # The typed error the legacy pipeline raises for the same file.
                 raise PasswordProtectedError(

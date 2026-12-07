@@ -19,8 +19,8 @@ FILES=(
   docker-compose.prod-legacy.yml
   beta/docker-compose.build.neo4j.slim.yml
   beta/docker-compose.build.opensearch.neo4j.yml
-  docker-compose.integration.arango.yml
-  docker-compose.integration.neo4j.yml
+  integration/docker-compose.integration.arango.yml
+  integration/docker-compose.integration.neo4j.yml
 )
 
 # variable|default|override|where ("app", "proxy" or "app proxy")
