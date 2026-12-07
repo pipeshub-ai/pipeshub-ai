@@ -48,16 +48,11 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libmariadb-dev
-
-      - name: Install uv
-        run: pip install uv
+          sudo apt-get install -y -o Acquire::Retries=5 libmariadb-dev
 
       - name: Install dependencies
-        run: |
-          cd backend/python
-          uv pip install --system pytest pytest-asyncio pytest-timeout
-          uv pip install --system -e ".[dev]"
+        working-directory: backend/python
+        run: requirements/install.sh dev --project . --editable
 
       # The revision the service pins (MODEL_REVISION in app/services/docling/table_structure.py).
       - name: Cache the model weights
