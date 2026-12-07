@@ -286,6 +286,18 @@ def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path)
     assert router_mounts(tmp_path) == {"createSwitchedRouter": {"/api/v1/switched"}}
 
 
+def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "boot.ts", """
+        export function mountRoutes(app, container) {
+          app.use(
+            '/api/v1/lazy',
+            lazy(() => createLazyRouter(container)),
+          );
+        }
+    """)
+    assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
+
+
 def _conditional_rows() -> dict[str, ConditionalRoute]:
     return {route.handler: route for route in CONDITIONAL_ROUTES}
 

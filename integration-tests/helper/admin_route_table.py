@@ -104,6 +104,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("POST", f"{_CM}/authConfig/microsoft", admin="invalid"),
     AdminRoute("GET", f"{_CM}/authConfig/google"),
     AdminRoute("POST", f"{_CM}/authConfig/google", admin="invalid"),
+    # ee/modules/auth/routes/saml.routes.ts (mounted under configurationManager)
+    AdminRoute("GET", f"{_CM}/authConfig/sso"),
+    AdminRoute("POST", f"{_CM}/authConfig/sso", admin="invalid"),
     AdminRoute("POST", f"{_CM}/platform/settings", admin="invalid"),
     AdminRoute("GET", f"{_CM}/platform/settings"),
     AdminRoute("GET", f"{_CM}/platform/janitor"),

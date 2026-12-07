@@ -721,15 +721,17 @@ export class UserAccountController {
               );
 
             const configData = configResponse.data;
+            const samlData = configData as
+              { entryPoint?: unknown; samlPlatform?: unknown } | undefined;
             // The SAML settings answer even when nothing is saved yet.
-            if (method === 'samlSso' && !configData?.entryPoint) continue;
+            if (method === 'samlSso' && !samlData?.entryPoint) continue;
 
             // Always add to allowed list if config exists
             allowedMethods.push(method);
             // SAML needs only the button's label; the rest stays on the server.
             authProviders[mapping.key] =
               method === 'samlSso'
-                ? { samlPlatform: configData?.samlPlatform }
+                ? { samlPlatform: samlData?.samlPlatform }
                 : configData;
 
             if (configData?.enableJit === true) {

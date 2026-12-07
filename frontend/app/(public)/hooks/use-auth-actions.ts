@@ -270,6 +270,7 @@ export function useAuthActions({
           params.set('code_challenge', challenge);
           window.location.assign(samlSignInHref());
         } catch {
+          // eslint-disable-next-line api-errors/no-toast-without-error -- making the PKCE pair failed in the browser, not an API call
           toast.error(i18n.t('auth.login.samlSignInFailedTitle'), {
             description: i18n.t('auth.login.samlSignInFailedDescription'),
           });

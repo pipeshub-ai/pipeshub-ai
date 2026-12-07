@@ -4,6 +4,7 @@
 // a PipesHub licence key.
 
 import {
+  CookieOptions,
   Router,
   Response,
   NextFunction,
@@ -72,6 +73,7 @@ import { AuthMethodType } from '../../../../modules/auth/types/auth-method';
 import { getSignInGate } from '../../../../libs/edition/sign-in-gate';
 import { forOrg } from '../../../../libs/context/orgContext';
 import { getUserRepository } from '../../../../libs/repositories/user';
+import type { UserDto } from '../../../../libs/repositories/user/types';
 import { orgLifecycle } from '../../../../libs/org-lifecycle';
 import { IamService } from '../../../../modules/auth/services/iam.service';
 import {
@@ -222,14 +224,14 @@ export function handoffCookieOf(req: Request): string | undefined {
   return undefined;
 }
 
-export function createSamlRouter(container: Container) {
+export function createSamlRouter(container: Container): Router {
   const router = Router();
 
   // Read on each request, so a settings reload reaches this router.
   const appConfig = (): AppConfig => container.get<AppConfig>('AppConfig');
 
   // Secure whenever the API is served over https; plain http (a local install) keeps working.
-  const handoffCookieOptions = (req: Request) => ({
+  const handoffCookieOptions = (req: Request): CookieOptions => ({
     httpOnly: true,
     secure: /^https:/i.test(appConfig().authBackend) || req.secure,
     sameSite: 'lax' as const,
@@ -262,11 +264,11 @@ export function createSamlRouter(container: Container) {
       ? relayState.state
       : null;
   };
-  const successUrl = (params: Record<string, string> = {}) => {
+  const successUrl = (params: Record<string, string> = {}): string => {
     const query = new URLSearchParams(params).toString();
     return `${appConfig().frontendUrl}/auth/sign-in/samlSso/success${query ? `?${query}` : ''}`;
   };
-  const samlErrorUrl = (req: AuthSessionRequest, code: string) => {
+  const samlErrorUrl = (req: AuthSessionRequest, code: string): string => {
     const shown = samlErrorCode(code);
     const state = desktopState(req);
     return state
@@ -277,7 +279,7 @@ export function createSamlRouter(container: Container) {
     req: AuthSessionRequest,
     res: Response,
     code: string,
-  ) => res.redirect(samlErrorUrl(req, code));
+  ): void => res.redirect(samlErrorUrl(req, code));
 
   router.use(attachContainerMiddleware(container));
   router.use(requireSamlAvailable);
@@ -303,22 +305,25 @@ export function createSamlRouter(container: Container) {
       try {
         // Override next so that passport parse failures redirect to /login
         // rather than hitting the global error handler.
-        const samlErrorNext = (err?: any) => {
+        const errorText = (err: unknown): string =>
+          err instanceof Error && err.message ? err.message : String(err);
+        const samlErrorNext = (err?: unknown): void => {
           if (res.headersSent) {
             logger.warn('SAML callback continued after its response was sent', {
-              error: err ? err?.message || String(err) : undefined,
+              error: err ? errorText(err) : undefined,
             });
             return;
           }
           if (err) {
             logger.error('SAML passport middleware error', {
-              error: err?.message || String(err),
+              error: errorText(err),
             });
             // The library's message stays in the log; the person sees a fixed code.
             const unsignedIdpInitiated =
               (req as AuthSessionRequest & SamlRequestContext).samlIdp
                 ?.responseSigned === true &&
-              err?.message === 'Invalid document signature';
+              err instanceof Error &&
+              err.message === 'Invalid document signature';
             return redirectSamlError(
               req,
               res,
@@ -463,9 +468,7 @@ export function createSamlRouter(container: Container) {
             verifiedEmail.trim().toLowerCase(),
           ),
         );
-        let user: any = orgMember
-          ? { ...orgMember, _id: String(orgMember._id) }
-          : null;
+        let user: UserDto | null = orgMember;
 
         const cm = await configurationManagerService.getConfig(
           appConfig().cmBackend,
@@ -474,7 +477,7 @@ export function createSamlRouter(container: Container) {
           appConfig().scopedJwtSecret,
         );
         const userDetails = extractSamlUserDetails(samlProfile, verifiedEmail);
-        const provision = () =>
+        const provision = (): Promise<UserDto> =>
           forOrg(orgId, 'jit-provision', () =>
             jitProvisioningService.provisionUser(
               verifiedEmail,
@@ -492,13 +495,13 @@ export function createSamlRouter(container: Container) {
           ).steps;
           if (
             !steps[0]?.allowedMethods.some(
-              (m) => m.type === AuthMethodType.SAML_SSO,
+              (m) => m.type === (AuthMethodType.SAML_SSO as string),
             )
           ) {
             return refuse('saml_sso_disabled', 'method_not_allowed');
           }
           if (!user) {
-            if (!cm.data?.enableJit) {
+            if (!(cm.data as { enableJit?: unknown } | undefined)?.enableJit) {
               return refuse('jit_disabled', 'no_account');
             }
             user = await provision();
@@ -527,8 +530,7 @@ export function createSamlRouter(container: Container) {
 
         // An earlier step already proved an account (session.userId); SAML must
         // prove the same one, and before any JIT create below.
-        const samlUserId: unknown = (user as { _id?: unknown } | null)?._id;
-        const samlAccountId = typeof samlUserId === 'string' ? samlUserId : '';
+        const samlAccountId = user?._id ?? '';
         if (currentStep > 0 && samlAccountId !== samlSession.userId) {
           logger.warn('SAML account differs from the earlier sign-in step');
           refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
@@ -547,8 +549,8 @@ export function createSamlRouter(container: Container) {
         if (!user) {
           throw authRefusal(new NotFoundError('User not found'), 'no_account');
         }
-        who.actor = String((user as { _id: unknown })._id);
-        if (String(user.orgId) !== orgId) {
+        who.actor = user._id;
+        if (user.orgId !== orgId) {
           throw authRefusal(
             new ForbiddenError(
               'SAML account does not belong to this organisation',
@@ -560,7 +562,7 @@ export function createSamlRouter(container: Container) {
         // More steps remain: record that SAML passed this one and issue nothing, as password and OTP do.
         const authConfig = (samlSession.authConfig ?? []) as unknown[];
         if (currentStep < authConfig.length - 1) {
-          samlSession.userId = String(user._id);
+          samlSession.userId = user._id;
           samlSession.currentStep = currentStep + 1;
           await sessionService.updateSession(samlSession);
           audit('auth.sign_in', { ...who, outcome: 'partial' });
@@ -570,13 +572,10 @@ export function createSamlRouter(container: Container) {
         await sessionService.completeAuthentication(samlSession);
         // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
         const lifecycleRefusal =
-          (await orgLifecycle().orgLifecycleHook?.signInRefusal(
-            String(user._id),
-            {
-              frontendUrl: appConfig().frontendUrl,
-              scopedJwtSecret: appConfig().scopedJwtSecret,
-            },
-          )) ?? null;
+          (await orgLifecycle().orgLifecycleHook?.signInRefusal(user._id, {
+            frontendUrl: appConfig().frontendUrl,
+            scopedJwtSecret: appConfig().scopedJwtSecret,
+          })) ?? null;
         if (lifecycleRefusal !== null) {
           return redirectSamlError(req, res, 'unknown');
         }
@@ -597,7 +596,7 @@ export function createSamlRouter(container: Container) {
         const isFirstLogin = !user.hasLoggedIn;
         recordEvent('login', {
           orgId,
-          userId: String(user._id),
+          userId: user._id,
           email: user.email,
           domain: domainFromEmail(user.email),
           first_login: isFirstLogin,
@@ -612,7 +611,7 @@ export function createSamlRouter(container: Container) {
               accessToken,
             );
         }
-        const { refreshToken } = await sessions.start(String(user._id), orgId);
+        const { refreshToken } = await sessions.start(user._id, orgId);
 
         const code = await samlDesktopHandoffService.issue(
           { accessToken, refreshToken },
@@ -724,7 +723,7 @@ export function createSamlConfigRouter(container: Container): Router {
   );
   // Each saved setting is one audit line, as for the other sign-in settings.
   const adminStore = auditedConfigStore(serviceStore);
-  const encryption = () => {
+  const encryption = (): EncryptionService => {
     const config = loadConfigurationManagerConfig();
     return EncryptionService.getInstance(config.algorithm, config.secretKey);
   };
@@ -743,7 +742,9 @@ export function createSamlConfigRouter(container: Container): Router {
         process.env.FRONTEND_PUBLIC_URL ||
         'pipeshub';
       if (encryptedSsoConfig) {
-        const ssoConfig = JSON.parse(encryption().decrypt(encryptedSsoConfig));
+        const ssoConfig = JSON.parse(
+          encryption().decrypt(encryptedSsoConfig),
+        ) as Record<string, unknown>;
         res.status(200).json({ ...ssoConfig, spEntityId });
         return;
       }
@@ -755,7 +756,7 @@ export function createSamlConfigRouter(container: Container): Router {
 
   router.get(
     '/authConfig/sso',
-    authMiddleware.authenticate,
+    authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     requireSamlAvailable,
@@ -768,7 +769,7 @@ export function createSamlConfigRouter(container: Container): Router {
   );
   router.post(
     '/authConfig/sso',
-    authMiddleware.authenticate,
+    authMiddleware.authenticate.bind(authMiddleware),
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
@@ -780,8 +781,9 @@ export function createSamlConfigRouter(container: Container): Router {
       next: NextFunction,
     ) => {
       try {
-        const { entryPoint, emailKey, enableJit, samlPlatform } = req.body;
-        const certificate = cleanCertificate(req.body.certificate);
+        const body = req.body as z.input<typeof ssoConfigSchema>['body'];
+        const { entryPoint, emailKey, enableJit, samlPlatform } = body;
+        const certificate = cleanCertificate(body.certificate);
         await adminStore.set<string>(
           configPaths.auth.sso,
           encryption().encrypt(
@@ -840,7 +842,7 @@ export function mountSaml(
     return (req, res, next) => {
       try {
         router ??= build();
-        router(req, res, next);
+        void router(req, res, next);
       } catch (error) {
         next(error);
       }

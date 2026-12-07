@@ -36,7 +36,10 @@ import { SessionService } from '../../../../modules/auth/services/session.servic
 import { forOrg } from '../../../../libs/context/orgContext';
 import { getOrgRepository } from '../../../../libs/repositories/org';
 import { getOrgAuthConfigRepository } from '../../../../libs/repositories/org-auth-config';
-import type { AuthStepDto } from '../../../../libs/repositories/org-auth-config/types';
+import type {
+  AuthStepDto,
+  OrgAuthConfigDto,
+} from '../../../../libs/repositories/org-auth-config/types';
 import type { ICacheService } from '../../../../libs/services/cache/cacheService.interface';
 import { assertMethodAllowedAtStep } from '../../../../modules/auth/utils/authMethodGuard';
 import {
@@ -61,16 +64,20 @@ export const SAML_LIBRARY_NAMESPACE = 'saml_cache';
 export const isValidEmail = (email: unknown): email is string =>
   typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-/** Whether some step of the policy allows SAML. */
+/** Whether some step of the policy allows SAML. A stored step may lack its methods. */
 export const policyAllowsSaml = (
-  steps: readonly AuthStepDto[] | undefined,
+  steps: readonly Partial<AuthStepDto>[] | undefined,
 ): boolean =>
   (steps ?? []).some((step) =>
-    step.allowedMethods?.some((m) => m.type === AuthMethodType.SAML_SSO),
+    step.allowedMethods?.some(
+      (m) => m.type === (AuthMethodType.SAML_SSO as string),
+    ),
   );
 
 /** The organisation's live sign-in policy, read as that organisation. */
-export const orgSignInPolicy = (orgId: string) =>
+export const orgSignInPolicy = (
+  orgId: string,
+): Promise<OrgAuthConfigDto | null> =>
   forOrg(orgId, 'saml-sign-in', () =>
     getOrgAuthConfigRepository().getLive(orgId),
   );
@@ -197,16 +204,19 @@ export class SamlController {
     // The SAML settings are saved once for the install, so they belong to its
     // organisation. RelayState is unsigned and never chooses the organisation.
     const org = await getOrgRepository().getFirstLive();
-    return org ? String(org._id) : null;
+    return org ? org._id : null;
   }
 
   /** The options node-saml checks this request with, from the IdP settings saved now. */
   async samlOptionsFor(req: Request & SamlRequestContext): Promise<SamlConfig> {
     const orgId = await this.requestOrgId();
-    if (!orgId) throw new Error('No organisation for this SAML request');
+    if (!orgId)
+      throw new InternalServerError('No organisation for this SAML request');
     const idp = await this.idpConfig(orgId);
     if (!idp)
-      throw new Error(`SAML is not configured for organization ${orgId}`);
+      throw new InternalServerError(
+        `SAML is not configured for organization ${orgId}`,
+      );
     // A response whose assertion names no request is IdP-initiated, which needs the
     // whole Response signed; node-saml refuses it otherwise.
     const responseSigned = !assertionNamesRequest(
@@ -254,7 +264,7 @@ export class SamlController {
             );
           },
         },
-        async (req: Request, profile: Profile, done: VerifiedCallback) => {
+        (req: Request, profile: Profile, done: VerifiedCallback) => {
           try {
             // The organisation whose IdP certificate verified the assertion, not what RelayState claims.
             profile.orgId = (req as Request & SamlRequestContext).samlIdp
@@ -276,7 +286,7 @@ export class SamlController {
     this.logger.info('MultiSamlStrategy registered');
   }
 
-  b64DecodeUnicode(str: string) {
+  b64DecodeUnicode(str: string): string {
     return decodeURIComponent(
       atob(str)
         .split('')
@@ -320,7 +330,7 @@ export class SamlController {
         );
       }
 
-      const orgId = session.orgId.toString();
+      const orgId = String(session.orgId);
 
       const orgAuthConfig = await orgSignInPolicy(orgId);
 
@@ -383,8 +393,9 @@ export class SamlController {
   }
 
   parseRelayState = (req: Request): SamlRelayState => {
-    const raw = (req.body?.RelayState || req.query?.RelayState) as string;
-    if (!raw) return {};
+    const body = req.body as { RelayState?: unknown } | undefined;
+    const raw = body?.RelayState || req.query.RelayState;
+    if (typeof raw !== 'string' || !raw) return {};
     try {
       return JSON.parse(
         Buffer.from(raw, 'base64').toString('utf8'),
@@ -406,7 +417,8 @@ export class SamlController {
     emailKey: string,
   ): string | null => {
     const raw = samlUser[emailKey];
-    const value = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+    const value: unknown =
+      Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
     return isValidEmail(value) ? value : null;
   };
 }
