@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import Connectors, MimeTypes, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.registry.filters import FilterCollection, FilterOptionsResponse
 from app.connectors.sources.zoom.connector import (
     ZoomConnector,
@@ -2205,6 +2206,35 @@ class TestMeetingBuild:
         detail = ZoomMeetingDetail.model_validate({"settings": {"alternative_hosts": "zid; unknown ;B@x.io"}})
         perms, _ = await connector._build_meeting_permissions(detail, "u", "host@example.com")
         assert [p.email for p in perms] == ["host@example.com", "alt@example.com", "b@x.io"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("cut", "whole"), [(True, False), (False, True)])
+    async def test_an_alternative_host_id_unresolved_after_a_cut_listing_keeps_the_stored_grants(
+        self, cut: bool, whole: bool
+    ) -> None:
+        connector = _make_connector()
+        connector._user_listing = SourceUserListing(includes_inactive=False)
+        if cut:
+            connector._user_listing.cut("users() failed")
+        _reads(connector, report_meeting_participants=_answer({"participants": []}))
+        detail = ZoomMeetingDetail.model_validate({"settings": {"alternative_hosts": "zid"}})
+        perms, read_in_full = await connector._build_meeting_permissions(detail, "u", "host@example.com")
+        assert [p.email for p in perms] == ["host@example.com"]
+        assert read_in_full is whole
+
+    @pytest.mark.asyncio
+    async def test_a_page_token_that_comes_back_after_another_stops_the_listing(self) -> None:
+        connector = _make_connector()
+        pages = [{"users": [{"id": f"u{i}"}], "next_page_token": t} for i, t in enumerate(["A", "B", "A"])]
+        ds = MagicMock()
+        ds.users = AsyncMock(side_effect=[ZoomResponse(success=True, data=d) for d in pages])
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
+
+        users = await connector._list_users()
+
+        assert [u.id for u in users] == ["u0", "u1"]
+        assert ds.users.await_count == 3
+        assert connector.full_sync_coverage().complete is False
 
     def test_a_pipe_or_line_break_in_a_name_stays_in_its_cell(self) -> None:
         table = ZoomConnector._build_participants_markdown(

@@ -142,11 +142,13 @@ def _page_items(data: object, key: str) -> Optional[list[Any]]:
     return items if isinstance(items, list) else None
 
 
-def _next_page(data: dict[str, Any], current: Optional[str], what: str) -> Optional[str]:
-    """The next page's token. Zoom sending the same one again would page for ever."""
+def _next_page(data: dict[str, Any], seen: set[str], what: str) -> Optional[str]:
+    """The next page's token. A token this listing already sent (A, B, A ...) would page for ever."""
     token = data.get("next_page_token") or None
-    if token is not None and token == current:
-        raise ZoomReadError(f"Zoom {what}: the page token came back")
+    if token is not None:
+        if token in seen:
+            raise ZoomReadError(f"Zoom {what}: the page token came back")
+        seen.add(token)
     return token
 
 # ---------------------------------------------------------------------------
@@ -706,6 +708,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         datasource = await self._get_fresh_datasource()
         all_users: list[ZoomUser] = []
         next_page_token: Optional[str] = None
+        seen_tokens: set[str] = set()
         listing = self._user_listing = SourceUserListing(includes_inactive=False)
         while True:
             resp = await self._signed_in(functools.partial(
@@ -722,7 +725,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 self._read_everything = False
                 break
             try:
-                next_page_token = _next_page(resp.data, next_page_token, "user list")  # type: ignore[arg-type]
+                next_page_token = _next_page(resp.data, seen_tokens, "user list")  # type: ignore[arg-type]
             except ZoomReadError as exc:
                 self.logger.warning("%s", exc)
                 listing.cut(str(exc))
@@ -747,6 +750,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         datasource = await self._get_fresh_datasource()
         meetings: list[ZoomMeetingReport] = []
         next_page_token: Optional[str] = None
+        seen_tokens: set[str] = set()
         while True:
             res = await self._signed_in(functools.partial(
                 datasource.report_meetings,
@@ -778,7 +782,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     f"http={res.message}"
                 )
             meetings.extend(ZoomMeetingReport.model_validate(m) for m in page)
-            next_page_token = _next_page(res.data, next_page_token, "meeting report")  # type: ignore[arg-type]
+            next_page_token = _next_page(res.data, seen_tokens, "meeting report")  # type: ignore[arg-type]
             if not next_page_token:
                 break
         return meetings
@@ -799,6 +803,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         datasource = await self._get_fresh_datasource()
         participants: list[ZoomParticipant] = [] if read_so_far is None else read_so_far
         next_page_token: Optional[str] = None
+        seen_tokens: set[str] = set()
         while True:
             res = await datasource.report_meeting_participants(
                 meetingId=encoded_uuid,
@@ -826,7 +831,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     )
                 break
             participants.extend(ZoomParticipant.model_validate(p) for p in page)
-            next_page_token = _next_page(res.data, next_page_token, f"participants of {encoded_uuid}")  # type: ignore[arg-type]
+            next_page_token = _next_page(res.data, seen_tokens, f"participants of {encoded_uuid}")  # type: ignore[arg-type]
             if not next_page_token:
                 break
         return participants
@@ -984,12 +989,12 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     recording_url=recording_url,
                     host_user_id=host_user_id,
                 )
-                perms, participants_read = await self._build_meeting_permissions(
+                perms, grants_read = await self._build_meeting_permissions(
                     meeting_detail=meeting_detail,
                     encoded_uuid=encoded_uuid,
                     host_email=host_email,
                 )
-                if not participants_read or meeting_detail is None:
+                if not grants_read or meeting_detail is None:
                     # Only some of the meeting's grants were read, so add them and
                     # keep the stored ones rather than replace them with fewer.
                     rec.adds_permissions = True
