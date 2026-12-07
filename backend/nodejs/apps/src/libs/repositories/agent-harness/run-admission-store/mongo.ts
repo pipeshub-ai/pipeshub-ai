@@ -13,8 +13,10 @@ import {
 import mongoose, { ClientSession, Types } from 'mongoose';
 import {
   checkedHistoryCardAnswers,
+  STORED_CARD_OPTIONS,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
+import { runHistoryTurns } from './history-turns';
 import {
   DURABLE_TRANSACTION_OPTIONS,
   durableCommits,
@@ -80,15 +82,10 @@ import {
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 import {
   MAX_OWN_RUNS,
-  projectHistoryTurns,
-  withoutSandboxCommands,
   RunAudience,
   runAudience,
 } from '../../../../modules/agent-harness/domain/session-audience';
-import {
-  answersOnlyTurns,
-  givesEarlierResults,
-} from '../../../../modules/enterprise_search/utils/earlier-turns';
+import { givesEarlierResults } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import {
   LabelledTurn,
   MAX_VISIBLE_RUNS,
@@ -436,6 +433,8 @@ export class MongoRunAdmissionStore
         // A refusal throws and aborts the transaction: nothing is written.
         await this.enforceQuotas(command, hold, now, mongoSession);
         let audience: RunAudience | null = null;
+        // The history as stored, options of records included: read only to check a card reply's ids.
+        let cardTurns: Array<Record<string, unknown>> | undefined;
         // Present once a run was admitted here; it also says what the
         // session's stream holds that this run will fold (SS1).
         const sessionCounter =
@@ -496,9 +495,6 @@ export class MongoRunAdmissionStore
             mongoTx(mongoSession),
             accounted,
           );
-          previousConversations = withoutSandboxCommands(
-            history.messages.flatMap((m) => m.turns),
-          );
           audience = await this.audienceOf(
             command,
             role,
@@ -506,16 +502,32 @@ export class MongoRunAdmissionStore
             sessionCounter?.actors ?? [],
             mongoSession,
           );
-          if (audience !== null) {
-            previousConversations = projectHistoryTurns(
-              previousConversations,
-              principalRefFor(command.actorId),
-              audience.ownerRef,
+          const sender =
+            audience === null
+              ? null
+              : {
+                  senderRef: principalRefFor(command.actorId),
+                  ownerRef: audience.ownerRef,
+                };
+          const { readByOthers } = binding as SessionBinding;
+          previousConversations = runHistoryTurns(
+            history,
+            sender,
+            readByOthers,
+          );
+          // The run's history withholds every option that names a record, so a reply's ids are checked against the
+          // cards as stored, in the turns this person's history holds.
+          if (input.cardAnswers !== undefined) {
+            cardTurns = runHistoryTurns(
+              await this.history.read(
+                ref,
+                mongoTx(mongoSession),
+                accounted,
+                STORED_CARD_OPTIONS,
+              ),
+              sender,
+              readByOthers,
             );
-          }
-          // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-          if ((binding as SessionBinding).readByOthers) {
-            previousConversations = answersOnlyTurns(previousConversations);
           }
           // A v1 run has no journal to import into (v1 is failed on claim).
           if (command.harnessMajor === 2) {
@@ -532,11 +544,11 @@ export class MongoRunAdmissionStore
           }
         }
 
-        // A card reply's option ids count only as far as they check against the cards the history this run reads showed:
+        // A card reply's option ids count only as far as they check against the cards this person's history showed:
         // the run gets those, the user's message keeps them, and ids the client made up reach neither.
         if (input.cardAnswers !== undefined) {
           const kept = checkedHistoryCardAnswers(
-            previousConversations,
+            cardTurns ?? [],
             input.cardAnswers,
           );
           const { cardAnswers: _sent, ...rest } = input;
@@ -545,7 +557,7 @@ export class MongoRunAdmissionStore
         }
         // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
         const replyText = storedHistoryCardReply(
-          previousConversations,
+          cardTurns ?? previousConversations,
           input.query,
           command.input.cardAnswers,
           input.cardAnswers,

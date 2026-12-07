@@ -58,7 +58,7 @@ import { testCipher } from './support/data-protection';
 import { WorkerFeatureAvailability } from '../../../src/modules/agent-harness/application/worker-feature-availability';
 import { InMemoryWorkerFeatureSightings } from '../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
 import { enqueue, eraseFully, seed, world } from './support/session-erasure-world';
-import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
+import { CHOICE_MADE, NO_RECORD_OPTIONS, RECORD_CHOICE_QUESTION } from '../../../src/libs/utils/card-options-access';
 
 registerHarnessModels([
   AgentSessionErasureModel,
@@ -433,7 +433,7 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
     };
 
     /** A durable turn that ends on the card, saved by the durable writer, then the reply admitted with `answers`. */
-    const replied = async (answers: Array<{ questionUuid: string; optionIds: string[] }>) => {
+    const replied = async (answers: Array<{ questionUuid: string; optionIds: string[] }>, card: unknown = CARD) => {
       const h = harness();
       await (h as ContractHarness & { availability: WorkerFeatureAvailability }).availability.observe(['card_answers']);
       const first = await h.admit(ask('Which policy applies to travel?'));
@@ -446,7 +446,7 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
         attemptId: 'attempt-worker-a',
         fence: claimed.fence,
         events: [
-          workerEvent('x.pipeshub.question.asked', { callId: 'call-ask', status: 'success', toolData: CARD }),
+          workerEvent('x.pipeshub.question.asked', { callId: 'call-ask', status: 'success', toolData: card }),
           workerEvent('x.pipeshub.answer.finalized', { outcome: 'answered', answer: 'Which policy do you mean?', partTexts: ['Which policy do you mean?'], citations: [], confidence: null }, { critical: false }),
         ],
         legacyEvents: [],
@@ -471,6 +471,41 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       expect(reply?.content).to.equal(REPLY);
       expect(reply?.answers).to.deep.equal(ids);
       expect(input?.cardAnswers).to.deep.equal(ids);
+    });
+
+    describe('on a card of records', () => {
+      const RECORD_CARD = {
+        name: 'ask_user_question',
+        questions: [{
+          uuid: 'q-version',
+          question: RECORD_CHOICE_QUESTION,
+          multiSelect: false,
+          options: [
+            { id: 'rec-2024', label: 'Option 1', recordId: 'rec-2024' },
+            { id: 'rec-2025', label: 'Option 2', recordId: 'rec-2025' },
+          ],
+        }],
+        expiresAt: '2030-01-01T00:00:00.000Z',
+      };
+      const PICKED = `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`;
+
+      it('the pick reaches the run and the saved reply as its id, and is stored by its number', async () => {
+        const ids = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }];
+        const { reply, input } = await replied(ids, RECORD_CARD);
+        expect(reply?.answers).to.deep.equal(ids);
+        expect(reply?.content).to.equal(PICKED);
+        expect(input?.cardAnswers).to.deep.equal(ids);
+        expect(input?.query).to.equal(PICKED);
+        // The run's own history still names no option of a record.
+        expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-2025');
+      });
+
+      it('an id the card did not offer is refused: no ids anywhere, and the reply says only that a choice was made', async () => {
+        const { reply, input } = await replied([{ questionUuid: 'q-version', optionIds: ['rec-other'] }], RECORD_CARD);
+        expect(reply?.answers).to.equal(undefined);
+        expect(input).to.not.have.property('cardAnswers');
+        expect(reply?.content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → ${CHOICE_MADE}`);
+      });
     });
 
     it('ids the card did not ask reach neither the run nor the saved message', async () => {

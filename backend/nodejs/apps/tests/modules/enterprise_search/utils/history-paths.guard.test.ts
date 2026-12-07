@@ -243,8 +243,14 @@ describe('every model history path checks card options', () => {
       }
       if (file.includes('/history-source/')) {
         for (const name of ['historyTurns', 'sealedHistoryTurns'])
-          for (const use of usesOf(text, name))
-            expect(use.args, `${file}: ${name} without NO_RECORD_OPTIONS`).to.match(/,\s*NO_RECORD_OPTIONS\s*$/)
+          for (const use of usesOf(text, name)) {
+            expect(use.args, `${file}: ${name} without NO_RECORD_OPTIONS`).to.match(/,\s*(NO_RECORD_OPTIONS|access)\s*$/)
+            // A caller may pass another access only by naming it: left out, the import reads none.
+            if (/,\s*access\s*$/.test(use.args))
+              expect(text, `${file}: ${name}'s access does not default to none`).to.match(
+                /\baccess: CardOptionAccess = NO_RECORD_OPTIONS\b/,
+              )
+          }
       }
     }
     const regen = usesOf(read('src/modules/enterprise_search/controller/es_controller.ts'), 'regenerationContext')
@@ -252,6 +258,29 @@ describe('every model history path checks card options', () => {
     expect(regen[0]!.args).to.match(/\baccess: historyCardAccess\((\w+)\)/)
     for (const use of usesOf(read('src/modules/enterprise_search/utils/utils.ts'), 'historyTurns'))
       expect(use.args).to.match(/^\s*msg,\s*access,/)
+  })
+
+  it('a history read with every stored card option only checks a card reply\'s ids and writes its neutral text', () => {
+    const stores = [
+      'src/libs/repositories/agent-harness/run-admission-store/mongo.ts',
+      'src/libs/repositories/agent-harness/run-admission-store/pg.ts',
+    ]
+    const users = sourceFiles(SRC)
+      .filter((file) => /\bSTORED_CARD_OPTIONS\b/.test(withoutComments(fs.readFileSync(file, 'utf8'))))
+      .map(rel)
+      .sort()
+    expect(users).to.deep.equal(['src/libs/utils/card-options-access.ts', ...stores].sort())
+    for (const file of stores) {
+      const text = withoutComments(read(file))
+      expect(text.match(/\bSTORED_CARD_OPTIONS\b/g), file).to.have.length(2) // its import and the one read
+      expect(text, file).to.match(/cardTurns = runHistoryTurns\(\s*await this\.history\.read\([\s\S]{0,200}?,\s*STORED_CARD_OPTIONS,?\s*\)/)
+      const rest = text
+        .replace(/let cardTurns: Array<Record<string, unknown>> \| undefined;/, '')
+        .replace(/cardTurns = runHistoryTurns\(/, '')
+        .replace(/checkedHistoryCardAnswers\(\s*cardTurns \?\? \[\],/, '')
+        .replace(/storedHistoryCardReply\(\s*cardTurns \?\? previousConversations,/, '')
+      expect(rest, `${file}: the stored card options reach something besides the reply's check`).to.not.match(/\bcardTurns\b/)
+    }
   })
 
   it('a live route formats only history its own reader check ran over, with that check\'s access', () => {

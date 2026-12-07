@@ -337,6 +337,15 @@ export const NO_RECORD_OPTIONS: CardOptionAccess = Object.freeze({
   readable: () => false,
 });
 
+/**
+ * Every option of a record, in the card's stored (neutral) form. Only for checking a reply's option ids against the card
+ * it answers and writing the reply's neutral text, as `storedCardReply` reads the saved card: never for a history a
+ * model or a reader is given.
+ */
+export const STORED_CARD_OPTIONS: CardOptionAccess = Object.freeze({
+  readable: () => true,
+});
+
 /** Access from a reader check; an empty id, a predicate that throws or answers anything but true is unreadable. */
 export const recordOptionsReadableBy = (
   readable: (recordId: string) => boolean,

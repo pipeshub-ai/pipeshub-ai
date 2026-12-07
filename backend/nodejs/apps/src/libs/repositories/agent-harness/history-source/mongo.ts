@@ -15,7 +15,10 @@ import {
   sealedHistoryTurns,
   storedForm,
 } from '../../../../modules/enterprise_search/utils/utils';
-import { NO_RECORD_OPTIONS } from '../../../utils/card-options-access';
+import {
+  type CardOptionAccess,
+  NO_RECORD_OPTIONS,
+} from '../../../utils/card-options-access';
 import { MongoTx } from '../../mongo';
 import type { NewMessage } from '../../conversation/types';
 import { ConversationRef } from '../../../../modules/agent-harness/ports/conversation-writer';
@@ -39,14 +42,17 @@ import {
  * so the ledger digests what a model is sent. No reader check runs
  * here (the import is read in a transaction, journaled, and read again by later
  * runs, after any check would be stale), so no card option that names a record
- * is imported: it fails closed.
+ * is imported: it fails closed. Another `access` is passed only to check a card
+ * reply's ids against the card as stored (`STORED_CARD_OPTIONS`), never for a
+ * history that is imported or sent.
  */
 export const asHistory = (
   message: IMessage & { seq: number },
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
 ): HistoryMessage => ({
   seq: message.seq,
   turns: JSON.parse(
-    JSON.stringify(sealedHistoryTurns(message, NO_RECORD_OPTIONS)),
+    JSON.stringify(sealedHistoryTurns(message, access)),
   ) as Array<Record<string, unknown>>,
   provenance: messageProvenance(message),
 });
@@ -118,6 +124,7 @@ export class HarnessHistorySource implements HistorySource<Tx> {
     ref: ConversationRef,
     txHandle: Tx | ClientSession,
     accounted?: AccountedConversation,
+    access?: CardOptionAccess,
   ): Promise<ConversationHistory> {
     const tx = asMongoSession(txHandle);
     const known = accounted ?? accountedOf(await ledgerRow(ref, tx));
@@ -128,7 +135,7 @@ export class HarnessHistorySource implements HistorySource<Tx> {
       new MongoTx(tx),
     )) as Array<IMessage & { seq: number }>;
     return {
-      messages: messages.map(asHistory),
+      messages: messages.map((message) => asHistory(message, access)),
       lastSeq: known.lastSeq,
       ledger: known.ledger,
     };

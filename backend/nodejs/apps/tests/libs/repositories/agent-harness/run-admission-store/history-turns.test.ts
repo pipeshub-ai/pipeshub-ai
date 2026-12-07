@@ -1,0 +1,91 @@
+import { expect } from 'chai'
+import {
+  CHOICE_MADE,
+  NO_RECORD_OPTIONS,
+  RECORD_CHOICE_QUESTION,
+  STORED_CARD_OPTIONS,
+  checkedHistoryCardAnswers,
+  storedHistoryCardReply,
+  type CardOptionAccess,
+} from '../../../../../src/libs/utils/card-options-access'
+import { asHistory } from '../../../../../src/libs/repositories/agent-harness/history-source/mongo'
+import { runHistoryTurns } from '../../../../../src/libs/repositories/agent-harness/run-admission-store/history-turns'
+import { historySender } from '../../../../../src/modules/agent-harness/domain/session-audience'
+
+/**
+ * A durable reply to a card of records: the run's history withholds every option that names a record, so admission
+ * checks the reply's ids against the card as stored, in the turns the sender's own history holds.
+ */
+
+const OWNER = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const OTHER = 'cccccccccccccccccccccccc'
+const CARD = {
+  name: 'ask_user_question',
+  questions: [{
+    uuid: 'q-version',
+    question: RECORD_CHOICE_QUESTION,
+    multiSelect: false,
+    options: [
+      { id: 'rec-2024', label: 'Option 1', recordId: 'rec-2024' },
+      { id: 'rec-2025', label: 'Option 2', recordId: 'rec-2025' },
+    ],
+  }],
+}
+const REPLY = 'User selections:\n1. "Which leave policy?" → the 2025 leave policy'
+const PICK = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }]
+
+const conversation = (sender?: string): any[] => [
+  { seq: 1, messageType: 'user_query', content: 'How much leave do I get?', ...(sender ? { senderId: sender } : {}) },
+  {
+    seq: 2,
+    messageType: 'bot_response',
+    content: RECORD_CHOICE_QUESTION,
+    tools: [{ toolName: 'ask_user_question', toolResult: CARD }],
+    ...(sender ? { senderId: sender } : {}),
+  },
+]
+const read = (messages: any[], access: CardOptionAccess) => ({
+  messages: messages.map((m) => asHistory(m, access)),
+  lastSeq: messages.length,
+  ledger: null,
+})
+
+describe('a durable reply to a card of records', () => {
+  it('the run reads no option of a record: its history names none', () => {
+    const turns = runHistoryTurns(read(conversation(), NO_RECORD_OPTIONS), null, false)
+    expect(JSON.stringify(turns)).to.not.include('rec-2025')
+    expect(checkedHistoryCardAnswers(turns, PICK)).to.equal(undefined)
+  })
+
+  it('a pick on the stored card is kept and stored as its number, never the words the client sent', () => {
+    const turns = runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, false)
+    const kept = checkedHistoryCardAnswers(turns, PICK)
+    expect(kept).to.deep.equal(PICK)
+    expect(storedHistoryCardReply(turns, REPLY, PICK, kept)).to.equal(
+      `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`,
+    )
+  })
+
+  it('an id the stored card did not offer is kept nowhere, and the reply says only that a choice was made', () => {
+    const turns = runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, false)
+    const forged = [{ questionUuid: 'q-version', optionIds: ['rec-secret'] }]
+    const kept = checkedHistoryCardAnswers(turns, forged)
+    expect(kept).to.equal(undefined)
+    expect(storedHistoryCardReply(turns, REPLY, forged, kept)).to.equal(
+      `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → ${CHOICE_MADE}`,
+    )
+  })
+
+  it("a card another person's turn showed is not one this person can answer", () => {
+    const audience = { senderRef: historySender(OWNER), ownerRef: historySender(OWNER) }
+    const theirs = runHistoryTurns(read(conversation(OTHER), STORED_CARD_OPTIONS), audience, false)
+    expect(checkedHistoryCardAnswers(theirs, PICK)).to.equal(undefined)
+    const own = runHistoryTurns(read(conversation(OWNER), STORED_CARD_OPTIONS), audience, false)
+    expect(checkedHistoryCardAnswers(own, PICK)).to.deep.equal(PICK)
+  })
+
+  it('in a chat others read, the card the person answered still checks', () => {
+    const turns = runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, true)
+    expect(checkedHistoryCardAnswers(turns, PICK)).to.deep.equal(PICK)
+  })
+})
