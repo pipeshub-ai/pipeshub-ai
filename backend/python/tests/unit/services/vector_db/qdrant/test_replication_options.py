@@ -119,7 +119,6 @@ async def test_replication_factor_cache_is_dropped_on_create_and_delete_and_a_fa
 
 def test_interface_defaults_and_store_overrides() -> None:
     from app.services.vector_db.interface.vector_db import IVectorDBService
-
     from app.services.vector_db.models import WireCosts
 
     assert IVectorDBService.wire_costs(MagicMock()) == WireCosts(320, 25, 36, 1.25, 24, True, 16_384)

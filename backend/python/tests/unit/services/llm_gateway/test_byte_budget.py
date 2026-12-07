@@ -710,25 +710,23 @@ def test_payload_sizer_never_serves_a_stale_size_for_arrays_that_are_not_str_lis
     assert size([np.int64(3), np.int64(4), float("inf")]) == 0  # comparing with the cached one would raise TypeError
 
 
-def test_payload_sizer_cost_at_500_ids_is_a_fraction_of_json_dumps() -> None:
-    import statistics
-    import time
-
+def test_payload_sizer_does_not_encode_a_cached_500_id_array_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counted, not timed: a point whose id array equals the cached copy costs no JSON encoding of that array."""
     rng = random.Random(1)
     pts = wp.make_points(rng, 1, 128, membership="large")
     ids = [uuid.UUID(int=rng.getrandbits(128)).hex for _ in range(500)]
     pts[0].payload["recordGroupIds"] = ids
     sizer = vb.PayloadSizer(_stores()["opensearch"].wire_costs())
-    sizer.measure(pts[0])  # warm: the arrays are cached
-    ours, full = [], []
-    for _ in range(500):
-        t = time.perf_counter()
+    sizer.measure(pts[0])  # warm: the array is cached
+    encoded: list[int] = []
+    real = vb._json_len
+    monkeypatch.setattr(vb, "_json_len", lambda v: (encoded.append(len(v)) if isinstance(v, list) else None) or real(v))
+    for _ in range(50):
         sizer.measure(pts[0])
-        ours.append(time.perf_counter() - t)
-        t = time.perf_counter()
-        json.dumps(pts[0].payload, default=str)
-        full.append(time.perf_counter() - t)
-    assert statistics.median(ours) <= 0.25 * statistics.median(full)
+    assert 500 not in encoded, "a cache hit must not encode the 500 ids again"
+    pts[0].payload["recordGroupIds"] = [*ids[:-1], "changed"]
+    sizer.measure(pts[0])
+    assert encoded.count(500) == 1, "control: an array that differs from the cached one is encoded once"
 
 
 def test_wire_gate_formula() -> None:
@@ -902,8 +900,7 @@ async def test_pgvector_one_point_flush_is_bounded_with_the_statement_cache_off(
     rng = random.Random(secrets.randbits(32))
     for dims in (128, 384, 1536):
         for shape in _ONE_POINT_SHAPES:
-            for membership in ("none", "small", "scope"):
-                cells.append((f"{shape}-{membership}-{dims}", wp.make_points(rng, 1, dims, shape=shape, membership=membership)))
+            cells.extend((f"{shape}-{m}-{dims}", wp.make_points(rng, 1, dims, shape=shape, membership=m)) for m in ("none", "small", "scope"))
     for name, points in cells:
         measured = await _client_bytes("pgvector", points)
         take = vb.wire_take(pg, len(points[0].dense_vector), points)
