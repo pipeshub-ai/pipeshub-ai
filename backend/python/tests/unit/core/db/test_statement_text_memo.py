@@ -5,8 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.core.db import UowUsageError
-from app.core.db import uow
+from app.core.db import UowUsageError, uow
 from app.core.db.uow import Tx
 
 REBIND = "a statement may not change the unit's org, role or settings"
