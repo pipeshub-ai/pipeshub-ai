@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
+from app.utils.error_class import log_failure
 from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 logger = logging.getLogger(__name__)
@@ -47,18 +48,46 @@ class _Sink:
         self.task: asyncio.Task[bool] | None = None
         # The wait text is on the record (a write of ours applied).
         self.landed = False
+        # A write of ours may have applied without our knowing it (the store failed or the write was cancelled after it
+        # was sent, or an earlier delivery's write for this record is still in flight). Kept apart from a refusal.
+        self.uncertain = False
 
 
 _sink: ContextVar[_Sink | None] = ContextVar("parsing_wait_reason_sink", default=None)
 
 
+# Writes whose delivery ended before they finished, by record. They are left to finish (a cancelled request may still be
+# applied by the store, so cancelling would only hide the outcome); the next delivery of the record is told about them.
+_late_writes: dict[str, set[asyncio.Task[bool]]] = {}
+
+
 def bind_wait_reason_sink(record_id: str, graph_provider: GraphWriter) -> None:
     """Make waits in this delivery write to ``record_id``. Called once the attempt has started."""
-    _sink.set(_Sink(record_id, graph_provider))
+    sink = _Sink(record_id, graph_provider)
+    # An earlier delivery's write that is still in flight can land after this delivery set the record IN_PROGRESS.
+    sink.uncertain = bool(_late_writes.get(record_id))
+    _sink.set(sink)
 
 
 def release_wait_reason_sink() -> None:
-    """Forget the record, so the next delivery on this task starts with no sink."""
+    """Forget the record, so the next delivery on this task starts with no sink.
+
+    A write still in flight is not cancelled: it is remembered until it finishes, so a later delivery of the record takes
+    the text away in its own run-end write if that write lands after the delivery that made it ended.
+    """
+    sink = _sink.get()
+    if sink is not None and sink.task is not None and not sink.task.done():
+        task, record_id = sink.task, sink.record_id
+        _late_writes.setdefault(record_id, set()).add(task)
+
+        def _finished(done: asyncio.Task[bool]) -> None:
+            pending = _late_writes.get(record_id)
+            if pending is not None:
+                pending.discard(done)
+                if not pending:
+                    del _late_writes[record_id]
+
+        task.add_done_callback(_finished)
     _sink.set(None)
 
 
@@ -74,8 +103,12 @@ async def _write(sink: _Sink) -> bool:
             )
         )
         return sink.landed
+    except asyncio.CancelledError:
+        sink.uncertain = True  # the request may have been sent before the cancel
+        raise
     except Exception as exc:  # a status text is never worth failing a parse
-        logger.warning("Could not write the parsing-capacity wait reason: %s", type(exc).__name__)
+        sink.uncertain = True  # a lost commit acknowledgement says nothing about whether the write applied
+        log_failure(logger, "wait_reason.write_failed", exc, include_error_text=False)
         return False
 
 
@@ -86,9 +119,10 @@ def clearing_fields() -> dict[str, None]:
     was slow to land cannot outlive the run. Empty when this delivery wrote none, or its write was refused.
     """
     sink = _sink.get()
-    if sink is None or sink.task is None or not (sink.landed or not sink.task.done()):
+    if sink is None:
         return {}
-    return {"reason": None}
+    in_flight = sink.task is not None and not sink.task.done()
+    return {"reason": None} if sink.landed or sink.uncertain or in_flight else {}
 
 
 def note_parsing_capacity_wait() -> None:
@@ -123,12 +157,15 @@ async def settle_wait_reason(*, clear: bool = True) -> None:
         logger.warning("The parsing-capacity wait reason write is still pending")
         return
     except Exception as exc:
-        logger.warning("The parsing-capacity wait reason write failed: %s", type(exc).__name__)
+        sink.uncertain = True
+        log_failure(logger, "wait_reason.write_failed", exc, include_error_text=False)
         written = False
     if not clear:
         return
     sink.outstanding = False
-    if not written or sink.clears >= MAX_CLEARS_PER_DELIVERY:
+    # A refused write (False, and nothing uncertain) left nothing to clear; an uncertain one may have applied, and the clear
+    # only takes the text away while it is still the wait text, so it is safe to try.
+    if not (written or sink.uncertain) or sink.clears >= MAX_CLEARS_PER_DELIVERY:
         return
     sink.clears += 1
     try:
@@ -139,5 +176,6 @@ async def settle_wait_reason(*, clear: bool = True) -> None:
             {"reason": WAITING_FOR_PARSING_CAPACITY, "indexingStatus": _IN_PROGRESS},
         )
         sink.landed = False  # only once the clear went through: a failed one leaves the text for the run-end write
+        sink.uncertain = False
     except Exception as exc:
-        logger.warning("Could not clear the parsing-capacity wait reason: %s", type(exc).__name__)
+        log_failure(logger, "wait_reason.clear_failed", exc, include_error_text=False)

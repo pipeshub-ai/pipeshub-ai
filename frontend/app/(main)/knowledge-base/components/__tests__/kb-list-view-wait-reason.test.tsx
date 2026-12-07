@@ -4,26 +4,27 @@ import type { TFunction } from 'i18next';
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
+import type { KnowledgeHubNode } from '../../types';
 import { getKbItemStatusLabel } from '../kb-list-view';
 
+const WAIT_KEY = 'kb.indexingStatus.waitingForParsingCapacity';
 const WAIT = 'Waiting for parsing capacity. Indexing continues automatically.';
 const t = ((key: string, opts?: { done?: number; total?: number }) =>
   key === 'kb.indexingStatus.embeddingProgress' ? `Embedding ${opts?.done}/${opts?.total}` : key) as unknown as TFunction;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const node = (extra: Record<string, unknown>): any => ({
+const node = (extra: Partial<KnowledgeHubNode>): KnowledgeHubNode => ({
   id: 'r1', name: 'a.pdf', nodeType: 'record', origin: 'COLLECTION', ...extra,
-});
+} as KnowledgeHubNode);
 
 describe('kb list status label, wait reason', () => {
   it('shows the wait reason on a queued record', () => {
     expect(getKbItemStatusLabel(node({ indexingStatus: 'QUEUED', reason: WAIT }), t))
-      .toBe(`kb.indexingStatus.queued - ${WAIT}`);
+      .toBe(`kb.indexingStatus.queued - ${WAIT_KEY}`);
   });
 
   it('shows it on an in-progress record without embed progress', () => {
     expect(getKbItemStatusLabel(node({ indexingStatus: 'IN_PROGRESS', reason: WAIT }), t))
-      .toBe(`kb.indexingStatus.inProgress - ${WAIT}`);
+      .toBe(`kb.indexingStatus.inProgress - ${WAIT_KEY}`);
   });
 
   it('keeps the embed progress when the record has it', () => {

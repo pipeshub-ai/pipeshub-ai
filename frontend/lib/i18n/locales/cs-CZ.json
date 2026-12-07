@@ -986,6 +986,7 @@
       "fileTypeNotSupported": "Nepodporovaný typ souboru",
       "notStarted": "Nezahájeno",
       "queued": "Ve frontě",
+      "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",

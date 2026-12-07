@@ -861,6 +861,7 @@
       "fileTypeNotSupported": "Tipo de archivo no compatible",
       "notStarted": "No iniciado",
       "queued": "En cola",
+      "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",

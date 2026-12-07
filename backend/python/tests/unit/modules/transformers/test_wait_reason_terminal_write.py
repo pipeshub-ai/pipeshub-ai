@@ -1,7 +1,6 @@
 """The write that ends a run takes the parsing-capacity wait text away, whatever kind of run it is."""
 from __future__ import annotations
 
-import asyncio
 from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +12,7 @@ from app.modules.indexing.embed_resume import EmbedAttempt, begin_attempt, end_a
 from app.modules.indexing.parse_now_marker import ParseNowRun, begin_run, end_run
 from app.modules.transformers import sink_orchestrator as so
 from app.services.parsing import wait_reason as wr
+from tests.support.eventually import until
 
 
 def _ctx() -> Any:  # noqa: ANN401
@@ -40,8 +40,7 @@ async def test_the_completed_write_clears_the_wait_text(run: str) -> None:
         begin_run(ParseNowRun(store_only=False, content_rev="rev"))
     try:
         wr.note_parsing_capacity_wait()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        assert await until(lambda: wr._sink.get().landed)  # the write has applied
         assert wr._sink.get().landed
         with ExitStack() as stack:
             stack.enter_context(patch.object(so.keep_old_copy, "current_swap", return_value=None))

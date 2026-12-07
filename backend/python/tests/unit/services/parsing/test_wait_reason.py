@@ -35,11 +35,13 @@ class _Graph:
         self.record = record
         self.calls: list[tuple[dict, dict]] = []
         self.hold: asyncio.Event | None = None
+        self.entered = asyncio.Event()  # set once a write has reached the store
         self.fail = False
 
     async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict) -> bool:
         assert (key, collection) == ("rec-1", RECORDS)
         self.calls.append((updates, expected))
+        self.entered.set()
         if self.hold is not None:
             await self.hold.wait()
         if self.fail:
@@ -53,8 +55,17 @@ class _Graph:
 @pytest.fixture(autouse=True)
 def _no_sink_left() -> Iterator[None]:
     release_wait_reason_sink()
+    wait_reason._late_writes.clear()
     yield
     release_wait_reason_sink()
+    wait_reason._late_writes.clear()
+
+
+def _task() -> asyncio.Task[bool]:
+    """The write the bound sink has scheduled."""
+    sink = wait_reason._sink.get()
+    assert sink is not None and sink.task is not None
+    return sink.task
 
 
 def _bound(record: dict[str, Any] | None = None) -> _Graph:
@@ -65,8 +76,7 @@ def _bound(record: dict[str, Any] | None = None) -> _Graph:
 
 async def _written() -> None:
     note_parsing_capacity_wait()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await _task()
 
 
 @pytest.mark.asyncio
@@ -75,7 +85,6 @@ async def test_written_once_and_settled() -> None:
 
     await _written()
     note_parsing_capacity_wait()  # a second 429 while the first write is outstanding schedules nothing
-    await asyncio.sleep(0)
     assert graph.record["reason"] == WAITING_FOR_PARSING_CAPACITY
     assert graph.calls == [WRITE]
 
@@ -121,9 +130,8 @@ async def test_no_write_after_error() -> None:
     graph = _bound()
     graph.hold = asyncio.Event()
     note_parsing_capacity_wait()
-    await asyncio.sleep(0)
+    await graph.entered.wait()
     settling = asyncio.ensure_future(settle_wait_reason(clear=False))
-    await asyncio.sleep(0)
     graph.hold.set()
     await settling
 
@@ -152,8 +160,10 @@ async def test_reset() -> None:
     graph = _bound()
     release_wait_reason_sink()
 
-    await _written()
+    tasks = asyncio.all_tasks()
+    note_parsing_capacity_wait()
 
+    assert asyncio.all_tasks() == tasks  # nothing was scheduled, so nothing can be written
     assert graph.calls == []
 
 
@@ -175,11 +185,10 @@ async def test_rearm_only_after_write_done() -> None:
     graph = _bound()
     graph.hold = asyncio.Event()
     note_parsing_capacity_wait()
-    await asyncio.sleep(0)
+    await graph.entered.wait()
     with patch.object(wait_reason, "PENDING_WRITE_WAIT_S", 0.01):
         await settle_wait_reason()  # the write is still pending: timed out, nothing cleared
     note_parsing_capacity_wait()  # still outstanding: schedules nothing new
-    await asyncio.sleep(0)
     assert graph.calls == [WRITE]
 
     graph.hold.set()
@@ -229,7 +238,9 @@ async def test_the_parsing_clients_429_wait_writes_it_once_and_the_settle_clears
     async def _request(method, url, **kwargs) -> httpx.Response:
         nonlocal calls
         calls += 1
-        await asyncio.sleep(0.01)  # lets the scheduled write run, as a real wait would
+        sink = wait_reason._sink.get()
+        if sink is not None and sink.task is not None:
+            await sink.task  # the scheduled write has run, as it would during a real wait
         seen.append(graph.record["reason"])
         if calls <= 3:
             return _response(429, {"Retry-After": "0.001"})
@@ -250,11 +261,11 @@ async def test_a_slow_write_arriving_after_the_run_ended_is_refused() -> None:
     graph = _bound()
     graph.hold = asyncio.Event()
     note_parsing_capacity_wait()
-    await asyncio.sleep(0)
+    await graph.entered.wait()
 
     graph.record["indexingStatus"] = "COMPLETED"  # the run ended while the write was in flight
     graph.hold.set()
-    await asyncio.sleep(0.01)
+    await _task()
 
     assert graph.record["reason"] is None
     assert wait_reason.clearing_fields() == {}  # nothing of ours is on the record
@@ -268,11 +279,11 @@ async def test_the_run_end_write_clears_the_wait_text() -> None:
 
     graph.hold = asyncio.Event()
     note_parsing_capacity_wait()
-    await asyncio.sleep(0)
+    await graph.entered.wait()
     assert wait_reason.clearing_fields() == {"reason": None}  # a write is in flight and may still land
 
     graph.hold.set()
-    await asyncio.sleep(0.01)
+    await _task()
     assert wait_reason.clearing_fields() == {"reason": None}  # landed
 
     await settle_wait_reason()
@@ -299,3 +310,68 @@ async def test_a_clear_that_fails_leaves_the_text_to_the_run_end_write() -> None
 
     assert graph.record["reason"] == WAITING_FOR_PARSING_CAPACITY  # the clear did not land
     assert wait_reason.clearing_fields() == {"reason": None}  # so the write that ends the run still takes it away
+
+
+@pytest.mark.asyncio
+async def test_a_write_with_an_unknown_outcome_is_cleared_at_the_run_end_and_by_the_settle() -> None:
+    """A store that fails after the write may have applied it (a lost commit acknowledgement): nothing says the text is not there."""
+    graph = _bound()
+    original = graph.update_node_fields_if_match
+
+    async def applies_then_fails(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        await original(*args, **kwargs)
+        raise ConnectionError("the acknowledgement was lost")
+
+    graph.update_node_fields_if_match = applies_then_fails  # type: ignore[method-assign]
+    await _written()
+    assert graph.record["reason"] == WAITING_FOR_PARSING_CAPACITY
+    assert wait_reason.clearing_fields() == {"reason": None}  # not "landed", yet the run-end write takes it away
+
+    graph.update_node_fields_if_match = original  # type: ignore[method-assign]
+    await settle_wait_reason()
+    assert graph.record["reason"] is None  # the settle's clear is conditional on the text, so it is safe to try
+    assert wait_reason.clearing_fields() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_write_is_not_an_unknown_one() -> None:
+    graph = _bound({"indexingStatus": "IN_PROGRESS", "reason": "another text"})
+    await _written()
+    assert graph.calls == [WRITE]
+    assert wait_reason.clearing_fields() == {}  # refused for certain: nothing of ours to take away
+
+
+@pytest.mark.asyncio
+async def test_a_write_still_in_flight_when_its_delivery_ends_is_passed_to_the_next_delivery() -> None:
+    graph = _bound()
+    graph.hold = asyncio.Event()
+    note_parsing_capacity_wait()
+    await graph.entered.wait()
+    late = _task()
+    release_wait_reason_sink()  # the delivery ended with the write in flight
+    assert not late.cancelled()  # a cancelled request may still be applied by the store, so it is left to finish
+
+    _bound()  # the next delivery of the same record
+    assert wait_reason.clearing_fields() == {"reason": None}  # it takes away what the late write may add
+
+    graph.hold.set()
+    await late
+    assert graph.record["reason"] == WAITING_FOR_PARSING_CAPACITY  # it did land, after the delivery that made it
+    assert wait_reason._late_writes == {}  # and is forgotten once done
+
+
+@pytest.mark.asyncio
+async def test_a_record_with_no_write_in_flight_starts_clean() -> None:
+    _bound()
+    assert wait_reason.clearing_fields() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_failing_store_is_logged_by_class_without_its_text(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _bound()
+    graph.fail = True
+    with caplog.at_level("DEBUG", logger=wait_reason.logger.name):
+        await _written()
+    records = [r for r in caplog.records if getattr(r, "event", None) == "wait_reason.write_failed" or "wait_reason.write_failed" in r.getMessage()]
+    assert records, [r.getMessage() for r in caplog.records]
+    assert all("graph down" not in r.getMessage() for r in records)

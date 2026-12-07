@@ -935,6 +935,7 @@
       "fileTypeNotSupported": "不支援的檔案類型",
       "notStarted": "尚未開始",
       "queued": "已排入佇列",
+      "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",

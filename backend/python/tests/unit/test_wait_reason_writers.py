@@ -14,6 +14,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 from app import edition
 from app.utils import user_errors
 
@@ -116,6 +118,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/page_limit.py', 'keyword', 'refuse.reason'): 1,
     ('modules/indexing/page_limit.py', 'subscript', 'reason'): 1,
     ('modules/indexing/page_limit.py', 'subscript', "snapshot['reason']"): 1,
+    ('modules/indexing/record_diagnostics.py', 'text', 'A ``SET`` clause for a Cypher statement that writes the stat'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -222,6 +225,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/kh_scope.py', 'dict', 'reason'): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'subscript', "'a sync started while stamping; stays on the full query until the next stamp'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'text', 'MATCH (m:KhScopeMeta {connectorId: $c}) WHERE m.generation ='): 2,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', 'CONNECTOR_OFF'): 2,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'text', ') WHERE n.id IN $ids AND n.indexingStatus = $off AND n.reaso'): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'text', 'WHERE n.connectorId = $connector AND n.indexingStatus = $off'): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Insufficient KB permissions. Required: OWNER, WRITER, READER'"): 1,
@@ -413,7 +419,9 @@ def scan() -> Counter[tuple[str, str, str]]:
         rel = path.relative_to(APP).as_posix()
         if rel.startswith(NOT_RECORDS):
             continue
-        found.update(_forms(path.read_text(), rel))
+        text = path.read_text()
+        if "reason" in text:  # every form of writer names it, so a file without the word is not parsed
+            found.update(_forms(text, rel))
     return found
 
 
@@ -470,6 +478,8 @@ def _rate_limit_marker() -> str:
     return _marker("rate-limit-pause.ts", r"RATE_LIMIT_PAUSE_WORDING\s*=\s*'([^']+)'")
 
 
+# One pass parses the whole tree: more than the default 60 s on a loaded runner.
+@pytest.mark.timeout(180)
 def test_inventory() -> None:
     allowed = Counter(WRITERS)
     for file, form, value, count in edition.extra_reason_writers():

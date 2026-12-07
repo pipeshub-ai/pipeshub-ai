@@ -220,9 +220,10 @@ async def test_no_write_after_release() -> None:
     await _drain(ep)
     before = len(_reason_writes(ep))
 
+    tasks = asyncio.all_tasks()
     note_parsing_capacity_wait()  # a wait after the delivery ended
-    await asyncio.sleep(0)
 
+    assert asyncio.all_tasks() == tasks  # nothing was scheduled
     assert len(_reason_writes(ep)) == before
     assert record.get("reason") is None
 
@@ -242,23 +243,39 @@ async def test_late_write_cleared_at_run_end() -> None:
         ep = _processor(record, parse)
         real = ep.graph_provider.update_node_fields_if_match.side_effect
 
-        async def slow(key, collection, updates, expected, _real=real, _landing=landing):  # noqa: ANN202
-            if updates.get("reason") == WAITING_FOR_PARSING_CAPACITY:
-                await asyncio.sleep(0.06 if _landing == "before_end" else 0.4)
-            return await _real(key, collection, updates, expected)
+        wait_started, release = asyncio.Event(), asyncio.Event()
+        wait_write_done = asyncio.Event()
+
+        async def slow(key, collection, updates, expected, _real=real, _started=wait_started, _release=release, _done=wait_write_done):  # noqa: ANN202
+            if updates.get("reason") != WAITING_FOR_PARSING_CAPACITY:
+                return await _real(key, collection, updates, expected)
+            _started.set()
+            await _release.wait()
+            try:
+                return await _real(key, collection, updates, expected)
+            finally:
+                _done.set()
 
         ep.graph_provider.update_node_fields_if_match.side_effect = slow
 
-        async def end_the_run(*_a: Any, _record=record, _ep=ep, **_k: Any) -> None:  # noqa: ANN401
-            await asyncio.sleep(0.1)  # the settle gave up waiting meanwhile
+        async def end_the_run(  # noqa: ANN202
+            *_a: Any, _ep=ep, _landing=landing, _started=wait_started, _release=release, _done=wait_write_done, **_k: Any,  # noqa: ANN401
+        ):
+            await _started.wait()  # the settle gave up waiting meanwhile: the write is still held
+            if _landing == "before_end":
+                _release.set()
+                await _done.wait()
             await _ep.graph_provider.update_node(
                 "rec-1", "records", {"indexingStatus": "COMPLETED", **cleared_fields()},
             )
+            if _landing == "after_end":
+                _release.set()
+                await _done.wait()
 
         ep.sink_orchestrator.index = AsyncMock(side_effect=end_the_run)
         with patch.object(wait_reason, "PENDING_WRITE_WAIT_S", 0.02):
             await _drain(ep)
-            await asyncio.sleep(0.6)
+        await wait_write_done.wait()
 
         assert record["indexingStatus"] == "COMPLETED", landing
         assert record.get("reason") is None, landing

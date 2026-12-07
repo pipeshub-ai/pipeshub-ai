@@ -4,7 +4,6 @@ The pipeline validates and indexes a record, then hands the searchable record to
 stage runtime; classification is a pipeline stage and never runs inline.
 """
 
-import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,6 +21,7 @@ from app.modules.transformers.transformer import (
     ENRICHMENT_FOLLOWS,
     ReconciliationContext,
 )
+from tests.support.eventually import until
 
 _SENTINEL = object()
 
@@ -123,8 +123,7 @@ class TestApplyEmpty:
         wait_reason.bind_wait_reason_sink("rec-1", graph)
         try:
             wait_reason.note_parsing_capacity_wait()
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            assert await until(lambda: wait_reason._sink.get().landed)  # the write has applied
             await pipeline.apply(_make_ctx(_make_record(blocks=[], block_groups=[], record_id="rec-1")))
         finally:
             wait_reason.release_wait_reason_sink()
