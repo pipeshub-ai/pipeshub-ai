@@ -51,10 +51,13 @@ def reranker_for_class(reranker_class: str, config_service: ConfigurationService
         return None
 
     async def allowed() -> None:
-        # The org's placement rule, as for every model call: the built-in server counts as running inside PipesHub.
+        # The org's placement rule, as for every model call: the built-in server counts as running inside PipesHub,
+        # and its rerank route is the embedding server's, so it is checked as that server's model type.
         from app.utils.llm import require_placement
 
-        await require_placement(config_service, "default", {"configuration": {}}, what="reranker")
+        await require_placement(
+            config_service, "default", {"configuration": {}}, what="reranker", model_type="embedding",
+        )
 
     return HttpReranker(
         url=builtin_rerank_url(),

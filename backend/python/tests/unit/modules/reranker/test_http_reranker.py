@@ -120,12 +120,12 @@ async def test_the_builtin_client_follows_no_redirect_checks_every_address_and_t
 async def test_the_cpu_reranker_asks_the_orgs_placement_rule(monkeypatch) -> None:
     asked = []
 
-    async def placement(config_service, provider, config, model_name=None, *, what="AI model") -> None:
-        asked.append((provider, what))
+    async def placement(config_service, provider, config, model_name=None, *, what="AI model", model_type="llm") -> None:
+        asked.append((provider, what, model_type))
         raise Refused
 
     monkeypatch.setattr("app.utils.llm.require_placement", placement)
     reranker = reranker_for_class("cpu_small", config_service=object())
     with pytest.raises(Refused):
         await reranker.rerank("q", ["p"])
-    assert asked == [("default", "reranker")]
+    assert asked == [("default", "reranker", "embedding")]

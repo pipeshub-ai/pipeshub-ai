@@ -1,6 +1,8 @@
 """The evidence plan for a query: what the org's AI mode says about reranking and cutting its search results.
 
 Cloud (and any deployment without a Private mode) gets no plan, so search and chat behave exactly as before.
+
+The contract's override keys this module reads, through the resolver's policy: ``rerankTopN`` and ``keepMax``.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from app.modules.retrieval.context.evidence import EvidencePlan, floor_for
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from app.ai_mode.budget import BudgetProbe
     from app.ai_mode.resolver import ResolvedMode
     from app.modules.reranker.interface import IReranker
 
@@ -36,11 +39,12 @@ async def evidence_plan_for(
     query: str,
     *,
     reranker_for: Callable[[str], IReranker | None],
+    probe: BudgetProbe | None = None,
 ) -> EvidencePlan | None:
     if not resolved.private:
         return None
     policy = resolved.policy
-    budget = await budget_for(resolved)
+    budget = await budget_for(resolved, probe=probe)
     language = query_language(query)
     reranker = reranker_for(policy.reranker_class) if language == "en" else None
     return EvidencePlan(

@@ -747,6 +747,7 @@ class RetrievalService:
     async def evidence_plan(self, org_id: str, query: str) -> "EvidencePlan | None":
         """How the chat path should rerank and cut this query's results; None (today's behaviour) outside a Private
         mode. Raises what chat raises when the org's mode cannot be read: nothing is sent while it is unknown."""
+        from app.ai_mode.probe import CapsBudgetProbe
         from app.modules.reranker.factory import reranker_for_class
         from app.modules.retrieval.evidence_plan import evidence_plan_for
 
@@ -758,6 +759,7 @@ class RetrievalService:
         resolved = await self._ai_mode_resolver.resolve_for_chat(org_id)
         return await evidence_plan_for(
             resolved, query, reranker_for=lambda cls: reranker_for_class(cls, self.config_service),
+            probe=CapsBudgetProbe(self.config_service),
         )
 
     @property
