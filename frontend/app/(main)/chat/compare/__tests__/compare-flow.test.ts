@@ -466,6 +466,8 @@ describe('leaving the comparison', () => {
     expect(events[0]).toBe('choose primary');
     expect(events.indexOf('choose primary')).toBeLessThan(events.indexOf(`stream ${PRIMARY}`));
     expect(slotOf(branchSlotId)).toBeUndefined();
+    // The toggle is still on, so the only turn left is the new question's.
+    expect(turn()?.displayQuery).toBe('And Q4?');
   });
 
   it('lets both streams keep running when the user switches conversation', async () => {
@@ -514,6 +516,22 @@ describe('leaving the comparison', () => {
     await vi.waitFor(() => expect(events).toContain(`stream ${PRIMARY}`));
     expect(events).toContain('choose primary');
     expect(events.indexOf('choose primary')).toBeLessThan(events.indexOf(`stream ${PRIMARY}`));
+    expect(turn()).toBeUndefined();
+  });
+
+  it('drops the turn when a refresh shows a question asked elsewhere, not for a card answer', async () => {
+    enableCompare();
+    await runToCompletion();
+    const asked = (_id: string, content: string) => ({ _id, messageType: 'user_query', content }) as never;
+    const refresh = (...later: never[]) =>
+      useChatStore.getState().updateSlot(primarySlotId, { rawMessages: [asked('u1', 'What was Q3 revenue?'), ...later] });
+    useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
+
+    refresh();
+    expect(turn()).toBeDefined();
+    refresh(asked('u2', 'And Q4?'));
+
+    await vi.waitFor(() => expect(events).toContain('choose primary'));
     expect(turn()).toBeUndefined();
   });
 

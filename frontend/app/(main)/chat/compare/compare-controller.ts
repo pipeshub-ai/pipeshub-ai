@@ -103,18 +103,38 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/**
+ * Answers to a question card or an approval continue the compared turn; any other later question moved the chat on.
+ */
+function askedAfter(rows: ConversationMessage[], question: ConversationMessage): boolean {
+  return rows
+    .slice(rows.indexOf(question) + 1)
+    .some(
+      (m) =>
+        m.messageType === 'user_query' &&
+        !isAskUserQuestionResumeQuery(m.content) &&
+        !isToolApprovalResumeQuery(m.content),
+    );
+}
+
 let watching = false;
 /** Losing either slot ends the turn. Merely moving to another chat does not: both streams keep running and the answers wait unchosen. */
 function watchSlots(): void {
   if (watching) return;
   watching = true;
-  useChatStore.subscribe((state) => {
+  useChatStore.subscribe((state, prev) => {
     for (const [primary, turn] of Object.entries(useCompareStore.getState().turns)) {
       // Moving to another chat keeps the turn: both answers must still be there, unchosen, on coming back.
       // Sending the next message without choosing is what settles it (settleBeforeSend).
       if (!state.slots[primary] || (turn.branchSlotId && !state.slots[turn.branchSlotId])) {
         void dropCompare(primary, { cancelPrimary: false });
+        continue;
       }
+      // A question asked from another tab or device arrives with a refresh: the compare is not under it.
+      const rows = state.slots[primary].rawMessages;
+      if (!rows || rows === prev.slots[primary]?.rawMessages) continue;
+      const question = rows.find((m) => m._id === turn.userMessageId);
+      if (question && askedAfter(rows, question)) void dropCompare(primary, { cancelPrimary: false });
     }
   });
 }
@@ -418,19 +438,10 @@ export async function restoreCompare(slotId: string): Promise<void> {
     const primaryRows = useChatStore.getState().slots[slotId]?.rawMessages ?? [];
     const questionOf = (b: { userMessageId: string }) =>
       primaryRows.find((m) => m._id === b.userMessageId && m.messageType === 'user_query');
-    // Answers to a question card or an approval continue the compared turn; any other later question moved
-    // the chat on, so a branch left behind (a failed discard, another tab) must not show under it.
+    // A branch left behind (a failed discard, another tab) must not show under a later question.
     const isCurrent = (b: { userMessageId: string }): boolean => {
       const question = questionOf(b);
-      if (!question) return false;
-      return !primaryRows
-        .slice(primaryRows.indexOf(question) + 1)
-        .some(
-          (m) =>
-            m.messageType === 'user_query' &&
-            !isAskUserQuestionResumeQuery(m.content) &&
-            !isToolApprovalResumeQuery(m.content),
-        );
+      return Boolean(question) && !askedAfter(primaryRows, question!);
     };
     const branch = branches.find(isCurrent);
     if (!branch) {
