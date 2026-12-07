@@ -715,6 +715,8 @@ class KnowledgeHubService:
             {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
+            if sample.get(key) is None:  # a collection's sample has no record group
+                continue
             parent = {"parent_id": sample[key], "parent_type": parent_type}
             requests.append({**main, **parent})
             if parent_type != "record":
