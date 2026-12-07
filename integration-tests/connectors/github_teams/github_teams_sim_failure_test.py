@@ -16,7 +16,7 @@ issues, dependencies, pull requests, code, GraphQL); within a group the endpoint
   TC-GHSIM-FAIL-002  One 503 on each of the endpoints of a first sync: recovered, equals the source [I]
   TC-GHSIM-FAIL-003  One dropped connection on the listings and the repository: recovered [I]
   TC-GHSIM-FAIL-004  A 429 with Retry-After on the issue reads: waited out, equals the source [I]
-  TC-GHSIM-FAIL-005  Lasting 503 per group of endpoints: the run does not report success unless everything was read,
+  TC-GHSIM-FAIL-005  Lasting 503 per group of endpoints: the run does not report success unless everything was read (blocking links too),
                      nothing is lost, nobody gains, and the next clean run equals the source [I]
   TC-GHSIM-FAIL-006  A lasting 403 on the collaborators listing: nobody gains, nothing is lost [I, E]
   TC-GHSIM-FAIL-007  The repository unreachable for a moment (503 on both its addresses): nothing removed [I, F]
@@ -96,6 +96,17 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
 }
 
 
+async def missing_links(w: GithubWorld) -> list[str]:
+    """Blocking links at GitHub that PipesHub lacks (the comparison with the source checks records and access only)."""
+    rid, missing = w.repo_id(), []
+    for i in w.sim.expected()["issues"]:
+        if i["repo_id"] == rid and i["kind"] == "issue" and i["live"] and i["blocking"]:
+            source = f"{rid}/issues/{i['number']}"
+            have = await w.graph.get_record_outgoing_relations(w.connector_id, source, "BLOCKS")
+            missing += [f"{source} -> {t}" for b in i["blocking"] if (t := f"{b['repo_id']}/issues/{b['number']}") not in have]
+    return missing
+
+
 @pytest.mark.integration
 @pytest.mark.github_teams_sim
 @pytest.mark.asyncio(loop_scope="session")
@@ -104,6 +115,8 @@ class TestGithubSimFailure:
     async def test_tc_ghsim_fail_001_the_routes_a_sync_calls(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        # a pull request's commits, files, reviews and comments are read when it is streamed, not by the sync
+        await w.stream(f"{w.repo_id()}/pull/6")
         called = normalised(w.sim.routes())
         CALLED.update(called)
         # a person's profile is read only when none is stored from the last day, so /users/{login} may be absent
@@ -157,6 +170,7 @@ class TestGithubSimFailure:
                 if succeeded(outcome):
                     # reported success: everything must have been read
                     await w.assert_matches_source(f"{name}: a run that reported success")
+                    assert not (m := await missing_links(w)), f"{name}: a run that reported success lacks the links {m}"
                 else:
                     await w.assert_holdings_kept(before, f"{name}: after the failed run", new_records_ok=True)
             except AssertionError as exc:
@@ -165,6 +179,7 @@ class TestGithubSimFailure:
             assert succeeded(await w.sync()), f"{name}: the next clean run failed"
             try:
                 await w.assert_matches_source(f"{name}: the next clean run")
+                assert not (m := await missing_links(w)), f"{name}: the next clean run lacks the links {m}"
             except AssertionError as exc:
                 failures.append(f"{name} (clean run after): {exc}")
         assert not failures, "\n".join(failures)
