@@ -685,7 +685,7 @@ sourceable_env_value() {
     v="${v:1:${#v}-2}"
     [[ "$v" != *\\* ]] || return 1
   else
-    [[ "$v" != *" #"* ]] || return 1
+    [[ "$v" != *[[:space:]]#* ]] || return 1
     v="${v#"${v%%[![:space:]]*}"}"
     v="${v%"${v##*[![:space:]]}"}"
   fi
@@ -3753,10 +3753,21 @@ ENVFILE
   # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
   if [[ -n "${_backup:-}" ]]; then
     _carried=""
-    for _old_key in $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "$_backup" | tr -d = | awk '!seen[$0]++'); do
+    # The old assignments, less the lines inside a quoted value that runs over several lines (Compose allows it):
+    # those lines are that value's text, not keys. The value itself has a quote, so it is refused below.
+    _old_lines="$(awk '
+      q != "" { if (index($0, q)) q = ""; next }
+      /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+        if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$_backup")"
+    for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
       [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
-      ! grep -qE "^(# )?${_old_key}=" "$ENV_FILE" || continue
-      _old_val="$(grep -E "^${_old_key}=" "$_backup" | tail -1 | cut -d= -f2-)"
+      ! grep -qE "^(export |# )?${_old_key}=" "$ENV_FILE" || continue
+      # A variable bash will not let a file set (UID, PPID, ...): sourcing the new .env would stop the installer.
+      if [[ "$(declare -p "$_old_key" 2>/dev/null)" =~ ^declare\ -[a-zA-Z]*r ]]; then
+        warn "${_old_key} was not carried over to the new .env (bash does not let a file set it); copy it from $(basename "$_backup") by hand under another name."
+        continue
+      fi
+      _old_val="$(printf '%s\n' "$_old_lines" | grep -E "^${_old_key}=" | tail -1 | cut -d= -f2-)"
       if ! _old_val="$(sourceable_env_value "$_old_val")"; then
         # Never print the value: these are secrets.
         warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
