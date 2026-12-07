@@ -4,27 +4,33 @@ import { locales } from '@/lib/i18n/locales';
 import { procurementErrorMessage } from '../license-text';
 
 /**
- * Every refusal reason the procurement site's install API sends (its spec, and the codes it raises besides),
- * and the three this install adds on its way there.
+ * Every refusal reason the billing service sends that the page words (its error codes in lower case, a used trial
+ * named by its limit), and the ones this install adds on its way there.
  */
 const REASONS = [
   'domain_used',
   'email_used',
   'install_used',
   'install_licensed',
+  'already_licensed',
+  'development_used',
   'wrong_code',
-  'expired',
+  'code_expired',
   'too_many_tries',
+  'not_found',
   'disposable_email',
-  'local_address',
-  'invalid_email',
-  'return_url_mismatch',
-  'other_install',
-  'not_self_serve',
-  'checkout_closed',
+  'email_not_verified',
+  'seats_in_use',
+  'payment_failed',
+  'subscription_not_active',
+  'license_expired',
+  'license_revoked',
+  'rate_limited',
+  'too_many_checkouts',
   'unreachable',
   'no_address',
   'no_checkout',
+  'no_subscription',
 ];
 
 const errorsIn = (resources: unknown): Record<string, unknown> =>

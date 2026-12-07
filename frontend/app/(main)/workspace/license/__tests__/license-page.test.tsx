@@ -20,7 +20,7 @@ vi.mock('@/lib/hooks/use-frontend-public-url', () => ({ useFrontendPublicUrl: ()
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
-const api = vi.hoisted(() => ({ getStatus: vi.fn(), install: vi.fn() }));
+const api = vi.hoisted(() => ({ getStatus: vi.fn(), install: vi.fn(), subscription: vi.fn() }));
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), LicenseApi: api }));
 
 import LicensePage from '../page';
@@ -74,7 +74,11 @@ const renderPage = () =>
 
 const paste = (text: string) => fireEvent.change(screen.getByLabelText('License key'), { target: { value: text } });
 
-beforeEach(() => api.getStatus.mockResolvedValue(view()));
+beforeEach(() => {
+  api.getStatus.mockResolvedValue(view());
+  // A purchased key shows its subscription; these tests are about the key itself.
+  api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+});
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();

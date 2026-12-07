@@ -63,17 +63,25 @@ import {
 } from './license-seats';
 import { SSO_FEATURE } from './license-policy';
 import {
-  claimCheckout,
+  billingPortal,
+  changeSeats,
+  checkIn,
+  developmentKey,
+  fetchSubscription,
   forgetCheckout,
-  metricsConfigReader,
-  quote,
+  LICENSE_REVOKED,
+  pollCheckout,
+  refreshSubscriptionIfDue,
+  refusedWith,
   refuseTrialOnceLicensed,
+  reportReturned,
   startCheckout,
+  startEmailCheck,
   startTrial,
+  verifyEmail,
   verifyTrial,
-  type MetricsConfigReader,
   type StoreUpdate,
-} from './license-procurement';
+} from './license-billing';
 import {
   featureLicensed,
   installLicense,
@@ -123,18 +131,6 @@ const configuredStore = (): LicenseStore => {
 /** Replaces the configured store (tests); null opens the configured one again on next use. */
 export const setLicenseStore = (replacement: LicenseStore | null): void => {
   store = replacement;
-};
-let metrics: MetricsConfigReader | null = null;
-/** The usage-metrics config, opened on first use like the store. */
-const defaultMetricsConfig: MetricsConfigReader = () => {
-  if (!metrics) {
-    const config = loadConfigurationManagerConfig();
-    metrics = metricsConfigReader(
-      KeyValueStoreService.getInstance(config),
-      EncryptionService.getInstance(config.algorithm, config.secretKey),
-    );
-  }
-  return metrics();
 };
 /** Opens the configured store on first use, so a store that cannot open fails one check, not start-up. */
 const defaultStore: LicenseStore = {
@@ -419,11 +415,37 @@ const installBodySchema = z.object({
   }),
 });
 
+/** Installs a key file and answers with the install result and seats; the key itself is never logged. */
+async function installWithSeats(
+  licenseStore: LicenseStore,
+  license: unknown,
+  from: string,
+  precondition?: () => Promise<void>,
+): Promise<InstallResult> {
+  const result = await installLicense(
+    licenseStore,
+    license,
+    new Date(),
+    precondition,
+  );
+  if (result.installed) {
+    logger.info('License installed', {
+      from,
+      // The file just verified and stored; the one in force may be another (a renewal installed ahead).
+      licenseId: (
+        license as { license?: { licenseId?: unknown } } | null | undefined
+      )?.license?.licenseId,
+      status: result.status.status,
+      permissionSync: result.status.permissionSync,
+    });
+  }
+  return { ...result, status: await withSeats(licenseStore, result.status) };
+}
+
 /** Only an admin reads or installs the license; an OAuth app the admin authorised for something else is refused. */
 export function createLicenseRouter(
   container: Container,
   licenseStore: LicenseStore = defaultStore,
-  metricsConfig: MetricsConfigReader = defaultMetricsConfig,
   updateStored: StoreUpdate = defaultUpdate,
 ): Router {
   const router = Router();
@@ -493,31 +515,12 @@ export function createLicenseRouter(
       }
     },
   );
-  /** Installs a key file and answers with the install result; the key itself is never logged. */
-  const install = async (
+  const install = (
     license: unknown,
     from: string,
     precondition?: () => Promise<void>,
-  ): Promise<InstallResult> => {
-    const result = await installLicense(
-      licenseStore,
-      license,
-      new Date(),
-      precondition,
-    );
-    if (result.installed) {
-      logger.info('License installed', {
-        from,
-        // The file just verified and stored; the one in force may be another (a renewal installed ahead).
-        licenseId: (
-          license as { license?: { licenseId?: unknown } } | null | undefined
-        )?.license?.licenseId,
-        status: result.status.status,
-        permissionSync: result.status.permissionSync,
-      });
-    }
-    return { ...result, status: await withSeats(licenseStore, result.status) };
-  };
+  ): Promise<InstallResult> =>
+    installWithSeats(licenseStore, license, from, precondition);
   /** Answers with what `handle` returns for the body; errors go to the error handler. */
   const respond =
     (handle: (body: unknown) => Promise<unknown>): RequestHandler =>
@@ -538,18 +541,16 @@ export function createLicenseRouter(
       install((body as { license?: unknown } | undefined)?.license, 'paste'),
     ),
   );
-  // The procurement site, server to server, only when an admin presses Start trial or Buy.
+  // The billing service, server to server, only when an admin starts a trial, a development key or a purchase.
   router.post(
     '/trial/start',
     ...admin,
-    respond((body) =>
-      startTrial(licenseStore, metricsConfig, updateStored, body),
-    ),
+    respond((body) => startTrial(licenseStore, updateStored, body)),
   );
   router.post(
     '/trial/verify',
     ...admin,
-    // Checked again as the key is written: a key installed while the site answered keeps the trial out.
+    // Checked again as the key is written: a key installed while the service answered keeps the trial out.
     respond(async (body) =>
       install(await verifyTrial(licenseStore, body), 'trial', () =>
         refuseTrialOnceLicensed(licenseStore),
@@ -557,35 +558,98 @@ export function createLicenseRouter(
     ),
   );
   router.post(
-    '/quote',
+    '/email/start',
     ...admin,
-    respond((body) => quote(licenseStore, body)),
+    respond((body) => startEmailCheck(licenseStore, updateStored, body)),
+  );
+  router.post(
+    '/email/verify',
+    ...admin,
+    respond((body) => verifyEmail(licenseStore, body)),
+  );
+  router.post(
+    '/development',
+    ...admin,
+    respond(async (body) =>
+      install(
+        await developmentKey(licenseStore, updateStored, body),
+        'development',
+      ),
+    ),
   );
   router.post(
     '/checkout',
     ...admin,
-    respond((body) =>
-      startCheckout(licenseStore, metricsConfig, updateStored, body),
-    ),
+    respond((body) => startCheckout(licenseStore, updateStored, body)),
   );
   router.post(
-    '/checkout/claim',
+    '/checkout/poll',
     ...admin,
     respond(async (body) => {
-      const claimed = await claimCheckout(licenseStore, body);
-      // `claim`, not `status`: the install result's `status` is the licence view.
-      if (claimed.status === 'pending') return { claim: 'pending' };
-      const result = await install(claimed.key, 'purchase');
-      // The key is in: a token that could not be forgotten is only a stale entry, never a reason to answer an error.
-      await forgetCheckout(updateStored, claimed.claimToken).catch(
+      const answer = await pollCheckout(licenseStore, body);
+      // `checkout`, not `status`: the install result's `status` is the licence view.
+      if (answer.status !== 'paid') {
+        return { checkout: answer.status, emailedTo: answer.emailedTo };
+      }
+      const result = await install(answer.key, 'purchase');
+      void checkIn(licenseStore, answer.key);
+      // The key is in: a checkout that could not be forgotten is only a stale entry, never a reason to answer an error.
+      await forgetCheckout(updateStored, answer.checkoutId).catch(
         (error: unknown) => {
-          logger.warn('Could not forget a claimed checkout', {
+          logger.warn('Could not forget a paid checkout', {
             error: error instanceof Error ? error.message : String(error),
           });
         },
       );
-      return { claim: 'issued', ...result };
+      return { checkout: 'paid', emailedTo: answer.emailedTo, ...result };
     }),
+  );
+  router.post(
+    '/checkout/returned',
+    ...admin,
+    respond((body) => reportReturned(licenseStore, body)),
+  );
+  // The purchased key's subscription: status (installing a newer key it brings), seats and the billing portal.
+  router.get(
+    '/subscription',
+    ...admin,
+    respond(async () => {
+      let fetched;
+      try {
+        fetched = await fetchSubscription(licenseStore);
+      } catch (error) {
+        // Revoked: nothing new is installed; the key held runs out on its own.
+        if (refusedWith(error, LICENSE_REVOKED))
+          return { subscription: null, revoked: true, keyUpdated: false };
+        throw error;
+      }
+      if (!fetched)
+        return { subscription: null, revoked: false, keyUpdated: false };
+      if (fetched.newer) {
+        await install(fetched.key, 'renewal');
+        void checkIn(licenseStore, fetched.key);
+      }
+      return {
+        subscription: fetched.view,
+        revoked: false,
+        keyUpdated: fetched.newer,
+      };
+    }),
+  );
+  router.post(
+    '/subscription/seats',
+    ...admin,
+    respond(async (body) => {
+      const changed = await changeSeats(licenseStore, body, countInstallPeople);
+      const result = await install(changed.key, 'seats');
+      void checkIn(licenseStore, changed.key);
+      return { subscription: changed.view, ...result };
+    }),
+  );
+  router.post(
+    '/subscription/portal',
+    ...admin,
+    respond(() => billingPortal(licenseStore)),
   );
   return router;
 }
@@ -595,7 +659,35 @@ let lastAllowed: boolean | undefined;
 let warnedAtStart = false;
 let lastRefusing: boolean | undefined;
 
+/** The daily refresh of a purchased key, in the background of the periodic check: it never holds a request up. */
+export async function refreshPurchasedKey(
+  licenseStore: LicenseStore,
+  now: Date = new Date(),
+): Promise<void> {
+  const refreshed = await refreshSubscriptionIfDue(
+    licenseStore,
+    async (key) => {
+      await installWithSeats(licenseStore, key, 'renewal');
+      void checkIn(licenseStore, key);
+    },
+    now,
+  );
+  if (refreshed.outcome === 'failed') {
+    logger.warn(
+      'Could not refresh the purchased licence key; the key held keeps working',
+      {
+        error: refreshed.error,
+      },
+    );
+  } else if (refreshed.outcome === 'revoked') {
+    logger.warn(
+      'The billing service revoked the purchased licence key; it runs out on its own',
+    );
+  }
+}
+
 async function checkLicense(licenseStore: LicenseStore): Promise<void> {
+  void refreshPurchasedKey(licenseStore);
   try {
     const answer = await publishPermissionSync(licenseStore);
     if (!warnedAtStart) {

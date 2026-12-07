@@ -35,34 +35,41 @@ export function installErrorMessage(t: TFunction, reason: string | null, serverM
   switch (reason) {
     case 'LICENSE_BAD_SIGNATURE': return t('workspace.license.errors.badSignature');
     case 'LICENSE_WRONG_ADDRESS': return t('workspace.license.errors.wrongAddress');
+    case 'LICENSE_WRONG_INSTALL': return t('workspace.license.errors.wrongInstall');
     case 'LICENSE_EXPIRED': return t('workspace.license.errors.expired');
     case 'LICENSE_MALFORMED': return t('workspace.license.errors.malformed');
     default: return serverMessage || t('workspace.license.errors.generic');
   }
 }
 
-/** Reasons the procurement site (or the install on its way there) gives that the page words itself. */
+/** Reasons the billing service (or the install on its way there) gives that the page words itself. */
 const PROCUREMENT_REASONS = new Set([
   'domain_used',
   'email_used',
   'install_used',
   'install_licensed',
+  'already_licensed',
+  'development_used',
   'wrong_code',
-  'expired',
+  'code_expired',
   'too_many_tries',
+  'not_found',
   'disposable_email',
-  'local_address',
-  'invalid_email',
-  'return_url_mismatch',
-  'other_install',
-  'not_self_serve',
-  'checkout_closed',
+  'email_not_verified',
+  'seats_in_use',
+  'payment_failed',
+  'subscription_not_active',
+  'license_expired',
+  'license_revoked',
+  'rate_limited',
+  'too_many_checkouts',
   'unreachable',
   'no_address',
   'no_checkout',
+  'no_subscription',
 ]);
 
-/** Plain words for a refused trial or purchase; the site's own sentence for reasons not worded here. */
+/** Plain words for a refused trial, key or purchase; the billing service's own sentence for reasons not worded here. */
 export function procurementErrorMessage(t: TFunction, reason: string | null, serverMessage: string): string {
   if (reason && PROCUREMENT_REASONS.has(reason)) return t(`workspace.license.procurement.errors.${reason}`);
   return serverMessage || t('workspace.license.procurement.errors.generic');

@@ -25,14 +25,20 @@ const api = vi.hoisted(() => ({
   install: vi.fn(),
   startTrial: vi.fn(),
   verifyTrial: vi.fn(),
-  quote: vi.fn(),
+  startEmailCheck: vi.fn(),
+  verifyEmail: vi.fn(),
+  developmentKey: vi.fn(),
   checkout: vi.fn(),
-  claim: vi.fn(),
+  pollCheckout: vi.fn(),
+  reportReturned: vi.fn(),
+  subscription: vi.fn(),
+  changeSeats: vi.fn(),
+  portal: vi.fn(),
 }));
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), LicenseApi: api }));
 
 import LicensePage from '../page';
-import type { InstallResult, LicenseStatusView, LicenseView } from '../types';
+import type { InstallResult, LicenseStatusView, LicenseView, SubscriptionView } from '../types';
 
 const DAY = 24 * 60 * 60 * 1000;
 const iso = (offsetDays: number) => new Date(Date.now() + offsetDays * DAY).toISOString();
@@ -68,7 +74,7 @@ const installed = (type: string): InstallResult => ({
 });
 
 /** A refusal as apiClient rejects it, carrying the reason the backend relays. */
-const refusal = (reasonCode: string | undefined, message = 'The site says no.', code = 'HTTP_PROCUREMENT_REFUSED') => {
+const refusal = (reasonCode: string | undefined, message = 'The site says no.', code = 'HTTP_BILLING_REFUSED') => {
   const response = {
     status: 409,
     statusText: 'Conflict',
@@ -91,6 +97,7 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 beforeEach(() => {
   window.history.replaceState(null, '', '/workspace/license');
   api.getStatus.mockResolvedValue(view());
+  api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
 });
 afterEach(() => {
   cleanup();
@@ -166,7 +173,7 @@ describe('License page: the 14-day trial', () => {
 
   it.each([
     ['wrong_code', /That code isn't right/],
-    ['expired', /This code has expired/],
+    ['code_expired', /This code has expired/],
     ['too_many_tries', /Too many wrong codes/],
   ])('words a %s refusal of the code plainly', async (reason, words) => {
     api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
@@ -254,155 +261,242 @@ describe('License page: the 14-day trial', () => {
   });
 });
 
+describe('License page: the development key', () => {
+  it('verifies the email, then installs the development key', async () => {
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_2', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.developmentKey.mockResolvedValue(installed('development'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Get a free development key' }));
+    type('Work email', 'dev@example.com');
+    click('Send code');
+    await waitFor(() => expect(api.startEmailCheck).toHaveBeenCalledWith('dev@example.com'));
+    type('6-digit code', '654321');
+    click('Verify and install');
+    await waitFor(() => expect(api.verifyEmail).toHaveBeenCalledWith('req_2', '654321'));
+    await waitFor(() => expect(api.developmentKey).toHaveBeenCalled());
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
+  });
+
+  it('is still offered with a development key in force, to renew it, but not with a purchased key in force', async () => {
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'development' }) }));
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
+    cleanup();
+    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
+    renderPage();
+    await screen.findByText('Subscription');
+    expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+  });
+
+  it('words a development key held elsewhere plainly', async () => {
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_2', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.developmentKey.mockRejectedValue(refusal('development_used'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Get a free development key' }));
+    type('Work email', 'dev@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '654321');
+    click('Verify and install');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/A development key already belongs/);
+  });
+});
+
 describe('License page: buying', () => {
   const originalLocation = window.location;
   afterEach(() => Object.defineProperty(window, 'location', { value: originalLocation, configurable: true }));
 
-  it('asks for users, shows the price, then sends the browser to the checkout', async () => {
+  it('asks for the plan and users, verifies the email, then sends the browser to the payment page', async () => {
     const assign = vi.fn();
     api.getStatus.mockResolvedValue(view({ status: 'active', license: license() }));
-    api.quote.mockResolvedValue({
-      seats: 5,
-      chargedSeats: 10,
-      unlimited: false,
-      listCents: 500000,
-      discountCents: 150000,
-      totalCents: 350000,
-      currency: 'usd',
-      launchOffer: true,
-    });
-    api.checkout.mockResolvedValue({ checkoutUrl: 'https://checkout.stripe.test/c/pay/cs_1' });
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.checkout.mockResolvedValue({ url: 'https://pay.example.test/v1/checkouts/chk_1/redirect', launchOffer: false });
     renderPage();
-    // The key is installed on the return, or by Check again while payment is still being confirmed.
-    expect(await screen.findByText(/select Check again later/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
-    type('Number of users', '5');
-    click('See price');
-    await waitFor(() => expect(api.quote).toHaveBeenCalledWith(5));
-    expect(await screen.findByText('Total for one year: $3,500.00')).toBeTruthy();
-    expect(screen.getByText(/The minimum purchase is 10 users/)).toBeTruthy();
-    expect(screen.getByText(/\$1,500.00 off the list price of \$5,000.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Monthly' }));
+    for (const value of ['0', '2.5', '1001']) {
+      type('Number of users', value);
+      expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    type('Number of users', '25');
+    click('Continue');
     Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     type('Email for the receipt and the key', 'buyer@example.com');
+    click('Send code');
+    await waitFor(() => expect(api.startEmailCheck).toHaveBeenCalledWith('buyer@example.com'));
+    type('6-digit code', '111222');
     click('Continue to payment');
-    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://checkout.stripe.test/c/pay/cs_1'));
-    expect(api.checkout).toHaveBeenCalledWith('buyer@example.com', 5);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://pay.example.test/v1/checkouts/chk_1/redirect'));
+    expect(api.verifyEmail).toHaveBeenCalledWith('req_3', '111222');
+    expect(api.checkout).toHaveBeenCalledWith('enterprise_monthly', 25);
   });
 
-  it('drops a price that arrives after the user count was changed, and buys the count that was priced', async () => {
-    const price = (seats: number) => ({
-      seats, chargedSeats: seats, unlimited: false, listCents: seats * 100000, discountCents: 0,
-      totalCents: seats * 100000, currency: 'usd', launchOffer: false,
-    });
-    let answerFirst: (value: unknown) => void = () => undefined;
-    api.quote.mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)));
-    api.checkout.mockRejectedValue(refusal(undefined, 'stop here'));
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
-    type('Number of users', '50');
-    click('See price');
-    type('Number of users', '20');
-    answerFirst(price(50));
-    await waitFor(() => expect(api.quote).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(screen.queryByText(/Total for one year/)).toBeNull();
-    api.quote.mockResolvedValueOnce(price(20));
-    click('See price');
-    expect(await screen.findByText('Total for one year: $20,000.00')).toBeTruthy();
-    type('Email for the receipt and the key', 'buyer@example.com');
-    click('Continue to payment');
-    await waitFor(() => expect(api.checkout).toHaveBeenCalledWith('buyer@example.com', 20));
-  });
-
-  it('does not ask for a price for a number that is not a whole positive count', async () => {
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
-    for (const value of ['0', '2.5', '-3']) {
-      type('Number of users', value);
-      expect((screen.getByRole('button', { name: 'See price' }) as HTMLButtonElement).disabled).toBe(true);
-    }
-  });
-
-  it("shows the site's sentence when it refuses the purchase", async () => {
-    api.quote.mockResolvedValue({
-      seats: 10, chargedSeats: 10, unlimited: false, listCents: 1, discountCents: 0, totalCents: 1, currency: 'usd', launchOffer: false,
-    });
-    api.checkout.mockRejectedValue(refusal('already_purchased', 'This installation already bought a license this year.'));
+  it('words a refused purchase plainly', async () => {
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.checkout.mockRejectedValue(refusal('too_many_checkouts'));
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
     type('Number of users', '10');
-    click('See price');
-    await screen.findByLabelText('Email for the receipt and the key');
+    click('Continue');
     type('Email for the receipt and the key', 'buyer@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '111222');
     click('Continue to payment');
-    expect((await screen.findByRole('alert')).textContent).toBe('This installation already bought a license this year.');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Too many purchases were started/);
   });
 });
 
 describe('License page: the return from Stripe', () => {
   const arrive = (query: string) => window.history.replaceState(null, '', `/workspace/license${query}`);
 
-  it('claims and installs the key, then clears the query', async () => {
-    arrive('?checkout=done&session_id=cs_test_1');
-    api.claim.mockResolvedValue({ claim: 'issued', ...installed('pro') });
+  it('polls until paid, installs the key, then clears the query', async () => {
+    arrive('?checkout_id=chk_1&result=success');
+    api.pollCheckout.mockResolvedValue({ checkout: 'paid', emailedTo: 'b***@example.com', ...installed('pro') });
+    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
     renderPage();
-    await waitFor(() => expect(api.claim).toHaveBeenCalledWith('cs_test_1'));
+    await waitFor(() => expect(api.pollCheckout).toHaveBeenCalledWith('chk_1'));
     expect(await screen.findByText('Active')).toBeTruthy();
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/Thank you/) }));
     expect(window.location.search).toBe('');
-    expect(api.claim).toHaveBeenCalledTimes(1);
+    expect(api.pollCheckout).toHaveBeenCalledTimes(1);
   });
 
-  it('while payment is pending says the key will also arrive by email, and checks again on request', async () => {
-    arrive('?checkout=done&session_id=cs_test_1');
-    api.claim.mockResolvedValue({ claim: 'pending' });
+  it('keeps polling while the checkout is open, then says the key will also arrive by email', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      arrive('?checkout_id=chk_1&result=success');
+      api.pollCheckout.mockResolvedValue({ checkout: 'open', emailedTo: null });
+      renderPage();
+      await waitFor(() => expect(api.pollCheckout).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(3000 * 40);
+      expect(await screen.findByText(/Waiting for payment. The key will also arrive by email/)).toBeTruthy();
+      expect(api.pollCheckout).toHaveBeenCalledTimes(40);
+      // The query stays, so a reload polls again.
+      expect(window.location.search).toBe('?checkout_id=chk_1&result=success');
+      api.pollCheckout.mockResolvedValue({ checkout: 'paid', emailedTo: null, ...installed('pro') });
+      api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+      click('Check again');
+      expect(await screen.findByText('Active')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['expired', /didn't go through, or its link expired/],
+    ['failed', /didn't go through, or its link expired/],
+    ['refunded', /was refunded/],
+  ])('says so when the checkout ended %s', async (status, words) => {
+    arrive('?checkout_id=chk_1&result=success');
+    api.pollCheckout.mockResolvedValue({ checkout: status, emailedTo: null });
     renderPage();
-    expect(await screen.findByText(/Waiting for payment. The key will also arrive by email/)).toBeTruthy();
-    api.claim.mockResolvedValue({ claim: 'issued', ...installed('pro') });
-    click('Check again');
-    expect(await screen.findByText('Active')).toBeTruthy();
-    expect(api.claim).toHaveBeenCalledTimes(2);
+    expect((await screen.findByRole('status')).textContent).toMatch(words);
   });
 
-  it('a failed claim keeps the return address and offers Check again, which installs the key', async () => {
-    arrive('?checkout=done&session_id=cs_test_1');
-    api.claim.mockRejectedValueOnce(refusal('unreachable'));
+  it('a failed poll keeps the return address and offers Check again', async () => {
+    arrive('?checkout_id=chk_1&result=success');
+    api.pollCheckout.mockRejectedValueOnce(refusal('unreachable'));
     renderPage();
     expect((await screen.findByRole('alert')).textContent).toMatch(/couldn't be reached/);
-    // A reload can still claim: the session id stays until the key is in.
-    expect(window.location.search).toBe('?checkout=done&session_id=cs_test_1');
-    api.claim.mockResolvedValueOnce({ claim: 'issued', ...installed('pro') });
+    expect(window.location.search).toBe('?checkout_id=chk_1&result=success');
+    api.pollCheckout.mockResolvedValueOnce({ checkout: 'paid', emailedTo: null, ...installed('pro') });
+    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
     click('Check again');
     expect(await screen.findByText('Active')).toBeTruthy();
-    expect(api.claim).toHaveBeenNthCalledWith(2, 'cs_test_1');
-    expect(window.location.search).toBe('');
+    expect(api.pollCheckout).toHaveBeenNthCalledWith(2, 'chk_1');
   });
 
-  it('a pending claim keeps the return address too', async () => {
-    arrive('?checkout=done&session_id=cs_test_1');
-    api.claim.mockResolvedValue({ claim: 'pending' });
-    renderPage();
-    await screen.findByText(/Waiting for payment/);
-    expect(window.location.search).toBe('?checkout=done&session_id=cs_test_1');
-  });
-
-  it('a cancelled payment says nothing was charged and claims nothing', async () => {
-    arrive('?checkout=cancelled');
+  it('a cancelled payment is reported, says nothing was charged and polls nothing', async () => {
+    arrive('?checkout_id=chk_1&result=cancel');
+    api.reportReturned.mockResolvedValue(undefined);
     renderPage();
     expect(await screen.findByText('Payment cancelled. Nothing was charged.')).toBeTruthy();
-    expect(api.claim).not.toHaveBeenCalled();
+    expect(api.reportReturned).toHaveBeenCalledWith('chk_1');
+    expect(api.pollCheckout).not.toHaveBeenCalled();
   });
 
-  it('a purchase not started here is worded plainly', async () => {
-    arrive('?checkout=done&session_id=cs_test_1');
-    api.claim.mockRejectedValue(refusal('no_checkout'));
-    renderPage();
-    expect((await screen.findByRole('alert')).textContent).toMatch(/No purchase was started from this installation/);
-  });
-
-  it('claims nothing on an ordinary visit', async () => {
+  it('polls nothing on an ordinary visit', async () => {
     renderPage();
     await screen.findByText('Buy');
-    expect(api.claim).not.toHaveBeenCalled();
+    expect(api.pollCheckout).not.toHaveBeenCalled();
+  });
+});
+
+describe('License page: the subscription', () => {
+  const originalLocation = window.location;
+  afterEach(() => Object.defineProperty(window, 'location', { value: originalLocation, configurable: true }));
+  const sub = (over: Partial<SubscriptionView> = {}): SubscriptionView => ({
+    status: 'active',
+    plan: 'enterprise_annual',
+    seats: 25,
+    currentPeriodEnd: '2027-11-28T10:00:00.000Z',
+    cancelAtPeriodEnd: false,
+    licenseExpiresAt: iso(30),
+    ...over,
+  });
+  beforeEach(() => api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro', seats: 25 }) })));
+
+  it('says when it renews, or when a cancelled one ends', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    renderPage();
+    expect(await screen.findByText('Renews on November 28, 2027')).toBeTruthy();
+    expect(screen.getByText('25 users, billed Yearly')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+    cleanup();
+    api.subscription.mockResolvedValue({ subscription: sub({ cancelAtPeriodEnd: true }), revoked: false, keyUpdated: false });
+    renderPage();
+    expect(await screen.findByText('Cancelled, ends on November 28, 2027')).toBeTruthy();
+  });
+
+  it('changes the seats and installs the new key', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.changeSeats.mockResolvedValue({ subscription: sub({ seats: 30 }), ...installed('pro') });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    expect((screen.getByRole('button', { name: 'Change seats' }) as HTMLButtonElement).disabled).toBe(true);
+    type('Number of users', '30');
+    click('Change seats');
+    await waitFor(() => expect(api.changeSeats).toHaveBeenCalledWith(30));
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Seats changed. The new key is installed.' }));
+  });
+
+  it('words a seat count below the people holding seats', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.changeSeats.mockRejectedValue(refusal('seats_in_use'));
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '3');
+    click('Change seats');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/More people already hold a seat/);
+  });
+
+  it('opens the billing portal', async () => {
+    const assign = vi.fn();
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    api.portal.mockResolvedValue({ url: 'https://billing.stripe.test/p/session/1' });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
+    click('Manage subscription');
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://billing.stripe.test/p/session/1'));
+  });
+
+  it('says a revoked subscription keeps its key until the end and its grace', async () => {
+    api.subscription.mockResolvedValue({ subscription: null, revoked: true, keyUpdated: false });
+    renderPage();
+    expect(await screen.findByText(/This subscription was revoked. The key here keeps working/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('reloads the licence when reading the subscription installed a newer key', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: true });
+    renderPage();
+    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
   });
 });

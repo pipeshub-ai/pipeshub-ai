@@ -207,6 +207,14 @@ async function loadLicenses(store: LicenseStore, now: Date): Promise<Loaded> {
   return { files, valid };
 }
 
+/** The installed keys that verify and run on this install, ended ones included. */
+export async function installedLicenses(
+  store: LicenseStore,
+  clock: Date = new Date(),
+): Promise<VerifiedLicense[]> {
+  return (await loadLicenses(store, await licenseNow(store, clock))).valid;
+}
+
 // `now` has been through licenseNow; licenseTime adds the floor of the newest issue date.
 const evaluate = (valid: VerifiedLicense[], now: Date): LicenseEvaluation =>
   evaluateLicenses(valid, licenseTime(now, null, valid));

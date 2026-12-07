@@ -1,7 +1,15 @@
 import { isAxiosError } from 'axios';
 import { apiClient } from '@/lib/api';
 import type { ProcessedError } from '@/lib/api';
-import type { CheckoutClaim, InstallResult, LicenseStatusView, Quote } from './types';
+import type {
+  CheckoutPoll,
+  CodeSent,
+  InstallResult,
+  LicenseStatusView,
+  Plan,
+  SubscriptionAnswer,
+  SubscriptionView,
+} from './types';
 
 const LICENSE_URL = '/api/v1/license';
 
@@ -51,13 +59,9 @@ export const LicenseApi = {
     return data;
   },
 
-  /** POST /api/v1/license/trial/start — the procurement site emails a 6-digit code. */
-  async startTrial(email: string): Promise<{ requestId: string; expiresAt: string }> {
-    const { data } = await apiClient.post<{ requestId: string; expiresAt: string }>(
-      `${LICENSE_URL}/trial/start`,
-      { email },
-      { suppressErrorToast: true },
-    );
+  /** POST /api/v1/license/trial/start — the billing service emails a 6-digit code. */
+  async startTrial(email: string): Promise<CodeSent> {
+    const { data } = await apiClient.post<CodeSent>(`${LICENSE_URL}/trial/start`, { email }, { suppressErrorToast: true });
     return data;
   },
 
@@ -71,27 +75,71 @@ export const LicenseApi = {
     return data;
   },
 
-  /** POST /api/v1/license/quote — the list price for a number of users. */
-  async quote(seats: number): Promise<Quote> {
-    const { data } = await apiClient.post<Quote>(`${LICENSE_URL}/quote`, { seats }, { suppressErrorToast: true });
+  /** POST /api/v1/license/email/start — emails a code to verify the admin's address. */
+  async startEmailCheck(email: string): Promise<CodeSent> {
+    const { data } = await apiClient.post<CodeSent>(`${LICENSE_URL}/email/start`, { email }, { suppressErrorToast: true });
     return data;
   },
 
-  /** POST /api/v1/license/checkout — the Stripe checkout address to send the browser to. */
-  async checkout(email: string, seats: number): Promise<{ checkoutUrl: string }> {
-    const { data } = await apiClient.post<{ checkoutUrl: string }>(
+  /** POST /api/v1/license/email/verify — the check holds for an hour, on the server. */
+  async verifyEmail(requestId: string, code: string): Promise<void> {
+    await apiClient.post(`${LICENSE_URL}/email/verify`, { requestId, code }, { suppressErrorToast: true });
+  },
+
+  /** POST /api/v1/license/development — gets or renews the development key and installs it. */
+  async developmentKey(): Promise<InstallResult> {
+    const { data } = await apiClient.post<InstallResult>(`${LICENSE_URL}/development`, {}, { suppressErrorToast: true });
+    return data;
+  },
+
+  /** POST /api/v1/license/checkout — the address to send the browser to for payment. */
+  async checkout(plan: Plan, seats: number): Promise<{ url: string; launchOffer: boolean }> {
+    const { data } = await apiClient.post<{ url: string; launchOffer: boolean }>(
       `${LICENSE_URL}/checkout`,
-      { email, seats },
+      { plan, seats },
       { suppressErrorToast: true },
     );
     return data;
   },
 
-  /** POST /api/v1/license/checkout/claim — installs the purchased key once Stripe has confirmed payment. */
-  async claim(sessionId: string): Promise<CheckoutClaim> {
-    const { data } = await apiClient.post<CheckoutClaim>(
-      `${LICENSE_URL}/checkout/claim`,
-      { sessionId },
+  /** POST /api/v1/license/checkout/poll — the checkout's status; installs the key once paid. */
+  async pollCheckout(checkoutId: string): Promise<CheckoutPoll> {
+    const { data } = await apiClient.post<CheckoutPoll>(
+      `${LICENSE_URL}/checkout/poll`,
+      { checkoutId },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /** POST /api/v1/license/checkout/returned — the admin came back without paying. */
+  async reportReturned(checkoutId: string): Promise<void> {
+    await apiClient.post(`${LICENSE_URL}/checkout/returned`, { checkoutId }, { suppressErrorToast: true });
+  },
+
+  /** GET /api/v1/license/subscription — the purchased subscription; installs a newer key it brings. */
+  async subscription(): Promise<SubscriptionAnswer> {
+    const { data } = await apiClient.get<SubscriptionAnswer>(`${LICENSE_URL}/subscription`, {
+      suppressErrorToast: true,
+    });
+    return data;
+  },
+
+  /** POST /api/v1/license/subscription/seats — changes the seats and installs the new key. */
+  async changeSeats(seats: number): Promise<InstallResult & { subscription: SubscriptionView }> {
+    const { data } = await apiClient.post<InstallResult & { subscription: SubscriptionView }>(
+      `${LICENSE_URL}/subscription/seats`,
+      { seats },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /** POST /api/v1/license/subscription/portal — a short-lived link to the billing portal. */
+  async portal(): Promise<{ url: string }> {
+    const { data } = await apiClient.post<{ url: string }>(
+      `${LICENSE_URL}/subscription/portal`,
+      {},
       { suppressErrorToast: true },
     );
     return data;
@@ -106,7 +154,7 @@ export function licenseErrorReason(error: unknown): string | null {
   return typeof code === 'string' ? code.replace(/^HTTP_/, '') : null;
 }
 
-/** Why the procurement site (or the install, on its way there) refused: `wrong_code`, `domain_used` and so on, or null. */
+/** Why the billing service (or the install, on its way there) refused: `wrong_code`, `domain_used` and so on, or null. */
 export function procurementReason(error: unknown): string | null {
   const original = (error as ProcessedError | null)?.originalError;
   if (!isAxiosError(original)) return null;

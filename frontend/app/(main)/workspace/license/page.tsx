@@ -14,7 +14,7 @@ import { SettingsPageContainer } from '@/app/(main)/workspace/components/setting
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { LicenseApi, licenseErrorReason, procurementLink, PROCUREMENT_PATHS } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
-import { BuyFlow, CheckoutReturn, TrialFlow } from './procurement-flows';
+import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
@@ -172,6 +172,8 @@ export default function LicensePage() {
   // A trial is for an install that has never had a key: none valid, none ignored.
   const neverHadKey = !!view && view.status === 'none' && !view.license && !view.upcoming && view.ignored === 0;
   const keyLacksSync = inForce && !view.license?.features.includes('permissionSync');
+  // A purchased key, in force or lapsed: its subscription can still be read, changed or settled.
+  const purchased = view?.license?.type === 'pro';
   const address = publicUrl ?? undefined;
 
   return (
@@ -234,9 +236,13 @@ export default function LicensePage() {
             </SettingsSection>
           )}
 
+          {purchased && <SubscriptionPanel key={view?.license?.licenseId} onInstalled={installed} onKeyUpdated={load} />}
+
           {neverHadKey && <TrialFlow onInstalled={installed} />}
 
-          {view && <BuyFlow />}
+          {view && !(inForce && purchased) && <BuyFlow />}
+
+          {view && !(inForce && purchased) && <DevelopmentFlow onInstalled={installed} />}
 
           <SettingsSection title={t('workspace.license.installTitle')} description={t('workspace.license.installDescription')}>
             <Flex direction="column" gap="3">

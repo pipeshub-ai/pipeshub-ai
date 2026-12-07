@@ -32,18 +32,34 @@ export interface InstallResult {
   status: LicenseStatusView;
 }
 
-/** What POST /api/v1/license/quote answers: the procurement site's list price. */
-export interface Quote {
-  seats: number;
-  /** At least the 10-user minimum. */
-  chargedSeats: number;
-  unlimited: boolean;
-  listCents: number;
-  discountCents: number;
-  totalCents: number;
-  currency: string;
-  launchOffer: boolean;
+/** What the trial and email-check start routes answer. */
+export interface CodeSent {
+  requestId: string;
+  expiresAt: string;
 }
 
-/** `pending` until Stripe confirms payment; `issued` carries the install result. */
-export type CheckoutClaim = { claim: 'pending' } | ({ claim: 'issued' } & InstallResult);
+/** A checkout's status from POST /api/v1/license/checkout/poll; `paid` carries the install result. */
+export type CheckoutPoll =
+  | { checkout: 'open' | 'processing' | 'expired' | 'failed' | 'refunded'; emailedTo: string | null }
+  | ({ checkout: 'paid'; emailedTo: string | null } & InstallResult);
+
+/** The purchased subscription as the billing service has it (backend `SubscriptionView`). */
+export interface SubscriptionView {
+  /** Stripe's status: `active`, `past_due`, `canceled`, ... */
+  status: string;
+  plan: 'enterprise_monthly' | 'enterprise_annual' | string;
+  seats: number;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  licenseExpiresAt: string;
+}
+
+/** What GET /api/v1/license/subscription answers. */
+export interface SubscriptionAnswer {
+  subscription: SubscriptionView | null;
+  revoked: boolean;
+  /** A newer key was installed while reading it. */
+  keyUpdated: boolean;
+}
+
+export type Plan = 'enterprise_monthly' | 'enterprise_annual';
