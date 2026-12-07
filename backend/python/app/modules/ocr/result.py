@@ -21,8 +21,8 @@ BoxSource = Literal["native", "estimated"]
 BACKENDS: Final[tuple[Backend, ...]] = ("cpu_local", "gpu_local", "api")
 _BOX_SOURCES: Final[tuple[BoxSource, ...]] = ("native", "estimated")
 SCHEMA_VERSION: Final = 1
-# Why a page was not read when the engine job's memory cap (``OCR_MEMORY_MB``) stopped it.
-OUT_OF_MEMORY: Final = "out_of_memory"
+# Why a page was not read when the engine job's memory budget (``OCR_MEMORY_MB``) stopped it.
+MEMORY_LIMIT: Final = "memory_limit"
 
 
 class InvalidOcrResult(ValueError):

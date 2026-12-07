@@ -100,35 +100,102 @@ def test_the_memory_limit_holds_in_the_child_process() -> None:
     assert with_memory_limit(probe, None) == probe
 
 
-@pytest.mark.parametrize(("module", "job", "loader"), [
-    ("app.modules.ocr.onnxtr_backend", "onnxtr_pages", "_predictor"),
-    ("app.modules.ocr.rapidocr_backend", "rapidocr_pages", "_engine"),
-])
-def test_an_engine_job_runs_under_the_address_space_cap(
-    monkeypatch: pytest.MonkeyPatch, module: str, job: str, loader: str
-) -> None:
-    """The engines render and read in the parse worker itself; an allocation past ``OCR_MEMORY_MB`` fails there (the
-    pages are not read) instead of growing the worker until the container runs out of memory."""
+ENGINE_JOBS = [
+    ("app.modules.ocr.onnxtr_backend", "onnxtr_pages", "_predictor", "page_from_document"),
+    ("app.modules.ocr.rapidocr_backend", "rapidocr_pages", "_engine", "page_from_output"),
+]
+
+
+def _engine_job(monkeypatch: pytest.MonkeyPatch, module: str, loader: str, reader: str, read: object) -> object:
+    """``module``'s job with its model and reader stood in: ``read(page_number)`` runs where the engine reads a page."""
     import importlib
-    import resource
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from app.modules.ocr.result import OcrPage
 
     backend = importlib.import_module(module)
-    held: list[bytearray] = []
+    seen: list[int] = []
 
     def renders(pdf: bytes, pages: list[int], limits: OcrLimits, deadline_s: float, **_: object):  # noqa: ANN202
-        held.append(bytearray(4 * limits.memory_bytes))  # what a page full of large images would decode to
-        yield from ()
+        for number in pages:
+            seen.append(number)
+            yield number, Image.new("L", (8, 8), 255), 200
 
-    monkeypatch.setattr(backend, loader, lambda *_: object())
+    def engine(*_a: object, **_k: object) -> object:
+        read(seen[-1])  # type: ignore[operator]
+        return SimpleNamespace(pages=[None])
+
+    monkeypatch.setattr(backend, loader, lambda *_: engine)
     monkeypatch.setattr(backend, "page_images", renders)
-    before = resource.getrlimit(resource.RLIMIT_AS)
+    monkeypatch.setattr(backend, reader, lambda _doc, number, *_a: OcrPage(number, ()))
+    return backend
 
-    result = getattr(backend, job)(b"%PDF", [1, 2], OcrLimits(memory_mb=256), 60.0)
 
-    assert (result.pages, result.failed_pages, held) == ((), (1, 2), [])
-    # A page the cap stopped says why, instead of reading as merely "not read".
-    assert dict(result.unread) == {1: "out_of_memory", 2: "out_of_memory"}
-    assert resource.getrlimit(resource.RLIMIT_AS) == before
+@pytest.mark.parametrize(("module", "job", "loader", "reader"), ENGINE_JOBS)
+def test_an_engine_job_stops_between_pages_once_its_resident_memory_passes_the_budget(
+    monkeypatch: pytest.MonkeyPatch, module: str, job: str, loader: str, reader: str
+) -> None:
+    """The engines read in the parse worker itself. Once the job has added more than ``OCR_MEMORY_MB`` of resident
+    memory, the pages left are not read and say ``memory_limit``; the pages read are kept."""
+    held: list[bytearray] = []
+
+    def read(number: int) -> object:
+        if number == 1:
+            held.append(bytearray(b"x" * (48 << 20)))  # resident: written, not only reserved
+        return object()
+
+    backend = _engine_job(monkeypatch, module, loader, reader, read)
+
+    result = getattr(backend, job)(b"%PDF", [1, 2, 3], OcrLimits(memory_mb=16), 60.0)
+
+    assert [p.page_number for p in result.pages] == [1]
+    assert result.failed_pages == (2, 3)
+    assert dict(result.unread) == {2: "memory_limit", 3: "memory_limit"}
+
+
+@pytest.mark.parametrize(("module", "job", "loader", "reader"), ENGINE_JOBS)
+def test_an_engine_that_cannot_allocate_names_the_memory_limit_and_any_other_failure_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, module: str, job: str, loader: str, reader: str
+) -> None:
+    import logging
+
+    def read(number: int) -> object:
+        if number == 1:
+            raise RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : std::bad_alloc")
+        if number == 2:
+            raise ValueError("a broken page")
+        return object()
+
+    backend = _engine_job(monkeypatch, module, loader, reader, read)
+
+    with caplog.at_level(logging.WARNING):
+        result = getattr(backend, job)(b"%PDF", [1, 2, 3], OcrLimits(), 60.0)
+
+    assert [p.page_number for p in result.pages] == [3]
+    assert dict(result.unread) == {1: "memory_limit"}
+    assert result.failed_pages == (1, 2)
+    [line] = [r for r in caplog.records if r.getMessage() == "ocr.page_failed"]
+    assert line.error_class == "ValueError" and "broken" not in caplog.text
+
+
+@pytest.mark.parametrize(("module", "job", "loader", "reader"), ENGINE_JOBS)
+def test_an_engine_job_never_sets_an_address_space_limit(
+    monkeypatch: pytest.MonkeyPatch, module: str, job: str, loader: str, reader: str
+) -> None:
+    """An address-space limit stopped every page on a 16-CPU host (the engines' per-CPU reservations) and starved
+    the process's other threads where no parse pool runs the job."""
+    import resource
+
+    calls: list[object] = []
+    monkeypatch.setattr(resource, "setrlimit", lambda *a: calls.append(a))
+    backend = _engine_job(monkeypatch, module, loader, reader, lambda _n: object())
+
+    result = getattr(backend, job)(b"%PDF", [1, 2], OcrLimits(), 60.0)
+
+    assert [p.page_number for p in result.pages] == [1, 2]
+    assert calls == []
 
 
 @pytest.mark.parametrize("depth", [4, 8, 20])
