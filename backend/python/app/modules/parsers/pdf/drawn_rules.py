@@ -32,18 +32,25 @@ def drawn_rules(page: object) -> Strokes | None:
             elif abs(x1 - x0) <= RULE_MAX_THICKNESS and b - t >= MIN_VERTICAL_LENGTH:
                 v.append(((x0 + x1) / 2, t, b))
         for r in page.rects or []:  # type: ignore[attr-defined]
-            x0, x1, t, b = r["x0"], r["x1"], r["top"], r["bottom"]
-            w, hh = x1 - x0, b - t
-            if hh <= RULE_MAX_THICKNESS and w >= MIN_HORIZONTAL_LENGTH:
-                h.append(((t + b) / 2, x0, x1))
-            elif w <= RULE_MAX_THICKNESS and hh >= MIN_VERTICAL_LENGTH:
-                v.append(((x0 + x1) / 2, t, b))
-            elif _is_outline(r, w, hh):
-                h += [(t, x0, x1), (b, x0, x1)]
-                v += [(x0, t, b), (x1, t, b)]
+            rh, rv = rect_rules(r)
+            h += rh
+            v += rv
         return h, v
     except Exception:
         return None
+
+
+def rect_rules(r: dict[str, Any]) -> Strokes:
+    """The rules one rectangle draws: a thin bar is one rule, an outline its four edges, a background fill none."""
+    x0, x1, t, b = r["x0"], r["x1"], r["top"], r["bottom"]
+    w, hh = x1 - x0, b - t
+    if hh <= RULE_MAX_THICKNESS and w >= MIN_HORIZONTAL_LENGTH:
+        return [((t + b) / 2, x0, x1)], []
+    if w <= RULE_MAX_THICKNESS and hh >= MIN_VERTICAL_LENGTH:
+        return [], [((x0 + x1) / 2, t, b)]
+    if _is_outline(r, w, hh):
+        return [(t, x0, x1), (b, x0, x1)], [(x0, t, b), (x1, t, b)]
+    return [], []
 
 
 def _is_outline(rect: dict[str, Any], w: float, h: float) -> bool:

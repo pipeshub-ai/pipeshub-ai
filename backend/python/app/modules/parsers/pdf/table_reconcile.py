@@ -155,15 +155,29 @@ def _merge(segs: list[list[float]]) -> list[list[float]]:
 
 
 def page_rules(page: Page) -> tuple[list[Rule], list[Rule]]:
-    """Horizontal rules ``[y, x0, x1]`` and vertical rules ``[x, y0, y1]`` the page draws, merged."""
+    """Horizontal rules ``[y, x0, x1]`` and vertical rules ``[x, y0, y1]`` the page draws, merged. pdfplumber gives every
+    rectangle four edges; a rectangle that is only filled draws a rule only when it is a thin bar (``rect_rules``),
+    never the outline of a background fill."""
+    from app.modules.parsers.pdf.drawn_rules import rect_rules
+
     hs: list[list[float]] = []
     vs: list[list[float]] = []
     for e in page.edges:
+        if e.get("object_type") == "rect_edge":
+            continue
         x0, x1, t, b = float(e["x0"]), float(e["x1"]), float(e["top"]), float(e["bottom"])
         if e.get("orientation") == "h" and x1 - x0 >= RULE_MIN_LEN:
             hs.append([(t + b) / 2, x0, x1])
         elif e.get("orientation") == "v" and b - t >= RULE_MIN_LEN:
             vs.append([(x0 + x1) / 2, t, b])
+    for r in page.rects:
+        if r.get("stroke"):
+            x0, x1, t, b = float(r["x0"]), float(r["x1"]), float(r["top"]), float(r["bottom"])
+            rh, rv = [(t, x0, x1), (b, x0, x1)], [(x0, t, b), (x1, t, b)]
+        else:
+            rh, rv = rect_rules(r)
+        hs += [[float(y), float(a), float(c)] for y, a, c in rh if c - a >= RULE_MIN_LEN]
+        vs += [[float(x), float(a), float(c)] for x, a, c in rv if c - a >= RULE_MIN_LEN]
     return [(p, a, b) for p, a, b in _merge(hs)], [(p, a, b) for p, a, b in _merge(vs)]
 
 
