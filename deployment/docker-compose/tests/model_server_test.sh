@@ -88,6 +88,17 @@ PATH="$TMP_ROOT/own-group:$PATH"
   [[ "$(cat "$dir/secrets/api-key")" == "$key" ]] && pass "a second run keeps the key" || fail "a second run keeps the key"
 )
 
+# model-server/ copied out of the checkout: the missing download script is named before anything is written.
+(
+  work="$TMP_ROOT/alone/model-server"; mkdir -p "$work"
+  cp "$SERVER_DIR/install-model-server.sh" "$SERVER_DIR/docker-compose.yml" "$work/"
+  out="$(bash "$work/install-model-server.sh" --mode cpu --bind 10.0.0.5 2>&1)" \
+    && fail "a package without the download script stops" || pass "a package without the download script stops"
+  check "naming the script it needs" "$out" "deployment/docker-compose/scripts/local-ai-model.sh"
+  [[ ! -e "$work/.env" && ! -e "$work/secrets/api-key" ]] && pass "before it writes .env or a key" \
+    || fail "before it writes .env or a key"
+)
+
 # As root: the key file goes to the server's own user (10001), 0600. Shims stand in for `id` and `chown`.
 (
   dir="$(copy root)"

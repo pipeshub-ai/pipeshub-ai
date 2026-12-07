@@ -2487,6 +2487,53 @@ EOF
   chmod +x "$1/bin/getent"
 }
 
+echo "== Root wrapper: a standalone install has the helper scripts --ai-mode cpu runs =="
+(
+  work="$TMP_ROOT/standalone-ai"; mkdir -p "$work" "$TMP_ROOT/bin-tree"
+  cp "$ROOT_INSTALLER" "$work/install.sh"
+  # A curl that serves this tree's deployment files, as the release's raw files are served; the release is v9.9.9.
+  cat >"$TMP_ROOT/bin-tree/curl" <<EOF
+#!/usr/bin/env bash
+out=""; url=""; args=("\$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+  case "\${args[\$i]}" in -o) out="\${args[\$((i+1))]}" ;; http://*|https://*) url="\${args[\$i]}" ;; esac
+done
+echo "\$url" >>"$TMP_ROOT/curl_tree.log"
+[[ -n "\$out" ]] || { echo '{"tag_name":"v9.9.9"}'; exit 0; }
+src="$COMPOSE_DIR/\${url#*/deployment/docker-compose/}"
+[[ -f "\$src" ]] || exit 22
+cp "\$src" "\$out"
+EOF
+  chmod +x "$TMP_ROOT/bin-tree/curl"
+  dest="$work/pipeshub"; mkdir -p "$dest"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$dest/.env"
+  group_shim "$work" "$(id -un)" ""
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$dest" bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && pass "a standalone --ai-mode cpu install runs" || fail "a standalone --ai-mode cpu install runs: $(tail -3 <<<"$out")"
+  [[ -x "$dest/scripts/local-ai-model.sh" ]] && pass "the local model's download script is downloaded, executable" \
+    || fail "the local model's download script is downloaded, executable"
+  cmp -s "$dest/scripts/local-ai-model.sh" "$COMPOSE_DIR/scripts/local-ai-model.sh" && pass "it is the release's own script" \
+    || fail "it is the release's own script"
+  check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v9.9.9/deployment/docker-compose/scripts/local-ai-model.sh"
+  check "the install is held to cpu" "$(cat "$dest/.env")" "PIPESHUB_AI_MODE=cpu"
+  # The model-download step the installer runs next: the downloaded script checks a model already in place (as on an
+  # air-gapped host); a stand-in sha256sum answers the pinned checksum, so no 5 GB file is needed.
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
+  mkdir -p "$dest/local-ai/models" "$work/sha"; : >"$dest/local-ai/models/gemma-4-E4B_q4_0-it.gguf"
+  printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$work/sha/sha256sum"; chmod +x "$work/sha/sha256sum"
+  out="$(PATH="$work/sha:$PATH" "$dest/scripts/local-ai-model.sh" 2>&1)" \
+    && pass "the model-download step passes in a standalone install" || fail "the model-download step passes in a standalone install: $out"
+  check "and checks the model in the install's own directory" "$out" "is present and verified"
+  # A release whose installer runs no helper script downloads none.
+  (
+    mkdir -p "$TMP_ROOT/old"; cp "$ROOT_INSTALLER" "$TMP_ROOT/old/install.sh"; bindir="$TMP_ROOT/bin-old"; make_fake_curl "$bindir"
+    export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_old.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
+    make_fake_inner "$FAKE_INNER"; : >"$CURL_LOG"
+    PATH="$bindir:$PATH" PIPESHUB_DIR="$TMP_ROOT/old/pipeshub" bash "$TMP_ROOT/old/install.sh" >/dev/null 2>&1
+    check_exact "a release whose installer names no helper script downloads none" "$(grep -c '/scripts/' "$CURL_LOG" || true)" "0"
+  )
+)
+
 # --ai-mode cpu: the install is held to cpu, starts the bundled local model server (profile local-ai) with a key of
 # its own, and the server's command keeps the flags that keep conversations' cached prompts apart. Another --ai-mode
 # run keeps the key; cloud takes the floor off and the server's profile with it.
@@ -2578,15 +2625,66 @@ EOF
       && fail "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" \
       || check "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is below the"
   done
-  for v in 6g 6.5G 8192m 12G 12gb 8589934592; do
+  for v in 6g 6.5G 8192m 12G 12gb 8589934592 12GiB "12 G" 1e10 6.g 0.006t; do
     (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
       && pass "LOCAL_LLM_MEMORY_LIMIT=$v is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=$v is accepted"
   done
-  for v in lots 6GiB -1 1e10 6.g; do
+  # Only what Compose refuses too: no number, a negative one, another unit, a stray space, past 64 bits (no crash).
+  for v in lots -1 "12G " 12gibb 0x10g 99999999999999999999g; do
     out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
       && fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" \
-      || check "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is not a size"
+      || check "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is not a size Compose reads"
+    [[ "$out" != *"syntax error"* ]] && pass "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error" \
+      || fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error"
   done
+  # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
+  check "with a warning that the model may be swapped out" "$out" "sets no memory limit on the local model"
+)
+
+# _parse_mem_mb reads a size as Compose does (go-units RAMInBytes): whole MiB, 0 for no limit, at least 1 for any
+# other size, and status 1 exactly where `docker compose config` refuses the value.
+(
+  eval "$(extract_fn _parse_mem_mb "$INNER_INSTALLER")"
+  bad=""
+  while IFS='|' read -r v want; do
+    if got="$(_parse_mem_mb "$v")"; then :; else got=refused; fi
+    [[ "$got" == "$want" ]] || bad="${bad} [${v}: ${got}, expected ${want}]"
+  done <<'ROWS'
+12G|12288
+12gb|12288
+12GiB|12288
+12gib|12288
+12 G|12288
+12288MB|12288
+12582912K|12288
+12884901888|12288
+12884901888b|12288
+1t|1048576
+1p|1073741824
+.5g|512
+6.g|6144
++6g|6144
+1e10|9536
+6144.9999m|6144
+12.|1
+0|0
+0g|0
+12G |refused
+-1|refused
+-12G|refused
+abc|refused
+|refused
+12.5.5g|refused
+0x10g|refused
+12kibb|refused
+12ki|refused
+99999999999999999999g|refused
+18446744073709551616|refused
+9223372036854775807|8796093022208
+ROWS
+  [[ -z "$bad" ]] && pass "_parse_mem_mb reads every size as Compose does" || fail "_parse_mem_mb reads every size as Compose does:$bad"
 )
 
 # --ai-mode cpu as root: the key file goes to the model server's own user (10001), 0600, and the server runs with
@@ -2700,6 +2798,19 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
     && pass "a saved private model URL is kept on a re-run" || fail "a saved private model URL is kept on a re-run"
   check "the kept URL is still the one saved" "$(cat "$work/.env")" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  # Cloud uses no model server: a stale saved URL is blanked, as before, and never checked or requested.
+  printf "${base_env}PIPESHUB_AI_MODE=cloud\nPIPESHUB_LOCAL_LLM_URL=http://8.8.8.8:8080/v1\n" >"$work/.env"; : >"$work/curl.log"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "cloud mode with a stale saved model URL still installs" || fail "cloud mode with a stale saved model URL still installs"
+  [[ "$(grep '^PIPESHUB_LOCAL_LLM_URL=' "$work/.env" | tail -1)" == "PIPESHUB_LOCAL_LLM_URL=" ]] \
+    && pass "and blanks the stale URL" || fail "and blanks the stale URL"
+  [[ ! -s "$work/curl.log" ]] && pass "and never requests it" || fail "and never requests it"
+  # The bundled server's URL with a trailing slash is still the bundled server, not a remote one to check.
+  group_shim "$work" "$(id -un)" ""
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1/\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a saved bundled URL with a trailing slash is the bundled server" \
+    || fail "a saved bundled URL with a trailing slash is the bundled server"
   printf "$base_env" >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:8080/v1 --yes --print-env-only 2>&1)"
   check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"

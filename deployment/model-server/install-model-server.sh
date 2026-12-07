@@ -91,6 +91,10 @@ case "$mode" in
 esac
 
 command -v python3 >/dev/null 2>&1 || die "python3 is needed to check the bind address; install it and run this again"
+# The download script sits beside this package in a checkout; a copy of model-server/ alone lacks it. Said before
+# anything is written, not after the key and .env.
+$print_only || [[ -x "$DOWNLOAD" ]] || die "the model download script ${DOWNLOAD} is missing: run this from a checkout \
+of the repository (or a release archive), which has deployment/docker-compose/scripts/local-ai-model.sh beside it"
 if [[ -z "$bind" ]]; then
   bind="$(first_private_ipv4)" || die "no private address found on this machine; pass --bind with the address PipesHub reaches it on"
 fi

@@ -910,9 +910,10 @@ apply_ai_mode() {
     mode="$(ai_mode_floor)"
     [[ -n "$mode" ]] || return 0
     url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
-    [[ "$url" == "http://local-llm:8080/v1" ]] && url=""
+    [[ "${url%/}" == "http://local-llm:8080/v1" ]] && url=""
     # A saved URL gets the check --model-url gets (a hand edit of .env could point it anywhere), before any request.
-    if [[ -n "$url" ]]; then
+    # Cloud uses no model server: its stale URL is blanked below, as it always was.
+    if [[ -n "$url" && "$mode" != cloud ]]; then
       local refusal
       refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
     fi
@@ -931,12 +932,19 @@ user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
     local limit_mb
     limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
-is not a size (a number with an optional b, k, m or g, such as 12G). Fix it in .env or unset it (default 12G)."
-    (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
+is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
+12GiB). Fix it in .env or unset it (default 12G)."
+    if [[ "$limit_mb" == 0 ]]; then
+      # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
+      warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
+may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
+    else
+      (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
 ${LOCAL_LLM_RESIDENT_MB} MB the local model holds in memory (it gets no swap). Raise it in .env or unset it (default 12G)."
-    (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
 than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
 Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
+    fi
   fi
   PIPESHUB_AI_MODE="$(ai_mode_floor)"
   export PIPESHUB_AI_MODE
@@ -4027,14 +4035,35 @@ export_requested_image_source
 # otherwise only surface as a cryptic Docker error at container start. Only
 # checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
 # Docker's own validation.
-# Whole MiB (rounded down) in a size as Compose reads it: a number, decimals allowed, then b, k, m, g or t with or
-# without a trailing b, in any case; a bare number is bytes. Status 1 for anything else.
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
 _parse_mem_mb() {
-  local v
-  v="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
-  [[ "$v" =~ ^([0-9]+(\.[0-9]+)?)([kmgt]?)b?$ ]] || return 1
-  awk -v n="${BASH_REMATCH[1]}" -v u="${BASH_REMATCH[3]}" \
-    'BEGIN { f = u == "t" ? 1048576 : u == "g" ? 1024 : u == "m" ? 1 : u == "k" ? 1 / 1024 : 1 / 1048576; printf "%d\n", n * f }'
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""

@@ -115,6 +115,18 @@ while IFS= read -r _file; do
   # A downloaded file has no execute bit, and the Neo4j container runs its wrapper directly as its entrypoint.
   case "$_file" in neo4j/*) chmod +x "$DEST/$_file" || err "Cannot make $DEST/$_file executable" ;; esac
 done < <(compose_download_files "$DEST/docker-compose.yml")
+# Helper scripts the installer of $REF runs from its scripts/ directory (the local model's download for --ai-mode cpu),
+# from the same ref; a release whose installer names none downloads none.
+installer_download_files() { # args: the installer -> the scripts it runs beside it, one per line
+  grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$1" | sed 's|^/||' | sort -u
+}
+while IFS= read -r _file; do
+  [[ -n "$_file" ]] || continue
+  mkdir -p "$DEST/$(dirname "$_file")" || err "Cannot create $DEST/$(dirname "$_file")"
+  dl "$base_url/$_file" "$DEST/$_file" \
+    || err "Failed to download $_file, which install.sh needs (ref: $REF). Set PIPESHUB_REF to a valid tag/branch and retry."
+  chmod +x "$DEST/$_file"
+done < <(installer_download_files "$DEST/install.sh")
 chmod +x "$DEST/install.sh"
 
 note "Launching installer..."
