@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,6 +22,9 @@ from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.text_fallback import INDEXING_NOTE_KEY
 from app.utils.user_errors import page_detection_failed_note, unreadable_pages_note
 from tests.unit.modules.parsers import page_ocr_fixtures as fx
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # A block's id and its place in the running count move with the pages before it; its content and page do not.
 _RUNNING = {"id", "index", "parent_index", "parent_block_index"}
