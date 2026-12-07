@@ -2500,6 +2500,7 @@ for ((i=0; i<\${#args[@]}; i++)); do
 done
 echo "\$url" >>"$TMP_ROOT/curl_tree.log"
 [[ -n "\$out" ]] || { echo '{"tag_name":"v9.9.9"}'; exit 0; }
+[[ -n "\${MISSING:-}" && "\$url" == *"/\$MISSING" ]] && exit 22
 src="$COMPOSE_DIR/\${url#*/deployment/docker-compose/}"
 [[ -f "\$src" ]] || exit 22
 cp "\$src" "\$out"
@@ -2516,14 +2517,37 @@ EOF
     || fail "it is the release's own script"
   check "from the same release as the installer" "$(cat "$TMP_ROOT/curl_tree.log")" "/v9.9.9/deployment/docker-compose/scripts/local-ai-model.sh"
   check "the install is held to cpu" "$(cat "$dest/.env")" "PIPESHUB_AI_MODE=cpu"
-  # The model-download step the installer runs next: the downloaded script checks a model already in place (as on an
-  # air-gapped host); a stand-in sha256sum answers the pinned checksum, so no 5 GB file is needed.
+  # The install itself, past --print-env-only: the downloaded installer runs the downloaded script on the model
+  # directory in .env. The model is already there (as on an air-gapped host) and a stand-in sha256sum answers the
+  # pinned checksum, so no 5 GB file is needed. A docker stand-in answers the checks and refuses to pull, run or start
+  # anything, so the start that follows the model step is refused and nothing runs.
   pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
-  mkdir -p "$dest/local-ai/models" "$work/sha"; : >"$dest/local-ai/models/gemma-4-E4B_q4_0-it.gguf"
-  printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$work/sha/sha256sum"; chmod +x "$work/sha/sha256sum"
-  out="$(PATH="$work/sha:$PATH" "$dest/scripts/local-ai-model.sh" 2>&1)" \
-    && pass "the model-download step passes in a standalone install" || fail "the model-download step passes in a standalone install: $out"
-  check "and checks the model in the install's own directory" "$out" "is present and verified"
+  models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
+  printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$work/run/sha256sum"
+  {
+    printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
+    printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf 'case " $* " in *" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;; esac\nexit 0\n'
+  } >"$work/run/docker"
+  chmod +x "$work/run/sha256sum" "$work/run/docker"
+  grep -v '^APP_PORT=' "$dest/.env" >"$dest/.env.tmp" && mv "$dest/.env.tmp" "$dest/.env"
+  printf 'APP_PORT=39977\nLOCAL_LLM_MODELS_DIR=%s\n' "$models" >>"$dest/.env"
+  out="$(PATH="$work/run:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$dest" bash "$work/install.sh" --ai-mode cpu --yes </dev/null 2>&1)"
+  check "the installer runs the downloaded model script on the model directory in .env" "$out" \
+    "local-ai: gemma-4-E4B_q4_0-it.gguf is present and verified"
+  check "and passes that step" "$out" "AI mode: cpu, with a local chat model"
+  check "then goes on to the start, which the stand-in refuses" "$out" "docker compose up failed"
+  model_at="$(grep -n 'is present and verified' <<<"$out" | head -1 | cut -d: -f1)"
+  start_at="$(grep -n 'Starting containers' <<<"$out" | head -1 | cut -d: -f1)"
+  [[ -n "$model_at" && -n "$start_at" && "$model_at" -lt "$start_at" ]] \
+    && pass "the model is in place before anything starts" || fail "the model is in place before anything starts"
+  # A helper the release lacks stops the install: the downloaded installer is never run without it.
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/nohelper" MISSING=local-ai-model.sh \
+    bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a helper that cannot be downloaded stops the install" || pass "a helper that cannot be downloaded stops the install"
+  check "with an error that names the file" "$out" "Error: Failed to download scripts/local-ai-model.sh"
+  [[ ! -f "$work/nohelper/.env" ]] && pass "and the downloaded installer never ran" || fail "and the downloaded installer never ran"
   # A release whose installer runs no helper script downloads none.
   (
     mkdir -p "$TMP_ROOT/old"; cp "$ROOT_INSTALLER" "$TMP_ROOT/old/install.sh"; bindir="$TMP_ROOT/bin-old"; make_fake_curl "$bindir"
@@ -2532,6 +2556,16 @@ EOF
     PATH="$bindir:$PATH" PIPESHUB_DIR="$TMP_ROOT/old/pipeshub" bash "$TMP_ROOT/old/install.sh" >/dev/null 2>&1
     check_exact "a release whose installer names no helper script downloads none" "$(grep -c '/scripts/' "$CURL_LOG" || true)" "0"
   )
+)
+
+# A curl install downloads every /scripts/*.sh the installer names, and stops when one is missing: each must exist.
+(
+  eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
+  named="$(installer_download_files "$INNER_INSTALLER")"
+  missing=""
+  while IFS= read -r f; do [[ -z "$f" || -f "$COMPOSE_DIR/$f" ]] || missing="$missing $f"; done <<<"$named"
+  [[ -n "$named" && -z "$missing" ]] && pass "every helper script the installer names exists (${named//$'\n'/ })" \
+    || fail "every helper script the installer names exists: missing${missing:- (none named)}"
 )
 
 # --ai-mode cpu: the install is held to cpu, starts the bundled local model server (profile local-ai) with a key of
@@ -2659,6 +2693,11 @@ EOF
 12 G|12288
 12288MB|12288
 12582912K|12288
+12582912KiB|12288
+12582912kib|12288
+12288MiB|12288
+6GiB|6144
+1TiB|1048576
 12884901888|12288
 12884901888b|12288
 1t|1048576
@@ -2752,7 +2791,7 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
     n=$((n + 1))
     if model_url_refusal "$input" >/dev/null 2>&1; then got=1; else got=0; fi
     want="$local"
-    if printf '%s\n' "$stricter" | grep -qxF -- "$input"; then
+    if grep -qxF -- "$input" <<<"$stricter"; then
       [[ "$local" == 1 ]] || bad="${bad} [listed as stricter but the app refuses it too: ${input}]"
       want=0
     fi
