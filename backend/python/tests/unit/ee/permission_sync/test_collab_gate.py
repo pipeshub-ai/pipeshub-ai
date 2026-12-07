@@ -105,13 +105,19 @@ async def test_gated_connector_reads_nothing_from_the_source(
     _assert_nothing_read(connector)
 
 
+def _grants(grants: list[Permission]) -> list[tuple]:
+    """Who each grant names and what it gives. Not its created_at/updated_at: each Permission stamps the current
+    millisecond, so two built a millisecond apart are unequal."""
+    return [(g.entity_type, g.external_id, g.email, g.type) for g in grants]
+
+
 @pytest.mark.asyncio
 async def test_licensed_outlook_grants_the_group_its_mailbox() -> None:
     connector = _connector(OutlookPermissionsMixin, gated=False)
 
     grants = await connector._group_mailbox_grants("group-1")
 
-    assert grants == [Permission(external_id="group-1", type=PermissionType.READ, entity_type=EntityType.GROUP)]
+    assert _grants(grants) == [(EntityType.GROUP, "group-1", None, PermissionType.READ)]
 
 
 @pytest.mark.asyncio
@@ -144,7 +150,7 @@ async def test_licensed_slack_public_channel_grants_the_workspace_role() -> None
 
     grants = await connector._channel_permissions({"id": "C2"})
 
-    assert grants == [Permission(entity_type=EntityType.ROLE, external_id="workspace_member", type=PermissionType.READ)]
+    assert _grants(grants) == [(EntityType.ROLE, "workspace_member", None, PermissionType.READ)]
 
 
 @pytest.mark.asyncio
