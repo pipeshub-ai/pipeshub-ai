@@ -635,10 +635,13 @@ async def test_neo4j_memoized_accessible_containers_honors_shorter_caller_timeou
 
 
 @pytest.mark.asyncio
-async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short_caller_timeout() -> None:
+async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short_caller_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from unittest.mock import AsyncMock
 
     from app.core.org_context import for_org
+    from app.utils import turn_memo
     from app.utils.turn_memo import begin_turn, end_turn
 
     provider = _make_neo4j_access_provider()
@@ -647,8 +650,21 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short
         return_value={"gated_app_ids": ["a"], "grantee_ids": []},
     )
     short_started = asyncio.Event()
+    long_joined = asyncio.Event()
     release_short = asyncio.Event()
     seen_timeouts: list[float | None] = []
+    orig_shield = turn_memo._shield
+    shield_calls = 0
+
+    def _track_join(fut: object) -> object:
+        nonlocal shield_calls
+        shield_calls += 1
+        shielded = orig_shield(fut)  # type: ignore[arg-type]
+        if shield_calls >= 2:
+            long_joined.set()
+        return shielded
+
+    monkeypatch.setattr(turn_memo, "_shield", _track_join)
 
     async def timeout_sensitive_query(*_args: object, **kwargs: object) -> list[dict[str, object]]:
         t = kwargs.get("timeout")
@@ -672,8 +688,7 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short
             long_task = asyncio.create_task(
                 provider.get_accessible_containers("u1", "org1", timeout=5.0),
             )
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            await settle(long_joined.wait())
             release_short.set()
 
             short = await settle(short_task)
@@ -695,10 +710,11 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_retries_after_
 
     from app.core.org_context import for_org
     from app.services.graph_db.common import transaction_timeout as tt_mod
+    from app.utils import turn_memo
     from app.utils.turn_memo import begin_turn, end_turn
 
     now = [100.0]
-    monkeypatch.setattr(tt_mod.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(tt_mod, "_monotonic", lambda: now[0])
 
     provider = _make_neo4j_access_provider()
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "id": "uk1"})  # type: ignore[method-assign]
@@ -706,8 +722,21 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_retries_after_
         return_value={"gated_app_ids": ["a"], "grantee_ids": []},
     )
     short_started = asyncio.Event()
+    long_joined = asyncio.Event()
     release_short = asyncio.Event()
     seen_timeouts: list[float | None] = []
+    orig_shield = turn_memo._shield
+    shield_calls = 0
+
+    def _track_join(fut: object) -> object:
+        nonlocal shield_calls
+        shield_calls += 1
+        shielded = orig_shield(fut)  # type: ignore[arg-type]
+        if shield_calls >= 2:
+            long_joined.set()
+        return shielded
+
+    monkeypatch.setattr(turn_memo, "_shield", _track_join)
 
     async def elapsed_then_ok(*_args: object, **kwargs: object) -> list[dict[str, object]]:
         t = kwargs.get("timeout")
@@ -732,8 +761,7 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_retries_after_
             long_task = asyncio.create_task(
                 provider.get_accessible_containers("u1", "org1", timeout=6.0),
             )
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            await settle(long_joined.wait())
             release_short.set()
 
             short = await settle(short_task)
@@ -749,6 +777,94 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_retries_after_
 
 
 @pytest.mark.asyncio
+async def test_neo4j_memoized_accessible_containers_three_callers_successive_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import for_org
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+    from app.utils import turn_memo
+    from app.utils.turn_memo import begin_turn, end_turn
+
+    now = [100.0]
+    monkeypatch.setattr(tt_mod, "_monotonic", lambda: now[0])
+
+    provider = _make_neo4j_access_provider()
+    provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "id": "uk1"})  # type: ignore[method-assign]
+    provider.get_knowledge_hub_access_context_v2 = AsyncMock(  # type: ignore[method-assign]
+        return_value={"gated_app_ids": ["a"], "grantee_ids": []},
+    )
+    a_started = asyncio.Event()
+    b_started = asyncio.Event()
+    b_joined_a = asyncio.Event()
+    c_joined_a = asyncio.Event()
+    c_joined_b = asyncio.Event()
+    release_a = asyncio.Event()
+    release_b = asyncio.Event()
+    seen_timeouts: list[float | None] = []
+    orig_shield = turn_memo._shield
+    shield_calls = 0
+
+    def _track_join(fut: object) -> object:
+        nonlocal shield_calls
+        shield_calls += 1
+        shielded = orig_shield(fut)  # type: ignore[arg-type]
+        if shield_calls == 2:
+            b_joined_a.set()
+        elif shield_calls == 3:
+            c_joined_a.set()
+        elif shield_calls == 5:
+            c_joined_b.set()
+        return shielded
+
+    monkeypatch.setattr(turn_memo, "_shield", _track_join)
+
+    async def cascading_timeouts(*_args: object, **kwargs: object) -> list[dict[str, object]]:
+        t = kwargs.get("timeout")
+        seen_timeouts.append(t if isinstance(t, float) else None)
+        if len(seen_timeouts) == 1:
+            a_started.set()
+            await release_a.wait()
+            now[0] += 0.9
+            raise TimeoutError("caller A timed out")
+        if len(seen_timeouts) == 2:
+            b_started.set()
+            await release_b.wait()
+            now[0] += 1.0
+            raise TimeoutError("caller B timed out")
+        return [{"id": "a", "ready": True}]
+
+    provider.client.execute_query = AsyncMock(side_effect=cascading_timeouts)
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            task_a = asyncio.create_task(provider.get_accessible_containers("u1", "org1", timeout=1.0))
+            await settle(a_started.wait())
+
+            task_b = asyncio.create_task(provider.get_accessible_containers("u1", "org1", timeout=2.0))
+            await settle(b_joined_a.wait())
+            task_c = asyncio.create_task(provider.get_accessible_containers("u1", "org1", timeout=5.0))
+            await settle(c_joined_a.wait())
+
+            release_a.set()
+            await settle(b_started.wait())
+            await settle(c_joined_b.wait())
+            release_b.set()
+
+            assert (await settle(task_a)).fallback_reason == "query_failed"
+            assert (await settle(task_b)).fallback_reason == "query_failed"
+            assert (await settle(task_c)).app_ids == frozenset({"a"})
+            assert len(seen_timeouts) == 3
+            assert seen_timeouts[0] == pytest.approx(1.0)
+            assert seen_timeouts[1] == pytest.approx(1.1)
+            assert seen_timeouts[2] == pytest.approx(3.1)
+        finally:
+            await end_turn(turn_tasks)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "code",
     [
@@ -757,6 +873,7 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_retries_after_
     ],
 )
 async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_codes(
+    monkeypatch: pytest.MonkeyPatch,
     code: str,
 ) -> None:
     from unittest.mock import AsyncMock
@@ -764,6 +881,7 @@ async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_co
     from neo4j.exceptions import Neo4jError
 
     from app.core.org_context import for_org
+    from app.utils import turn_memo
     from app.utils.turn_memo import begin_turn, end_turn
 
     provider = _make_neo4j_access_provider()
@@ -772,8 +890,21 @@ async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_co
         return_value={"gated_app_ids": ["a"], "grantee_ids": []},
     )
     short_started = asyncio.Event()
+    long_joined = asyncio.Event()
     release_short = asyncio.Event()
     calls = 0
+    orig_shield = turn_memo._shield
+    shield_calls = 0
+
+    def _track_join(fut: object) -> object:
+        nonlocal shield_calls
+        shield_calls += 1
+        shielded = orig_shield(fut)  # type: ignore[arg-type]
+        if shield_calls >= 2:
+            long_joined.set()
+        return shielded
+
+    monkeypatch.setattr(turn_memo, "_shield", _track_join)
 
     async def server_timed_out(*_args: object, **kwargs: object) -> list[dict[str, object]]:
         nonlocal calls
@@ -797,8 +928,7 @@ async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_co
             long_task = asyncio.create_task(
                 provider.get_accessible_containers("u1", "org1", timeout=5.0),
             )
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            await settle(long_joined.wait())
             release_short.set()
 
             assert (await settle(short_task)).fallback_reason == "query_failed"
@@ -845,10 +975,40 @@ async def test_neo4j_memoized_kh_access_v3_isolates_short_timeout_from_required_
             assert (await settle(required))["gated_app_ids"] == ["app1"]
 
             release_notice.set()
-            with pytest.raises(TimeoutError):
-                await settle(short_notice)
+            await settle(asyncio.wait({short_notice}))
+            assert short_notice.done()
+            with pytest.raises(TimeoutError, match="notice budget exhausted"):
+                short_notice.result()
 
             assert None in seen_timeouts
             assert any(t is not None and t < 0.2 for t in seen_timeouts)
+        finally:
+            await end_turn(turn_tasks)
+
+
+@pytest.mark.asyncio
+async def test_neo4j_memoized_kh_access_v3_reuses_completed_result_without_duplicates() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import for_org
+    from app.utils.turn_memo import begin_turn, end_turn
+
+    provider = _make_neo4j_access_provider()
+    provider.client.execute_query = AsyncMock(
+        return_value=[{"grantees": ["uk1"], "gatedApps": ["app1"], "grantSets": []}],
+    )
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            first = await provider.get_knowledge_hub_access_v3("uk1", "org1", timeout=2.0)
+            second = await provider.get_knowledge_hub_access_v3("uk1", "org1", timeout=5.0)
+            third = await provider.get_knowledge_hub_access_v3("uk1", "org1")
+
+            assert first["gated_app_ids"] == ["app1"]
+            assert second == first
+            assert third == first
+            assert provider.client.execute_query.await_count == 1
+            assert list(turn_tasks.keys()) == [("kh_access_v3", "uk1", "org1")]
         finally:
             await end_turn(turn_tasks)

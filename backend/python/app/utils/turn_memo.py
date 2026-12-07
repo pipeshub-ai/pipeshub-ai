@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import weakref
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, ParamSpec
 
@@ -26,12 +27,33 @@ if TYPE_CHECKING:
         Coroutine,
         Hashable,
         Iterable,
+        Iterator,
         Mapping,
     )
 
 P = ParamSpec("P")
 
 _turn: ContextVar[dict[Hashable, asyncio.Task] | None] = ContextVar("pipeshub_turn_memo", default=None)
+_optional: ContextVar[bool] = ContextVar("pipeshub_turn_memo_optional", default=False)
+_shield = asyncio.shield
+_OPTIONAL_TASKS: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
+_DETACHED_TURN_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _finish_detached_turn_task(task: asyncio.Task[Any]) -> None:
+    _DETACHED_TURN_TASKS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+@contextlib.contextmanager
+def optional_turn_lookups() -> Iterator[None]:
+    """Mark in-turn memoized lookups started in this block as optional so ``end_turn`` cancels them without waiting for cleanup."""
+    token = _optional.set(True)
+    try:
+        yield
+    finally:
+        _optional.reset(token)
 
 
 def begin_turn() -> dict[Hashable, asyncio.Task]:
@@ -45,11 +67,17 @@ def in_turn() -> bool:
 
 
 async def end_turn(tasks: dict[Hashable, asyncio.Task]) -> None:
-    """Cancel lookups still running, so a closed stream does not leave a graph query holding a connection."""
-    pending = [t for t in tasks.values() if not t.done()]
+    """Cancel lookups still running; join required lookups and detach optional cleanup."""
+    pending = [t for t in list(tasks.values()) if not t.done()]
+    required_pending: list[asyncio.Task[Any]] = []
     for t in pending:
         t.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
+        if t in _OPTIONAL_TASKS:
+            _DETACHED_TURN_TASKS.add(t)
+            t.add_done_callback(_finish_detached_turn_task)
+        else:
+            required_pending.append(t)
+    await asyncio.gather(*required_pending, return_exceptions=True)
 
 
 async def memo(key: Hashable, compute: Callable[[], Awaitable[Any]]) -> Any:  # noqa: ANN401
@@ -59,9 +87,47 @@ async def memo(key: Hashable, compute: Callable[[], Awaitable[Any]]) -> Any:  # 
     task = cache.get(key)
     if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
         task = asyncio.ensure_future(compute())
+        if _optional.get():
+            _OPTIONAL_TASKS.add(task)
         cache[key] = task
     # shield: one caller's cancellation must not cancel the query for the rest.
-    return await asyncio.shield(task)
+    return await _shield(task)
+
+
+async def memo_timeout_isolated(
+    shared_key: Hashable,
+    timeout: float | None,
+    compute: Callable[[], Awaitable[Any]],
+) -> Any:  # noqa: ANN401
+    """Isolate pending tasks by timeout budget while sharing one completed result."""
+    cache = _turn.get()
+    if cache is None:
+        return await compute()
+    done_task = cache.get(shared_key)
+    if done_task is not None and done_task.done() and not done_task.cancelled() and done_task.exception() is None:
+        return done_task.result()
+
+    is_optional = _optional.get()
+    inflight_key = (shared_key, timeout, is_optional)
+    task = cache.get(inflight_key)
+    if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+        async def _run() -> Any:  # noqa: ANN401
+            return await compute()
+
+        task = spawn_in_request(_run())
+        if is_optional:
+            _OPTIONAL_TASKS.add(task)
+        cache[inflight_key] = task
+
+        def _on_done(finished: asyncio.Task[Any]) -> None:
+            if cache.get(inflight_key) is finished:
+                del cache[inflight_key]
+            if not finished.cancelled() and finished.exception() is None:
+                cache.setdefault(shared_key, finished)
+                _OPTIONAL_TASKS.discard(finished)
+
+        task.add_done_callback(_on_done)
+    return await _shield(task)
 
 
 async def memo_each(
@@ -93,7 +159,7 @@ async def memo_each(
         task = spawn_in_request(compute(missing))
         for k in missing:
             cache[(namespace, k)] = owner[k] = task
-    batches = {task: await asyncio.shield(task) for task in dict.fromkeys(owner.values())}
+    batches = {task: await _shield(task) for task in dict.fromkeys(owner.values())}
     return {k: batches[owner[k]].get(k) for k in wanted}
 
 

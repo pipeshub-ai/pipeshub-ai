@@ -480,3 +480,121 @@ async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
         await asyncio.sleep(0)
         await asyncio.sleep(0)
     assert mod._BACKGROUND_NOTICE_TASKS == set()
+
+
+async def test_hung_post_vector_check_access_cleanup_returns_503_before_route_deadline(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+    allow_cleanup = asyncio.Event()
+    cleanup_started = asyncio.Event()
+
+    async def hung_cleanup_check(*_args: object, **_kwargs: object) -> AccessCheck:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await allow_cleanup.wait()
+            raise
+        return AccessCheck(node_ids=frozenset())
+
+    service.graph_provider.check_access = AsyncMock(side_effect=hung_cleanup_check)
+
+    try:
+        with deadline_mod.deadline_after(15.0):
+            result = await settle(_search(service))
+        assert result["status_code"] == 503
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert len(deadline_mod._DETACHED_TIMED_OUT_TASKS) == 1
+        await asyncio.sleep(0)
+        assert cleanup_started.is_set()
+    finally:
+        allow_cleanup.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
+
+
+async def test_hung_pre_vector_access_cleanup_returns_503_before_route_deadline(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    allow_cleanup = asyncio.Event()
+    cleanup_started = asyncio.Event()
+
+    async def hung_cleanup_containers(*_args: object, **_kwargs: object) -> AccessibleContainers:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await allow_cleanup.wait()
+            raise
+        return AccessibleContainers()
+
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_cleanup_containers)
+
+    try:
+        with deadline_mod.deadline_after(15.0):
+            result = await settle(_search(service))
+        assert result["status_code"] == 503
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert len(mod._BACKGROUND_ACCESS_TASKS) == 1
+        await asyncio.sleep(0)
+        assert cleanup_started.is_set()
+    finally:
+        allow_cleanup.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert mod._BACKGROUND_ACCESS_TASKS == set()
+
+
+async def test_end_turn_does_not_block_on_hung_optional_notice_lookup(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.org_context import for_org
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.utils import request_deadline as deadline_mod
+    from app.utils import turn_memo
+
+    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 0.05)
+
+    provider = Neo4jProvider(logger=logging.getLogger("test.neo4j"), config_service=MagicMock())
+    provider.client = AsyncMock()
+    allow_cleanup = asyncio.Event()
+    cleanup_started = asyncio.Event()
+
+    async def hung_notice_query(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await allow_cleanup.wait()
+            raise
+        return []
+
+    provider.client.execute_query = AsyncMock(side_effect=hung_notice_query)
+    service.graph_provider = provider
+
+    with for_org("o1", job="t"):
+        lookups = turn_memo.begin_turn()
+        try:
+            with deadline_mod.deadline_after(15.0):
+                apps = await settle(service._notice_app_ids(None, {"_key": "uk1"}, "o1", None))
+            assert apps == frozenset()
+            await settle(turn_memo.end_turn(lookups))
+            await asyncio.sleep(0)
+            assert cleanup_started.is_set()
+        finally:
+            allow_cleanup.set()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        assert mod._BACKGROUND_NOTICE_TASKS == set()
+        assert turn_memo._DETACHED_TURN_TASKS == set()

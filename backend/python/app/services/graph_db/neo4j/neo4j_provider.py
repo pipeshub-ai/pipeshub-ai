@@ -10566,7 +10566,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         try:
             deadline = deadline_after_timeout(timeout)
 
+            ran_own = False
+
             async def compute() -> AccessibleContainers:
+                nonlocal ran_own
+                ran_own = True
                 compute_budget = remaining_timeout(deadline) if deadline is not None else None
                 timeout_kw = {"timeout": compute_budget} if compute_budget is not None else {}
                 timed_out: list[bool] = []
@@ -10578,14 +10582,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     raise _TransientContainers(found, timed_out=bool(timed_out), deadline=deadline)
                 return found
 
-            tried_own = False
             while True:
                 if deadline is None:
                     try:
                         return await memo(key, compute)
                     except _TransientContainers as e:
-                        if not tried_own and e.timed_out and e.deadline is not None:
-                            tried_own = True
+                        if not ran_own and e.timed_out and e.deadline is not None:
                             continue
                         return e.result
                 rem = remaining_timeout(deadline)
@@ -10594,12 +10596,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 except _TransientContainers as e:
                     _ = remaining_timeout(deadline)
                     if (
-                        not tried_own
+                        not ran_own
                         and e.timed_out
                         and e.deadline is not None
                         and deadline > e.deadline
                     ):
-                        tried_own = True
                         continue
                     return e.result
         except TimeoutError as exc:
@@ -22261,10 +22262,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         turn asked for the same answer about six times."""
         if transaction is not None:
             return await self._get_knowledge_hub_access_v3(user_key, org_id, transaction=transaction, timeout=timeout)
-        from app.utils.turn_memo import memo
+        from app.utils.turn_memo import memo_timeout_isolated
 
-        return await memo(
-            ("kh_access_v3", user_key, org_id, timeout),
+        return await memo_timeout_isolated(
+            ("kh_access_v3", user_key, org_id),
+            timeout,
             lambda: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=timeout),
         )
 

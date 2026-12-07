@@ -10,7 +10,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
-    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -160,8 +159,13 @@ from app.utils.llm import (
     require_embeddings_placement,
 )
 from app.utils.query_instruction import instruct_query
-from app.utils.request_deadline import search_access_deadline_seconds, seconds_left
+from app.utils.request_deadline import (
+    await_bounded,
+    search_access_deadline_seconds,
+    seconds_left,
+)
 from app.utils.stage_timer import span, spanned
+from app.utils.turn_memo import optional_turn_lookups
 from app.utils.user_lookup import get_caller_user
 from harness_core.knowledge.publications import (
     Publication,
@@ -304,7 +308,12 @@ async def _run_access_call(
         raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
     timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
     with _access_timeout_as_unavailable():
-        return await asyncio.wait_for(call(timeout_kw), timeout=limit)
+        return await await_bounded(
+            call(timeout_kw),
+            limit,
+            timeout_message="Permission verification timed out",
+            task_pool=_BACKGROUND_ACCESS_TASKS,
+        )
 
 
 def _notice_timeout() -> float | None:
@@ -319,40 +328,8 @@ def _notice_timeout() -> float | None:
     return None
 
 
+_BACKGROUND_ACCESS_TASKS: set[asyncio.Task[Any]] = set()
 _BACKGROUND_NOTICE_TASKS: set[asyncio.Task[Any]] = set()
-
-
-def _finish_background_notice_task(task: asyncio.Task[Any]) -> None:
-    _BACKGROUND_NOTICE_TASKS.discard(task)
-    if not task.cancelled():
-        task.exception()
-
-
-async def _await_bounded_optional(
-    coro: Coroutine[Any, Any, _T],
-    limit: float | None,
-) -> _T:
-    """Await ``coro`` up to ``limit`` without waiting for cancellation cleanup."""
-    if limit is None:
-        return await coro
-    if limit <= 0.0:
-        coro.close()
-        raise TimeoutError("Optional lookup timed out")
-    task = spawn_in_request(coro)
-    try:
-        done, _ = await asyncio.wait({task}, timeout=limit)
-    except BaseException:
-        if not task.done():
-            task.cancel()
-        _BACKGROUND_NOTICE_TASKS.add(task)
-        task.add_done_callback(_finish_background_notice_task)
-        raise
-    if done:
-        return task.result()
-    task.cancel()
-    _BACKGROUND_NOTICE_TASKS.add(task)
-    task.add_done_callback(_finish_background_notice_task)
-    raise TimeoutError("Optional lookup timed out")
 
 
 @dataclass(frozen=True)
@@ -3350,10 +3327,13 @@ class RetrievalService:
                 res = await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)
             else:
                 kw = {"timeout": limit} if accepts_timeout(self.graph_provider.get_knowledge_hub_access_v3) else {}
-                res = await _await_bounded_optional(
-                    self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **kw),
-                    limit,
-                )
+                with optional_turn_lookups():
+                    res = await await_bounded(
+                        self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id, **kw),
+                        limit,
+                        timeout_message="Notice lookup timed out",
+                        task_pool=_BACKGROUND_NOTICE_TASKS,
+                    )
             gated = frozenset((res or {}).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)
@@ -3382,7 +3362,12 @@ class RetrievalService:
         if limit is None:
             return await _load()
         try:
-            return await _await_bounded_optional(_load(), limit)
+            return await await_bounded(
+                _load(),
+                limit,
+                timeout_message="Notice apps lookup timed out",
+                task_pool=_BACKGROUND_NOTICE_TASKS,
+            )
         except TimeoutError as exc:
             log_failure(self.logger, "search.notice_apps_timed_out", exc, include_error_text=False)
             return []

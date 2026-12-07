@@ -25,12 +25,13 @@ call of its own: one per context that makes such notes.
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import functools
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, ParamSpec, TypeVar
+
+from app.utils.request_deadline import await_bounded
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator
@@ -280,9 +281,9 @@ async def watch_check(
     """Await an access check (bounded by ``timeout`` when set); one that raises is noted as ``unavailable`` (it could
     not run) and the error goes on. The caller notes the answer. Nothing is noted when nothing was asked."""
     if _live() is None:
-        return await asyncio.wait_for(check, timeout=timeout) if timeout is not None else await check
+        return await await_bounded(check, timeout, timeout_message="Permission verification timed out")
     try:
-        return await asyncio.wait_for(check, timeout=timeout) if timeout is not None else await check
+        return await await_bounded(check, timeout, timeout_message="Permission verification timed out")
     except Exception:
         ids = frozenset(asked)
         if ids:

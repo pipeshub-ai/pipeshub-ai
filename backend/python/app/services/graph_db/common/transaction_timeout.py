@@ -6,8 +6,8 @@ import asyncio
 import contextlib
 import inspect
 import math
-import time
 from contextvars import ContextVar
+from time import monotonic as _monotonic
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
@@ -51,14 +51,14 @@ def deadline_after_timeout(timeout: float | None) -> float | None:
         return None
     if not math.isfinite(timeout) or timeout <= 0:
         raise TimeoutError("Graph read timeout exhausted")
-    return time.monotonic() + timeout
+    return _monotonic() + timeout
 
 
 def remaining_timeout(deadline: float | None) -> float | None:
     """Seconds left until ``deadline``, raising ``TimeoutError`` once it has passed."""
     if deadline is None:
         return None
-    left = deadline - time.monotonic()
+    left = deadline - _monotonic()
     if left <= 0:
         raise TimeoutError("Graph read timeout exhausted")
     return left
