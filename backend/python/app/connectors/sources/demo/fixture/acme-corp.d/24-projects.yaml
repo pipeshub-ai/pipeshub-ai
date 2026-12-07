@@ -1,0 +1,155 @@
+# Linear projects over the engineering work in 21-w1-engineering.yaml and
+# 22-w2-customers.yaml: one on track (dunning), one at risk (Project Keel), one
+# off track (Flow lag visibility), one completed (the Sync to Flow rename).
+#
+# Each project links to its work items with LINKED_TO, as the Linear connector
+# links a project to its issues, and ends with its latest project update, in
+# the form the connector renders one. The header line holds what Linear shows
+# beside the project: status, health, priority, progress and dates.
+
+containers:
+  - id: linear-eng
+    system: LINEAR
+    kind: team
+    name: ENG — Engineering
+    group: engineering-readers
+    web_url: https://linear.acme-demo.example/acme/team/ENG
+  # Keel's tickets, chat and documents are for the migration team only.
+  - id: linear-keel
+    system: LINEAR
+    kind: team
+    name: KEEL — Project Keel
+    group: migration-team
+    web_url: https://linear.acme-demo.example/acme/team/KEEL
+
+records:
+  - id: linear-project-keel
+    container: linear-keel
+    type: PROJECT
+    title: "Project Keel — move four services from VMs to Kubernetes"
+    lead: priya-nair
+    created: 2026-02-09T16:30:00Z
+    updated: 2026-04-28T16:00:00Z
+    web_url: https://linear.acme-demo.example/acme/project/project-keel
+    mentions_orgs: [globex]
+    relations:
+      - { type: LINKED_TO, to: jira-mig-1 }
+      - { type: LINKED_TO, to: jira-mig-5 }
+      - { type: LINKED_TO, to: jira-mig-8 }
+      - { type: LINKED_TO, to: jira-mig-12 }
+      - { type: LINKED_TO, to: jira-mig-14 }
+      - { type: LINKED_TO, to: jira-mig-16 }
+      - { type: LINKED_TO, to: jira-mig-20 }
+      - { type: LINKED_TO, to: jira-mig-22 }
+      - { type: LINKED_TO, to: jira-mig-27 }
+      - { type: LINKED_TO, to: jira-mig-31 }
+      - { type: LINKED_TO, to: jira-mig-33 }
+      - { type: LINKED_TO, to: jira-mig-35 }
+      - { type: LINKED_TO, to: jira-mig-38 }
+      - { type: LINKED_TO, to: jira-mig-40 }
+      - { type: LINKED_TO, to: jira-mig-42 }
+      - { type: LINKED_TO, to: jira-mig-45 }
+      - { type: LINKED_TO, to: jira-mig-47 }
+    body: |
+      **Status:** In Progress · **Health:** At risk · **Priority:** High · **Progress:** 65%
+      **Start date:** 2026-02-09 · **Target date:** 2026-05-29
+
+      Move svc-export, flow-engine, svc-billing-worker and svc-invoicing off the
+      hand-managed VMs and onto keel-prod by the end of May, before the VMs' OS stops
+      getting security updates in July. Work is tracked in the KEEL Jira project
+      under the KEEL-1 epic.
+
+      ## Project Update by Priya Nair
+      *Created: 2026-04-28T16:00:00.000Z · Health: At risk*
+
+      Three of the four services are on Kubernetes: svc-export (24 Mar), flow-engine
+      (2 Apr) and svc-billing-worker (18 Apr). The svc-invoicing cutover is still
+      planned for 12 May, but it waits on its Helm chart (PR #625, in review) and on
+      the VAT change in svc-invoicing merging first, and the Globex dedicated-cluster
+      evaluation (KEEL-40, decision due 15 May) is competing with it for my time. If
+      Globex needs a separate cluster, the end-of-May finish slips.
+
+  - id: linear-project-dunning
+    container: linear-eng
+    type: PROJECT
+    title: "Dunning for failed renewals"
+    lead: fatima
+    created: 2026-04-14T09:30:00Z
+    updated: 2026-04-29T11:00:00Z
+    web_url: https://linear.acme-demo.example/acme/project/dunning-for-failed-renewals
+    relations:
+      - { type: LINKED_TO, to: jira-pay-88 }
+      - { type: LINKED_TO, to: jira-pay-89 }
+      - { type: LINKED_TO, to: jira-pay-90 }
+      - { type: LINKED_TO, to: jira-pay-103 }
+    body: |
+      **Status:** In Progress · **Health:** On track · **Priority:** High · **Progress:** 25%
+      **Start date:** 2026-04-14 · **Target date:** 2026-05-19
+
+      Tell customers when a renewal charge finally fails: payment-failed emails on
+      day 1, 4 and 10, a final notice on day 14, and a read-only workspace on day 21,
+      stopped by a successful payment. Live before the June renewals.
+
+      ## Project Update by Fatima Zahra Benali
+      *Created: 2026-04-29T11:00:00.000Z · Health: On track*
+
+      On track for the 19 May launch. The renewal_failed events are live (PR #494,
+      merged 22 Apr) and the scheduler for the day 1, 4, 10 and 14 emails is in
+      review (PR #496). The four emails go to Nina Park for a last look by 5 May, and
+      Priya Natarajan has the day-21 suspension (PAY-90).
+
+  - id: linear-project-flow-lag
+    container: linear-eng
+    type: PROJECT
+    title: "Acme Flow sync lag visibility"
+    lead: grace
+    created: 2026-04-13T11:00:00Z
+    updated: 2026-04-29T16:00:00Z
+    web_url: https://linear.acme-demo.example/acme/project/flow-sync-lag-visibility
+    relations:
+      - { type: LINKED_TO, to: jira-flow-315 }
+      - { type: LINKED_TO, to: jira-flow-351 }
+      - { type: LINKED_TO, to: jira-flow-352 }
+    body: |
+      **Status:** In Progress · **Health:** Off track · **Priority:** High · **Progress:** 20%
+      **Start date:** 2026-04-13 · **Target date:** 2026-04-28
+
+      Follow-up to INC-2040, when syncs ran hours behind and neither support nor
+      customers could see it. Show real sync lag to support per workspace, to customers
+      per connection in the admin console, and on the public status page.
+
+      ## Project Update by Grace Liu
+      *Created: 2026-04-29T16:00:00.000Z · Health: Off track*
+
+      The 28 April target has passed with all three issues still open. Per-connection
+      lag in the admin console (FLOW-351) carried over from Sprint 14 and now ships
+      with the per-workspace status page panel (FLOW-315) in flow-engine 2026.05.12. The
+      public status page component (FLOW-352) has to be live before the partner
+      webinar on 14 May.
+
+  - id: linear-project-flow-rename
+    container: linear-eng
+    type: PROJECT
+    title: "Rename Acme Sync to Acme Flow"
+    lead: grace
+    created: 2026-02-10T15:00:00Z
+    updated: 2026-03-02T12:30:00Z
+    web_url: https://linear.acme-demo.example/acme/project/rename-sync-to-flow
+    relations:
+      - { type: LINKED_TO, to: jira-flow-309 }
+      - { type: LINKED_TO, to: gh-issue-701 }
+    body: |
+      **Status:** Completed · **Health:** On track · **Priority:** Medium · **Progress:** 100%
+      **Start date:** 2026-02-10 · **Target date:** 2026-03-02 · **Completed:** 2026-03-02
+
+      Engineering's part of the rename decided on 10 February: the product is Acme
+      Flow from 1 March, the repository follows, and the `/v1/sync` API path stays
+      until 2027 so customer integrations keep working.
+
+      ## Project Update by Grace Liu
+      *Created: 2026-03-02T12:30:00.000Z · Health: On track*
+
+      Done. Every user-facing string says Acme Flow (FLOW-309, 412 strings) and the
+      repository is now acme/flow-engine (PR #702, merged today); GitHub redirects the
+      old name. The API path is unchanged and the old sync_* metric names stay as
+      aliases for 90 days.

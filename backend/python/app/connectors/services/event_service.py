@@ -35,6 +35,7 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import read_saved_filters
 from app.connectors.core.registry.folder_id_scope import remove_contents_first
+from app.connectors.core.sync.run_context import permission_skip_scope
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
     SyncCoordinator,
@@ -1739,7 +1740,10 @@ class EventService:
 
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
-                    await connector.reindex_records(records)
+                    # A permission read the licence gate skipped is never written as read, even if the licence
+                    # returns partway through the batch.
+                    with permission_skip_scope():
+                        await connector.reindex_records(records)
                 except Exception:
                     if not stamp.tripped:
                         raise

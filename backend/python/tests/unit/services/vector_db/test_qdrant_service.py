@@ -20,6 +20,7 @@ Tests cover:
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -33,7 +34,7 @@ from qdrant_client.http.models import (
     KeywordIndexParams,
 )
 
-from app.services.vector_db.qdrant.qdrant import QdrantService
+from app.services.vector_db.qdrant.qdrant import QdrantService, _pending_storage_patches
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -389,6 +390,21 @@ class TestCreateCollection:
         await connected_service.create_collection()
         wal = connected_service.client.create_collection.call_args[1]["wal_config"]
         assert wal.wal_capacity_mb == expected
+
+    @pytest.mark.asyncio
+    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service) -> None:
+        await connected_service.create_collection()
+        optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
+        assert optimizers.max_optimization_threads == 1
+        # Nothing else in the optimizer config moves: the segment target stays, the rest is the server's.
+        assert optimizers.model_dump(exclude_none=True) == {"default_segment_number": 8, "max_optimization_threads": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service) -> None:
+        await connected_service.create_collection()
+        optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
+        info = SimpleNamespace(config=SimpleNamespace(optimizer_config=optimizers, params=None))
+        assert "optimizers.max_optimization_threads" not in [p.field for p in _pending_storage_patches(info, CollectionConfig())]
 
     @pytest.mark.asyncio
     async def test_create_collection_not_connected(self, service):
@@ -990,6 +1006,18 @@ class TestUpdatePayloadByIds:
         by_id, by_org = kwargs["points"].filter.must
         assert by_id.has_id == ["p1", "p2"]
         assert (by_org.key, by_org.match.value) == ("metadata.orgId", "o1")
+
+    @pytest.mark.asyncio
+    async def test_a_dotted_metadata_key_merges_into_the_metadata_object(self, connected_service) -> None:
+        """Qdrant takes ``metadata.recordType`` literally, as a new top-level key no filter reads."""
+        await connected_service.update_payload_by_ids(
+            "entities", ["p1"], {"connectorIds": ["c1"], "metadata.recordType": "PROJECT"}, org_id="o1",
+        )
+
+        top, nested = [call.kwargs for call in connected_service.client.set_payload.await_args_list]
+        assert top["payload"] == {"connectorIds": ["c1"]} and top.get("key") is None
+        assert nested["payload"] == {"recordType": "PROJECT"} and nested["key"] == "metadata"
+        assert nested["points"].filter.must[0].has_id == ["p1"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("org", [None, "", "  "])

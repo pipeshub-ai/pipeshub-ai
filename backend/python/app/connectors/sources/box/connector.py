@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -136,7 +137,7 @@ from app.connectors.sources.box.governor import (
     governor_for,
     process_share,
 )
-from app.connectors.sources.box.pickers import BoxFilterPickers
+from app.connectors.sources.box.pickers import _READS_AT_ONCE, BoxFilterPickers
 from app.connectors.sources.box.scope import (
     FOLDER_FILTER,
     OWNER_FILTER,
@@ -165,6 +166,7 @@ from app.connectors.sources.box.state import (
 )
 from app.connectors.sources.box.walk import KEEP_PARENT, BoxWalk, Listing
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
+from app.ee.permission_sync.box import BoxPermissionsMixin
 
 # Model imports
 from app.models.entities import (
@@ -187,6 +189,7 @@ from app.sources.client.box.box import (
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
+from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -195,8 +198,12 @@ BULK_CAP_ITEM = "box_bulk_cap"
 # An index fetch at the cap is answered 429 with this Retry-After; indexing's deferral waits it out.
 BULK_CAP_RETRY_AFTER = 3600
 REINDEX_CHUNK = 50
-# Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``).
+# Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``), and chosen folders a look for
+# their owner did not find (``_save_unfound``).
 _MAX_OWNER_HINTS = 500
+# How long the users no walk reads are not asked again about a chosen folder none of them found: one of them may be
+# given it later (``_read_unfound``).
+UNFOUND_RECHECK_MS = 24 * 3600 * 1000
 REQUEUE_PAGE = 500
 # The words indexing writes into the reason of a record it stopped asking for after a day of 429s (``rate_limited_gave_up``
 # in app/utils/user_errors.py; a test holds the two together).
@@ -259,6 +266,9 @@ class _Sweep:
     ungranted: list[str] = field(default_factory=list)
     # The item's owner read it and Box named the trash; after a gap walk such a record is deleted.
     trashed_by_owner: set[str] = field(default_factory=set)
+    # Unlicensed, nobody asked showed it and a group holds it whose members were not read: kept, and not counted as a
+    # failed ask, since no licence-less run can answer it.
+    held: set[str] = field(default_factory=set)
 
 
 # Box statuses of an account that can sign in; `inactive` cannot (User resource, https://developer.box.com/reference/resources/user/).
@@ -595,7 +605,7 @@ def get_mimetype_enum_for_box(entry_type: str, filename: str = None) -> MimeType
     )\
     .build_decorator()
 
-class BoxConnector(FolderIdScoped, BaseConnector):
+class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     """
     Connector for synchronizing data from a Box account.
     """
@@ -740,6 +750,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         self._chosen_folder_owners: dict[str, str] = {}
         # Chosen folders found this run whose owner the owner filter leaves out: they add nothing (by folder ID).
         self._chosen_left_out: set[str] = set()
+        # The owner's login of each chosen folder found this run whose owner the owner filter keeps (by folder ID): one
+        # with no active PipesHub account yet is told as waiting for them to sign in (``_pending_owner_folders``).
+        self._chosen_owner_logins: dict[str, str] = {}
         # Who owns a chosen folder that is not stored, by folder ID: learned by earlier runs and by this run's walk.
         self._chosen_owner_hints: dict[str, str] = {}
         # The hints as this run read them, so its save writes only what it learned.
@@ -1029,14 +1042,6 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     def _walk_state(self) -> WalkState:
         return WalkState(self.logger, self.box_cursor_sync_point, self.config_service, self.connector_id)
 
-    def _explain_missing_group_scope(self, error: object) -> None:
-        if isinstance(error, BoxResponse) and error.status == 403:
-            self.logger.error(
-                "Box refused to list groups (403), so group access in PipesHub is not being updated. "
-                "In the Box Developer Console, turn on the app's 'Manage groups' scope, then have a Box "
-                "admin re-authorize the app in the Box Admin Console."
-            )
-
     @staticmethod
     def _is_sign_in_refusal(error: object) -> bool:
         """Box answered 401 to the app itself, even with a new token, not to a user it could not act as."""
@@ -1275,8 +1280,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 permissions = list(final_permissions_map.values())
                 file_record.rewrite_permissions = True
                 # The listed collaborations are the ones created on this item, so they are its direct shares. Left
-                # None when the read was not whole, which keeps the stored SHARED_WITH people.
-                file_record.shared_with = [
+                # None when the read was not whole, or not made without a licence key, which keeps the stored
+                # SHARED_WITH people.
+                file_record.shared_with = None if acl.gated else [
                     person for p in acl.permissions
                     if p.entity_type == EntityType.USER and p.type != PermissionType.OWNER
                     and (person := box_person({"id": p.external_id, "login": p.email}))
@@ -1527,6 +1533,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         false is a complete, empty list; only that skips the read (it is true for inherited collaborations too)."""
         if has_no_collaborations(entry):
             return AclRead.none_listed()
+        if await self._copies_no_source_access():
+            # Unlicensed: no collaborator is read, and the processor keeps the stored grants (``BoxPermissionsMixin``).
+            return AclRead.not_read_without_licence()
         read = await read_item_acl(ds, str(entry.get('id')), str(entry.get('type')))
         if not read.complete:
             self.logger.warning(
@@ -1535,14 +1544,6 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             if not self._is_final_answer(read.failure):
                 self._mark_read_incomplete(read.failure)
         return read
-
-    async def _get_permissions(self, item_id: str, item_type: str, *, ds: BoxDataSource) -> list[Permission] | None:
-        """
-        Fetch permissions for a Box item (file or folder), read as ``ds``'s identity.
-        Returns None when a page could not be read, so a short list is never taken as the whole one.
-        """
-        read = await self._read_entry_acl({'id': item_id, 'type': item_type}, ds=ds)
-        return list(read.permissions) if read.complete else None
 
     async def _process_box_items_generator(
         self,
@@ -1818,166 +1819,6 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self._mark_read_incomplete(e)
             return []
 
-    async def _sync_user_groups(self) -> None:
-        """
-        Sync Box groups and their memberships.
-        Includes Reconciliation: Deletes groups from DB that no longer exist in Box.
-        """
-        self._group_members = {}
-        try:
-            self.logger.info("Syncing Box groups...")
-
-            all_users = await self.data_entities_processor.get_all_app_users(
-                connector_id=self.connector_id
-            )
-            user_map = {u.email.lower(): u for u in all_users if u.email}
-
-            self.logger.info(f"Pre-fetched {len(user_map)} users for group sync lookup.")
-
-            # Track all IDs found in Box
-            found_box_group_ids = set()
-
-            # Add Virtual Group IDs to this set so we don't accidentally delete them
-            found_box_group_ids.add("PUBLIC")
-            found_box_group_ids.add(f"ORG_{self.data_entities_processor.org_id}")
-
-            offset = 0
-            limit = 1000
-
-            while True:
-                response = await self.data_source.groups_get_groups(limit=limit, offset=offset)
-
-                if not response.success:
-                    self.logger.error(f"Failed to fetch groups: {response.error}")
-                    self._explain_missing_group_scope(response)
-                    self.logger.warning("Skipping removal of deleted groups because the group list from Box is incomplete.")
-                    self._mark_read_incomplete(response)
-                    return
-
-                data = self._to_dict(response.data)
-                groups_data = data.get('entries', [])
-
-                if not groups_data:
-                    break
-
-                for group in groups_data:
-                    group_id = group.get('id')
-
-                    if group_id:
-                        found_box_group_ids.add(group_id)
-
-                    group_name = group.get('name', '')
-
-                    app_user_group = AppUserGroup(
-                        app_name=self.connector_name,
-                        connector_id=self.connector_id,
-                        source_user_group_id=group_id,
-                        name=group_name,
-                        org_id=self.data_entities_processor.org_id,
-                        description=group.get('description')
-                    )
-
-                    memberships = await self._get_group_memberships(group_id)
-                    if memberships is None:
-                        if self._sign_in_refused:
-                            return
-                        # Saving the group replaces its stored members, so an unread list would remove them all.
-                        continue
-
-                    group_member_users = []
-                    self._group_members[str(group_id)] = [
-                        str(m['user']['id']) for m in memberships if (m.get('user') or {}).get('id')
-                    ]
-
-                    for membership in memberships:
-                        user_info = membership.get('user', {})
-                        email = user_info.get('login')
-
-                        if email:
-                            # Lookup user in our pre-fetched map
-                            found_user = user_map.get(email.lower())
-                            if found_user:
-                                group_member_users.append(found_user)
-
-                    # Sync group and memberships using the in-memory list
-                    await self.data_entities_processor.on_new_user_groups([(app_user_group, group_member_users)])
-
-                offset += limit
-
-                if len(groups_data) < limit:
-                    break
-
-            # Delete Stale Groups
-            await self._reconcile_deleted_groups(found_box_group_ids)
-
-            self.logger.info("Box groups sync completed")
-
-        except Exception as e:
-            self.logger.error(f"Error syncing Box groups: {e}", exc_info=True)
-            self._mark_read_incomplete(e)
-
-    async def _get_group_memberships(self, group_id: str) -> list[dict] | None:
-        """Every membership of a group, or None when a page of them could not be read."""
-        memberships: list[dict] = []
-        offset = 0
-        limit = 1000
-        while True:
-            response = await self.data_source.groups_get_group_memberships(
-                group_id=group_id, limit=limit, offset=offset
-            )
-            if not response.success:
-                self.logger.warning(f"Failed to fetch members of group {group_id}: {response.error}")
-                self._explain_missing_group_scope(response)
-                self._mark_read_incomplete(response)
-                return None
-            data = self._to_dict(response.data)
-            entries = data.get('entries', [])
-            memberships.extend(entries)
-            offset += len(entries)
-            if not entries or offset >= data.get('total_count', 0):
-                return memberships
-
-    async def _reconcile_deleted_groups(self, active_box_ids: set) -> None:
-        """
-        Compares Box IDs against DB IDs and deletes stale groups.
-        """
-        try:
-            # 1. Get all groups currently in the DB for this connector
-            db_groups = await self.data_entities_processor.get_all_user_groups(
-                connector_id=self.connector_id
-            )
-
-            # 2. Identify groups in DB that are NOT in the active_box_ids set
-            stale_groups = [
-                g for g in db_groups
-                if g.source_user_group_id not in active_box_ids
-            ]
-
-            if not stale_groups:
-                self.logger.info("No stale groups found.")
-                return
-
-            self.logger.info(f"🧹 Found {len(stale_groups)} stale groups to delete.")
-
-            # 3. Delete
-            for group in stale_groups:
-                external_id = group.source_user_group_id
-                self.logger.info(f"Deleting stale group: {group.name} ({external_id})")
-
-                # Use existing delete handler
-                try:
-                    await self.data_entities_processor.on_user_group_deleted(
-                        external_group_id=external_id,
-                        connector_id=self.connector_id
-                    )
-                except Exception as e:
-                    # The other stale groups are still deleted; this one is found
-                    # stale again on the next sync.
-                    self.logger.error(f"Failed to delete stale group {group.name} ({external_id}): {e}", exc_info=True)
-
-        except Exception as e:
-            self.logger.error(f"Error during group reconciliation: {e}", exc_info=True)
-
     async def _sync_record_groups(
         self, users: List[AppUser], *, walked: set[str] | None = None,
     ) -> dict[str, list[RecordGroup]]:
@@ -2189,7 +2030,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             user, readers, stored=unreached, sweep=sweep, owner_reads=(user.email or "").lower() in readers,
         )
         await self._apply_sweep(sweep)
-        self._unvouched |= sweep.failed - {u.record.external_record_id for u in sweep.writes}
+        self._unvouched |= (sweep.failed | (sweep.held - sweep.shown)) - {u.record.external_record_id for u in sweep.writes}
 
     async def _pipeshub_emails(self, *, everyone: bool = False) -> set[str]:
         """The emails of the active PipesHub users, lowercased; with ``everyone``, of every user of the org, active or not.
@@ -2497,16 +2338,17 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         """An account this run may send As-User for: linked, and not found unable to sign in."""
         return bool(box_id) and not self._sign_in_refused and box_id in self._linked_users and self._may_act_as(box_id)
 
-    async def _grantees_of(self, item_id: str) -> list[str] | None:
+    async def _grantees_of(self, item_id: str, *, held: set[str] | None = None) -> list[str] | None:
         """The linked accounts a sweep may ask about a stored record (``_grant_holders``), at most SWEEP_GRANTEES of them
         in Box-id order. None when the graph could not be read."""
-        holders = await self._grant_holders(item_id)
+        holders = await self._grant_holders(item_id, held=held)
         return None if holders is None else sorted(holders, key=lambda b: (len(b), b))[:SWEEP_GRANTEES]
 
-    async def _grant_holders(self, item_id: str) -> set[str] | None:
+    async def _grant_holders(self, item_id: str, *, held: set[str] | None = None) -> set[str] | None:
         """The linked accounts holding a grant on a stored record or on a folder of its drive above it: users with one of
         their own, and the members of groups with one (by this run's group lists). None when the graph could not be
-        read."""
+        read. With ``held``: when a group holds a grant and, unlicensed, no group's members were read, the item goes into
+        ``held`` (kept unless someone shows it), and the user grantees are still answered."""
         processor = self.data_entities_processor
         try:
             record = await processor.get_record_by_external_id(self.connector_id, item_id)
@@ -2534,6 +2376,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         except Exception as e:
             error_class.log_failure(self.logger, "box.sweep.grantees_read_failed", e, include_error_text=False)
             return None
+        if held is not None and groups and await self._copies_no_source_access():
+            held.add(item_id)
         by_login = {(u.email or "").lower(): box_id for box_id, u in self._linked_users.items() if u.email}
         found = {by_login[e] for u in users if (e := (getattr(u, "email", None) or "").lower()) in by_login}
         for group_id in groups:
@@ -2596,7 +2440,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 if grantees_asked:
                     break
                 grantees_asked = True
-                grantees = await self._grantees_of(item_id)
+                grantees = await self._grantees_of(item_id, held=sweep.held)
                 if grantees is None:
                     failed = True
                     break
@@ -2672,7 +2516,10 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         view = ds if reader == user.source_user_id else self.data_source.for_user(reader)
         listing = None
         if owner and owner != reader:
-            listing = Listing(None, (), await self._read_entry_acl(entry, ds=view))
+            # Held for a group whose members were not read (unlicensed): its stored place, and what it inherits
+            # there, stay until a licensed run reads them, as for an event's grantee read.
+            parent = KEEP_PARENT if sweep is not None and item_id in sweep.held else None
+            listing = Listing(parent, (), await self._read_entry_acl(entry, ds=view))
         update = await self._process_box_entry(
             entry=entry, user_id=reader, user_email=reader_user.email, record_group_id=reader, ds=view, listing=listing,
         )
@@ -2775,6 +2622,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 await flush()
 
         try:
+            # Unlicensed, no collaborator is read, so who reads a record is unknown: each is written (its content
+            # updated, its stored grants kept by the processor), never left to the unlink as read by nobody.
+            unread_acl = await self._copies_no_source_access()
             ds = self.data_source.for_user(user.source_user_id)
             # Every folder first: whether one is read in PipesHub can depend on the folders above it.
             read_folders: list[RecordUpdate] = []
@@ -2788,8 +2638,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             unverified = set() if sweep is not None else self._folders_unverified(read_folders, folders, answered)
             self._unvouched |= unverified
             folders_read = self._folders_read_in_pipeshub(read_folders, readers)
-            if owner_reads:
-                folders_read |= {u.record.external_record_id for u in read_folders if still_owned(u)}
+            if owner_reads or unread_acl:
+                folders_read |= {u.record.external_record_id for u in read_folders if unread_acl or still_owned(u)}
             for update in self._parents_first(read_folders):
                 await settle(update, read=update.record.external_record_id in folders_read,
                              decided=update.record.external_record_id not in unverified)
@@ -2799,7 +2649,8 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 if not readable_as_owner():
                     break
                 if update := await self._reread_item(user, item_id, is_folder=False, ds=ds, sweep=sweep, answered=answered):
-                    await settle(update, read=(owner_reads and still_owned(update)) or self._read_in_pipeshub(update, readers)
+                    await settle(update, read=unread_acl or (owner_reads and still_owned(update))
+                                 or self._read_in_pipeshub(update, readers)
                                  or update.record.parent_external_record_id in folders_read,
                                  decided=sweep is not None or (bool(update.record.rewrite_permissions)
                                                                and update.record.parent_external_record_id not in unverified))
@@ -2988,16 +2839,21 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 )
         await self._apply_sweep(sweep)
         await self._delete_trashed_after_a_gap(sweep)
-        spare = sweep.failed - {u.record.external_record_id for u in sweep.writes}
-        self._asks_answered |= set(sweep.kinds) - spare
+        held = sweep.held - sweep.shown
+        # A held record is kept whatever its asks did: not counted against the cap or towards the unlink.
+        spare = sweep.failed - {u.record.external_record_id for u in sweep.writes} - held
+        self._asks_answered |= set(sweep.kinds) - spare - held
         if spare:
             self._unvouched |= spare
             kept = await self._record_ids(await self._spared_by_count(spare))
             self._keep_records(sorted(kept.values()))
+        if held:
+            self._unvouched |= held
+            self._keep_records(sorted((await self._record_ids(held)).values()))
         swept = self._read_complete and not self._sign_in_refused
         self._read_complete = run_complete and swept
         self.logger.info("box.sweep.done", extra={
-            "records_read": len(sweep.kinds), "records_shown": len(sweep.shown), "records_kept": len(spare),
+            "records_read": len(sweep.kinds), "records_shown": len(sweep.shown), "records_kept": len(spare | held),
         })
         return swept
 
@@ -3172,7 +3028,9 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         forgotten first, so the whole pass runs once it is found and takes what was written meanwhile."""
         self._chosen_folder_owners, self._chosen_left_out, self._chosen_owner_hints = {}, set(), {}
         self._chosen_owner_hints_read = {}
+        self._chosen_owner_logins = {}
         folders = scope.folders
+        await self._forget_unfound_of_another_filter(scope.key())
         if folders.exclude or folders.is_everything:
             return scope
         self._chosen_owner_hints = await self._read_chosen_owner_hints(folders.folder_ids)
@@ -3203,7 +3061,12 @@ class BoxConnector(FolderIdScoped, BaseConnector):
     async def _located_after_walk(self) -> BoxScope:
         """The run's scope with the chosen folders not found when it began looked for again, once its walk has read Box:
         a folder the walk wrote is stored now, and one it met at a user's root has a known owner. While the owner filter
-        leaves owners out, a folder still not found is read as each of them: its owner's content is never walked."""
+        leaves owners out, a folder still not found is read as each of them: its owner's content is never walked. It is
+        also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
+        sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
+        listing in the folder browser leaves no owner hint. A folder that look found as none of them, each answering
+        Box's plain 404, is not looked for that way again for a day, or until the folder or owner filter or those users
+        change (``_read_unfound``)."""
         scope = self._scope
         if not scope.folders.missing:
             return scope
@@ -3212,8 +3075,25 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         }
         left_out = [str(u.get('id')) for u in self._listed_users
                     if u.get('id') and scope.owner_check(u) is ScopeOutcome.SKIP] if not scope.owners.missing else []
+        unwalked = ([u for u in await self._unwalked_box_users() if u not in left_out]
+                    if self.data_source is not None else [])
+        key = scope.key()  # both filters: the owner filter decides whom a look reads a folder as (``left_out``)
+        kept = await self._read_unfound(key, unwalked) if unwalked else frozenset()
+        unfound: set[str] = set()
         for folder_id in sorted(scope.folders.missing):
-            found[folder_id] = await self._chosen_folder_place(folder_id, scope, also=left_out)
+            place = await self._chosen_folder_place(folder_id, scope, also=left_out)
+            if place is None and unwalked:
+                if folder_id in (kept or ()):
+                    unfound.add(folder_id)
+                else:
+                    owner, settled = await self._owner_named_to(folder_id, unwalked)
+                    if owner:
+                        place = await self._chosen_folder_place(folder_id, scope, also=[owner])
+                    elif settled:
+                        unfound.add(folder_id)
+            found[folder_id] = place
+        if unwalked and unfound != kept:
+            await self._save_unfound(key, unwalked, unfound)
         located = scope.locate_folders(found)
         await self._save_chosen_owner_hints(scope.folders.folder_ids)
         return located
@@ -3313,11 +3193,131 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             self._chosen_owner_hints[folder_id] = owner
             if scope.owner_check(entry.get('owned_by')) is not ScopeOutcome.SKIP:
                 self._chosen_folder_owners[folder_id] = owner
+                if login := str((entry.get('owned_by') or {}).get('login') or '').strip().lower():
+                    self._chosen_owner_logins[folder_id] = login
             elif not scope.owners.missing:
                 # While the owner filter is held it removes nothing, so the admin hears of it only once it applies.
                 self._chosen_left_out.add(folder_id)
             return owner_view_place(entry)
         return None
+
+    async def _unwalked_box_users(self) -> list[str]:
+        """The Box users this run lists that a full sync does not walk (it walks only active PipesHub users) and the app
+        may act as. A chosen folder of theirs is met by no walk and, picked from the folder browser, has no owner hint,
+        so it is found only by reading it as them. Empty when the active PipesHub users cannot be read, or are read as
+        none (as ``_pending_owner_folders`` takes it: as no user, every Box user would be one no walk reads): the folder
+        is then not found, as before."""
+        try:
+            active = await self._pipeshub_emails()
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
+            return []
+        if not active:
+            return []
+        return [
+            box_id for entry in self._listed_users
+            if (box_id := str(entry.get('id') or '')) and self._may_act_as(box_id)
+            and str(entry.get('login') or '').strip().lower() not in active
+        ]
+
+    async def _owner_named_to(self, folder_id: str, readers: Sequence[str]) -> tuple[str | None, bool]:
+        """The owner Box names to the first of ``readers`` who sees this folder, read ``_READS_AT_ONCE`` at a time as
+        the folder picker reads Box, so no batch is read after the one that sees it. With no owner: whether every reader
+        got Box's plain 404, a settled answer. A trashed folder (404 "trashed") may be restored, and an error, 429 or
+        5xx may pass, so none of them settles it."""
+        settled = True
+        for start in range(0, len(readers), _READS_AT_ONCE):
+            batch = readers[start:start + _READS_AT_ONCE]
+            answers = await asyncio.gather(*(
+                self.data_source.for_user(r).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS) for r in batch
+            ))
+            for response in answers:
+                if response.success:
+                    if owner := str((self._to_dict(response.data).get('owned_by') or {}).get('id') or ''):
+                        return owner, False
+                    settled = False
+                elif response.status == 404:
+                    settled = settled and response.code != 'trashed'
+                else:
+                    settled = False
+                    self.logger.warning("box.scope.owner_probe_unread", extra={
+                        "operation": "folders_get_folder_by_id", "item_id": folder_id, "status": response.status,
+                        "code": response.code,
+                        "reason": redact_error_for_log(response.message or response.error or "", max_len=200),
+                    })
+        return None, settled
+
+    def _unfound_path(self) -> str:
+        return f"/services/connectors/{self.connector_id}/box/folder_filter_unfound"
+
+    @staticmethod
+    def _readers_mark(readers: Iterable[str]) -> str:
+        """The users a look read a folder as, short however many there are."""
+        return hashlib.sha256(",".join(sorted(readers)).encode()).hexdigest()
+
+    async def _forget_unfound_of_another_filter(self, key: str) -> None:
+        """Forget the chosen folders a look found as no one once the filters they were kept for (``BoxScope.key``) are
+        not the ones applied, so a filter changed and changed back looks for them again."""
+        try:
+            state = await self.config_service.get_config(
+                self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
+            )
+            if isinstance(state, dict) and state and state.get("filter") != key:
+                await self.config_service.set_config(self._unfound_path(), {}, keep_in_cache=False)
+        except Exception as e:  # ``_read_unfound`` still keeps them only for the filter they were kept for
+            error_class.log_failure(self.logger, "box.scope.unfound_unforgotten", e, include_error_text=False)
+
+    async def _read_unfound(self, key: str, readers: Iterable[str]) -> frozenset[str] | None:
+        """The chosen folders a finished look among the users no walk reads (``readers``) found as none of them, under
+        the filters ``key`` (``BoxScope.key``); None when they were kept for other filters or other users (a user added
+        since was never asked) or more than a day ago (one asked may have been given the folder since), empty when none
+        are kept or they cannot be read."""
+        try:
+            state = await self.config_service.get_config(
+                self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
+            )
+        except Exception as e:  # each folder is then looked for again this run
+            error_class.log_failure(self.logger, "box.scope.unfound_unread", e, include_error_text=False)
+            return frozenset()
+        if not isinstance(state, dict) or not state:
+            return frozenset()
+        if state.get("filter") != key or state.get("readers") != self._readers_mark(readers):
+            return None
+        at = state.get("at")
+        if not isinstance(at, int) or get_epoch_timestamp_in_ms() - at > UNFOUND_RECHECK_MS:
+            return None
+        return frozenset(str(f) for f in state.get("ids") or [])
+
+    async def _save_unfound(self, key: str, readers: Iterable[str], folder_ids: set[str]) -> None:
+        try:
+            kept = {
+                "filter": key, "readers": self._readers_mark(readers), "at": get_epoch_timestamp_in_ms(),
+                "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS],
+            }
+            await self.config_service.set_config(self._unfound_path(), kept, keep_in_cache=False)
+        except Exception as e:  # looked for again next full sync
+            error_class.log_failure(self.logger, "box.scope.unfound_unsaved", e, include_error_text=False)
+
+    async def _pending_owner_folders(self, scope: BoxScope) -> dict[str, str] | None:
+        """The chosen folders found whose owner has no active PipesHub account yet, folder ID to the owner's login. Such
+        a folder is found (read as its owner), so it holds nothing, but no run walks its owner: it syncs once they sign
+        in to PipesHub. None when the active PipesHub users cannot be read, or none are read yet, so that nothing is
+        told either way."""
+        folders = scope.folders
+        if folders.exclude or folders.is_everything:
+            return {}
+        found = {f: login for f, login in self._chosen_owner_logins.items()
+                 if f in folders.folder_ids and f not in folders.missing}
+        if not found:
+            return {}
+        try:
+            active = await self._pipeshub_emails()
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
+            return None
+        if not active:
+            return None
+        return {f: login for f, login in sorted(found.items()) if login not in active}
 
     async def _write_folders_above_chosen(self) -> None:
         """The folders above each chosen folder found, written where they are not stored: access granted on them reaches
@@ -3566,6 +3566,18 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             )
         return " ".join(parts)
 
+    def _pending_owner_message(self, pending: dict[str, str]) -> str:
+        """A soft, self-healing note for chosen folders found whose owner has not signed in to PipesHub yet."""
+        entries = self._entries(FOLDER_FILTER, sorted(pending))
+        owners = sorted(set(pending.values()))
+        if len(pending) == 1:
+            return (f"Folders: {entries} of the folder filter is owned by {owners[0]}, who has not signed in to "
+                    "PipesHub yet. Waiting for the folder owner to sign in to PipesHub — it'll sync automatically once "
+                    "they join. No action is needed.")
+        return (f"Folders: {entries} of the folder filter are owned by users who have not signed in to PipesHub yet "
+                f"({', '.join(owners)}). They'll sync automatically once those owners sign in to PipesHub. No action "
+                "is needed.")
+
     def _left_out_message(self, left_out: Iterable[str], *, held: bool) -> str:
         removal = (
             "what was synced before is removed once every folder it names is found" if held
@@ -3594,7 +3606,7 @@ class BoxConnector(FolderIdScoped, BaseConnector):
                 message=self._held_message(scope),
             ) if scope.held else None)
         await self._report_owners_held(scope)
-        await self._report_folders_held(scope)
+        await self._report_folders_held(scope, await self._pending_owner_folders(scope))
 
     async def _report_owners_held(self, scope: BoxScope) -> None:
         missing = scope.owners.missing
@@ -3616,9 +3628,11 @@ class BoxConnector(FolderIdScoped, BaseConnector):
         if await self._walk_state.save_owner_scope(state):
             self._owner_state = state
 
-    async def _report_folders_held(self, scope: BoxScope) -> None:
+    async def _report_folders_held(self, scope: BoxScope, pending: dict[str, str] | None = None) -> None:
         """The folders of the folder filter's In not found: told once, and again only when that set changes. Those
-        found whose owner the owner filter leaves out: each told once while it stays so."""
+        found whose owner the owner filter leaves out: each told once while it stays so. Those found whose owner has
+        not signed in to PipesHub yet (``pending``; None when that is unknown this run): each told once, as a soft note,
+        never as not found, while it stays so."""
         path = self._folders_told_path()
         try:
             state = await self.config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
@@ -3627,29 +3641,44 @@ class BoxConnector(FolderIdScoped, BaseConnector):
             return
         state = state if isinstance(state, dict) else {}
         told, told_left_out = sorted(state.get("told") or []), sorted(state.get("left_out") or [])
+        told_pending: list[str] = sorted(str(f) for f in state.get("pending") or [])
         now = sorted(scope.folders.missing)
         left_out = sorted(self._chosen_left_out & set(scope.folders.folder_ids) - set(now))
-        if told == now and told_left_out == left_out:
+        # When the active PipesHub users could not be read, what was told of the folders waiting for an owner stands.
+        waiting: list[str] = told_pending if pending is None else sorted(pending)
+        if told == now and told_left_out == left_out and told_pending == waiting:
             return
         name = self.connector_instance_name or 'Box'
-        notices = []
+        warning = (NotificationType.CONNECTOR_WARNING, NotificationSeverity.WARNING)
+        notices: list[tuple[str, str, NotificationType, NotificationSeverity]] = []
         if now and told != now:
-            notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope)))
+            notices.append((f"{name}: folders in the folder filter were not found", self._held_message(scope), *warning))
+        newly_pending = sorted(set(waiting) - set(told_pending))
+        if pending and newly_pending:
+            notices.append((f"{name}: folders waiting for their owner to sign in to PipesHub",
+                            self._pending_owner_message({f: pending[f] for f in newly_pending}),
+                            NotificationType.CONNECTOR_INFO, NotificationSeverity.INFO))
         newly_left_out = sorted(set(left_out) - set(told_left_out))
         if newly_left_out:
-            notices.append((f"{name}: folders in the folder filter add nothing", self._left_out_message(newly_left_out, held=bool(now))))
-        for title, message in notices:
+            notices.append((f"{name}: folders in the folder filter add nothing",
+                            self._left_out_message(newly_left_out, held=bool(now)), *warning))
+        for title, message, kind, severity in notices:
             try:
                 await self.notify(
-                    type=NotificationType.CONNECTOR_WARNING,
-                    severity=NotificationSeverity.WARNING,
+                    type=kind,
+                    severity=severity,
                     title=title,
                     message=message,
                 )
             except Exception as e:
                 error_class.log_failure(self.logger, "box.scope.held_notice_failed", e, include_error_text=False)
                 return
-        await self.config_service.set_config(path, {"told": now, "left_out": left_out}, keep_in_cache=False)
+        # ``pending`` is written only when it bears on this filter, so a filter that never waits on an owner keeps the
+        # shape it always had.
+        saved: dict[str, list[str]] = {"told": now, "left_out": left_out}
+        if waiting or told_pending:
+            saved["pending"] = waiting
+        await self.config_service.set_config(path, saved, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""

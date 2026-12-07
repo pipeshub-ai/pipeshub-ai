@@ -230,12 +230,19 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    WALK_PARENTS_PER_RECORD,
+    WALK_RELATION,
     CandidateKey,
     RecordCandidates,
     Seed,
+    WalkEdge,
+    bounded_walk,
     classified_entities,
     matches_nothing,
+    pushed_list_property,
     record_query_seed,
+    walk_levels,
+    with_walked_records,
 )
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
@@ -302,6 +309,7 @@ from app.services.graph_db.common.utils import (
     within_param,
 )
 from app.services.graph_db.conditions import (
+    CONTAINS_TEXT,
     EQ,
     GE,
     IS_NULL,
@@ -324,6 +332,7 @@ from app.services.graph_db.dated_scope import (
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
+    ENTITY_INDEX_STATE_FIELD,
     build_entity_index_candidate_aql,
     build_entity_index_source_page_aql,
     entity_index_source,
@@ -6886,6 +6895,36 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "Could not look up a record by its external id"
             ) from e
 
+    async def get_records_by_connector_external_ids(
+        self,
+        connector_id: str,
+        external_ids: list[str],
+        transaction: str | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> dict[str, Record]:
+        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query."""
+        wanted = list(dict.fromkeys(external_ids))
+        if not wanted:
+            return {}
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        query = f"""
+        FOR doc IN {CollectionNames.RECORDS.value}
+            FILTER doc.externalRecordId IN @external_ids
+            AND doc.connectorId == @connector_id
+            AND {aql_record_visibility("doc", visibility)}
+            RETURN doc
+        """
+        try:
+            results = await self.http_client.execute_aql(
+                query, bind_vars={"external_ids": wanted, "connector_id": connector_id}, txn_id=transaction,
+            )
+            found: dict[str, Record] = {}
+            for doc in results or []:
+                found.setdefault(doc["externalRecordId"], Record.from_arango_base_record(self._translate_node_from_arango(doc)))
+            return found
+        except Exception as e:
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
+
     async def get_records_by_external_ids(
         self,
         org_id: str,
@@ -7808,10 +7847,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         sweep_before: int | None = None,
         transaction: str | None = None,
+        state_field: str = ENTITY_INDEX_STATE_FIELD,
     ) -> dict | None:
         """See :meth:`IGraphDBProvider.get_entity_index_candidate`."""
         query = build_entity_index_candidate_aql(
-            collection, with_sweep=sweep_before is not None,
+            collection, with_sweep=sweep_before is not None, state_field=state_field,
         )
         bind_vars: dict = {"marker": marker}
         if sweep_before is not None:
@@ -7934,7 +7974,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars: dict[str, Any] = {}
         no_value = {IS_NULL: "== null", NOT_NULL: "!= null", NOT_TRUE: "!= true", NOT_FALSE: "!= false", IS_TRUE: "== true"}
         for i, cond in enumerate(conditions):
-            bind_vars[f"f{i}"] = cond.field
+            # A node's `id` is stored as `_key` here.
+            bind_vars[f"f{i}"] = "_key" if cond.field == "id" else cond.field
             field = f"{var}[@f{i}]"
             if cond.op in no_value:
                 filters.append(f"FILTER {field} {no_value[cond.op]}")
@@ -7948,6 +7989,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 filters.append(f"FILTER {field} IN @v{i}")
             elif cond.op == GE:
                 filters.append(f"FILTER IS_NUMBER({field}) && {field} >= @v{i}")
+            elif cond.op == CONTAINS_TEXT:
+                filters.append(
+                    f"FILTER IS_STRING({field}) && CONTAINS(SUBSTITUTE(LOWER(SUBSTITUTE({field}, 'İ', 'i')), 'ς', 'σ'), SUBSTITUTE(LOWER(SUBSTITUTE(@v{i}, 'İ', 'i')), 'ς', 'σ'))"
+                )
             else:
                 # AQL orders a boolean below every number, so the type is checked: a non-number is never "not newer".
                 filters.append(f"FILTER {field} == null || (IS_NUMBER({field}) && {field} <= @v{i})")
@@ -21714,10 +21759,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET kh_user_ok = {aql_has_org(org)} AND u.orgId == {org}
         LET kh_via_membership = !kh_user_ok ? [] : (
             FOR p IN {CollectionNames.PERMISSION.value}
-                FILTER p._from == u._id AND p.type == "USER"
+                FILTER p._from == u._id
                 FILTER STARTS_WITH(p._to, "{CollectionNames.GROUPS.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.ROLES.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.TEAMS.value}/")
+                // The edge index answers the two tests above without reading an edge; testing the type in place would read every
+                // edge (most are grants on records). An edge with no type, or one gone, has no "USER" type here either.
+                FILTER DOCUMENT(p._id).type == "USER"
                 LET kh_principal = DOCUMENT(p._to)
                 FILTER kh_principal != null
                 FILTER {aql_principal_of_org("kh_principal", org)}
@@ -24823,18 +24871,34 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER IS_SAME_COLLECTION("{CollectionNames.TICKETS.value}", v) LIMIT 1 RETURN v)
                     LET d = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.DEALS.value}", v) LIMIT 1 RETURN v)
+                    LET pj = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.PROJECTS.value}", v) LIMIT 1 RETURN v)
+                    LET pull = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.PULLREQUESTS.value}", v) LIMIT 1 RETURN v)
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
                     RETURN {{
-                        "_key": r._key, "recordName": r.recordName, "recordType": r.recordType,
+                        "_key": r._key, "externalRecordId": r.externalRecordId,
+                        "recordName": r.recordName, "recordType": r.recordType,
                         "connectorName": r.connectorName, "connectorId": r.connectorId,
                         "recordGroupId": r.recordGroupId, "webUrl": r.webUrl,
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
+                        "version": r.version, "sourceAttributes": r.sourceAttributes,
                         "ticket": t == null ? null : {{
                             status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
+                            stateCategory: t.stateCategory, type: t.type, labels: t.labels,
+                            milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
+                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints,
                         }},
+                        "project": pj == null ? null : {{
+                            status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
+                            progress: pj.progress, startAt: pj.startDateTimestamp,
+                            targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
+                            stateCategory: pj.stateCategory,
+                        }},
+                        "pullRequest": pull == null ? null : {{status: pull.status, stateCategory: pull.stateCategory}},
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
@@ -25009,6 +25073,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)
                 condition = f"({condition} OR {self._RECORD_QUERY_UNDECIDED})"
             where.append(condition)
+        # Known misses only: a record with no stored state category or list, or no type
+        # node, stays for the evaluator, which state categories it from its status or
+        # counts it unknown.
+        is_of_type = CollectionNames.IS_OF_TYPE.value
+        tickets, projects = CollectionNames.TICKETS.value, CollectionNames.PROJECTS.value
+        pulls = CollectionNames.PULLREQUESTS.value
+        for i, categories in enumerate(pushed.get("state_categories", [])):
+            bind_vars[f"state_categories_{i}"] = list(categories)
+            where.append(f"""LENGTH(FOR w IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER (IS_SAME_COLLECTION("{tickets}", w) OR IS_SAME_COLLECTION("{projects}", w)
+                                OR IS_SAME_COLLECTION("{pulls}", w))
+                            AND w.stateCategory != null AND w.stateCategory NOT IN @state_categories_{i}
+                        LIMIT 1 RETURN 1) == 0""")
+        for i, entry in enumerate(pushed.get("lists", [])):
+            prop = pushed_list_property(entry)
+            bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
+                            AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
+                        LIMIT 1 RETURN 1) == 0""")
 
         seed = record_query_seed(pushed)
         loop = self._record_query_seed_aql(seed, pushed, bind_vars)
@@ -25069,11 +25153,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """See :meth:`IGraphDBProvider.get_record_query_candidates`."""
         if not org_id or not connector_ids or matches_nothing(pushdown):
             return RecordCandidates()
+        cap = max(1, scan_cap)
+        walk, walk_capped = (), False
+        if "walk" in pushdown:
+            walk, walk_capped = await self._record_query_walk(org_id, pushdown, cap, timeout_seconds)
+            if not walk:
+                return RecordCandidates(walk_capped=walk_capped)
+            pushdown = with_walked_records(pushdown, walk)
         built = self._record_query_aql(pushdown)
         if built is None:
             return RecordCandidates()
         query, bind_vars = built
-        cap = max(1, scan_cap)
         rows = await self.execute_query(
             query,
             bind_vars={
@@ -25088,7 +25178,76 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         found = (rows or [{}])[0] or {}
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
-        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap)
+        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
+                                walk_capped=walk_capped)
+
+    _WALK_OK = "v.orgId == @org_id AND v.isDeleted != true AND v.recordType IN @record_types"
+    # The walk: the records each root links to as members (one hop),
+    # then a breadth-first walk down PARENT_CHILD from the roots and those,
+    # each record visited once a start, never entering a record of a type
+    # outside @record_types; then every PARENT_CHILD parent of each walked record, so a record
+    # reached from several parents keeps each edge. Shallowest first, so a
+    # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
+    # and @parents_per_node parents a record.
+    _WALK_QUERY = f"""
+        LET starts = (FOR r IN {CollectionNames.RECORDS.value}
+            FILTER r._key IN @roots AND r.orgId == @org_id AND r.isDeleted != true RETURN r)
+        LET linked = LENGTH(@links) == 0 ? [] : (
+            FOR s IN starts
+                FOR v, e IN 1..1 ANY s {CollectionNames.RECORD_LINKS.value}
+                    FILTER e.relationshipType IN @links AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
+                        AND {_WALK_OK}
+                    LIMIT @limit
+                    RETURN {{id: v._id, key: v._key, parent: s._key, connectorId: v.connectorId, depth: 1}})
+        LET walked = (
+            FOR s IN APPEND((FOR r IN starts RETURN {{id: r._id, base: 0}}),
+                            (FOR l IN linked RETURN DISTINCT {{id: l.id, base: 1}}))
+                FOR v, e, p IN 1..@levels OUTBOUND s.id {CollectionNames.NODE_RELATIONS.value}
+                    PRUNE e != null AND (e.relationshipType != "{WALK_RELATION}" OR NOT ({_WALK_OK})
+                        OR s.base + LENGTH(p.edges) >= @levels)
+                    OPTIONS {{bfs: true, uniqueVertices: "global",
+                              vertexCollections: ["{CollectionNames.RECORDS.value}"]}}
+                    FILTER e.relationshipType == "{WALK_RELATION}" AND {_WALK_OK}
+                        AND s.base + LENGTH(p.edges) <= @levels
+                    LIMIT @limit
+                    RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
+                             depth: s.base + LENGTH(p.edges)}})
+        FOR n IN APPEND(walked, linked[* RETURN UNSET(CURRENT, "parent")])
+            COLLECT id = n.id, key = n.key, connectorId = n.connectorId AGGREGATE depth = MIN(n.depth)
+            SORT depth, key
+            LET parents = (FOR pv, pe IN 1..1 INBOUND id {CollectionNames.NODE_RELATIONS.value}
+                FILTER pe.relationshipType == "{WALK_RELATION}"
+                    AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
+                LIMIT @parents_per_node RETURN pv._key)
+            RETURN {{id: key, connectorId, parents,
+                     linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
+
+    async def _record_query_walk(
+        self, org_id: str, pushed: Pushdown, cap: int, timeout_seconds: float | None,
+    ) -> tuple[tuple[WalkEdge, ...], bool]:
+        """The walk as edges: at most ``cap`` records, and whether a bound stopped it."""
+        spec = pushed["walk"]
+        roots = list(spec["ids"])
+        rows = await self.execute_query(
+            self._WALK_QUERY,
+            bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
+                       "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
+                       "limit": cap + 1, "parents_per_node": WALK_PARENTS_PER_RECORD},
+            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        rows = [r for r in rows or [] if r]
+        walked = {str(r["id"]) for r in rows}
+        known = walked | set(roots)
+        edges = [
+            WalkEdge(str(r["id"]), str(parent), str(r.get("connectorId") or ""))
+            for r in rows for parent in [*(r.get("linkedFrom") or []), *(r.get("parents") or [])]
+            if parent in known
+        ]
+        walk, dropped = bounded_walk(roots, edges, cap)
+        capped = dropped or len(walked - set(roots)) > cap
+        self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
+                          walk_levels(pushed), len(walk), len({e.id for e in walk}), capped)
+        return walk, capped
 
     # A connector document is written only when a pair is new: one write per
     # connector on every edge batch would make its sync transactions conflict.
@@ -25977,125 +26136,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 ):
                     raise
                 await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
-
-    async def get_user_app_ids(
-        self,
-        user_key: str,
-        transaction: str | None = None,
-        *,
-        org_id: str | None = None,
-    ) -> list[str]:
-        """Get list of app IDs the user has access to: direct User->App and via User->Team->App.
-
-        Only feeds Knowledge Hub browse/search (see `knowledge_hub_service.py`),
-        so hidden KBs (e.g. a project's linked file collection) are excluded
-        here rather than threading an extra flag through every caller.
-
-        Scoped to ``org_id`` (else the request's bound organisation): the user and every app returned are of it.
-        With no organisation the answer is empty.
-        """
-        org = request_org(org_id)
-        if not org:
-            return []
-        try:
-            user_from = f"{CollectionNames.USERS.value}/{user_key}"
-            apps = await self.execute_query(
-                f"""
-                // the user is of the organisation too (as the Neo4j twin's first match): a user of another one reaches nothing here
-                LET user_in_org = DOCUMENT(@user_from).orgId == @org_id
-                // an app is of the organisation when stamped with it, or unstamped and linked to it alone by the org relation
-                LET direct = (FOR app IN OUTBOUND @user_from {CollectionNames.USER_APP_RELATION.value} FILTER user_in_org AND {aql_app_in_org("app", "@org_id")} RETURN app)
-                LET via_team = (
-                    FOR perm IN {CollectionNames.PERMISSION.value}
-                        FILTER perm._from == @user_from AND perm.type == "USER"
-                        FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
-                        FILTER DOCUMENT(perm._to) != null
-                        LET org_team_doc = DOCUMENT(perm._to)
-                        LET org_user_doc = DOCUMENT(@user_from)
-                        FOR app IN OUTBOUND perm._to {CollectionNames.USER_APP_RELATION.value}
-                            // Only a team of the request's organisation counts, with the user and the app of it
-                            FILTER {aql_team_of_org("org_team_doc", "@org_id")} AND org_user_doc.orgId == @org_id
-                            FILTER {aql_app_in_org("app", "@org_id")}
-                            RETURN app
-                )
-                // Connectors the user authenticated as another source account
-                LET linked = (
-                    FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
-                        FILTER link._from == @user_from
-                        LET app = DOCUMENT("{CollectionNames.APPS.value}", link.connectorId)
-                        FILTER user_in_org AND app != null AND {aql_app_in_org("app", "@org_id")}
-                        RETURN app
-                )
-                FOR app IN UNION_DISTINCT(direct, via_team, linked)
-                    FILTER app.isHidden != true
-                    RETURN app._key
-                """,
-                bind_vars={"user_from": user_from, "org_id": org},
-                transaction=transaction,
-            )
-            return [k for k in apps or [] if k]
-        except Exception:
-            raise
-
-    async def get_user_permission_app_ids(
-        self,
-        user_key: str,
-        org_id: str,
-        transaction: str | None = None
-    ) -> list[str]:
-        """Get app IDs the user can access via a direct or team-based PERMISSION
-        grant (i.e. sharing), as opposed to get_user_app_ids's ownership/
-        instance-membership (USER_APP_RELATION) access. Any role counts —
-        role enforcement for a specific KB happens elsewhere
-        (get_user_kb_permission); this only decides visibility.
-
-        Only feeds Knowledge Hub browse/search (see `knowledge_hub_service.py`),
-        so hidden KBs (e.g. a project's linked file collection) are excluded
-        here rather than threading an extra flag through every caller.
-        """
-        try:
-            query = f"""
-            LET user_from = CONCAT('{CollectionNames.USERS.value}/', @user_key)
-
-            LET direct_ids = (
-                FOR perm IN {CollectionNames.PERMISSION.value}
-                    FILTER perm._from == user_from AND perm.type == "USER"
-                    FILTER STARTS_WITH(perm._to, "{CollectionNames.APPS.value}/")
-                    LET app = DOCUMENT(perm._to)
-                    FILTER app != null AND app.orgId == @org_id AND app.isHidden != true
-                    RETURN app._key
-            )
-
-            LET team_ids = (
-                FOR perm IN {CollectionNames.PERMISSION.value}
-                    FILTER perm._from == user_from AND perm.type == "USER"
-                    FILTER STARTS_WITH(perm._to, "{CollectionNames.TEAMS.value}/")
-                    FILTER DOCUMENT(perm._to) != null
-                    FILTER DOCUMENT(perm._to).orgId == @org_id
-                    RETURN SPLIT(perm._to, '/')[1]
-            )
-
-            LET via_team_ids = (
-                FOR team_id IN team_ids
-                    FOR perm IN {CollectionNames.PERMISSION.value}
-                        FILTER perm._from == CONCAT('{CollectionNames.TEAMS.value}/', team_id)
-                        FILTER perm.type == "TEAM"
-                        FILTER STARTS_WITH(perm._to, "{CollectionNames.APPS.value}/")
-                        LET app = DOCUMENT(perm._to)
-                        FILTER app != null AND app.orgId == @org_id AND app.isHidden != true
-                        RETURN app._key
-            )
-
-            RETURN UNIQUE(APPEND(direct_ids, via_team_ids))
-            """
-            results = await self.execute_query(
-                query,
-                bind_vars={"user_key": user_key, "org_id": org_id},
-                transaction=transaction,
-            )
-            return list(results[0]) if results and results[0] else []
-        except Exception:
-            raise
 
     async def get_knowledge_hub_context_permissions(
         self,
@@ -27364,7 +27404,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER belongs_edge._from == {node_var}._id
                     LET belongs_app = DOCUMENT(belongs_edge._to)
                     FILTER belongs_app != null AND IS_SAME_COLLECTION("apps", belongs_app) AND belongs_app.type == "KB"
-                        AND {aql_team_of_org("belongs_app", node_var + ".orgId")}
+                    AND {aql_team_of_org("belongs_app", node_var + ".orgId")}
                     RETURN belongs_app._id
             )
             LET parent_rgs_all = APPEND(parent_rgs, belongs_kb_apps, true)
@@ -27404,96 +27444,92 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             // Path 3: User -> Group -> target (MIN of user->group and group->target roles)
             LET path3_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_group_perm IN permission
-                        FILTER user_group_perm._from IN principal_ids
-                        AND user_group_perm.type == "USER"
-                        AND STARTS_WITH(user_group_perm._to, "groups/")
-                        AND DOCUMENT(user_group_perm._to) != null
-                        AND user_group_perm.role != null
-                        AND user_group_perm.role != ""
+                FOR user_group_perm IN permission
+                    FILTER user_group_perm._from IN principal_ids
+                    AND user_group_perm.type == "USER"
+                    AND STARTS_WITH(user_group_perm._to, "groups/")
+                    AND DOCUMENT(user_group_perm._to) != null
+                    AND user_group_perm.role != null
+                    AND user_group_perm.role != ""
+                    FOR group_target_perm IN permission
+                        FILTER group_target_perm._from == user_group_perm._to
+                        AND group_target_perm._to IN permission_targets
+                        AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
+                        AND group_target_perm.role != null
+                        AND group_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_group_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(group_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR group_target_perm IN permission
-                            FILTER group_target_perm._from == user_group_perm._to
-                            AND group_target_perm._to == target_id
-                            AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
-                            AND group_target_perm.role != null
-                            AND group_target_perm.role != ""
-                            // MIN of user->group role and group->target role
-                            RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
-                                ? user_group_perm.role
-                                : group_target_perm.role
+                        // MIN of user->group role and group->target role
+                        RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
+                            ? user_group_perm.role
+                            : group_target_perm.role
             )
 
             // Path 5: User -> Role -> target (MIN of user->role and role->target roles)
             LET path5_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_role_perm IN permission
-                        FILTER user_role_perm._from IN principal_ids
-                        AND user_role_perm.type == "USER"
-                        AND STARTS_WITH(user_role_perm._to, "roles/")
-                        AND DOCUMENT(user_role_perm._to) != null
-                        AND user_role_perm.role != null
-                        AND user_role_perm.role != ""
+                FOR user_role_perm IN permission
+                    FILTER user_role_perm._from IN principal_ids
+                    AND user_role_perm.type == "USER"
+                    AND STARTS_WITH(user_role_perm._to, "roles/")
+                    AND DOCUMENT(user_role_perm._to) != null
+                    AND user_role_perm.role != null
+                    AND user_role_perm.role != ""
+                    FOR role_target_perm IN permission
+                        FILTER role_target_perm._from == user_role_perm._to
+                        AND role_target_perm._to IN permission_targets
+                        AND role_target_perm.type == "ROLE"
+                        AND role_target_perm.role != null
+                        AND role_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_role_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(role_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR role_target_perm IN permission
-                            FILTER role_target_perm._from == user_role_perm._to
-                            AND role_target_perm._to == target_id
-                            AND role_target_perm.type == "ROLE"
-                            AND role_target_perm.role != null
-                            AND role_target_perm.role != ""
-                            // MIN of user->role and role->target roles
-                            RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
-                                ? user_role_perm.role
-                                : role_target_perm.role
+                        // MIN of user->role and role->target roles
+                        RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
+                            ? user_role_perm.role
+                            : role_target_perm.role
             )
 
             // Path 7: User -> Team -> target, the role the team's grant gives
             LET path7_roles = (
-                FOR target_id IN permission_targets
-                    FOR team_member IN permission
-                        FILTER team_member._from IN principal_ids
-                        AND team_member.type == "USER"
-                        AND STARTS_WITH(team_member._to, "teams/")
-                        AND DOCUMENT(team_member._to) != null
+                FOR team_member IN permission
+                    FILTER team_member._from IN principal_ids
+                    AND team_member.type == "USER"
+                    AND STARTS_WITH(team_member._to, "teams/")
+                    AND DOCUMENT(team_member._to) != null
+                    FOR team_grant IN permission
+                        FILTER team_grant._from == team_member._to
+                        AND team_grant._to IN permission_targets
+                        AND team_grant.type == "TEAM"
                         LET org_member_doc = DOCUMENT(team_member._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(team_grant._to)
                         FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
-                        FOR team_grant IN permission
-                            FILTER team_grant._from == team_member._to
-                            AND team_grant._to == target_id
-                            AND team_grant.type == "TEAM"
-                            LET team_role = {_TEAM_GRANT_ROLE_AQL}
-                            FILTER team_role != null
-                            RETURN team_role
+                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                        FILTER team_role != null
+                        RETURN team_role
             )
 
             // Path 9: User -> Org -> target (direct org permission)
             LET path9_roles = (
-                FOR target_id IN permission_targets
-                    FOR belongs_edge IN belongsTo
-                        FILTER belongs_edge._from IN principal_ids
-                        AND belongs_edge.entityType == "ORGANIZATION"
-                        // Only the node's own organisation's grant: a stale membership of another lends no role.
-                        AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
-                        LET org_id = belongs_edge._to
-                        FOR org_target_perm IN permission
-                            FILTER org_target_perm._from == org_id
-                            AND org_target_perm._to == target_id
-                            AND org_target_perm.type == "ORG"
-                            AND org_target_perm.role != null
-                            AND org_target_perm.role != ""
-                            RETURN org_target_perm.role
+                FOR belongs_edge IN belongsTo
+                    FILTER belongs_edge._from IN principal_ids
+                    AND belongs_edge.entityType == "ORGANIZATION"
+                    // Only the node's own organisation's grant: a stale membership of another lends no role.
+                    AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
+                    LET org_id = belongs_edge._to
+                    FOR org_target_perm IN permission
+                        FILTER org_target_perm._from == org_id
+                        AND org_target_perm._to IN permission_targets
+                        AND org_target_perm.type == "ORG"
+                        AND org_target_perm.role != null
+                        AND org_target_perm.role != ""
+                        RETURN org_target_perm.role
             )
 
             // Combine all roles from all paths
@@ -27589,96 +27625,92 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             // Path 2: User -> Group -> target (MIN of user->group and group->target roles)
             LET path2_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_group_perm IN permission
-                        FILTER user_group_perm._from IN principal_ids
-                        AND user_group_perm.type == "USER"
-                        AND STARTS_WITH(user_group_perm._to, "groups/")
-                        AND DOCUMENT(user_group_perm._to) != null
-                        AND user_group_perm.role != null
-                        AND user_group_perm.role != ""
+                FOR user_group_perm IN permission
+                    FILTER user_group_perm._from IN principal_ids
+                    AND user_group_perm.type == "USER"
+                    AND STARTS_WITH(user_group_perm._to, "groups/")
+                    AND DOCUMENT(user_group_perm._to) != null
+                    AND user_group_perm.role != null
+                    AND user_group_perm.role != ""
+                    FOR group_target_perm IN permission
+                        FILTER group_target_perm._from == user_group_perm._to
+                        AND group_target_perm._to IN permission_targets
+                        AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
+                        AND group_target_perm.role != null
+                        AND group_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_group_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(group_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR group_target_perm IN permission
-                            FILTER group_target_perm._from == user_group_perm._to
-                            AND group_target_perm._to == target_id
-                            AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
-                            AND group_target_perm.role != null
-                            AND group_target_perm.role != ""
-                            // MIN of user->group and group->target roles
-                            RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
-                                ? user_group_perm.role
-                                : group_target_perm.role
+                        // MIN of user->group and group->target roles
+                        RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
+                            ? user_group_perm.role
+                            : group_target_perm.role
             )
 
             // Path 3: User -> Role -> target
             LET path3_roles = (
-                FOR target_id IN permission_targets
-                    FOR user_role_perm IN permission
-                        FILTER user_role_perm._from IN principal_ids
-                        AND user_role_perm.type == "USER"
-                        AND STARTS_WITH(user_role_perm._to, "roles/")
-                        AND DOCUMENT(user_role_perm._to) != null
-                        AND user_role_perm.role != null
-                        AND user_role_perm.role != ""
+                FOR user_role_perm IN permission
+                    FILTER user_role_perm._from IN principal_ids
+                    AND user_role_perm.type == "USER"
+                    AND STARTS_WITH(user_role_perm._to, "roles/")
+                    AND DOCUMENT(user_role_perm._to) != null
+                    AND user_role_perm.role != null
+                    AND user_role_perm.role != ""
+                    FOR role_target_perm IN permission
+                        FILTER role_target_perm._from == user_role_perm._to
+                        AND role_target_perm._to IN permission_targets
+                        AND role_target_perm.type == "ROLE"
+                        AND role_target_perm.role != null
+                        AND role_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
                         LET org_member_doc = DOCUMENT(user_role_perm._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(role_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        FOR role_target_perm IN permission
-                            FILTER role_target_perm._from == user_role_perm._to
-                            AND role_target_perm._to == target_id
-                            AND role_target_perm.type == "ROLE"
-                            AND role_target_perm.role != null
-                            AND role_target_perm.role != ""
-                            // MIN of user->role and role->target roles
-                            RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
-                                ? user_role_perm.role
-                                : role_target_perm.role
+                        // MIN of user->role and role->target roles
+                        RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
+                            ? user_role_perm.role
+                            : role_target_perm.role
             )
 
             // Path 4: User -> Team -> target, the role the team's grant gives
             LET path4_roles = (
-                FOR target_id IN permission_targets
-                    FOR team_member IN permission
-                        FILTER team_member._from IN principal_ids
-                        AND team_member.type == "USER"
-                        AND STARTS_WITH(team_member._to, "teams/")
-                        AND DOCUMENT(team_member._to) != null
+                FOR team_member IN permission
+                    FILTER team_member._from IN principal_ids
+                    AND team_member.type == "USER"
+                    AND STARTS_WITH(team_member._to, "teams/")
+                    AND DOCUMENT(team_member._to) != null
+                    FOR team_grant IN permission
+                        FILTER team_grant._from == team_member._to
+                        AND team_grant._to IN permission_targets
+                        AND team_grant.type == "TEAM"
                         LET org_member_doc = DOCUMENT(team_member._to)
-                        LET org_target_doc = DOCUMENT(target_id)
+                        LET org_target_doc = DOCUMENT(team_grant._to)
                         FILTER org_target_doc.orgId != null AND org_member_doc.orgId == org_target_doc.orgId
-                        FOR team_grant IN permission
-                            FILTER team_grant._from == team_member._to
-                            AND team_grant._to == target_id
-                            AND team_grant.type == "TEAM"
-                            LET team_role = {_TEAM_GRANT_ROLE_AQL}
-                            FILTER team_role != null
-                            RETURN team_role
+                        LET team_role = {_TEAM_GRANT_ROLE_AQL}
+                        FILTER team_role != null
+                        RETURN team_role
             )
 
             // Path 5: User -> Org -> target
             LET path5_roles = (
-                FOR target_id IN permission_targets
-                    FOR belongs_edge IN belongsTo
-                        FILTER belongs_edge._from IN principal_ids
-                        AND belongs_edge.entityType == "ORGANIZATION"
-                        // Only the node's own organisation's grant: a stale membership of another lends no role.
-                        AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
-                        LET org_id = belongs_edge._to
-                        FOR org_target_perm IN permission
-                            FILTER org_target_perm._from == org_id
-                            AND org_target_perm._to == target_id
-                            AND org_target_perm.type == "ORG"
-                            AND org_target_perm.role != null
-                            AND org_target_perm.role != ""
-                            RETURN org_target_perm.role
+                FOR belongs_edge IN belongsTo
+                    FILTER belongs_edge._from IN principal_ids
+                    AND belongs_edge.entityType == "ORGANIZATION"
+                    // Only the node's own organisation's grant: a stale membership of another lends no role.
+                    AND belongs_edge._to == CONCAT("organizations/", {node_var}.orgId)
+                    LET org_id = belongs_edge._to
+                    FOR org_target_perm IN permission
+                        FILTER org_target_perm._from == org_id
+                        AND org_target_perm._to IN permission_targets
+                        AND org_target_perm.type == "ORG"
+                        AND org_target_perm.role != null
+                        AND org_target_perm.role != ""
+                        RETURN org_target_perm.role
             )
 
             // Combine all roles from all paths

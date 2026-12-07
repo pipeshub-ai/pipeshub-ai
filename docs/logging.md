@@ -692,7 +692,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
   at ERROR, `reason=schema_rejected`, counted too.
   `agent.route.failed` (`log_failure`, no text) is a step the route goes on without: `op=attach_mcp_server` (`mcp_server_id`; the
   create answers `partial_success`), `cleanup` (`collection`, `nodes`; tidy-up after a failed save), `rollback`, `enrich_models`,
-  `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`. `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
+  `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`, and in the readiness check `read_action_owner` (`instance_id`; the action then reads as `unknown`). `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
   inactive, `skill`) is a skill a save named but could not link; `agent.model.unknown` (DEBUG, `model_key`) and
   `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. `agent.audit` (INFO, `action=create`,
   `agent_id`, `created_via` `ui` or `chat`, and for an agent drafted from a chat `source_conversation_id`) records a created agent;
@@ -1411,6 +1411,14 @@ carry it.
   so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
+- `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its
+  stored twin) answers 200 `{moved: 0}` and touches nothing. A local move whose files are at neither path is a 404
+  `not_found` whose metadata holds no path.
+- The indexing writer's relocation of a stored copy (`blob_storage.py`, `_relocate_stored_copy`) writes `blob.relocate.end`
+  (INFO `success`; DEBUG `skipped` with `reason=nothing_at_source` when move-tree finds nothing at the source, a 404
+  included: the document was just written and reads go through its stored URL) or, when the storage service cannot be
+  reached or answers another error, WARNING `blob.relocate.failed` (`log_failure`, no error text) and the copy stays where
+  its row says. Both carry `virtual_record_id`, `record_id` and `document_id`, never a path: paths hold record names.
 
 ## Connector proxy (Node)
 

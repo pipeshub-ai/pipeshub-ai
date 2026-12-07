@@ -68,6 +68,10 @@ UNSUPPORTED_PAGE_FIELDS = (
 # has to follow inheritance at least this far, or deeper records drop out unseen.
 ACCESS_WALK_MAX_DEPTH = 50
 
+# Neo4j's connector gate finds a grantee's Apps from the grantee while it holds at most this many PERMISSION edges, and from the org's
+# Apps beyond: those edges are mostly grants on records, so a grantee with many reads them all to find a few Apps.
+GATE_GRANTEE_SCAN_MAX = 5000
+
 # Seconds each statement of an access check behind a read may run (`check_access(timeout=)`):
 # someone is waiting for the page, and a check that runs out fails as unavailable, so the page
 # hides what it could not confirm. A check of 500 ids takes tens of milliseconds to a few hundred.
@@ -737,16 +741,6 @@ class IGraphDBProvider(ABC):
     @abstractmethod
     async def _validate_upload_context(self, kb_id: str, user_id: str, org_id: str, parent_folder_id: str | None=None) -> dict:
         """Unified validation for all upload scenarios"""
-        pass
-
-    @abstractmethod
-    async def get_user_app_ids(self, user_key: str, transaction: str | None=None, *, org_id: str | None=None) -> list[str]:
-        """Get list of app IDs the user has access to, all of ``org_id`` (else the request's bound org; none gives an empty list)."""
-        pass
-
-    @abstractmethod
-    async def get_user_permission_app_ids(self, user_key: str, org_id: str, transaction: str | None=None) -> list[str]:
-        """Get app IDs the user can access via a direct or team-based PERMISSION"""
         pass
 
     @abstractmethod
@@ -2518,6 +2512,28 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def get_records_by_connector_external_ids(
+        self,
+        connector_id: str,
+        external_ids: list[str],
+        transaction: str | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> dict[str, 'Record']:
+        """``get_record_by_external_id`` for many external ids of one connector:
+        ``{external id: Record}`` for those that exist. A backend that can read
+        them in one query overrides this; the default reads them one by one.
+
+        Raises:
+            GraphQueryError: A lookup could not be read. A missing key means
+                there is no such record, never that the lookup failed.
+        """
+        found: dict[str, Record] = {}
+        for external_id in dict.fromkeys(external_ids):
+            record = await self.get_record_by_external_id(connector_id, external_id, transaction, visibility)
+            if record is not None:
+                found[external_id] = record
+        return found
+
     @abstractmethod
     async def get_records_by_external_ids(
         self,
@@ -3000,13 +3016,16 @@ class IGraphDBProvider(ABC):
         *,
         sweep_before: int | None = None,
         transaction: str | None = None,
+        state_field: str = "entityIndexState",
     ) -> dict | None:
         """One app or org whose entity index projection is not at ``marker``.
 
         ``collection`` is ``apps`` or ``organizations``; apps being deleted
         are skipped. With ``sweep_before`` (epoch ms), an org whose stale-point
         sweep last finished before it, or never, is also returned. See
-        ``app.modules.indexing.entity_index_rebuild``.
+        ``app.modules.indexing.entity_index_rebuild``. ``state_field`` names
+        the marker field: ``entityIndexState``, or ``entityFacetsState`` (apps
+        only) for the facet backfill.
 
         Raises:
             ValueError: for any other collection.
@@ -8522,10 +8541,11 @@ class IGraphDBProvider(ABC):
         """``kh_skip_rows`` for a browse below a start (``flatten=False``), for a backend whose browse page costs otherwise than its flatten."""
         return self.kh_skip_rows
 
-    async def get_knowledge_hub_warm_samples(self) -> list[dict[str, str]]:
+    async def get_knowledge_hub_warm_samples(self) -> list[dict[str, str | None]]:
         """Samples for warming the listing statements' plans, in order of preference, at most one per App: each a user
         and an App, record group and record that user can browse (``userId``, ``orgId``, ``appId``, ``groupId``,
-        ``recordId``). Empty when the backend has no use for it. The caller drops a sample whose App the user has
+        ``recordId``); a collection's ``groupId`` is None and its record lies directly under the App. Empty when the
+        backend has no use for it. The caller drops a sample whose App the user has
         switched off (demo data), which only it can read."""
         return []
 
@@ -9978,9 +9998,15 @@ class IGraphDBProvider(ABC):
 
         The query is built from fixed fragments and parameters only.
 
+        With a ``walk`` key, the records walked from its roots (links one hop,
+        then PARENT_CHILD into ``record_types``, one level past ``depth``, at
+        most ``scan_cap`` records) are the only candidates, and the walk
+        itself is returned as ``walk`` edges: every edge between walked
+        records, deciding nothing about access.
+
         Returns:
-            ``RecordCandidates(keys, capped)``, ``keys`` a list of
-            ``CandidateKey(id, sort_ts)``.
+            ``RecordCandidates(keys, capped, walk, walk_capped)``, ``keys``
+            a list of ``CandidateKey(id, sort_ts)``.
 
         Raises:
             Exception: on any query failure, including the timeout.
@@ -10001,12 +10027,24 @@ class IGraphDBProvider(ABC):
         out. The caller has already decided access for every id.
 
         Each row is a dict:
-          ``_key``, ``recordName``, ``recordType``, ``connectorName``,
+          ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
+          ``recordType``, ``connectorName``,
           ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
-          (``sourceLastModifiedTimestamp``);
-          ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt}``
-          from the Ticket node the record IS_OF_TYPE, or None;
+          (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
+          (the JSON text of the source's own fields, ``Record.source_attributes``);
+          ``ticket``: ``{status, sourceStatus, priority, resolvedAt, dueAt,
+          stateCategory, type, labels, milestone, fixVersions, components,
+          iterations, iterationIds, storyPoints}`` from the Ticket node the record
+          IS_OF_TYPE, or None; ``stateCategory`` is None on a ticket stored
+          before categories were, and the evaluator reads its status instead;
+          ``project``: ``{status, priority, leadName, health, progress,
+          startAt, targetAt, completedAt, stateCategory}`` from the Project
+          node (the dates its ``startDateTimestamp``,
+          ``targetDateTimestamp``, ``completedAtTimestamp``), or None;
+          ``pullRequest``: ``{status, stateCategory}`` from the pull request
+          node, or None; a missing ``stateCategory`` is read from the status
+          as ``pull_request_state_category`` reads it;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
           node, or None;
           ``people``: ``[{role, id, name}]``, one per person edge, ``role``

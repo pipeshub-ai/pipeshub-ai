@@ -1,0 +1,314 @@
+"""Where a Linear issue or project stands, as the connector stores it from
+payloads shaped as Linear's GraphQL API returns them for the sync's queries."""
+
+import os
+import time
+from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+
+import pytest
+
+from app.connectors.sources.linear.connector import cycle_name, linear_calendar_date_ms
+from app.models.entities import DeliveryStatus, Status
+from app.models.work_state import StateCategory
+from app.sources.client.linear.graphql_op import LinearGraphQLOperations
+from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
+    _make_connector,
+)
+
+
+def _midnight_utc(year: int, month: int, day: int) -> int:
+    return int(datetime(year, month, day, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _ms(iso: str) -> int:
+    return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000)
+
+
+ISSUE = {
+    "id": "a1b2c3d4-issue",
+    "identifier": "ENG-412",
+    "number": 412,
+    "title": "Retry webhook deliveries",
+    "description": "Deliveries that time out are dropped.",
+    "priority": 2,
+    "estimate": 5,
+    "url": "https://linear.app/acme/issue/ENG-412/retry-webhook-deliveries",
+    "createdAt": "2026-09-01T09:12:44.120Z",
+    "updatedAt": "2026-10-03T16:40:02.511Z",
+    "completedAt": "2026-10-03T16:40:02.497Z",
+    "trashed": None,
+    "archivedAt": None,
+    "canceledAt": None,
+    "dueDate": "2026-10-15",
+    "state": {"id": "st-done", "name": "Shipped", "type": "completed"},
+    "cycle": {"id": "cy-14", "name": None, "number": 14},
+    "projectMilestone": {"id": "ms-2", "name": "Beta"},
+    "assignee": {"id": "u1", "name": "alice", "displayName": "Alice", "email": "alice@test.com"},
+    "creator": {"id": "u2", "name": "bob", "displayName": "Bob", "email": "bob@test.com"},
+    "team": {"id": "team-1", "key": "ENG", "name": "Engineering"},
+    "labels": {"nodes": [{"id": "l1", "name": "backend"}, {"id": "l2", "name": "reliability"}]},
+    "parent": None,
+    "relations": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+    "comments": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+}
+
+PROJECT = {
+    "id": "p-9",
+    "name": "Webhooks v2",
+    "description": "",
+    "slugId": "webhooks-v2",
+    "url": "https://linear.app/acme/project/webhooks-v2",
+    "priority": 2,
+    "priorityLabel": "High",
+    "progress": 0.6,
+    "scope": 40,
+    "health": "atRisk",
+    "content": "",
+    "trashed": None,
+    "createdAt": "2026-08-01T10:00:00.000Z",
+    "updatedAt": "2026-10-02T08:00:00.000Z",
+    "archivedAt": None,
+    "startDate": "2026-08-03",
+    "targetDate": "2026-11-30",
+    "startedAt": "2026-08-03T09:00:00.000Z",
+    "completedAt": "2026-10-28T17:25:13.000Z",
+    "canceledAt": None,
+    "status": {"id": "ps-3", "name": "Completed", "type": "completed", "color": "#5e6ad2"},
+    "lead": {"id": "u1", "name": "alice", "displayName": "Alice", "email": "alice@test.com"},
+    "teams": {"nodes": [{"id": "team-1"}], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+    "issues": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+}
+
+
+def _issue(**overrides) -> dict:
+    return {**ISSUE, **overrides}
+
+
+def _project(**overrides) -> dict:
+    return {**PROJECT, **overrides}
+
+
+class TestIssueWorkStatus:
+    def test_a_completed_issue_keeps_what_linear_returned(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(), "team-1", None)
+
+        assert ticket.state_category == StateCategory.DONE
+        assert ticket.source_status == "Shipped"
+        assert ticket.labels == ["backend", "reliability"]
+        assert ticket.story_points == 5.0
+        assert ticket.iterations == ["Cycle 14"]
+        assert ticket.milestone == "Beta"
+        assert ticket.due_date == _midnight_utc(2026, 10, 15)
+        assert ticket.resolved_at == _ms("2026-10-03T16:40:02.497Z")
+
+    def test_the_fields_reach_the_stored_document(self) -> None:
+        doc = _make_connector()._transform_issue_to_ticket_record(_issue(), "team-1", None).to_arango_record()
+
+        assert doc["stateCategory"] == "done"
+        assert doc["labels"] == ["backend", "reliability"]
+        assert doc["iterations"] == ["Cycle 14"]
+        assert doc["storyPoints"] == 5.0
+        assert doc["milestone"] == "Beta"
+        assert doc["dueDateTimestamp"] == _midnight_utc(2026, 10, 15)
+
+    @pytest.mark.parametrize("state_type, category", [
+        ("triage", StateCategory.NOT_STARTED),
+        ("backlog", StateCategory.NOT_STARTED),
+        ("unstarted", StateCategory.NOT_STARTED),
+        ("started", StateCategory.IN_PROGRESS),
+        ("completed", StateCategory.DONE),
+        ("canceled", StateCategory.CANCELLED),
+    ])
+    def test_the_state_type_gives_the_category(self, state_type, category) -> None:
+        issue = _issue(state={"id": "s", "name": "Whatever this team calls it", "type": state_type})
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+        assert ticket.state_category == category
+
+    def test_a_canceled_issue_is_resolved_when_it_was_canceled(self) -> None:
+        issue = _issue(
+            state={"id": "s", "name": "Won't do", "type": "canceled"},
+            completedAt=None, canceledAt="2026-10-04T11:00:00.000Z")
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+
+        assert ticket.state_category == StateCategory.CANCELLED
+        assert ticket.resolved_at == _ms("2026-10-04T11:00:00.000Z")
+
+    def test_an_open_issue_with_nothing_set_stores_empty_values(self) -> None:
+        issue = _issue(
+            state={"id": "s", "name": "Todo", "type": "unstarted"}, estimate=None, cycle=None,
+            projectMilestone=None, dueDate=None, completedAt=None, canceledAt=None, labels={"nodes": []})
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+
+        assert ticket.state_category == StateCategory.NOT_STARTED
+        assert ticket.labels == []
+        assert ticket.iterations == []
+        assert ticket.story_points is None
+        assert ticket.milestone is None
+        assert ticket.due_date is None
+        assert ticket.resolved_at is None
+
+    def test_an_unknown_state_type_is_left_to_the_status(self) -> None:
+        issue = _issue(state={"id": "s", "name": "In Progress", "type": "something-new"})
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+
+        assert ticket.state_category is None
+        assert ticket.status == Status.IN_PROGRESS
+        assert ticket.to_arango_record()["stateCategory"] == StateCategory.IN_PROGRESS.value
+
+    def test_a_named_cycle_keeps_its_name(self) -> None:
+        issue = _issue(cycle={"id": "c", "name": "Hardening", "number": 15})
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+        assert ticket.iterations == ["Hardening"]
+
+    def test_a_fractional_estimate_is_kept(self) -> None:
+        ticket = _make_connector()._transform_issue_to_ticket_record(_issue(estimate=0.5), "team-1", None)
+        assert ticket.story_points == 0.5
+
+
+class TestProjectWorkStatus:
+    def test_a_completed_project_at_risk_keeps_what_linear_returned(self) -> None:
+        project = _make_connector()._transform_to_project_record(_project(), "team-1", None)
+
+        assert project.health == DeliveryStatus.AT_RISK
+        assert project.progress == 0.6
+        assert project.start_date == _midnight_utc(2026, 8, 3)
+        assert project.target_date == _midnight_utc(2026, 11, 30)
+        assert project.completed_at == _ms("2026-10-28T17:25:13.000Z")
+        assert project.state_category == StateCategory.DONE
+        assert project.status == "Completed"
+
+    def test_the_fields_reach_the_stored_document(self) -> None:
+        doc = _make_connector()._transform_to_project_record(_project(), "team-1", None).to_arango_record()
+
+        assert doc["health"] == "AT_RISK"
+        assert doc["progress"] == 0.6
+        assert doc["startDateTimestamp"] == _midnight_utc(2026, 8, 3)
+        assert doc["targetDateTimestamp"] == _midnight_utc(2026, 11, 30)
+        assert doc["completedAtTimestamp"] == _ms("2026-10-28T17:25:13.000Z")
+        assert doc["stateCategory"] == "done"
+
+    @pytest.mark.parametrize("health, expected", [
+        ("onTrack", DeliveryStatus.ON_TRACK),
+        ("atRisk", DeliveryStatus.AT_RISK),
+        ("offTrack", DeliveryStatus.OFF_TRACK),
+        (None, None),
+    ])
+    def test_health(self, health, expected) -> None:
+        project = _make_connector()._transform_to_project_record(_project(health=health), "team-1", None)
+        assert project.health == expected
+
+    @pytest.mark.parametrize("status_type, category", [
+        ("backlog", StateCategory.NOT_STARTED),
+        ("planned", StateCategory.NOT_STARTED),
+        ("started", StateCategory.IN_PROGRESS),
+        ("paused", StateCategory.IN_PROGRESS),
+        ("completed", StateCategory.DONE),
+        ("canceled", StateCategory.CANCELLED),
+    ])
+    def test_the_status_type_gives_the_category(self, status_type, category) -> None:
+        data = _project(status={"id": "s", "name": status_type.title(), "type": status_type})
+        project = _make_connector()._transform_to_project_record(data, "team-1", None)
+        assert project.state_category == category
+
+    def test_a_paused_project_keeps_its_status_name(self) -> None:
+        data = _project(status={"id": "s", "name": "Paused", "type": "paused"}, completedAt=None)
+        project = _make_connector()._transform_to_project_record(data, "team-1", None)
+        assert project.status == "Paused"
+        assert project.completed_at is None
+
+    def test_a_project_with_no_dates_or_progress(self) -> None:
+        data = _project(progress=None, startDate=None, targetDate=None, completedAt=None, health=None)
+        project = _make_connector()._transform_to_project_record(data, "team-1", None)
+        assert (project.progress, project.start_date, project.target_date, project.completed_at) == (None,) * 4
+
+
+class TestChangeDetection:
+    """Health follows the latest project update and progress follows the issues, neither
+    of which moves the project's updatedAt: the light listing's stamp must see them."""
+
+    @staticmethod
+    def _listed(**overrides) -> dict:
+        empty = {"nodes": [], "pageInfo": {"hasNextPage": False}}
+        return {"id": "p-9", "updatedAt": PROJECT["updatedAt"], "health": "onTrack", "progress": 0.6,
+                "teams": {"nodes": [{"id": "team-1"}], "pageInfo": {"hasNextPage": False}},
+                "externalLinks": empty, "projectMilestones": empty, **overrides}
+
+    @pytest.mark.parametrize("change", [{"health": "atRisk"}, {"health": None}, {"progress": 0.7}])
+    def test_a_health_or_progress_change_changes_the_stamp(self, change) -> None:
+        connector = _make_connector()
+        assert connector._project_children_stamp(self._listed()) != connector._project_children_stamp(
+            self._listed(**change))
+
+    def test_a_progress_move_under_a_percent_does_not(self) -> None:
+        connector = _make_connector()
+        assert connector._project_children_stamp(self._listed(progress=0.6)) == connector._project_children_stamp(
+            self._listed(progress=0.6001))
+
+    def test_the_stored_revision_matches_the_listing_of_the_same_project(self) -> None:
+        connector = _make_connector()
+        listed = self._listed(health="atRisk")
+        full = _project(externalLinks=listed["externalLinks"], projectMilestones=listed["projectMilestones"])
+        record = connector._transform_to_project_record(full, "team-1", None)
+        assert record.external_revision_id.endswith(f":{connector._project_children_stamp(listed)}")
+
+    def test_the_listing_asks_for_health_and_progress(self) -> None:
+        query = LinearGraphQLOperations.QUERIES["projectIds"]["query"]
+        assert "health" in query and "progress" in query
+
+
+class TestQueriesAskForTheFields:
+    """The fields ride on the issue queries already made: no request per issue."""
+
+    @pytest.mark.parametrize("fragment", ["IssueFields", "IssueListFields"])
+    def test_issue_fragments(self, fragment) -> None:
+        text = " ".join(LinearGraphQLOperations.FRAGMENTS[fragment].split())
+        for field in ("estimate", "dueDate", "completedAt", "canceledAt", "cycle { id name number }",
+                      "projectMilestone { id name }", "labels("):
+            assert field in text, field
+
+
+class TestCalendarDates:
+    """A calendar date is midnight UTC of that day, wherever the sync runs."""
+
+    @pytest.fixture
+    def local_zone(self) -> Iterator[Callable[[str], None]]:
+        original = os.environ.get("TZ")
+
+        def use(zone: str) -> None:
+            os.environ["TZ"] = zone
+            time.tzset()
+
+        yield use
+        if original is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = original
+        time.tzset()
+
+    @pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles", "Pacific/Kiritimati", "Pacific/Pago_Pago"])
+    def test_the_day_does_not_shift_with_the_local_zone(self, local_zone, zone) -> None:
+        local_zone(zone)
+        assert linear_calendar_date_ms("2026-03-31") == _midnight_utc(2026, 3, 31)
+        assert linear_calendar_date_ms("2026-01-01") == _midnight_utc(2026, 1, 1)
+        assert linear_calendar_date_ms("2028-02-29") == _midnight_utc(2028, 2, 29)
+
+    def test_a_date_with_a_time_keeps_its_own_day(self) -> None:
+        # Late evening west of UTC is already the next day in UTC.
+        assert linear_calendar_date_ms("2026-03-31T23:30:00-05:00") == _midnight_utc(2026, 3, 31)
+
+    @pytest.mark.parametrize("value", [None, "", "not-a-date", "2026-02-30", 20260331])
+    def test_no_date(self, value) -> None:
+        assert linear_calendar_date_ms(value) is None
+
+
+class TestCycleName:
+    @pytest.mark.parametrize("cycle, expected", [
+        ({"name": "Hardening", "number": 3}, "Hardening"),
+        ({"name": "  ", "number": 3}, "Cycle 3"),
+        ({"name": None, "number": 3.0}, "Cycle 3"),
+        ({"name": None, "number": None}, None),
+        (None, None),
+    ])
+    def test_cycle_name(self, cycle, expected) -> None:
+        assert cycle_name(cycle) == expected
