@@ -538,7 +538,7 @@ class RateLimits:
     tpm: int | None
 
 
-def _rate_limit_number(value: Any) -> int:
+def _rate_limit_number(value: object) -> int:
     """A whole number from 1 to ``RATE_LIMIT_MAX``, or ``ValueError``. A float counts when it is
     finite and integral (JSON has one number type, so ``3000.0`` is 3000); a bool never does."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -552,7 +552,7 @@ def _rate_limit_number(value: Any) -> int:
     return value
 
 
-def rate_limit_of(configuration: Any) -> RateLimits | None:
+def rate_limit_of(configuration: object) -> RateLimits | None:
     """The limits stored on a model's ``configuration``, or ``None`` for no limit.
 
     Absent, ``None``, ``{}`` and every key null all mean no limit. A value that is not an object,
