@@ -395,7 +395,7 @@ tags:
   - name: SMTP Configuration
     description: Configure SMTP email server for sending notifications and invitations.
   - name: Authentication Configuration
-    description: Configure the Google and Microsoft sign-in providers.
+    description: Configure the Google, Microsoft and SAML single sign-on providers.
   - name: Platform Settings
     description: Platform-wide settings including file upload limits, feature flags, and custom system prompts.
   - name: Control Plane
@@ -1021,7 +1021,7 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the licence turns on; a licence issued without the field shows `permissionSync`.
+          description: What the licence turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
@@ -5445,6 +5445,7 @@ components:
             - password
             - google
             - microsoft
+            - samlSso
             - github
           description: |
             Type of authentication method:
@@ -5452,12 +5453,17 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
+            - `samlSso`: SAML single sign-on, offered only while the install's licence key covers
+              SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
+              be a one-step sign-in
             - `github`: accepted and stored, but no sign-in flow implements it:
               `/userAccount/initAuth` never lists it and `/userAccount/authenticate` answers `400`
 
-            `samlSso`, `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a
-            policy is saved. A stored policy that still names one is read without it (`azureAd`
-            reads as `microsoft`), with `password` added to the first step.
+            `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
+            saved. A stored policy that still names one is read without it (`azureAd` reads as
+            `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
+            while the licence does not cover SSO and read without it until a key covers it; a
+            step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -5500,6 +5506,13 @@ components:
           description: List of authentication steps in order
           minItems: 1
           maxItems: 3
+        unavailableMethods:
+          type: array
+          items:
+            type: string
+          description: |
+            Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
+            install's licence key does not cover SSO. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -5633,8 +5646,9 @@ components:
         - `google`: `"google-id-token-string"`, or `{ credential: "google-id-token-string" }`
         - `microsoft`: `{ idToken: "..." }`; an `accessToken` may be sent alongside but is not read
 
-        SAML (`samlSso`), generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0
-        and are answered `400`. Azure AD accounts sign in with `microsoft`.
+        SAML (`samlSso`) is answered `400` here: it signs in through `/saml/signIn`. Generic OAuth
+        (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0 and are answered `400`.
+        Azure AD accounts sign in with `microsoft`.
 
         Any top-level field not listed here is refused with `400`.
       # The method-to-credentials pairing is only in the description: a top-level oneOf makes
@@ -6887,6 +6901,40 @@ components:
               format: int64
               nullable: true
               description: When the next attempt is due, in epoch milliseconds.
+    ConnectorOAuthCallbackFailure:
+      type: object
+      description: The body of a failed connector sign-in (`400`, or `503` for `temporarily_unavailable`).
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        redirectUrl:
+          type: string
+          description: Where the web app would send the user next
+          example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
+        error:
+          type: string
+          description: |
+            The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
+            `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
+            `user_sign_in_failed` (a user's own sign-in), `server_error`, or `temporarily_unavailable`
+            (`503`: the provider or PipesHub's own storage could not respond; try again). A `server_error` raised by
+            PipesHub itself may mark the connector as signed out (one the provider reports does not); every other
+            failure leaves its signed-in state as it was.
+            If only the final status write failed (`temporarily_unavailable`), the new tokens may already be
+            saved, so don't assume the old token is still in use.
+          example: access_denied
+        errorMessage:
+          type: string
+          description: Only when PipesHub itself failed (`server_error`, or `temporarily_unavailable` from its own storage) or for `user_sign_in_failed`. A readable reason for the failed sign-in.
+        message:
+          type: string
+          description: A readable reason to show the user (`errorMessage`, or a generic one).
+      required:
+        - success
+        - redirectUrl
+        - error
+        - message
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -31995,7 +32043,7 @@ components:
                     auth:
                       type: object
                       nullable: true
-                      description: The credential fields the calling user saved for a non-OAuth instance, returned as stored (an API token is not masked). Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
+                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
 security:
   - bearerAuth: []
@@ -37149,8 +37197,9 @@ paths:
           `{ "credentials": { "credential": "google-id-token-string" } }`
         - `microsoft`: `{ "credentials": { "idToken": "..." } }` (only `idToken` is read)
 
-        SAML (`samlSso`), generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0;
-        this endpoint answers `400` for them. Azure AD accounts sign in with `microsoft`.
+        SAML (`samlSso`) signs in through `/saml/signIn`, so this endpoint answers `400` for it.
+        Generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0 and are also
+        answered `400`. Azure AD accounts sign in with `microsoft`.
 
         **Multi-Step Response:**
 
@@ -37206,7 +37255,8 @@ paths:
           description: |
             Bad request. Possible causes:
             - The body fails validation (`VALIDATION_ERROR`): `method` or `credentials` missing or empty, a credential field that is not a string, a malformed or over-long `email`, an unknown top-level field, or a body that is not a JSON object
-            - `method` is not one the session's current step allows, including a method removed in 1.0 (`samlSso`, `oauth`, `azureAd`)
+            - `method` is not one the session's current step allows, including a method removed in 1.0 (`oauth`, `azureAd`)
+            - `samlSso`, which completes through `/saml/signIn`
             - `github`, which has no sign-in flow
             - Wrong or missing password. A wrong password, an email with no account and a locked account all get the same message
             - Microsoft: no `idToken` (an `accessToken` alone is not read), or no client ID saved for it
@@ -38040,9 +38090,15 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), a step left with no method is dropped, and when a
-          removed method was left out `password` is added to the first step
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
+          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          out, `password` is added to the first step. A step that `samlSso` leaves with no other
+          method offers `password` in its place instead; one with another method left gets no
+          `password`
         - `allowedMethods`: Array of methods allowed for that step
+
+        `unavailableMethods` names the methods held back (`samlSso` without a licence key that
+        covers SSO), so a settings page can leave them out.
 
         **Example Response:**
 
@@ -38117,8 +38173,8 @@ paths:
         - Organization Auth Config
       summary: Get what the 1.0 upgrade turned off for this workspace
       description: |
-        Lists the sign-in methods the 1.0 upgrade removed from this workspace's policy
-        (SAML SSO and generic OAuth), and the people who have signed in but never set a
+        Lists the sign-in methods the 1.0 upgrade's migration removed from this workspace's
+        policy (SAML SSO and generic OAuth, when it ran), and the people who have signed in but never set a
         password. Those people need email OTP, Google, Microsoft, or a password: they can use
         "Forgot password" (needs email set up), or the server operator can create a single-use
         set-password link with `node dist/scripts/set-password-link.js <email>`.
@@ -38145,7 +38201,10 @@ paths:
                     items:
                       type: string
                       enum: [samlSso, oauth]
-                    description: The sign-in methods the upgrade removed from the stored policy.
+                    description: |
+                      The sign-in methods the upgrade removed from the stored policy when it ran.
+                      Later releases no longer remove `samlSso`: SAML is offered again while the
+                      licence key covers SSO, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -38245,6 +38304,249 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /saml/signIn:
+    get:
+      tags:
+        - User Account
+      summary: Start SAML single sign-on
+      description: |
+        Starts SAML sign-in for the sign-in session `sessionToken` names (from
+        `/userAccount/initAuth`), and redirects the browser to the identity provider with an
+        AuthnRequest. Available while the install's licence key covers SSO; SAML must be allowed
+        at the step the session is on.
+
+        The client, PKCE challenge and session are kept on the server under the AuthnRequest's
+        ID, so the response that answers it is held to them whatever RelayState comes back.
+        Send `client` (`web` or `desktop`) and `code_challenge` (S256, 43 characters); a desktop
+        client also sends `state` (`phd.` and up to 124 URL-safe characters). Without a valid
+        `client` and `code_challenge` (and `state` for a desktop client), the browser is still
+        sent to the identity provider, but the callback then answers
+        `saml_error=sign_in_restart` and nothing is issued.
+      operationId: samlSignIn
+      security: []
+      parameters:
+        - name: sessionToken
+          in: query
+          required: true
+          schema: { type: string }
+        - name: client
+          in: query
+          schema: { type: string, enum: [web, desktop] }
+        - name: code_challenge
+          in: query
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        - name: state
+          in: query
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redirect to the identity provider
+        '400':
+          description: No `sessionToken`, or SAML is not allowed at the session's current step
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The sign-in session has ended or names no organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML is not in the organization's policy, or the install's licence key does not
+            cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The organization has no sign-in configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: The organization's SAML settings are incomplete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/signIn/callback:
+    post:
+      tags:
+        - User Account
+      summary: SAML assertion consumer service
+      description: |
+        Where the identity provider posts the SAML response (`application/x-www-form-urlencoded`,
+        `SAMLResponse` and `RelayState`). Add this address to the identity provider as the ACS
+        URL. It is built from the public URL: `FRONTEND_PUBLIC_URL`, else the saved public
+        endpoint, else `http://localhost:<PORT>`. The SP entity ID and audience is
+        `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`. Register the
+        `acsUrl` and `spEntityId` that `GET /configurationManager/authConfig/sso` returns.
+
+        The assertion must be signed with the saved certificate, at most 5 minutes old, and is
+        accepted once. A response whose signed assertion (or signed Response) names a request
+        (`InResponseTo`) must answer one this server sent and not yet answered. One that names
+        none that way is an IdP-initiated sign-in, accepted only when the whole Response is
+        signed (`saml_error=response_unsigned` otherwise). The email is the attribute the admin
+        configured, and nothing else.
+
+        Always answers with a redirect. On success in a browser it is to
+        `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
+        in the `pipeshub_saml_handoff` cookie (HttpOnly, SameSite=Lax, Secure when the API is
+        served over https, path `/api/v1/saml/exchange`, 120 seconds), which only this browser
+        holds and `/saml/exchange` redeems. A desktop sign-in instead gets
+        `/auth/sign-in/samlSso/success?state=...&code=...`, whose code the app redeems at
+        `/saml/desktop/exchange` with its PKCE verifier. When a further sign-in step remains,
+        nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
+        with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
+        `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
+        `missing_org_context`, `account_changed`, `logout_unsupported`, `response_unsigned` or
+        `unknown`.
+      operationId: samlSignInCallback
+      security: []
+      requestBody:
+        description: The SAML response the identity provider posts
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [SAMLResponse]
+              properties:
+                SAMLResponse: { type: string }
+                RelayState: { type: string }
+      responses:
+        '302':
+          description: |
+            Redirect to the success page (setting the `pipeshub_saml_handoff` cookie, or with the
+            code in the address for a desktop sign-in), or to the login page with `saml_error`
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/exchange:
+    post:
+      tags:
+        - User Account
+      summary: Redeem a SAML sign-in code
+      description: |
+        Redeems the one-time code a SAML sign-in left in this browser's
+        `pipeshub_saml_handoff` cookie for its access and refresh tokens, and clears the cookie.
+        A code lasts 120 seconds and is redeemed once, in one step: of two concurrent redeems
+        only one gets the tokens. A sign-in started from the web app also needs
+        `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
+        redeems with the cookie alone. A failed redeem of the cookie spends the code.
+
+        Without the cookie, a `code` in the body is accepted only with the `codeVerifier` its
+        sign-in was started with; a body code without one is refused and spends nothing.
+      operationId: samlExchange
+      security: []
+      parameters:
+        - in: cookie
+          name: pipeshub_saml_handoff
+          required: false
+          description: The one-time code the sign-in callback set in this browser
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      requestBody:
+        description: The PKCE verifier of a sign-in started from the web app
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string, pattern: '^[0-9a-f]{64}$' }
+                codeVerifier: { type: string }
+      responses:
+        '200':
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '400':
+          description: The body fails validation (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |
+            No cookie or body code; the code is unknown, used or expired; a body code came
+            without its verifier; or the verifier does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/desktop/exchange:
+    post:
+      tags:
+        - User Account
+      summary: Redeem a desktop SAML sign-in code
+      description: |
+        Redeems the one-time code a desktop sign-in handed to the app by deep link, with the
+        PKCE verifier the app started it with. It reads no cookie. The code lasts 120 seconds
+        and is redeemed once.
+      operationId: samlDesktopExchange
+      security: []
+      requestBody:
+        description: The one-time code and the PKCE verifier
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, codeVerifier]
+              properties:
+                code: { type: string, pattern: '^[0-9a-f]{64}$' }
+                codeVerifier: { type: string }
+      responses:
+        '200':
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '400':
+          description: The body fails validation (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The code is unknown, used or expired, or the verifier does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /orgAuthConfig/updateAuthMethod:
     post:
       tags:
@@ -38261,7 +38563,15 @@ paths:
         - No duplicate methods within the same step
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
-        - `samlSso` and `oauth` were removed in 1.0 and are refused; use `microsoft` in place of `azureAd`
+        - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
+        - `samlSso` is accepted only while the install's licence key covers SSO (`403`
+          otherwise), and only in a policy of one step
+        - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
+          that leaves it out (the settings page does not show it) puts it back in the same step.
+          This works only when both the saved policy and the new one have one step. Otherwise
+          the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
+          of more than one step that names `samlSso` can be changed only after a licence key
+          that covers SSO is entered
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -38275,6 +38585,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
+        - `samlSso`: SAML single sign-on, with a licence key that covers SSO
 
         **Example - Single Factor (Password or Google):**
 
@@ -38334,10 +38645,14 @@ paths:
               no steps or more than 3, a step with no methods, a method twice in one step or in two
               steps, an unknown method type, an `order` that is missing, repeated or not a number,
               or a body that is not a JSON object
-            - A method removed in 1.0 (`samlSso`, `oauth`) or the old name `azureAd`
-              (`VALIDATION_ERROR`): `"samlSso" sign-in was removed in PipesHub 1.0. Use password,
+            - A method removed in 1.0 (`oauth`) or the old name `azureAd`
+              (`VALIDATION_ERROR`): `"oauth" sign-in was removed in PipesHub 1.0. Use password,
               email OTP, Google or Microsoft sign-in instead.` or `"azureAd" sign-in is now
               "microsoft". Use "microsoft" instead.`
+            - `samlSso` in a policy of more than one step (`VALIDATION_ERROR`)
+            - A save while a saved `samlSso` is held back, when the saved policy or the new one
+              has more than one step, since `samlSso` could not be kept where it was
+              (`HTTP_BAD_REQUEST`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -38358,6 +38673,10 @@ paths:
             The caller is not an admin of this organization, or the bearer token is an OAuth
             access token, a personal access token or a service token rather than an interactive
             user session
+
+            Also returned when the policy names `samlSso` and the install's licence key does not
+            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the licence key here
+            does not cover it. ...`)
           content:
             application/json:
               schema:
@@ -38530,9 +38849,9 @@ paths:
           in: query
           required: false
           description: |
-            Page number (1-based). Defaults to 1 when omitted. The validator accepts any
-            run of digits, but `0` and values above 90071992547409
-            (`Number.MAX_SAFE_INTEGER / 100`) then fail in the handler with `500`.
+            Page number (1-based). Defaults to 1 when omitted. A positive integer without a
+            leading zero; `0`, `01` or a value above 90071992547409
+            (`Number.MAX_SAFE_INTEGER / 100`) is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -38542,8 +38861,8 @@ paths:
           in: query
           required: false
           description: |
-            Number of users per page. Defaults to 25, capped at 100 (`101` and above is a `400`).
-            `0` passes validation and then fails in the handler with `500`.
+            Number of users per page. Defaults to 25, capped at 100. `0`, a leading zero or `101`
+            and above is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -39300,6 +39619,8 @@ paths:
             - Requester is not admin and is trying to update a different user
             - Promoting to admin would exceed the organization limit of 5 admins
             - Demoting the last remaining admin
+            - Making a service account an admin (`A service account cannot be an administrator`)
+            - Changing a person's email to an address at `service.pipeshub.internal`
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:  
@@ -40034,7 +40355,9 @@ paths:
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
         found whatever the letter case. Every address must pass the handler's own check
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
-        `Invalid emails are found` before anything is created. Body fields other than `emails`,
+        `Invalid emails are found` before anything is created. An address at
+        `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
+        way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
 
         **Middleware chain:**
@@ -40166,6 +40489,7 @@ paths:
             - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
               `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
+            - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
@@ -44747,9 +45071,8 @@ paths:
         - `search` — case-insensitive substring match on group name
         - `createdAfter` / `createdBefore` — filter by creation date (`YYYY-MM-DD`)
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getAllUserGroups
       security:
         - bearerAuth: []
@@ -44758,7 +45081,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -44766,7 +45089,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of groups per page. Outside 1-100 or not a number is a `500`.
+          description: Number of groups per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -45473,9 +45796,8 @@ paths:
         carries each member's id, name and address, so a service account here
         would be fully identifiable — and its id is what binds an agent to it.
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -45491,7 +45813,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -45499,7 +45821,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of users per page. Outside 1-100 or not a number is a `500`.
+          description: Number of users per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -70457,7 +70779,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Result of exchanging the code. `success` is false when the provider refused it.
+          description: The code was exchanged and the connector is signed in (`success` is true).
           content:
             application/json:
               schema:
@@ -70469,22 +70791,7 @@ paths:
                   redirectUrl:
                     type: string
                     description: Where the web app would send the user next
-                    example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
-                  error:
-                    type: string
-                    description: |
-                      Only when `success` is `false`. The provider's own code when
-                      it was passed in `error`, otherwise one of `invalid_state`,
-                      `instance_not_found`, `config_not_found`,
-                      `oauth_config_fetch_error`, `invalid_token`, `server_error`, or
-                      `temporarily_unavailable` (PipesHub's own storage did not respond; try again). The
-                      connector's signed-in state is left as it was (an existing sign-in is not cleared), but if
-                      only the final status write failed, the new tokens may already be saved, so don't assume
-                      the old token is still in use.
-                    example: "access_denied"
-                  errorMessage:
-                    type: string
-                    description: Only when `error` is `server_error` or `temporarily_unavailable`. A readable reason for the failed sign-in.
+                    example: "https://pipeshub.mycompany.com/workspace/connectors/c1"
                 required:
                   - success
         '400':
@@ -70495,7 +70802,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid credentials
           content:
@@ -70517,6 +70826,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector
+            service being unreachable is answered with the standard error body instead.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Filters --------------------
   /connectors/{connectorId}/filters:
@@ -73686,7 +74005,7 @@ paths:
             /instances/{instance_id}/oauth/authorize endpoint to authenticate.`); `auth` is missing or empty
             (`Credentials are required.`) or not an object (`auth must be an object.`); `auth` holds a field
             the toolset does not declare (`Unexpected credential fields for this toolset: ...`); or a field
-            the auth type requires is missing (`Invalid authentication configuration: ...`). The path id
+            the auth type requires is missing (`Invalid authentication configuration: ...`). A field sent as the mask `••••••••` is refused (`A masked value cannot be saved. Enter the value again.`). The path id
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
@@ -73790,7 +74109,7 @@ paths:
             validator has dropped unlisted fields (`Credentials are required.`, checked before the instance
             is looked up); the instance uses OAuth (`OAuth toolsets sign in through the OAuth flow. Use
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
-            (`Unexpected credential fields for this toolset: ...`). The path id contains `/`, `\`, `?`, `#`,
+            (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -75743,6 +76062,10 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:read` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the deployment's URL guard refused the server's address (a private, loopback, link-local or
+              cloud metadata address: "This MCP server's address points to a private or internal network and
+              is blocked. Ask an admin to change the server URL."), or its token endpoint's, or its
+              local-command policy refused the server. The address itself is never named.
           content:
             application/json:
               schema:
@@ -75776,12 +76099,18 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached or answered with an error other than a sign-in request,
-            or a sign-in that couldn't be renewed because its provider is down, rate-limiting or busy
-            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction). `error.reasonCode` says why:
-            `unreachable`, `timeout`, `blocked` (this deployment's URL guard or local-command policy) or
-            `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub, not the MCP server's.
+            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
+            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
+            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
+            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
+            PipesHub or, during a token refresh, at the server's sign-in provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -76351,6 +76680,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:read` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the sign-in provider's registration endpoint is on an address the deployment's URL guard refuses
+              (private, loopback, link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -76375,7 +76706,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected failure in the gateway or in the connectors service, including a failed dynamic client registration with the OAuth provider.
+            Unexpected failure in the gateway or in the connectors service.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -76384,8 +76715,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            The MCP server could not be reached or refused the connection (`HTTP_BAD_GATEWAY`; see Relayed
-            failures in the introduction).
+            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -76439,6 +76771,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:write` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the token endpoint is on an address the deployment's URL guard refuses (private, loopback,
+              link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -76466,8 +76800,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached or that answered with an error other than a rejected
-            refresh token (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction).
+            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
+            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
+            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -77279,6 +77614,8 @@ paths:
             - the OAuth token lacks the `agent:write` scope
             - no edit access to the agent
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the sign-in provider's registration endpoint is on an address the deployment's URL guard refuses
+              (private, loopback, link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -77304,9 +77641,18 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected failure in the gateway or in the connectors service, including a failed dynamic client registration with the OAuth provider.
+            Unexpected failure in the gateway or in the connectors service.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -83150,6 +83496,182 @@ paths:
             The caller is not an admin of this organization
 
             Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/authConfig/sso:
+    post:
+      tags:
+        - Authentication Configuration
+      summary: Configure SAML single sign-on
+      description: |
+        Saves the SAML identity provider settings, replacing any saved before. Available while
+        the install's licence key covers SSO. Every API process reads the settings for each
+        sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
+      operationId: setSamlAuthConfig
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The SAML identity provider settings
+        required: true
+        content:
+          application/json:
+              schema:
+                type: object
+                required: [entryPoint, certificate, emailKey]
+                properties:
+                  entryPoint:
+                    type: string
+                    description: The identity provider's single sign-on URL
+                  certificate:
+                    type: string
+                    description: The identity provider's signing certificate (PEM or base64); PEM markers and whitespace are removed before it is stored
+                  emailKey:
+                    type: string
+                    description: The assertion attribute holding the account's email. Only this attribute is read; a sign-in without a valid email in it is refused
+                  enableJit:
+                    type: boolean
+                    default: true
+                  samlPlatform:
+                    type: string
+                    description: The identity provider's name, shown on the sign-in button
+      responses:
+        '200':
+          description: SAML settings saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+                    example: Sso config created successfully
+        '400':
+          description: A field is missing or empty (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization, the bearer token is not an
+            interactive session or lacks `config:write`, or the install's licence key does not
+            cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      tags:
+        - Authentication Configuration
+      summary: Get SAML single sign-on configuration
+      description: |
+        The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
+        is saved. Available while the install's licence key covers SSO.
+      operationId: getSamlAuthConfig
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: SAML settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entryPoint: { type: string }
+                  certificate: { type: string }
+                  emailKey: { type: string }
+                  enableJit: { type: boolean }
+                  samlPlatform: { type: string }
+                  spEntityId:
+                    type: string
+                    description: The SP entity ID and audience, to enter at the identity provider as returned. `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`
+                  acsUrl:
+                    type: string
+                    description: The ACS URL to register at the identity provider, as returned. Built from the public URL (`FRONTEND_PUBLIC_URL`, else the saved public endpoint, else `http://localhost:<PORT>`); sign-in requests name this same address
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization, the bearer token lacks
+            `config:read`, or the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/internal/authConfig/sso:
+    get:
+      tags:
+        - Authentication Configuration
+      summary: Get SAML single sign-on configuration (Internal)
+      description: |
+        The same answer as `GET /configurationManager/authConfig/sso`, for the sign-in code,
+        with a scoped token. Not held back by the licence: the sign-in routes check it.
+      operationId: getSamlAuthConfigInternal
+      security:
+        - scopedToken: []
+      responses:
+        '200':
+          description: SAML settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entryPoint: { type: string }
+                  certificate: { type: string }
+                  emailKey: { type: string }
+                  enableJit: { type: boolean }
+                  samlPlatform: { type: string }
+                  spEntityId:
+                    type: string
+                    description: The SP entity ID and audience, to enter at the identity provider as returned. `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`
+                  acsUrl:
+                    type: string
+                    description: The ACS URL to register at the identity provider, as returned. Built from the public URL (`FRONTEND_PUBLIC_URL`, else the saved public endpoint, else `http://localhost:<PORT>`); sign-in requests name this same address
+        '401':
+          description: Scoped token missing, invalid, expired, or lacking `fetch:config`
           content:
             application/json:
               schema:
