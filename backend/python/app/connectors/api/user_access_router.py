@@ -37,7 +37,10 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.oauth_revoke import (
     revoke_user_connection_grant,
 )
-from app.connectors.core.base.token_service.oauth_service import OAuthProvider
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthProvider,
+    OAuthStoreUnavailableError,
+)
 from app.connectors.core.base.user_access import (
     METHOD_OAUTH,
     METHOD_TOKEN,
@@ -475,9 +478,14 @@ async def complete_user_sign_in(
         if not isinstance(e, _SignInFailed):
             logger.warning("Notion sign-in for connector %s failed: %s", connector_id, e)
         message = e.user_message if isinstance(e, _SignInFailed) else "Notion sign-in did not complete. Try again."
+        # Our own outage is the service's (retry later), not the user's failed sign-in.
+        unavailable = isinstance(e, OAuthStoreUnavailableError) or (
+            isinstance(e, HTTPException) and e.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value
+        )
+        error = "temporarily_unavailable" if unavailable else "user_sign_in_failed"
         return {
-            "success": False, "error": "user_sign_in_failed", "error_message": message,
-            "redirect_url": f"{base_url}/connectors/oauth/callback?oauth_error=user_sign_in_failed",
+            "success": False, "error": error, "error_message": message,
+            "redirect_url": f"{base_url}/connectors/oauth/callback?oauth_error={error}",
         }
     return {"success": True, "redirect_url": f"{settings_url}/{connector_id}"}
 

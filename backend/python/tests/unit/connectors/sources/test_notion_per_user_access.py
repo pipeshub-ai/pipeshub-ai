@@ -14,6 +14,9 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import PermissionModel
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthStoreUnavailableError,
+)
 from app.connectors.core.base.user_access import (
     ACCESS_MODE_PER_USER,
     STALE_AFTER_MS,
@@ -1162,6 +1165,22 @@ class TestSignInRoutes:
         saved: UserConnection = save.await_args.args[2]
         assert (saved.token, saved.refresh_token, saved.method) == ("at", "rt", "oauth")
         drop_session.assert_awaited_once_with(ANY, "/services/connectors/c1/sign-in/u1")
+
+    @pytest.mark.parametrize(("failure", "error"), [
+        (HTTPException(status_code=503, detail="down"), "temporarily_unavailable"),
+        (OAuthStoreUnavailableError("down"), "temporarily_unavailable"),
+        (HTTPException(status_code=404, detail="gone"), "user_sign_in_failed"),
+    ])
+    async def test_an_outage_of_ours_is_not_the_users_failed_sign_in(self, failure, error) -> None:
+        from app.connectors.api import user_access_router as routes
+
+        with patch.object(routes, "_caller", new=AsyncMock(side_effect=failure)):
+            result = await routes.complete_user_sign_in(
+                self._request(), AsyncMock(), connector_id="c1", state="s1", code="code",
+                base_url="https://app", settings_url="https://app/workspace/connectors",
+            )
+        assert (result["success"], result["error"]) == (False, error)
+        assert result["redirect_url"].endswith(f"oauth_error={error}")
 
     async def test_a_disconnect_during_the_code_exchange_waits_and_wins(self) -> None:
         import asyncio

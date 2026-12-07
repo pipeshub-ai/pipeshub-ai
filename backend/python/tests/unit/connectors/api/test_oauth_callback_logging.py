@@ -221,11 +221,13 @@ async def test_an_exchange_failure_is_one_text_free_line_on_the_request(
 
     body = await _callback(client, code="auth-code", state=_state())
 
-    assert (body["success"], body["error"]) == (False, "server_error")  # the body is unchanged
-    assert body["redirect_url"] == "https://app.example/connectors/oauth/callback?oauth_error=server_error"
+    # A refused code is the client's (400 at the gateway); every other exchange failure is ours.
+    reason = "invalid_grant" if cls == "bad_request" else "server_error"
+    assert (body["success"], body["error"]) == (False, reason)
+    assert body["redirect_url"] == f"https://app.example/connectors/oauth/callback?oauth_error={reason}"
     assert QUERY not in body["error_message"] and BODY not in body["error_message"]
     fields = failure_line(caplog.records, EVENT, cls, level, QUERY, BODY)
-    assert (fields["status"], fields["reason"]) == (200, "server_error")
+    assert (fields["status"], fields["reason"]) == (200, reason)
     assert (fields["connector_id"], fields["connector_type"]) == (CONNECTOR_ID, "CustomOAuth")
     assert "has_refresh_token" not in fields
     assert fields["error_type"]
