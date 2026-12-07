@@ -58,6 +58,18 @@ class UnitShardsTest(unittest.TestCase):
                 shard,
             )
 
+    def test_the_rate_bucket_suites_run_outside_the_services_shard(self):
+        """They cost about 200 CPU-seconds under coverage; with them services ran past its job's time limit."""
+        files = [f for f in unit_shards.test_files() if "/llm_gateway/test_rate_bucket" in f]
+        self.assertGreater(len(files), 5)
+        for test_file in files:
+            owning = [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, test_file)]
+            self.assertEqual(owning, ["core"], test_file)
+        self.assertEqual(
+            [s for s in unit_shards.SHARDS if unit_shards.shard_owns(s, "tests/unit/services/llm_gateway/test_gateway.py")],
+            ["services"],
+        )
+
     def test_every_owned_path_exists(self):
         root = unit_shards.PYTHON_ROOT
         for shard, entries in unit_shards.SHARDS.items():
