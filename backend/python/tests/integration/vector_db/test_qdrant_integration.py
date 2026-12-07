@@ -64,7 +64,8 @@ class TestQdrantHealth:
 # ---------------------------------------------------------------------------
 
 class TestQdrantCollectionLifecycle:
-    async def test_create_and_info(self, qdrant_service):
+    async def test_create_and_info(self, qdrant_service, monkeypatch):
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
         col = make_collection("qdrant")
         cfg = make_collection_config()
         try:
@@ -94,13 +95,16 @@ class TestQdrantCollectionLifecycle:
         finally:
             await qdrant_service.delete_collection(col)
 
-    async def test_a_keyword_index_is_created_on_disk(self, qdrant_service) -> None:
+    async def test_a_keyword_index_asked_on_disk_is_created_on_disk(self, qdrant_service) -> None:
+        # What a new collection's keyword indexes are created with; without it the server's default placement stays.
         col = make_collection("qdrant")
         try:
             await qdrant_service.create_collection(col, make_collection_config())
-            await qdrant_service.create_index(col, "orgId", {"type": "keyword"})
-            schema = (await qdrant_service.client.get_collection(col)).payload_schema["orgId"]
-            assert schema.params.on_disk is True
+            await qdrant_service.create_index(col, "orgId", {"type": "keyword", "on_disk": True})
+            await qdrant_service.create_index(col, "connectorId", {"type": "keyword"})
+            schema = (await qdrant_service.client.get_collection(col)).payload_schema
+            assert schema["orgId"].params.on_disk is True
+            assert not getattr(schema["connectorId"].params, "on_disk", None)
         finally:
             await qdrant_service.delete_collection(col)
 

@@ -684,10 +684,9 @@ def payload_index_params(field_schema: dict) -> object:
     kind = field_schema.get("type")
     if kind == "keyword":
         if tier is None:
-            # Memory-mapped, not held in process memory: the filters read only the parts they use, through the page
-            # cache, and the process memory freed (about 0.6 GiB on a 1M-point collection with 11 keyword indexes)
-            # is cache for merges and search. Same search results. An existing index keeps its placement.
-            return KeywordIndexParams(type=KeywordIndexType.KEYWORD, on_disk=True)
+            # ``on_disk`` without a tier: memory-mapped, as the indexes of a new collection are created (see
+            # CollectionRegistry). Absent, the index is created where Qdrant puts it by default (in memory).
+            return KeywordIndexParams(type=KeywordIndexType.KEYWORD, on_disk=True if field_schema.get("on_disk") else None)
         return KeywordIndexParams(
             type=KeywordIndexType.KEYWORD, on_disk=_on_disk(tier, legacy=False), memory=_memory(tier)  # type: ignore[arg-type]
         )

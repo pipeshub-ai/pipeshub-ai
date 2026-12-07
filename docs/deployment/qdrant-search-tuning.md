@@ -151,20 +151,26 @@ against 0.1 GiB and 782 times with the cap, and finished in 534 s instead of
 results against the defaults: 92 of 100 queries identical, 98.8% of the score
 slots equal. The cost is more, smaller segments (10 became 14-17 on that copy),
 which each query searches; idle search latency stayed within noise.
-`QDRANT_MAX_SEGMENT_SIZE_KB` sets another cap, and `0` leaves it to Qdrant; a
-large collection on a Qdrant with plenty of memory may want a larger cap and
-fewer segments. An existing collection gets the cap from the storage reconcile
-below; Qdrant applies it in seconds without a rebuild, and existing larger
-segments are not split, they stop growing.
+`QDRANT_MAX_SEGMENT_SIZE_KB` sets another cap; a large collection on a Qdrant
+with plenty of memory may want a larger cap and fewer segments. `0` leaves the
+cap to Qdrant for new collections and stops reconcile from setting one; it does
+not remove a cap an existing collection already has. An existing collection gets
+the cap from the storage reconcile below, the default 300000 too when the
+variable is unset; Qdrant applies it in seconds without a rebuild, and existing
+larger segments are not split, they stop growing.
 
-**Keyword payload indexes on disk.** A keyword payload index created without a
-tier (`VECTOR_MEMORY_PAYLOAD_INDEXES` unset) is created with `on_disk: true`:
-memory-mapped, so the parts filters read stay in the page cache and the rest is
-reclaimable, instead of the whole index in process memory. On the copy above, 11
-keyword indexes held about 0.6 GiB of process memory; on disk, peak process
-memory fell from 2.33 to 1.79 GiB with the same search results. An existing index
-keeps its placement: moving it means dropping and recreating it, which reconcile
-does not do.
+**Keyword payload indexes on disk.** The keyword payload indexes created with a
+new collection, when it gets no payload index tier (`VECTOR_MEMORY_PAYLOAD_INDEXES`
+unset), are created with `on_disk: true`: memory-mapped, so the parts filters read
+stay in the page cache and the rest is reclaimable, instead of the whole index in
+process memory. On the copy above, 11 keyword indexes held about 0.6 GiB of
+process memory; on disk, peak process memory fell from 2.33 to 1.79 GiB with the
+same search results. A tier, when set, goes on a new collection's indexes in the
+same way. An index added later to an existing collection (a missing one the index
+check creates) gets neither and keeps Qdrant's default placement, and an existing
+index keeps its placement: storage reconcile does not move payload indexes. On
+Qdrant 1.20.2 sending the index again with other parameters moves it in place, as
+the layout autotuner does for a cold tier ([vector-storage-autotune.md](vector-storage-autotune.md)).
 
 **How Qdrant gets them.** A structure with a tier is sent its `memory` field
 and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
@@ -191,7 +197,8 @@ not checked on any store, as before.
 **Existing collections.** None of this changes a collection that exists. With
 `VECTOR_STORAGE_RECONCILE_ENABLED=true` the storage reconcile moves one setting
 per pass toward the layout. On Qdrant its first step, when needed, is one
-optimization thread (above); after that, only settings that were chosen: the
+optimization thread (above), then the segment cap (above: `QDRANT_MAX_SEGMENT_SIZE_KB`,
+or 300000 when it is unset; nothing at `0`); after that, only settings that were chosen: the
 quantization type and encodings only when the preset or `VECTOR_QUANTIZATION`
 and its encodings name them, and a tier only when its variable is set. A
 structure that already has a tier nobody chose here keeps it, and a quantized

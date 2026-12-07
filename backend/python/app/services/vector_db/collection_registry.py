@@ -216,13 +216,24 @@ class _IndexObservations:
         self._seen[name] = (fields, self._clock())
 
 
+def _placed(schema: dict, run: "_IndexEnsureRun") -> dict:
+    """``schema`` with the run's placement: its tier, or on_disk for a keyword index of a new collection."""
+    if run.memory is not None:
+        return {**schema, "memory": run.memory.value}
+    if run.on_disk and schema.get("type") == "keyword":
+        return {**schema, "on_disk": True}
+    return schema
+
+
 class _IndexEnsureRun:
     """One payload-index ensure in flight: the observation generation it started under, and the memory tier its
-    remaining creates carry (a caller that joins may supply it)."""
+    remaining creates carry (a caller that joins may supply it). ``on_disk``: the collection was just created, so a
+    keyword index without a tier is created memory-mapped rather than in process memory."""
 
-    def __init__(self, generation: int, memory: MemoryTier | None) -> None:
+    def __init__(self, generation: int, memory: MemoryTier | None, *, on_disk: bool = False) -> None:
         self.generation = generation
         self.memory = memory
+        self.on_disk = on_disk
         self.task: asyncio.Task[None]
 
 
@@ -500,9 +511,9 @@ class CollectionRegistry:
                 collection_name=name, config=config
             )
             self._logger.info("Created collection '%s'", name)
-            # The tier goes only on a new collection's indexes: re-sending an index
-            # with other params rebuilds it, which belongs to an explicit reconcile.
-            await self._ensure_payload_indexes(name, memory=config.tiers.payload_indexes)
+            # The tier, or without one on_disk for the keyword indexes, goes only on a new collection's indexes:
+            # re-sending an index with other params moves or rebuilds it, which belongs to an explicit reconcile.
+            await self._ensure_payload_indexes(name, memory=config.tiers.payload_indexes, new_collection=True)
         except Exception as e:
             if "already exists" not in str(e).lower():
                 self._logger.error("Error creating collection '%s': %s", name, e)
@@ -640,7 +651,9 @@ class CollectionRegistry:
         # A provider that cannot tell answers None (a mocked one, a mock); either way every field is created.
         return frozenset(present) if isinstance(present, (set, frozenset)) else frozenset()
 
-    async def _ensure_payload_indexes(self, name: str, memory: MemoryTier | None = None) -> None:
+    async def _ensure_payload_indexes(
+        self, name: str, memory: MemoryTier | None = None, *, new_collection: bool = False
+    ) -> None:
         """Create the payload indexes the collection lacks.
 
         Only the missing ones: creating one that is there is a write on Qdrant that queues behind the optimizer.
@@ -661,16 +674,18 @@ class CollectionRegistry:
         key = (name, loop)
         run = self._index_ensures.get(key)
         if run is None or run.generation != generation:
-            run = _IndexEnsureRun(generation=generation, memory=memory)
+            run = _IndexEnsureRun(generation=generation, memory=memory, on_disk=new_collection)
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
             run.task = spawn_detached(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
             self._index_ensures[key] = run
             run.task.add_done_callback(lambda done: self._forget_index_ensure(key, run, done))
-        elif run.memory is None:
-            # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it. An index
-            # the run already created keeps the store's default placement; it is not sent again, since re-sending an
-            # index with other params rebuilds it.
-            run.memory = memory
+        else:
+            # The tier (or a new collection's on_disk) goes on the creates a run has yet to send: a joiner that carries
+            # one must not lose it. An index the run already created keeps the store's default placement; it is not
+            # sent again, since re-sending an index with other params rebuilds it.
+            if run.memory is None:
+                run.memory = memory
+            run.on_disk = run.on_disk or new_collection
         # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
         await asyncio.shield(run.task)
 
@@ -708,7 +723,7 @@ class CollectionRegistry:
                 await self._vector_db_service.create_index(
                     collection_name=name,
                     field_name=field_name,
-                    field_schema={**schema, "memory": run.memory.value} if run.memory is not None else schema,
+                    field_schema=_placed(schema, run),
                 )
             except Exception as e:
                 err = str(e).lower()

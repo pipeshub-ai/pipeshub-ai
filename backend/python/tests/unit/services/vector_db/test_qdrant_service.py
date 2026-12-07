@@ -392,7 +392,8 @@ class TestCreateCollection:
         assert wal.wal_capacity_mb == expected
 
     @pytest.mark.asyncio
-    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service) -> None:
+    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
         await connected_service.create_collection()
         optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
         assert optimizers.max_optimization_threads == 1
@@ -420,7 +421,8 @@ class TestCreateCollection:
         assert connected_service.client.create_collection.call_args[1]["optimizers_config"].max_segment_size == 300_000
 
     @pytest.mark.asyncio
-    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service) -> None:
+    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service, monkeypatch) -> None:
+        monkeypatch.delenv("QDRANT_MAX_SEGMENT_SIZE_KB", raising=False)
         await connected_service.create_collection()
         optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
         info = SimpleNamespace(config=SimpleNamespace(optimizer_config=optimizers, params=None))

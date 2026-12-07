@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 _ALL_ENVS = (
     sl.PRESET_ENV, sl.QUANTIZATION_ENV, sl.BINARY_ENCODING_ENV, sl.BINARY_QUERY_ENCODING_ENV,
     sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV, q.QDRANT_DENSE_DATATYPE_ENV,
+    q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV,
 )
 
 
@@ -302,8 +303,9 @@ class TestQdrantCreate:
         svc.client.create_collection.assert_awaited_once()
 
     def test_payload_index_params(self) -> None:
-        # A keyword index with no tier is memory-mapped, so its pages are reclaimable cache, not process memory.
-        assert q.payload_index_params({"type": "keyword"}) == KeywordIndexParams(type="keyword", on_disk=True)
+        assert q.payload_index_params({"type": "keyword"}) == KeywordIndexParams(type="keyword")
+        # A new collection's keyword index without a tier is asked for on disk (CollectionRegistry).
+        assert q.payload_index_params({"type": "keyword", "on_disk": True}) == KeywordIndexParams(type="keyword", on_disk=True)
         assert q.payload_index_params({"type": "integer"}) == PayloadSchemaType.INTEGER
         cold = q.payload_index_params({"type": "keyword", "memory": "cold"})
         assert cold.memory == Memory.COLD and cold.on_disk is True

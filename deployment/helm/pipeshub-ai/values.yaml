@@ -1278,7 +1278,8 @@ vectorDb:
   # existing ones keep their size.
   qdrantWalCapacityMb: ""
   # QDRANT_MAX_SEGMENT_SIZE_KB: largest segment Qdrant's optimizer may build in each collection PipesHub creates, in KB
-  # of vector data (code default 300000; 0 leaves it to Qdrant). The storage reconcile moves existing collections to it.
+  # of vector data (code default 300000; 0 leaves it to Qdrant for new collections). The storage reconcile moves existing
+  # collections to it (to 300000 when empty); 0 stops reconcile from setting a cap but does not remove an existing one.
   qdrantMaxSegmentSizeKb: ""
   # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
   # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.

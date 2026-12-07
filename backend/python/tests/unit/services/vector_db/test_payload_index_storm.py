@@ -294,3 +294,32 @@ async def test_a_caller_that_joins_after_the_first_create_gives_its_tier_to_the_
     tiers = [c.kwargs["field_schema"].get("memory") for c in store.vdb.create_index.await_args_list]
     assert tiers[0] is None and set(tiers[1:]) == {"cold"}
     assert sorted(store.created) == sorted(ALL), "every index is created exactly once"
+
+
+async def test_a_new_collections_keyword_indexes_are_created_on_disk() -> None:
+    store = _Store()
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records", new_collection=True)
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all(s.get("on_disk") is True for s in schemas if s.get("type") == "keyword")
+    assert all("on_disk" not in s for s in schemas if s.get("type") != "keyword")
+
+
+async def test_indexes_ensured_on_an_existing_collection_keep_the_default_placement() -> None:
+    # A presence read that fails makes the ensure create every index: re-sent with on_disk, an index already in memory
+    # would move to disk, so only a new collection's creates carry it.
+    store = _Store()
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records")
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all("on_disk" not in s and "memory" not in s for s in schemas)
+
+
+async def test_a_chosen_tier_wins_over_the_new_collection_default() -> None:
+    from app.services.vector_db.models import MemoryTier
+
+    store = _Store()
+    registry, _ = _registry(store)
+    await registry._ensure_payload_indexes("records", memory=MemoryTier.PINNED, new_collection=True)
+    schemas = [c.kwargs["field_schema"] for c in store.vdb.create_index.await_args_list]
+    assert schemas and all(s.get("memory") == "pinned" and "on_disk" not in s for s in schemas)
