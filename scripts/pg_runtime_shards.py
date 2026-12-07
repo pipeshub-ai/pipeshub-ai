@@ -77,8 +77,9 @@ SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a
 # token second, and every unmeasured case is its own unit so the plan spreads a new file over the shards instead of landing it whole.
 UNMEASURED_PERCENTILE = 0.9
-# What `problems` assumes a new case may cost at most: a case slower than this is a heavy case, which the next refresh measures.
-UNMEASURED_WORST_SECONDS = HEAVY_SECONDS
+# What `problems` assumes each new case may cost: three times the 95th percentile of the measured cases (6 s), so 80 new cases from a day of merges
+# fit and a refresh is asked for when the unmeasured cases alone could fill the shards' room. A slower case is measured by the next run.
+UNMEASURED_WORST_SECONDS = 20.0
 # Plan gates that judge a plan, the rows or the blocks a read touches after `ANALYZE kg.records`, or with the statistics "not yet there",
 # against the table as the files before them left it. PR 7431 (runs 47805411358 .. 47818031414, PostgreSQL 17 and 18, same layout each time:
 # the same three failures in the same shards): placed by time alone they failed deterministically, and the order-probe job reproduced the first

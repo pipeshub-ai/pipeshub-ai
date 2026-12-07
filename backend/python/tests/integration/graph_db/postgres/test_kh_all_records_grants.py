@@ -20,6 +20,7 @@ from tests.permissions import gen
 from tests.permissions import kh_layer as khl
 from tests.permissions.kh_worlds import KH_WORLDS
 from tests.permissions.scenario import load_all
+from tests.support import plan_gate
 
 from . import test_kh_kg_grants as kgg
 from .pg_support import new_org
@@ -257,14 +258,18 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
     (about a fifth of a block a grant, once per connector page: two here)."""
     real = uow.Tx.fetch
     blocks: list[int] = []
+    reads: list[tuple[str, int, str]] = []      # (statement, blocks, the plan's scans): what a failure of the bound below is read from
 
     async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
         if any(n in sql for n in GRANT_READS):
             plan = json.loads(await self._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args))
             blocks.append(plan[0]["Plan"]["Shared Hit Blocks"] + plan[0]["Plan"]["Shared Read Blocks"])
+            scans = [f"{n['Node Type']} {n.get('Index Name') or n.get('Relation Name')} x{n.get('Actual Loops')}" for n in plan_gate.nodes(plan) if n.get("Relation Name")]
+            reads.append((next(n for n in GRANT_READS if n in sql), blocks[-1], "; ".join(scans)))
         return await real(self, sql, *args)
     p = prov(pg_db)
     by_size: dict[int, int] = {}
+    detail: dict[int, list[tuple[str, int, str]]] = {}
     # Where a new row lands depends on the free space earlier tests left in these tables (deleted organisations): a viewer's grants placed in
     # freed pages all over the table cost a block each, where placed at the end they share blocks. Start from tables rewritten compact, so the
     # blocks measured are those of the reads and not of the tests that ran before this one.
@@ -281,12 +286,14 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
         await _admin("VACUUM (ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links")
         monkeypatch.setattr(uow.Tx, "fetch", fetch)
         blocks.clear()
+        reads.clear()
         with ctx(org):
             resp = await service(p).get_nodes("u1", org, flattened=True, include=["counts"], limit=50, sort_by="name", sort_order="asc")
         monkeypatch.setattr(uow.Tx, "fetch", real)
         assert resp.success and resp.pagination.totalItems == n + 1 and len(resp.items) == 50, resp
         by_size[n] = sum(blocks)
-    assert by_size[5000] - by_size[500] < 4500 // 2, by_size      # under a block for two more grants (read by id: about 6)
+        detail[n] = list(reads)
+    assert by_size[5000] - by_size[500] < 4500 // 2, (by_size, detail)      # under a block for two more grants (read by id: about 6)
 
 
 # ---- the permission corpus and the generated worlds ------------------------------------------------------------------------------------------------------------------------------

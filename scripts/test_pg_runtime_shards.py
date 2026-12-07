@@ -184,7 +184,7 @@ class BudgetTest(unittest.TestCase):
         ids = [f"{G}/test_f{n}.py::test_a" for n in range(40)]
         measured = dict.fromkeys(ids, 60.0)
         self.assertEqual(shards.problems(ids, measured), [])
-        new = [f"{G}/test_new_{n}.py::test_a" for n in range(400)]            # 400 x 45 s worst case: 5 h, the shards have under 3 h of room
+        new = [f"{G}/test_new_{n}.py::test_a" for n in range(1000)]           # 1,000 x 20 s worst case: 5.5 h, the shards have under 4 h of room
         found = shards.problems([*ids, *new], measured)
         self.assertTrue(any("no measured time" in p for p in found), found)
 
