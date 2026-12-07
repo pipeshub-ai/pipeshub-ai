@@ -917,6 +917,18 @@ class AgainstGit(unittest.TestCase):
             " ee/ directory's LICENSE",
         ])
 
+    def test_a_committed_file_that_is_not_utf8_is_read_and_still_checked(self) -> None:
+        """git diffs a PDF without NUL bytes as text; its bytes must not stop the check of the rest of the change."""
+        self.git("checkout", "-q", "-b", "change")
+        (self.repo / "backend/python/tests/fixtures").mkdir(parents=True)
+        (self.repo / "backend/python/tests/fixtures/tables.pdf").write_bytes(b"%PDF-1.3\n%\x93\x8c\x8b\x9e ReportLab\n")
+        self.write("backend/python/app/x.py", "x = 1\nfrom app.ee import y\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a fixture")
+        added, changed, messages = edition_guard.collect("main", worktree=False)
+        self.assertEqual(edition_guard.check(added, changed, messages).errors,
+                         ["backend/python/app/x.py:2: imports an edition package; use an extension point instead"])
+
     def test_a_clean_tree_passes_and_main_says_so(self) -> None:
         self.assertEqual(edition_guard.main(["--worktree"]), 0)
 

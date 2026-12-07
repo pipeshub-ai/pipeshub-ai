@@ -1357,8 +1357,9 @@ def check_admin_surfaces(paths: Sequence[str], read: Callable[[str], str | None]
 
 
 def _git(*args: str) -> str:
-    # Decoded without newline translation: a bare CR inside a line stays part of it, as git counts lines.
-    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True).stdout.decode("utf-8")
+    # Decoded without newline translation: a bare CR inside a line stays part of it, as git counts lines. A file git
+    # diffs as text need not be UTF-8 (a PDF without NUL bytes): its bytes are replaced, and its ASCII still checked.
+    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True).stdout.decode("utf-8", "replace")
 
 
 def _untracked() -> list[str]:
