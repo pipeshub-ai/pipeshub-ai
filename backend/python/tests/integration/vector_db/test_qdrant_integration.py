@@ -72,6 +72,9 @@ class TestQdrantCollectionLifecycle:
             info = await qdrant_service.get_collection_info(col)
             assert info.exists
             assert info.dense_dimension == DIM
+            # The server keeps the optimizer settings the create sent.
+            optimizers = (await qdrant_service.client.get_collection(col)).config.optimizer_config
+            assert (optimizers.max_optimization_threads, optimizers.default_segment_number) == (1, 8)
         finally:
             await qdrant_service.delete_collection(col)
 
