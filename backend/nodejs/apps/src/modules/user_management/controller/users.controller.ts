@@ -2697,16 +2697,14 @@ export class UserController {
   }
 
   /**
-   * Refuses the whole batch, naming the addresses, before anything is
-   * written. The user schema refuses them too, but only at the save, by which
+   * Refuses the whole batch before anything is written; the message names no
+   * address, as client messages here never do. The user schema refuses them too, but only at the save, by which
    * time the other addresses in the batch may already be stored.
    */
   protected refuseServiceAccountAddresses(emails: readonly string[]): void {
     const reserved = emails.filter((email) => isServiceAccountEmail(email));
     if (reserved.length > 0) {
-      throw new BadRequestError(
-        `Service account addresses cannot be invited: ${reserved.join(', ')}`,
-      );
+      throw new BadRequestError('Addresses reserved for service accounts cannot be invited.');
     }
   }
 

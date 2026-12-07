@@ -3414,7 +3414,7 @@ describe('UserController', () => {
     });
 
     // The person in such a batch used to be stored without an invite while the request answered 500.
-    it('refuses a batch holding a service-account address with a 400 naming it, before reading or writing any user', async () => {
+    it('refuses a batch holding a service-account address with a 400, before reading or writing any user', async () => {
       req.body = {
         emails: ['nightly-sync@service.pipeshub.internal', 'Alice@example.test'],
       };
@@ -3439,7 +3439,8 @@ describe('UserController', () => {
       expect(next.calledOnce).to.be.true;
       const error = next.firstCall.args[0];
       expect(error).to.be.instanceOf(BadRequestError);
-      expect(error.message).to.include('nightly-sync@service.pipeshub.internal');
+      expect(error.message).to.equal('Addresses reserved for service accounts cannot be invited.');
+      expect(error.message).to.not.include('nightly-sync');
       expect(error.message).to.not.include('alice');
       expect(repositoryCalls).to.deep.equal([]);
       expect(created.called).to.be.false;

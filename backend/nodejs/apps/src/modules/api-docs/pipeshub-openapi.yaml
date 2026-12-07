@@ -39695,7 +39695,7 @@ paths:
             - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
               `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
-            - An address reserved for service accounts (`Service account addresses cannot be invited: ...`)
+            - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
