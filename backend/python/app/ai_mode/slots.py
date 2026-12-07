@@ -134,8 +134,17 @@ class SlotLease:
                 future.cancel()
                 self._drop_waiter(waiter)
             raise
-        index = next(i for i, slot in enumerate(self._slots) if slot.holder == generation)
-        return Lease(index, generation, self._now() - started, self._fresh.pop(generation, True))
+        fresh = self._fresh.pop(generation, True)
+        index = next((i for i, slot in enumerate(self._slots) if slot.holder == generation), None)
+        if index is None:
+            # The grant outlived its time to live before this waiter ran (a long stall) and was taken back: queue
+            # again for the time left.
+            left = None if deadline is None else deadline - self._now()
+            if left is not None and left <= 0:
+                raise TimeoutError("no model slot freed in time")
+            lease = await self.acquire(conversation, interactive=interactive, timeout_s=left)
+            return Lease(lease.slot, lease.generation, self._now() - started, lease.fresh)
+        return Lease(index, generation, self._now() - started, fresh)
 
     def try_take(self, index: int, *, unused_only: bool = True) -> Lease | None:
         """Slot ``index`` if it is free and nobody waits for a slot (warming a slot never delays a call). With

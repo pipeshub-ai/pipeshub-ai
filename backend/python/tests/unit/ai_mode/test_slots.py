@@ -95,6 +95,47 @@ async def test_a_lease_held_past_its_ttl_is_taken_back_and_its_late_release_does
     assert lease.held() == 0
 
 
+@pytest.mark.parametrize("timeout_s", [None, 30.0], ids=["no-deadline", "deadline"])
+async def test_a_waiter_whose_grant_was_taken_back_before_it_ran_waits_again(timeout_s: float | None) -> None:
+    """The waiter is granted the slot, but its lease expires and is taken back before its task resumes (a long loop
+    stall). It must queue again and get the next free slot, not fail on a slot it no longer holds."""
+    clock = Clock()
+    lease = SlotLease(1, ttl_s=10, clock=clock)
+    first = await lease.acquire("a", interactive=True, timeout_s=1)
+    waiter = asyncio.create_task(lease.acquire("b", interactive=True, timeout_s=timeout_s))
+    await asyncio.sleep(0)  # b is queued
+    lease.release(first)  # granted to b, whose task has not run yet
+    clock.now = 20  # b's grant is past its time to live
+    other = await lease.acquire("c", interactive=True, timeout_s=1)  # takes it back, without yielding to b
+    assert not waiter.done()
+
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not waiter.done()  # b waits again behind c
+    clock.now = 21
+    lease.release(other)
+    got = await asyncio.wait_for(waiter, timeout=5)
+
+    assert got.slot == 0 and lease.held() == 1
+    assert got.waited_s == 21
+    lease.release(got)
+    assert lease.held() == 0
+
+
+async def test_a_waiter_whose_grant_was_taken_back_after_its_deadline_times_out() -> None:
+    clock = Clock()
+    lease = SlotLease(1, ttl_s=10, clock=clock)
+    first = await lease.acquire("a", interactive=True, timeout_s=1)
+    waiter = asyncio.create_task(lease.acquire("b", interactive=True, timeout_s=5))
+    await asyncio.sleep(0)
+    lease.release(first)
+    clock.now = 20
+    await lease.acquire("c", interactive=True, timeout_s=1)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(waiter, timeout=5)
+
+
 async def test_try_take_never_jumps_a_waiting_call_nor_takes_a_used_slot() -> None:
     lease = SlotLease(1, ttl_s=60)
     held = await lease.acquire("a", interactive=True, timeout_s=1)
