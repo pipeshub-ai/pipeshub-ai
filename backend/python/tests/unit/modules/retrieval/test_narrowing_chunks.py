@@ -269,9 +269,15 @@ class TestChunksRunOneSearchEach:
         seen = []
         sink = object()
 
-        async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+        deadlines: list[object] = []
+
+        async def once(
+            *a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, _deadline: object = None,
+            **k: object,
+        ) -> dict:
             if _chunk_sink is not None:
                 _chunk_sink["narrowing"] = plan
+            deadlines.append(_deadline)
             seen.append((tuple(_narrowing.values) if _narrowing else ("c1",), a, dict(k)))
             vals = seen[-1][0]
             return _answer([_hit(f"p{vals[0]}", 0.5, f"r{vals[0]}")])
@@ -290,6 +296,8 @@ class TestChunksRunOneSearchEach:
                 # One call: every chunk is admitted under the same call id and reports to the same sink.
                 "cache_pin": "pin-1", "call_id": "call-1", "admission_sink": sink,
             }
+        # Every search the chunks make ends its review before the one deadline they share.
+        assert len(set(deadlines)) == 1 and isinstance(deadlines[0], float)
 
     @pytest.mark.asyncio
     async def test_a_final_search_that_finds_nothing_keeps_the_merged_answer(self, service) -> None:

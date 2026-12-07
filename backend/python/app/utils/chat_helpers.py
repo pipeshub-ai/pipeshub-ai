@@ -2967,6 +2967,9 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
         return
 
     record_id_to_vrid = await graph_provider.get_virtual_record_ids_for_record_ids(list(related_record_ids))
+    if withheld:
+        # Resolved again for the fetch: a table moved onto a withheld id since it was named adds nothing.
+        record_id_to_vrid = {rid: vrid for rid, vrid in record_id_to_vrid.items() if vrid not in withheld}
     logger.debug("FK enrichment: resolved %d record_ids to virtual_record_ids", len(record_id_to_vrid))
 
     # Build set of vrids already in flattened_results

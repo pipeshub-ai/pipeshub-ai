@@ -195,6 +195,8 @@ class _PublicationScope:
 DEFAULT_SEARCH_LIMIT = 20
 #: Seconds one search may spend running chunked narrowing (the chunks after the first are skipped past it, and the answer says it may be incomplete).
 _NARROWING_REQUEST_SECONDS = 30.0
+#: Seconds a chunk's review ends before that deadline: the chunk waits for its review, then still has to hand back its hits.
+_REVIEW_SETTLE_MARGIN_SECONDS = 1.0
 
 
 class _ChunkSink(dict):
@@ -993,7 +995,9 @@ class RetrievalService:
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
-        first_run = spawn_in_request(self._search_with_filters_once(*args, **opts, _chunk_sink=sink), name="narrowing-first-chunk")
+        first_run = spawn_in_request(
+            self._search_with_filters_once(*args, **opts, _chunk_sink=sink, _deadline=deadline), name="narrowing-first-chunk",
+        )
         chunked = spawn_in_request(sink.chunked.wait(), name="narrowing-chunked")
         try:
             await asyncio.wait({first_run, chunked}, return_when=asyncio.FIRST_COMPLETED)
@@ -1024,7 +1028,7 @@ class RetrievalService:
                 break
             try:
                 answers.append(await asyncio.wait_for(
-                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing), timeout=remaining,
+                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing, _deadline=deadline), timeout=remaining,
                 ))
             except asyncio.TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
@@ -1045,6 +1049,7 @@ class RetrievalService:
             final = await asyncio.wait_for(
                 self._search_with_filters_once(
                     *args, **opts, _narrowing=dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
+                    _deadline=deadline,
                 ), timeout=remaining,
             )
         except asyncio.TimeoutError:
@@ -1071,8 +1076,10 @@ class RetrievalService:
         admission_sink: list[SearchAdmission] | None = None,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
+        _deadline: float | None = None,
     ) -> dict[str, Any]:
-        """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
+        """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk).
+        ``_deadline``: the chunked narrowing's, on ``review_clock``; a run under it ends its review before it."""
         call_id = call_id or uuid.uuid4().hex
         review: _ReviewRun | None = None
 
@@ -1437,17 +1444,20 @@ class RetrievalService:
                         Status.PERMISSION_CHECK_UNAVAILABLE,
                     )
 
+            # A search that found nothing still admitted its scope: a review may name a record it would admit.
+            if admission_sink is not None:
+                admission_sink.append(admission)
             if not search_results:
                 self.logger.debug("No search results found")
                 return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
 
-            if admission_sink is not None:
-                admission_sink.append(admission)
+            under_chunks = _narrowing is not None or (_chunk_sink is not None and _chunk_sink.get("narrowing") is not None)
             # Only the hits this search admitted: a point the store returned outside its own filter is not one.
             review = self._start_review(
                 admission,
                 [h for h in search_results if isinstance(h, dict) and hit_record_id(h) in accessible_virtual_id_to_record_id],
                 call_id, review_clock(),
+                not_after=_deadline if under_chunks else None,
             )
 
             plain_points: set[Any] = set()
@@ -3186,6 +3196,7 @@ class RetrievalService:
 
     def _start_review(
         self, admission: SearchAdmission, hits: list[dict[str, Any]], call_id: str, known_at: float,
+        *, not_after: float | None = None,
     ) -> _ReviewRun | None:
         """Start ``edition_services.review_search`` on the admitted hits as soon as they are known (``known_at``),
         beside the rest of the search, when ``edition_services.review_search_budget`` gives it time; none: no review
@@ -3196,12 +3207,19 @@ class RetrievalService:
             self.logger.warning("search.review_unavailable reason=%s", deadline.failure)
         if deadline.at is None:
             return None
+        at = deadline.at
+        if not_after is not None:
+            # A chunk waits for its review: a review past the chunks' deadline would get the chunk, hits and all, cut.
+            at = min(at, not_after - _REVIEW_SETTLE_MARGIN_SECONDS)
+            if at <= known_at:
+                self.logger.warning("search.review_unavailable reason=%s", "deadline")
+                return None
         task = spawn_in_request(
-            self._offer_review(admission, copy.deepcopy(hits), call_id, deadline.at), name="search.review",
+            self._offer_review(admission, copy.deepcopy(hits), call_id, at), name="search.review",
         )
         return _ReviewRun(
-            task, admission, deadline.at,
-            spawn_in_request(stamped_answer(task, deadline.at), name="search.review.deadline"),
+            task, admission, at,
+            spawn_in_request(stamped_answer(task, at), name="search.review.deadline"),
         )
 
     async def _offer_review(

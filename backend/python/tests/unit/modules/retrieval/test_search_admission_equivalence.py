@@ -441,13 +441,14 @@ async def test_a_caller_that_reviews_gets_the_searchs_admission_and_the_hits_do_
             time_range=req.time_range, caller_user_id="c" if req.delegated else None, admission_sink=sink,
         )
         assert {r["metadata"]["virtualRecordId"] for r in result.get("searchResults", [])} == plain == expected
+        # One admission per search that ran its query, hits or not; a search stopped before it (nothing in scope) has none.
+        assert len(sink) <= 1, f"seed={seed}"
+        for admission in sink:
+            assert set((await admission.admit(VRIDS)).records) == expected, f"seed={seed}"
         if expected:
             assert len(sink) == 1, f"seed={seed}: one admission per search that found hits"
-            assert set((await sink[0].admit(VRIDS)).records) == expected
             copies = (await sink[0].admit(VRIDS)).copies
             assert set(copies) == expected and all(copies[v] for v in expected), "every admitted record has its copies"
-        else:
-            assert sink == []
     finally:
         for patcher in service._patches:
             patcher.stop()
@@ -840,3 +841,62 @@ def test_the_admission_reads_a_vector_narrowing_as_the_query_applies_it(
     from app.modules.retrieval.selection_scope import VectorNarrowing
 
     assert _narrowed_vrids(None if narrowing is None else VectorNarrowing(**narrowing)) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _has_hits(s)][:5])
+async def test_a_search_whose_query_matched_nothing_still_hands_over_its_admission(service: Any, seed: int) -> None:  # noqa: ANN401
+    """A review may name, for a requery or a disclosure, a record this search's scope admits though its query matched
+    nothing: the search's admission is handed over all the same."""
+    world, req = _world(seed)
+    _install(service, world, req, [])
+    try:
+        expected = reference(world, req)
+        service._execute_parallel_searches = AsyncMock(return_value=[])
+        sink: list[Any] = []
+        groups = _filters(req)
+        if req.group:
+            groups["recordGroups"] = [req.group]
+        if req.entity_vrids is not None:
+            groups["entityFilters"] = {"ids": ["e1"]}
+        result = await service.search_with_filters(
+            queries=["q"], user_id="u", org_id=ORG, filter_groups=groups or None, limit=20,
+            virtual_record_ids_from_tool=list(req.caller_vrids) if req.caller_vrids is not None else None,
+            time_range=req.time_range, caller_user_id="c" if req.delegated else None, admission_sink=sink,
+        )
+        assert result.get("searchResults", []) == []
+        assert len(sink) == 1, f"seed={seed}"
+        assert set((await sink[0].admit(VRIDS)).records) == expected, f"seed={seed}"
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_chunks_review_ends_inside_the_chunks_deadline_so_its_hits_are_kept(service: Any) -> None:  # noqa: ANN401
+    """Each chunk of a chunked narrowing waits for its review before it hands back its hits. A review given more time
+    than the chunks' deadline has left ends before it, and the chunk's hits reach the answer."""
+    import app.modules.retrieval.retrieval_service as mod
+    from app.modules.retrieval.retrieved_review import review_clock
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    seed = next(s for s in FIXED if _narrowable(s))
+    world, req = _world(seed)
+    _install(service, world, req, [])
+    try:
+        expected = sorted(reference(world, req))
+        narrowing = VectorNarrowing(key="virtualRecordId", values=expected[:1], chunks=[expected[:1], expected[1:2]])
+        review = _Review(lambda: asyncio.sleep(0))
+        from app import edition_services
+
+        started = review_clock()
+        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)), \
+                patch.object(edition_services, "review_search", review), \
+                patch.object(edition_services, "review_search_budget", lambda admission: 60.0), \
+                patch.object(mod, "_NARROWING_REQUEST_SECONDS", 3.0):
+            hits = await settle(_search(service, req))
+        assert expected[0] in hits, f"seed={seed}: the first chunk's hit was kept"
+        assert review.deadlines and all(d <= started + 3.0 for d in review.deadlines), review.deadlines
+    finally:
+        for patcher in service._patches:
+            patcher.stop()

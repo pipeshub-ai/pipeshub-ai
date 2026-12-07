@@ -26,7 +26,7 @@ import { accessCheckBreaker } from '../../../../../../src/modules/enterprise_sea
 type Row = ReaderRow & Record<string, unknown>
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
-const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const CHAT = 'bbbbbbbbbbbbbbbbbbbbbbbb'
 const DANA = 'd00000000000000000000001'
 const CAROL = 'c00000000000000000000002'
 const T0 = new Date('2026-10-01T10:00:00Z')
@@ -34,7 +34,7 @@ const T1 = new Date('2026-10-02T10:00:00Z')
 const appConfig: any = { aiBackend: 'http://ai.invalid', jwtSecret: 'test-jwt', scopedJwtSecret: 'test-scoped' }
 
 const session: ReaderSession = {
-  _id: ROOM,
+  _id: CHAT,
   orgId: ORG,
   userId: DANA,
   sharedWith: [{ userId: CAROL, accessLevel: 'write', addedAt: T0 }],
@@ -74,11 +74,11 @@ const card = storedCardForm({
 })
 
 const rows = (): Row[] => [
-  { _id: '000000000000000000000001', sessionId: ROOM, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
+  { _id: '000000000000000000000001', sessionId: CHAT, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
   // The card, on its own row as a turn stores it.
   {
     _id: '000000000000000000000003',
-    sessionId: ROOM,
+    sessionId: CHAT,
     orgId: ORG,
     messageType: 'tool_call',
     requestedBy: DANA,
@@ -88,7 +88,7 @@ const rows = (): Row[] => [
   },
   labelled({
     _id: '000000000000000000000002',
-    sessionId: ROOM,
+    sessionId: CHAT,
     orgId: ORG,
     messageType: 'bot_response',
     requestedBy: DANA,
