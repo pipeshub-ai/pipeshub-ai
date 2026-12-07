@@ -270,17 +270,20 @@ class TestZendeskSimFailure:
         w = zendesk_world
         assert succeeded(await w.start(desk()))
         before = await w.holdings()
-        w.faults(fault(MATRIX["GET /attachments/token"], code, max_times=KEEPS_FAILING))
         ext = next(r["externalRecordId"] for r in await w.records() if "_attachment_" in r["externalRecordId"]
                    and r["externalRecordId"].startswith("ticket_"))
+        whole = await w.stream(ext)
+        assert whole, "the fault-free download is empty"
+        w.faults(fault(MATRIX["GET /attachments/token"], code, max_times=KEEPS_FAILING))
         try:
             data = await w.stream(ext)
         except Exception:  # noqa: BLE001 - a refused download may surface as an HTTP error
             data = None
         assert w.clear_faults() >= 1
-        assert data is None or data != b"", "a refused download streamed an empty file as if it were the content"
+        assert data is None or data == whole, \
+            f"a refused download streamed {len(data or b'')} bytes as if they were the file ({len(whole)} bytes)"
         await w.assert_holdings_kept(before, f"after a download answered {code}")
-        assert await w.stream(ext), "the file could not be fetched once Zendesk answered again"
+        assert await w.stream(ext) == whole, "the file could not be fetched whole once Zendesk answered again"
         await w.assert_matches_source("after the downloads answered again")
 
     async def test_tc_zdsim_fail_012_streams_under_faults(self, zendesk_world: ZendeskWorld) -> None:

@@ -126,6 +126,10 @@ class TestZendeskSimAuth:
         assert succeeded(await w.start(desk()))
         assert zendesk_front["pipeshubsim.zendesk.com"] == zendesk_front["p1.zdusercontent.com"] == \
             zendesk_front["zendesk-tls"]
+        # Indexing downloads attachments later; stream them now so the download checks below do not race it.
+        for r in await w.records():
+            if "_attachment_" in r["externalRecordId"]:
+                assert await w.stream(r["externalRecordId"]), f"{r['externalRecordId']} streamed nothing"
         stats = w.sim.stats()
         assert stats["total_calls"] > 0 and stats["downloads"] > 0
         assert not w.source_problems()

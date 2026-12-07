@@ -10,7 +10,8 @@ part of Zendesk after a fault, what it did not reach is still in Zendesk and mus
 be gone after it.
 
 Each case: a first sync, checked strictly; the controls removed at the source; faults; a full sync, whose DENIED and
-MISSING fail the case and whose LEAK and STALE are tolerated (kept until the retry); the faults cleared; the next sync
+MISSING fail the case and whose LEAK and STALE are tolerated only as links that were already there (kept until the
+retry): nobody may read a record they could not read before the faulted sync; the faults cleared; the next sync
 (the full sync owed, or a full sync when none is owed), checked strictly. Every fault must fire.
 
   TC-ZDSIM-FS-001  No fault: the full sync unlinks what is gone (the controls) and nothing else [F]
@@ -48,6 +49,7 @@ async def run_case(w: ZendeskWorld, faults: list[dict[str, Any]], *, behaviours:
                    before_faults: Any = None, expect_incomplete: bool = True) -> None:
     assert succeeded(await w.start(desk(), behaviours=behaviours))
     await w.assert_matches_source("first sync")
+    held = await w.holdings()
     w.ops(*CONTROLS)
     rules = await before_faults(w) if before_faults else faults
     if rules:
@@ -64,6 +66,9 @@ async def run_case(w: ZendeskWorld, faults: list[dict[str, Any]], *, behaviours:
                and (p["type"] == "MISSING" or p["type"].startswith("DENIED") or p["type"].startswith("SIM_")
                     or p["type"] in ("DUPLICATE", "PARENT"))]
     assert not failing, f"a full sync that read part of Zendesk lost or misfiled: {failing[:10]} (outcome {faulted})"
+    after = await w.holdings()
+    gained = {who: sorted(after.get(who, set()) - seen) for who, seen in held.items() if after.get(who, set()) - seen}
+    assert not gained, f"a full sync that read part of Zendesk gave new access: {gained} (outcome {faulted})"
     if expect_incomplete and rules:
         assert owed or not succeeded(faulted), f"the incomplete full sync owes no other full sync"
     assert fired >= (1 if rules else 0)

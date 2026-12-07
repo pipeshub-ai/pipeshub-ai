@@ -432,11 +432,22 @@ class ZendeskWorld:
         if not self.connector_id:
             return
         for action in (lambda: self.client.toggle_sync(self.connector_id, enable=False),
+                       self._wait_stopped,
                        lambda: self.client.delete_connector(self.connector_id)):
             try:
                 action()
             except (PipeshubClientError, requests.RequestException):
                 logger.exception("Teardown of connector %s failed", self.connector_id)
+
+    def _wait_stopped(self, timeout: int = 300) -> None:
+        """After turning the connector off: wait until no run is left, so none reaches the next test's account."""
+        running = {AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value, AppStatus.QUEUED.value}
+        deadline = time.monotonic() + timeout
+        while self._connector().get("status") in running:
+            if time.monotonic() >= deadline:
+                logger.error("Connector %s still runs %ss after it was turned off", self.connector_id, timeout)
+                return
+            time.sleep(SYNC_POLL_SEC)
 
     def key(self, kind: str, name: str) -> int:
         return int(self.sim.expected()["keys"][kind][name])
