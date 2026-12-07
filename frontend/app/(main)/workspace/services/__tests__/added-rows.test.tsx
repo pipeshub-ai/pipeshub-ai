@@ -92,6 +92,28 @@ describe('Services › added rows', () => {
     expect(screen.queryByText('Sample check')).toBeNull();
   });
 
+  it('shows the main rows without waiting for the added checks', async () => {
+    fakeApi({
+      'GET /api/v1/health': healthy,
+      'GET /api/v1/health/services': healthy,
+      'GET /api/v1/health/services/extra': () => new Promise<never>(() => {}),
+    });
+    renderInTheme(<ServicesPage />);
+    const label = await screen.findByText(text.app.query.label);
+    expect(label.parentElement?.parentElement?.textContent).toContain(text.statusHealthy);
+  });
+
+  it('keeps an added check when the main services answer fails', async () => {
+    fakeApi({
+      'GET /api/v1/health': healthy,
+      'GET /api/v1/health/services': { status: 500, data: { message: 'down' } },
+      'GET /api/v1/health/services/extra': extraUnhealthy,
+    });
+    renderInTheme(<ServicesPage />);
+    const label = await screen.findByText('Sample check');
+    expect(label.parentElement?.parentElement?.textContent).toContain(text.statusUnhealthy);
+  });
+
   it('leaves the health store the gates read healthy while an added check is unhealthy', async () => {
     const api = fakeApi({
       'GET /api/v1/health': { status: 200, data: { status: 'healthy', services: {} } },
