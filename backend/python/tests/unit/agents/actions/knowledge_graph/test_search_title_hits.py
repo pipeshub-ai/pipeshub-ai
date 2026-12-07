@@ -326,28 +326,40 @@ async def test_hung_access_context_inside_unindexed_title_matches_times_out_clea
 ) -> None:
     import asyncio
 
+    from app.utils import request_deadline as deadline_mod
+
     log = logging.getLogger("test.title_hits.timeout")
     state = _state(AsyncMock(), logger=log)
     state["filters"] = {"apps": ["wiki"], "kb": []}
     blocked = asyncio.Event()
     started_cancel = asyncio.Event()
+    release_cleanup = asyncio.Event()
 
     async def hung_context(*_args: object, **_kwargs: object) -> object:
         try:
             await blocked.wait()
         except asyncio.CancelledError:
             started_cancel.set()
+            await release_cleanup.wait()
             raise
         raise AssertionError("hung_context should not complete without cancellation")
 
-    with (
-        caplog.at_level(logging.WARNING, logger=log.name),
-        patch.object(search_mod, "_TITLE_LOOKUP_TIMEOUT_SECONDS", 0.05),
-        patch.object(search_mod, "load_entity_access_context", side_effect=hung_context),
-    ):
-        result = await settle(search_mod._unindexed_title_matches(state, "Enterprise pricing", ["wiki"], log))
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger=log.name),
+            patch.object(search_mod, "_TITLE_LOOKUP_TIMEOUT_SECONDS", 0.05),
+            patch.object(search_mod, "load_entity_access_context", side_effect=hung_context),
+        ):
+            result = await settle(search_mod._unindexed_title_matches(state, "Enterprise pricing", ["wiki"], log))
 
-    assert result is None
-    await settle(started_cancel.wait())
-    failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING, *SENTINELS)
-    assert_text_free(caplog.records)
+        assert result is None
+        assert not release_cleanup.is_set()
+        await settle(started_cancel.wait())
+        assert deadline_mod._DETACHED_TIMED_OUT_TASKS
+        failure_line(caplog.records, "title_lookup.failed", "timeout", logging.WARNING, *SENTINELS)
+        assert_text_free(caplog.records)
+    finally:
+        release_cleanup.set()
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))
+    assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()

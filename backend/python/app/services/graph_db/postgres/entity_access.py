@@ -202,7 +202,10 @@ class EntityAccessMixin(PgBase):
         deadline = deadline_after_timeout(timeout)
 
         async def _load() -> dict[str, Any] | None:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(
+                user_id, raise_on_error=True,
+                **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+            )
             if not user:
                 return None
             uk = user["id"]

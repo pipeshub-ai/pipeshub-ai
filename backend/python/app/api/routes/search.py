@@ -587,6 +587,8 @@ def _finish_background_title_task(task: asyncio.Future[Any]) -> None:
 
 
 def _track_background_title_task(task: asyncio.Future[Any]) -> None:
+    if task in _BACKGROUND_TITLE_TASKS:
+        return
     _BACKGROUND_TITLE_TASKS.add(task)
     task.add_done_callback(_finish_background_title_task)
 
@@ -606,12 +608,14 @@ async def _cancel_and_drain_by_name(
     cleanup_wait = min(_BY_NAME_CLEANUP_WAIT_SECONDS, _by_name_wait_budget(left))
     if cutoff is not None:
         cleanup_wait = min(cleanup_wait, cutoff - time.monotonic())
-    if not task.done() and cleanup_wait > 0.0:
-        await asyncio.wait({task}, timeout=cleanup_wait)
-    if not task.done():
-        _track_background_title_task(task)
-    elif not task.cancelled():
-        task.exception()
+    try:
+        if not task.done() and cleanup_wait > 0.0:
+            await asyncio.wait({task}, timeout=cleanup_wait)
+    finally:
+        if not task.done():
+            _track_background_title_task(task)
+        elif not task.cancelled():
+            task.exception()
 
 
 def _unindexed_lookup_budget(left: float | None) -> tuple[float, float]:
@@ -646,8 +650,9 @@ async def _unindexed_matches(
         org_id = current_org_id()
         container = request.app.container
         access_timeout, total_timeout = _unindexed_lookup_budget(seconds_left())
-        if total_timeout <= 0:
+        if total_timeout <= 0 or access_timeout <= 0:
             raise TimeoutError("No time left for unindexed title lookup")
+        access_deadline = time.monotonic() + access_timeout
 
         async def _load_access() -> tuple[Any, Any] | None:
             store = await load_entity_vector_store(container, logger, org_id)
@@ -661,8 +666,12 @@ async def _unindexed_matches(
                 if user_key:
                     _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
                     source_ids += unreached_source_ids(scopes)
+            excluded_app_ids = await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger)
+            remaining_access = access_deadline - time.monotonic()
+            if remaining_access <= 0:
+                raise TimeoutError("No time left for unindexed title access lookup")
             timeout_kw = (
-                {"timeout": access_timeout}
+                {"timeout": remaining_access}
                 if accepts_timeout(get_entity_access_context)
                 else {}
             )
@@ -673,14 +682,14 @@ async def _unindexed_matches(
                 user_id=user_id,
                 source_ids=source_ids,
                 strict=bool(filter_groups.get(STRICT_SCOPE_FILTER_KEY)),
-                exclude_app_ids=await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger),
+                exclude_app_ids=excluded_app_ids,
                 filters=filter_groups,
                 **timeout_kw,
             )
             return store, context
 
         async def _lookup() -> list[UnindexedMatch]:
-            loaded = await asyncio.wait_for(_load_access(), timeout=access_timeout)
+            loaded = await asyncio.wait_for(_load_access(), timeout=max(0.0, access_deadline - time.monotonic()))
             if loaded is None:
                 return []
             store, context = loaded
@@ -740,6 +749,7 @@ async def search(
     guard = asyncio.timeout(deadline)
     stages: dict[str, list[float]] = {}
     by_name_task: asyncio.Future[list[UnindexedMatch] | None] | None = None
+    by_name_cancel_handed_off = False
     try:
         with collect_spans() as stages, deadline_after(deadline):
             async with guard, call_scope(
@@ -792,6 +802,7 @@ async def search(
                     results = _apply_result_limit(results, limit, body.query)
                 if by_name_task is not None:
                     if results.get("status_code") not in (200, 404):
+                        by_name_cancel_handed_off = True
                         await _cancel_and_drain_by_name(by_name_task, seconds_left())
                     else:
                         matches = None
@@ -806,6 +817,7 @@ async def search(
                         if by_name_task.done():
                             matches = by_name_task.result()
                         else:
+                            by_name_cancel_handed_off = True
                             await _cancel_and_drain_by_name(by_name_task, seconds_left(), cutoff=title_cutoff)
                             log_failure(
                                 logger,
@@ -865,7 +877,8 @@ async def search(
         raise HTTPException(status_code=500, detail=action_failed("run this search")) from e
     finally:
         if by_name_task is not None and not by_name_task.done():
-            by_name_task.cancel()
+            if not by_name_cancel_handed_off:
+                by_name_task.cancel()
             _track_background_title_task(by_name_task)
 
 

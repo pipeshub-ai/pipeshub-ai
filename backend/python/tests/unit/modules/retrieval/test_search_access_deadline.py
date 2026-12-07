@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -116,6 +117,33 @@ def service(
     return svc
 
 
+@contextlib.contextmanager
+def _trigger_access_timeout_after(started: asyncio.Event) -> Iterator[None]:
+    """Trigger ``await_bounded``'s timeout only after the target mock signals ``started``."""
+    real_wait = asyncio.wait
+
+    async def _gated_wait(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is None:
+            return await real_wait(fs, timeout=None, return_when=return_when)
+        waiter = asyncio.create_task(started.wait())
+        try:
+            done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            if waiter in done and not any(t in done for t in fs):
+                return set(), set(fs)
+            return {t for t in fs if t in done}, {t for t in fs if t not in done}
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+
+    with patch.object(asyncio, "wait", side_effect=_gated_wait):
+        yield
+
+
 async def _search(svc: RetrievalService) -> dict[str, object]:
     return await svc.search_with_filters(
         queries=["how do I roll back"], user_id="u1", org_id="o1",
@@ -221,6 +249,39 @@ async def test_container_query_failed_uses_bounded_record_id_fallback_and_respec
     assert unbounded["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
     assert service.graph_provider.get_accessible_virtual_record_ids.await_count == 0
 
+    # Disabled local access budget INSIDE a /search request deadline derives a finite fallback allowance.
+    mod._user_cache.clear()
+    req_fallback_calls: list[dict[str, object]] = []
+
+    async def req_bounded_vrid(**kwargs: object) -> dict[str, str]:
+        req_fallback_calls.append(dict(kwargs))
+        return {"vr1": "rec1"}
+
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(side_effect=req_bounded_vrid)
+    with (
+        deadline_mod.deadline_after(15.0),
+        patch.object(service, "_excluded_demo_apps", AsyncMock(return_value=frozenset())),
+    ):
+        req_bounded = await service.search_with_filters(
+            queries=["how do I roll back"], user_id="u1", org_id="o1", filter_groups={"apps": ["app1"]},
+        )
+    assert req_bounded["status"] == Status.SUCCESS.value
+    assert len(req_fallback_calls) == 1
+    assert req_fallback_calls[0]["raise_on_error"] is True
+    assert req_fallback_calls[0]["filters"] == {"apps": ["app1"]}
+    assert 0 < float(req_fallback_calls[0]["timeout"]) <= 15.0 - mod._RESPONSE_RESERVE_SECONDS
+
+    # Disabled local access budget with an expired /search request deadline fails closed without fallback.
+    mod._user_cache.clear()
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"vr1": "rec1"})
+    with (
+        deadline_mod.deadline_after(0.0),
+        patch.object(service, "_excluded_demo_apps", AsyncMock(return_value=frozenset())),
+    ):
+        req_expired = await _search(service)
+    assert req_expired["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert service.graph_provider.get_accessible_virtual_record_ids.await_count == 0
+
     # Budget exhaustion (including provider timeout burning the budget before returning query_failed) fails closed.
     mod._user_cache.clear()
     monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "2.0")
@@ -241,11 +302,13 @@ async def test_container_query_failed_uses_bounded_record_id_fallback_and_respec
 
     # Outer timeout fails closed and cleans up background access tasks without calling fallback.
     mod._user_cache.clear()
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    started = asyncio.Event()
     never = asyncio.Event()
     cancelled = asyncio.Event()
 
     async def hung_containers(*_args: object, **_kwargs: object) -> AccessibleContainers:
+        started.set()
         try:
             await never.wait()
         except asyncio.CancelledError:
@@ -255,15 +318,18 @@ async def test_container_query_failed_uses_bounded_record_id_fallback_and_respec
 
     service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_containers)
     try:
-        with patch.object(service, "_excluded_demo_apps", AsyncMock(return_value=frozenset())):
+        with (
+            patch.object(service, "_excluded_demo_apps", AsyncMock(return_value=frozenset())),
+            _trigger_access_timeout_after(started),
+        ):
             outer_timed_out = await settle(_search(service))
         assert outer_timed_out["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
         assert service.graph_provider.get_accessible_virtual_record_ids.await_count == 0
+        await settle(cancelled.wait())
     finally:
         never.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-    assert cancelled.is_set()
+        if mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
     assert mod._BACKGROUND_ACCESS_TASKS == set()
 
     # Container scope_mismatch keeps strict fallback with filters and exclusions.
@@ -336,35 +402,44 @@ async def test_container_backfill_gap_passes_timeout_to_vrid_and_fails_fast_on_t
 async def test_hung_post_vector_check_access_returns_503_with_access_span(
     service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
     service.graph_provider.get_accessible_containers = AsyncMock(
         return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
     )
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+    started = asyncio.Event()
     never = asyncio.Event()
 
     async def hung_check(*_args: object, **_kwargs: object) -> AccessCheck:
+        started.set()
         await never.wait()
         return AccessCheck(node_ids=frozenset())
 
     service.graph_provider.check_access = AsyncMock(side_effect=hung_check)
 
-    with collect_spans() as spans:
-        spans_at_vector: list[int] = []
+    try:
+        with collect_spans() as spans, _trigger_access_timeout_after(started):
+            spans_at_vector: list[int] = []
 
-        async def vector_hits(*_args: object, **_kwargs: object) -> list[list[SimpleNamespace]]:
-            spans_at_vector.append(len(spans["access"]))
-            return [[_point()]]
+            async def vector_hits(*_args: object, **_kwargs: object) -> list[list[SimpleNamespace]]:
+                spans_at_vector.append(len(spans["access"]))
+                return [[_point()]]
 
-        mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=vector_hits)
-        result = await settle(_search(service))
+            mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=vector_hits)
+            result = await settle(_search(service))
 
-    assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
-    assert result["status_code"] == 503
-    assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
-    assert service.graph_provider.check_access.await_count == 1
-    assert "access" in spans
-    assert spans_at_vector and len(spans["access"]) > spans_at_vector[0]
+        assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert result["status_code"] == 503
+        assert result["message"] == PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+        assert service.graph_provider.check_access.await_count == 1
+        assert "access" in spans
+        assert spans_at_vector and len(spans["access"]) > spans_at_vector[0]
+    finally:
+        never.set()
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))
 
 
 async def test_hung_search_lexical_access_budget_raises_permission_unavailable(
@@ -612,15 +687,17 @@ async def test_hung_post_vector_check_access_cleanup_returns_503_before_route_de
 ) -> None:
     from app.utils import request_deadline as deadline_mod
 
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
     service.graph_provider.get_accessible_containers = AsyncMock(
         return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
     )
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+    started = asyncio.Event()
     allow_cleanup = asyncio.Event()
     cleanup_started = asyncio.Event()
 
     async def hung_cleanup_check(*_args: object, **_kwargs: object) -> AccessCheck:
+        started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -632,19 +709,18 @@ async def test_hung_post_vector_check_access_cleanup_returns_503_before_route_de
     service.graph_provider.check_access = AsyncMock(side_effect=hung_cleanup_check)
 
     try:
-        with deadline_mod.deadline_after(15.0):
+        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started):
             async with asyncio.timeout(15.0):
                 result = await settle(_search(service))
         assert result["status_code"] == 503
         assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
         assert not allow_cleanup.is_set()
         assert len(deadline_mod._DETACHED_TIMED_OUT_TASKS) == 1
-        await asyncio.sleep(0)
-        assert cleanup_started.is_set()
+        await settle(cleanup_started.wait())
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if deadline_mod._DETACHED_TIMED_OUT_TASKS:
+            await settle(asyncio.gather(*list(deadline_mod._DETACHED_TIMED_OUT_TASKS), return_exceptions=True))
     assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()
 
 
@@ -653,11 +729,13 @@ async def test_hung_pre_vector_access_cleanup_returns_503_before_route_deadline(
 ) -> None:
     from app.utils import request_deadline as deadline_mod
 
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    started = asyncio.Event()
     allow_cleanup = asyncio.Event()
     cleanup_started = asyncio.Event()
 
     async def hung_cleanup_containers(*_args: object, **_kwargs: object) -> AccessibleContainers:
+        started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -669,19 +747,18 @@ async def test_hung_pre_vector_access_cleanup_returns_503_before_route_deadline(
     service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_cleanup_containers)
 
     try:
-        with deadline_mod.deadline_after(15.0):
+        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started):
             async with asyncio.timeout(15.0):
                 result = await settle(_search(service))
         assert result["status_code"] == 503
         assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
         assert not allow_cleanup.is_set()
         assert len(mod._BACKGROUND_ACCESS_TASKS) == 1
-        await asyncio.sleep(0)
-        assert cleanup_started.is_set()
+        await settle(cleanup_started.wait())
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
     assert mod._BACKGROUND_ACCESS_TASKS == set()
 
 
@@ -1561,3 +1638,116 @@ async def test_wider_retry_timeout_returns_503_when_attempt_zero_has_no_verified
     assert check_calls == 2
     assert kept["status"] == Status.SUCCESS.value
     assert [h["metadata"]["virtualRecordId"] for h in kept["searchResults"]] == ["vr1"]
+
+
+async def test_notice_timeout_stays_bounded_when_access_deadline_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    with mod._access_budget_scope(fresh=True):
+        assert mod._notice_timeout() == pytest.approx(mod._NOTICE_LOOKUP_TIMEOUT_SECONDS)
+
+    with deadline_mod.deadline_after(1.0), mod._access_budget_scope(fresh=True):
+        assert mod._notice_timeout() == pytest.approx(0.75)
+
+    with mod._access_budget_scope(fresh=True, cap_seconds=0.35):
+        assert mod._notice_timeout() == pytest.approx(0.20)
+        now[0] += 0.35
+        assert mod._notice_timeout() == 0.0
+
+
+async def test_narrowing_discarded_pass_does_not_publish_check_unavailable_to_shared_turn(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.retrieval import degraded_notice
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    plan = VectorNarrowing(key="recordGroupIds", values=["v1", "v2"], chunks=[["c1"], ["c2"]])
+    records_by_key = {
+        "rec1": dict(_RECORD),
+        "rec2": {**_RECORD, "_key": "rec2", "id": "rec2", "virtualRecordId": "vr2"},
+    }
+    service.graph_provider.get_records_by_record_ids = AsyncMock(
+        side_effect=lambda ids, _org: [records_by_key[i] for i in ids if i in records_by_key],
+    )
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
+    )
+
+    async def chunk_vectors(*_a: object, **_kw: object) -> list[list[SimpleNamespace]]:
+        must = (mock_vector_db_service.filter_collection.call_args.kwargs.get("must") or {})
+        if must.get("recordGroupIds") == ["c1"]:
+            return [[_point("vr1")]]
+        p2 = _point("vr2")
+        p2.payload["metadata"]["recordId"] = "rec2"
+        return [[p2]]
+
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=chunk_vectors)
+
+    check_calls = 0
+
+    async def timeout_on_chunk2(*_a: object, virtual_record_ids=(), **_kw: object) -> AccessCheck:
+        nonlocal check_calls
+        check_calls += 1
+        if check_calls == 2:
+            raise TimeoutError("chunk 2 timed out")
+        granted = {v: "rec1" for v in virtual_record_ids if v == "vr1"}
+        return AccessCheck(node_ids=frozenset(granted.values()), records_by_vrid=granted)
+
+    service.graph_provider.check_access = AsyncMock(side_effect=timeout_on_chunk2)
+    with (
+        degraded_notice.tracking(),
+        deadline_mod.deadline_after(50.0),
+        patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+    ):
+        kept = await service.search_with_filters(
+            queries=["how do I roll back"], user_id="u1", org_id="o1",
+            filter_groups={"projectApps": ["app1"]},
+        )
+        notices_when_kept = degraded_notice.access_notices()
+
+    assert kept["status"] == Status.SUCCESS.value
+    assert kept["narrowingIncomplete"] is True
+    assert [h["metadata"]["virtualRecordId"] for h in kept["searchResults"]] == ["vr1"]
+    assert notices_when_kept == []
+
+    # When a non-timeout 503 is selected as the final result, check_unavailable IS published once.
+    check_calls = 0
+
+    async def non_timeout_on_chunk2(*_a: object, virtual_record_ids=(), **_kw: object) -> AccessCheck:
+        nonlocal check_calls
+        check_calls += 1
+        if check_calls == 2:
+            raise PermissionVerificationUnavailableError("graph down")
+        granted = {v: "rec1" for v in virtual_record_ids if v == "vr1"}
+        return AccessCheck(node_ids=frozenset(granted.values()), records_by_vrid=granted)
+
+    service.graph_provider.check_access = AsyncMock(side_effect=non_timeout_on_chunk2)
+    with (
+        degraded_notice.tracking(),
+        deadline_mod.deadline_after(50.0),
+        patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+    ):
+        failed = await service.search_with_filters(
+            queries=["how do I roll back"], user_id="u1", org_id="o1",
+            filter_groups={"projectApps": ["app1"]},
+        )
+        notices_when_failed = degraded_notice.access_notices()
+
+    assert failed["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    assert failed["accessNotices"] == [{"code": "check_unavailable"}]
+    assert notices_when_failed == [{"code": "check_unavailable"}]

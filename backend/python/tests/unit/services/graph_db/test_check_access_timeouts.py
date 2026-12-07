@@ -1013,3 +1013,116 @@ async def test_neo4j_memoized_kh_access_v3_reuses_completed_result_without_dupli
             assert list(turn_tasks.keys()) == [("kh_access_v3", "uk1", "org1")]
         finally:
             await end_turn(turn_tasks)
+
+
+@pytest.mark.asyncio
+async def test_neo4j_connector_cache_loader_computes_remaining_timeout_at_invocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.config.constants.arangodb import PermissionModel
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+
+    clock = [100.0]
+    monkeypatch.setattr(tt_mod, "_monotonic", lambda: clock[0])
+
+    provider = _make_neo4j_access_provider()
+    seen_timeouts: list[float | None] = []
+
+    async def fake_all(_cid: str, *, timeout: float | None = None) -> dict[str, str]:
+        seen_timeouts.append(timeout)
+        return {"vr1": "r1"}
+
+    async def fake_user(
+        _uid: str, _oid: str, _cid: str, _mf: object, *, raise_on_error: bool = False, timeout: float | None = None,
+    ) -> dict[str, str]:
+        assert raise_on_error is True
+        seen_timeouts.append(timeout)
+        return {"vr2": "r2"}
+
+    async def compute_after_lock(_org: str, _cid: str, loader: object) -> dict[str, str]:
+        clock[0] += 1.5
+        return await loader()  # type: ignore[operator]
+
+    async def compute_user_after_lock(_org: str, _cid: str, _uid: str, loader: object) -> dict[str, str]:
+        clock[0] += 2.0
+        return await loader()  # type: ignore[operator]
+
+    cache = MagicMock()
+    cache.get_or_compute_app_connector = AsyncMock(side_effect=compute_after_lock)
+    cache.get_or_compute_user_connector = AsyncMock(side_effect=compute_user_after_lock)
+    provider.accessible_records_cache = cache
+    provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=fake_all)  # type: ignore[method-assign]
+    provider._get_virtual_ids_for_connector = AsyncMock(side_effect=fake_user)  # type: ignore[method-assign]
+
+    assert await provider._get_connector_virtual_ids_cached(
+        "u1", "org1", "app1", PermissionModel.APP_LEVEL.value, timeout=5.0,
+    ) == {"vr1": "r1"}
+    assert await provider._get_connector_virtual_ids_cached(
+        "u1", "org1", "app2", PermissionModel.RECORD_LEVEL.value, timeout=5.0,
+    ) == {"vr2": "r2"}
+    assert seen_timeouts == [pytest.approx(3.5), pytest.approx(3.0)]
+
+
+@pytest.mark.asyncio
+async def test_neo4j_kh_access_v3_rejects_zero_timeout_and_bounds_client_read() -> None:
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import for_org
+
+    provider = _make_neo4j_access_provider()
+    provider.client.execute_query = AsyncMock(return_value=[])
+
+    with for_org("org1", job="t"), pytest.raises(TimeoutError):
+        await provider.get_knowledge_hub_access_v3("uk1", "org1", timeout=0)
+    assert provider.client.execute_query.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_postgres_identity_lookup_forwards_timeout_ms_through_one() -> None:
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.org_context import for_org
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    seen_timeout_ms: list[int | None] = []
+
+    async def fake_run(fn: object, **kwargs: object) -> object:
+        seen_timeout_ms.append(kwargs.get("timeout_ms"))  # type: ignore[arg-type]
+        tx = MagicMock()
+        tx.fetchrow = AsyncMock(return_value={"doc": {"id": "uk1", "userId": "u1", "orgId": "org1"}})
+        tx.fetch = AsyncMock(return_value=[])
+        return await fn(tx)  # type: ignore[operator]
+
+    db = MagicMock()
+    db.run = AsyncMock(side_effect=fake_run)
+    provider = PostgresGraphProvider(logging.getLogger("test.pg_identity_timeout"), db, MagicMock())
+
+    with for_org("org1", job="t"):
+        # Untimed call keeps default (no timeout_ms passed).
+        untimed = await provider.get_user_by_user_id("u1")
+        assert untimed is not None and untimed["id"] == "uk1"
+        assert seen_timeout_ms[-1] is None
+
+        # Timed identity lookup forwards server-side timeout_ms through PgBase._one.
+        timed = await provider.get_user_by_user_id("u1", timeout=2.5)
+        assert timed is not None and timed["id"] == "uk1"
+        assert seen_timeout_ms[-1] is not None and 0 < seen_timeout_ms[-1] <= 2500
+
+        # Entity access context and container/vrid reads forward timeout_ms to the initial identity statement.
+        seen_timeout_ms.clear()
+        await provider.get_entity_access_context("u1", "org1", timeout=3.0)
+        assert len(seen_timeout_ms) >= 2
+        assert all(t is not None and 0 < t <= 3000 for t in seen_timeout_ms)
+
+        seen_timeout_ms.clear()
+        provider.get_knowledge_hub_access_context_v2 = AsyncMock(return_value={"gated_app_ids": []})  # type: ignore[method-assign]
+        await provider.get_accessible_containers("u1", "org1", timeout=3.0)
+        assert seen_timeout_ms and all(t is not None and 0 < t <= 3000 for t in seen_timeout_ms)
+
+        seen_timeout_ms.clear()
+        provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": [], "by_connector": {}})  # type: ignore[method-assign]
+        await provider.get_accessible_virtual_record_ids("u1", "org1", raise_on_error=True, timeout=3.0)
+        assert seen_timeout_ms and all(t is not None and 0 < t <= 3000 for t in seen_timeout_ms)

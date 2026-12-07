@@ -331,13 +331,13 @@ async def test_filter_accessible_virtual_record_ids_timeout_contract(monkeypatch
 
     # Normal success forwards remaining positive timeout and scope to check_access.
     clock[0] = 100.0
-    ok_provider, ok_state = _vrid_filter_provider()
+    ok_provider, ok_state = _vrid_filter_provider(user_fn=slow_user)
     res = await ok_provider.filter_accessible_virtual_record_ids(
         ["vr1", "vr1"], "u1", "org-1", scope_connector_ids=frozenset({"app1"}), timeout=5.0,
     )
     assert res == {"vr1": "rec1"}
     calls = ok_state["check_calls"]
     assert isinstance(calls, list) and len(calls) == 1
-    assert calls[0]["timeout"] == 5.0
+    assert calls[0]["timeout"] == pytest.approx(3.0)
     assert calls[0]["connector_ids"] == frozenset({"app1"})
     assert calls[0]["virtual_record_ids"] == ["vr1"]

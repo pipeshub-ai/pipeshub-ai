@@ -213,9 +213,10 @@ class _AccessBudget:
     @classmethod
     def from_request(cls, *, cap_seconds: float | None = None) -> "_AccessBudget":
         configured = search_access_deadline_seconds()
-        if configured is None:
-            return cls(total=None, deadline=None)
         now = time.monotonic()
+        cap_deadline = None if cap_seconds is None else now + max(0.0, cap_seconds)
+        if configured is None:
+            return cls(total=None, deadline=None, cap_deadline=cap_deadline)
         outer = seconds_left()
         effective_left = (
             outer
@@ -227,7 +228,6 @@ class _AccessBudget:
             if effective_left is None
             else min(configured, max(0.0, effective_left * _ACCESS_DEADLINE_SHARE))
         )
-        cap_deadline = None if cap_seconds is None else now + max(0.0, cap_seconds)
         return cls(total=total, deadline=now + total, cap_deadline=cap_deadline)
 
     def remaining_cap(self) -> float | None:
@@ -256,12 +256,35 @@ class _AccessBudget:
         left = max(self.deadline - time.monotonic(), floor)
         return self._bound_by_deadlines(left, with_reserve=True)
 
+    def fallback_timeout(self) -> tuple[float | None, bool]:
+        """Return ``(allowance, bounded)`` for a ``query_failed`` record-id fallback.
+
+        When the local access deadline is enabled, uses ``pre_vector_timeout()``.
+        When disabled, derives a finite allowance from remaining request/pass deadlines
+        (minus response reserve), or returns ``(None, False)`` if no finite deadline exists.
+        """
+        if self.deadline is not None:
+            return self.pre_vector_timeout(), True
+        bounds: list[float] = []
+        if (req_left := seconds_left()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+            bounds.append(max(0.0, req_left - reserve))
+        if (cap_left := self.remaining_cap()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, cap_left) * 0.25)
+            bounds.append(max(0.0, cap_left - reserve))
+        if not bounds:
+            return None, False
+        return max(0.0, min(bounds)), True
+
 
 _ACCESS_BUDGET: contextvars.ContextVar[_AccessBudget | None] = contextvars.ContextVar(
     "retrieval_access_budget", default=None,
 )
 _NOTICE_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "retrieval_notice_deadline", default=None,
+)
+_DEFER_UNAVAILABLE_NOTICE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "retrieval_defer_unavailable_notice", default=False,
 )
 
 
@@ -376,8 +399,8 @@ async def _run_access_call(
         )
 
 
-def _notice_timeout() -> float | None:
-    """Separate bounded allowance for optional access-status notices."""
+def _notice_timeout() -> float:
+    """Separate bounded allowance for optional access-status notices, independent of SEARCH_ACCESS_DEADLINE_SECONDS."""
     now = time.monotonic()
     bounds: list[float] = []
     if (notice_deadline := _NOTICE_DEADLINE.get()) is not None:
@@ -391,9 +414,7 @@ def _notice_timeout() -> float | None:
         bounds.append(max(0.0, cap_left - reserve))
     if bounds:
         return max(0.0, min(_NOTICE_LOOKUP_TIMEOUT_SECONDS, *bounds))
-    if budget is not None and budget.deadline is not None:
-        return _NOTICE_LOOKUP_TIMEOUT_SECONDS
-    return None
+    return _NOTICE_LOOKUP_TIMEOUT_SECONDS
 
 
 _BACKGROUND_ACCESS_TASKS: set[asyncio.Task[Any]] = set()
@@ -1215,20 +1236,30 @@ class RetrievalService:
                 for r in responses
             )
 
+        def _finish_narrowing(selected: dict[str, Any]) -> dict[str, Any]:
+            if selected.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value:
+                degraded_notice.note_access([{"code": "check_unavailable"}])
+            return selected
+
         async def _run_pass(narrowing_arg: VectorNarrowing, pass_budget: float) -> tuple[dict[str, Any], bool]:
             # Each later chunk/fusion pass gets a fresh access budget bounded by the remaining narrowing and request time.
-            with _access_budget_scope(fresh=True, cap_seconds=pass_budget) as budget:
-                try:
-                    answer = await await_bounded(
-                        self._search_with_filters_once(*args, **opts, _narrowing=narrowing_arg),
-                        pass_budget,
-                        timeout_message="Narrowing pass timed out",
-                    )
-                    return answer, bool(budget is not None and budget.timed_out)
-                except TimeoutError:
-                    if budget is not None and budget.completed_answer is not None:
-                        return budget.completed_answer, False
-                    raise
+            # Defer publishing check_unavailable to the shared chat turn until the outer narrowing loop selects the answer.
+            defer_token = _DEFER_UNAVAILABLE_NOTICE.set(True)
+            try:
+                with _access_budget_scope(fresh=True, cap_seconds=pass_budget) as budget:
+                    try:
+                        answer = await await_bounded(
+                            self._search_with_filters_once(*args, **opts, _narrowing=narrowing_arg),
+                            pass_budget,
+                            timeout_message="Narrowing pass timed out",
+                        )
+                        return answer, bool(budget is not None and budget.timed_out)
+                    except TimeoutError:
+                        if budget is not None and budget.completed_answer is not None:
+                            return budget.completed_answer, False
+                        raise
+            finally:
+                _DEFER_UNAVAILABLE_NOTICE.reset(defer_token)
 
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
         answers = [first]
@@ -1258,28 +1289,29 @@ class RetrievalService:
         # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
         # found all meet the alternative that found them.
         if candidates is None or (plan.key != "virtualRecordId" and not plan.alternatives) or merged.get("status") != Status.SUCCESS.value:
-            return merged
+            return _finish_narrowing(merged)
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).
         remaining = _pass_remaining()
         if remaining <= 0:
-            return {**merged, "narrowingIncomplete": True}
+            return _finish_narrowing({**merged, "narrowingIncomplete": True})
         try:
             final, final_timed_out = await _run_pass(
                 dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
                 remaining,
             )
         except TimeoutError:
-            return {**merged, "narrowingIncomplete": True}
+            return _finish_narrowing({**merged, "narrowingIncomplete": True})
         if (
             final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
             and final_timed_out
             and _has_verified_hits([merged])
         ):
-            return {**merged, "narrowingIncomplete": True}
+            return _finish_narrowing({**merged, "narrowingIncomplete": True})
         if final.get("status") != Status.SUCCESS.value:
-            return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
-        return join_flags(final, merged)
+            selected = join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
+            return _finish_narrowing(selected)
+        return _finish_narrowing(join_flags(final, merged))
 
     @_with_access_budget
     async def _search_with_filters_once(
@@ -2521,9 +2553,19 @@ class RetrievalService:
         )
         if containers.fallback_reason == "query_failed":
             budget = _ACCESS_BUDGET.get()
-            rem = None if budget is None else budget.pre_vector_timeout()
+            if budget is None:
+                req_left = seconds_left()
+                if req_left is None:
+                    rem, bounded = None, False
+                else:
+                    reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
+                    rem, bounded = max(0.0, req_left - reserve), True
+            else:
+                rem, bounded = budget.fallback_timeout()
+            if not bounded:
+                raise PermissionVerificationUnavailableError("Container access verification query failed")
             if rem is None or rem <= 0.0:
-                if budget is not None and rem is not None:
+                if budget is not None:
                     budget.timed_out = True
                 raise PermissionVerificationUnavailableError("Container access verification query failed")
             self.logger.warning(
@@ -2531,7 +2573,20 @@ class RetrievalService:
                 user_id,
                 org_id,
             )
-            return None, await _legacy(), user
+            if budget is not None and budget.deadline is not None:
+                return None, await _legacy(), user
+            fallback_budget = _AccessBudget(
+                total=rem,
+                deadline=time.monotonic() + rem,
+                cap_deadline=budget.cap_deadline if budget is not None else None,
+            )
+            token = _ACCESS_BUDGET.set(fallback_budget)
+            try:
+                return None, await _legacy(), user
+            finally:
+                if budget is not None and fallback_budget.timed_out:
+                    budget.timed_out = True
+                _ACCESS_BUDGET.reset(token)
         if containers.fallback_reason:
             # A data-readiness condition, not a rollout switch: an app whose
             # vector membership arrays were never built cannot be filtered by
@@ -3951,7 +4006,7 @@ class RetrievalService:
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status
-        if status is Status.PERMISSION_CHECK_UNAVAILABLE:
+        if status is Status.PERMISSION_CHECK_UNAVAILABLE and not _DEFER_UNAVAILABLE_NOTICE.get():
             # A chat run that hit this says so on its final answer too, like the other notices.
             degraded_notice.note_access([{"code": "check_unavailable"}])
 

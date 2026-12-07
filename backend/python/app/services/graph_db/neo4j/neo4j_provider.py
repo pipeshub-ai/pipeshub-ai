@@ -10382,13 +10382,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         filter or time range, so the caller must have ruled both out.
         """
         deadline = deadline_after_timeout(timeout)
+
+        def _rem_kw() -> dict[str, float]:
+            return {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
+
         try:
-            rem_kw = {"timeout": remaining_timeout(deadline)} if deadline is not None else {}
             if permission_model == PermissionModel.APP_LEVEL.value:
                 return await self.accessible_records_cache.get_or_compute_app_connector(
                     org_id,
                     connector_id,
-                    lambda: self._get_all_virtual_ids_for_connector(connector_id, **rem_kw),
+                    lambda: self._get_all_virtual_ids_for_connector(connector_id, **_rem_kw()),
                 )
             return await self.accessible_records_cache.get_or_compute_user_connector(
                 org_id,
@@ -10398,7 +10401,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # loader returns, so a swallowed failure would be kept as "this
                 # user can reach nothing here" until the entry expires.
                 lambda: self._get_virtual_ids_for_connector(
-                    user_id, org_id, connector_id, None, raise_on_error=True, **rem_kw,
+                    user_id, org_id, connector_id, None, raise_on_error=True, **_rem_kw(),
                 ),
             )
         except Exception as e:
@@ -10616,7 +10619,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             async def compute() -> AccessibleContainers:
                 nonlocal ran_own
                 ran_own = True
-                compute_budget = remaining_timeout(deadline) if deadline is not None else None
+                try:
+                    compute_budget = remaining_timeout(deadline) if deadline is not None else None
+                except TimeoutError as exc:
+                    raise _TransientContainers(
+                        AccessibleContainers(fallback_reason="query_failed"),
+                        timed_out=True,
+                        deadline=deadline,
+                    ) from exc
                 timeout_kw = {"timeout": compute_budget} if compute_budget is not None else {}
                 timed_out: list[bool] = []
                 found = await self._get_accessible_containers(
@@ -22405,12 +22415,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "kh v3 access query:\n%s\nparams=%s",
             query, {"user_key": user_key, "org_id": org_id},
         )
+        deadline_after_timeout(timeout)
+        limit_kw = {"timeout": timeout} if timeout is not None else {}
         try:
-            rows = await self.client.execute_query(
-                query,
-                parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
-                **({"timeout": timeout} if timeout is not None else {}),
+            rows = await run_with_read_timeout(
+                self.client.execute_query(
+                    query,
+                    parameters={"user_key": user_key, "org_id": org_id},
+                    txn_id=transaction, plain=True,
+                    **limit_kw,
+                ),
+                timeout,
             )
         except Exception:
             raise

@@ -242,18 +242,29 @@ class IdentityMixin(PgBase):
     # ---- users and orgs ------------------------------------------------------------------------------------------
     @org_optional
     @_soft(None, flag=True)
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False,
-                                  org_id: str | None = None) -> dict | None:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False,
+        org_id: str | None = None, timeout: float | None = None,
+    ) -> dict | None:
         if org_id == "" or not self._mine(org_id):      # an empty org matches no user, as on the other stores
             return None
         org = current_org_id()
+        deadline = deadline_after_timeout(timeout)
+        rem = remaining_timeout(deadline)
+        limit_kw = {"timeout_ms": timeout_to_ms(rem)} if rem is not None else {}
         # Only the user's own row in this org (its orgId names it, graph_0031): another org's user gets nothing here, as on the other stores.
         if isinstance(user_id, str) and 0 < len(user_id) <= 200:      # the vetted read of graph_0004
-            d = await self._one("/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)", user_id)
+            read = self._one(
+                "/* pipeshub:graph.user_by_user_id */ SELECT node_id, doc FROM graph.user_by_user_id($1)",
+                user_id, **limit_kw,
+            )
         else:
-            d = await self._one("/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
-                                " AND doc->>'orgId' = $1 LIMIT 1",
-                                org, user_id)
+            read = self._one(
+                "/* pipeshub:graph.get_user_by_user_id */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND doc->>'userId' = $2"
+                " AND doc->>'orgId' = $1 LIMIT 1",
+                org, user_id, **limit_kw,
+            )
+        d = await run_with_read_timeout(read, rem)
         return _arango(d, "users") if d else None
 
     @_soft(None, flag=True)

@@ -601,7 +601,10 @@ class PermissionsMixin(PgBase):
             deadline = deadline_after_timeout(timeout)
 
             async def _fetch() -> AccessibleContainers | list[Any]:
-                user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+                user = await self.get_user_by_user_id(
+                    user_id, raise_on_error=True,
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
                 user_key = (user or {}).get("id") or (user or {}).get("_key")
                 if not user_key:
                     return AccessibleContainers(fallback_reason="user_not_found")
@@ -925,7 +928,10 @@ class PermissionsMixin(PgBase):
             deadline = deadline_after_timeout(timeout)
 
             async def _resolve() -> dict[str, str]:
-                user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+                user = await self.get_user_by_user_id(
+                    user_id, raise_on_error=raise_on_error,
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
                 user_key = (user or {}).get("id") or (user or {}).get("_key")
                 if not user_key:
                     return {}

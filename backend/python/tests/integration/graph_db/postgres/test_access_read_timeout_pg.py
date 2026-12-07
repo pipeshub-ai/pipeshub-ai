@@ -55,7 +55,7 @@ async def _seed_access_world(w: World) -> tuple[str, str, str]:
 
 
 async def test_access_reads_honor_positive_zero_and_cross_org_bounds_on_postgres(
-    w: World, pg_db,
+    w: World, pg_db, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     uid, rg_id, vrid = await _seed_access_world(w)
 
@@ -102,6 +102,24 @@ async def test_access_reads_honor_positive_zero_and_cross_org_bounds_on_postgres
     with pytest.raises(DbTimeout):
         async with pg_db.uow(timeout_ms=50) as tx:
             await tx.fetchval("SELECT pg_sleep(1)")
+
+    # Provider-level positive timeout enforcement: inject a controlled stall inside the provider's
+    # own unit of work so PostgreSQL's statement_timeout stops get_entity_access_context.
+    real_run = w.p._db.run
+
+    async def stalled_run(fn: object, *args: object, **kwargs: object) -> object:
+        async def stalled_fn(tx: object) -> object:
+            await tx.fetchval("SELECT pg_sleep(1)")  # type: ignore[attr-defined]
+            return await fn(tx)  # type: ignore[operator]
+
+        return await real_run(stalled_fn, *args, **kwargs)
+
+    monkeypatch.setattr(w.p._db, "run", stalled_run)
+    try:
+        with pytest.raises(DbTimeout):
+            await w.p.get_entity_access_context(uid, w.org, timeout=0.05)
+    finally:
+        monkeypatch.setattr(w.p._db, "run", real_run)
 
     # Missing / different org never leaks records or groups even with a valid timeout.
     other_org = _org()
