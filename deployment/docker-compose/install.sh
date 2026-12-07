@@ -911,6 +911,11 @@ apply_ai_mode() {
     [[ -n "$mode" ]] || return 0
     url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
     [[ "$url" == "http://local-llm:8080/v1" ]] && url=""
+    # A saved URL gets the check --model-url gets (a hand edit of .env could point it anywhere), before any request.
+    if [[ -n "$url" ]]; then
+      local refusal
+      refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
+    fi
   fi
   # The bundled server reads its key with this group: checked before anything is written.
   if [[ "$mode" == cpu && -z "$url" ]]; then
@@ -923,15 +928,15 @@ which you are not in, or which cannot be checked. Re-run with sudo (the key then
 user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
     # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
-    # memory from the other services or kills them. Sizes Compose takes but this cannot read are left to Docker.
+    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
     local limit_mb
-    if limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")"; then
-      (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
+    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
+is not a size (a number with an optional b, k, m or g, such as 12G). Fix it in .env or unset it (default 12G)."
+    (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
 ${LOCAL_LLM_RESIDENT_MB} MB the local model holds in memory (it gets no swap). Raise it in .env or unset it (default 12G)."
-      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+    (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
 than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
 Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
-    fi
   fi
   PIPESHUB_AI_MODE="$(ai_mode_floor)"
   export PIPESHUB_AI_MODE
@@ -4020,12 +4025,16 @@ export_requested_image_source
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
 # otherwise only surface as a cryptic Docker error at container start. Only
-# checked for the G/M-suffixed forms documented in env.template — anything
-# else (e.g. -1, plain byte counts) is left to Docker's own validation.
+# checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
+# Docker's own validation.
+# Whole MiB (rounded down) in a size as Compose reads it: a number, decimals allowed, then b, k, m, g or t with or
+# without a trailing b, in any case; a bare number is bytes. Status 1 for anything else.
 _parse_mem_mb() {
-  [[ "$1" =~ ^([0-9]+)[gG]$ ]] && { echo $(( ${BASH_REMATCH[1]} * 1024 )); return; }
-  [[ "$1" =~ ^([0-9]+)[mM]$ ]] && { echo "${BASH_REMATCH[1]}"; return; }
-  return 1
+  local v
+  v="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+  [[ "$v" =~ ^([0-9]+(\.[0-9]+)?)([kmgt]?)b?$ ]] || return 1
+  awk -v n="${BASH_REMATCH[1]}" -v u="${BASH_REMATCH[3]}" \
+    'BEGIN { f = u == "t" ? 1048576 : u == "g" ? 1024 : u == "m" ? 1 : u == "k" ? 1 / 1024 : 1 / 1048576; printf "%d\n", n * f }'
 }
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""

@@ -2572,6 +2572,21 @@ EOF
   check "the refusal says the machine is too small" "$out" "less than the local model's LOCAL_LLM_MEMORY_LIMIT (100000G)"
   (cd "$work" && LOCAL_LLM_MEMORY_LIMIT=9G bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
     && pass "a model memory limit that holds the model is accepted" || fail "a model memory limit that holds the model is accepted"
+  # Every unit Compose reads gets the floor: a size written another way must not slip under it.
+  for v in 4gb 4096mb 4000000000 5.5g 4194304k 5.9GB; do
+    out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+      && fail "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" \
+      || check "LOCAL_LLM_MEMORY_LIMIT=$v is below the floor" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is below the"
+  done
+  for v in 6g 6.5G 8192m 12G 12gb 8589934592; do
+    (cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
+      && pass "LOCAL_LLM_MEMORY_LIMIT=$v is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=$v is accepted"
+  done
+  for v in lots 6GiB -1 1e10 6.g; do
+    out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT="$v" bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+      && fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" \
+      || check "LOCAL_LLM_MEMORY_LIMIT=$v is refused as not a size" "$out" "LOCAL_LLM_MEMORY_LIMIT ($v) is not a size"
+  done
 )
 
 # --ai-mode cpu as root: the key file goes to the model server's own user (10001), 0600, and the server runs with
@@ -2672,6 +2687,20 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://8.8.8.8:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)" \
     && fail "a public --model-url is refused" || check "a public --model-url is refused" "$out" "refusing --model-url http://8.8.8.8:8080/v1"
   [[ "$(cat "$work/.env")" != *"8.8.8.8"* ]] && pass "a refused --model-url writes nothing" || fail "a refused --model-url writes nothing"
+  # A re-run without --ai-mode applies the saved URL again: a hand edit to a public address is refused before any
+  # request goes to it.
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://8.8.8.8:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  mkdir -p "$work/bin"; printf '#!/bin/sh\necho "curl $*" >>"%s/curl.log"\nexit 7\n' "$work" >"$work/bin/curl"; chmod +x "$work/bin/curl"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
+    && fail "a saved public model URL is refused on a re-run" \
+    || check "a saved public model URL is refused on a re-run" "$out" "refusing the saved PIPESHUB_LOCAL_LLM_URL http://8.8.8.8:8080/v1"
+  [[ "$(cat "$work/curl.log" 2>/dev/null)" != *"8.8.8.8"* ]] && pass "a refused saved URL is never requested" \
+    || fail "a refused saved URL is never requested"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only >/dev/null 2>&1) \
+    && pass "a saved private model URL is kept on a re-run" || fail "a saved private model URL is kept on a re-run"
+  check "the kept URL is still the one saved" "$(cat "$work/.env")" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  printf "$base_env" >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:8080/v1 --yes --print-env-only 2>&1)"
   check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"
   out="$(cd "$work" && bash ./install.sh --model-url http://10.1.2.3:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)"
