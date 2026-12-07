@@ -193,6 +193,17 @@ def _evidence_table_keeps_caption_out(r: LayoutRegion, a: LayoutRegion) -> bool:
     )
 
 
+def _evidence_table_kept_apart(r: LayoutRegion, a: LayoutRegion) -> bool:
+    """Two TABLE regions, one of them read by the order of evidence, are never merged: the union would be
+    re-extracted as one grid and lose the evidence decision (``from_evidence``, ``table_q``) of the table that
+    was accepted on its own. ``table_reconcile.apply`` already drops the legacy tables an evidence table overlaps,
+    and the tables found later are built from words outside it, so the other table is a neighbour, not a copy."""
+    return (
+        r.type == LayoutRegionType.TABLE and a.type == LayoutRegionType.TABLE
+        and (r.from_evidence or a.from_evidence)
+    )
+
+
 def _table_proximity_neighbor_allowed(
     r: LayoutRegion, a: LayoutRegion
 ) -> bool:
@@ -5791,6 +5802,8 @@ def _resolve_overlaps(
             return False
         # A heading split off its paragraph opens a section; folding it back loses that.
         if r.heading or a.heading:
+            return False
+        if _evidence_table_kept_apart(r, a):
             return False
         # Same-column-side (gutter) gate; relaxed only for TABLE+TEXT
         # pairs within _GUTTER_RELAX_GAP (see _gutter_relax_merge_pair).

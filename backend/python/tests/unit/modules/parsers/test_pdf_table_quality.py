@@ -139,3 +139,54 @@ def test_a_line_on_the_edge_of_two_rows_counts_once_as_a_split_line() -> None:
                 [["a", "b"], ["a", "b"]], (xs[0], 0.0, xs[-1], 20.0))
     words = [word("straddling", 90.0, 6.0, 20.0)]  # centre 10: on the edge of both rows, across the cut at 100
     assert tq.defects(c, words, [], [], c.bbox)["word_split"] == 1
+
+
+def test_a_lattice_candidate_with_a_header_band_keeps_every_row_on_its_own_geometry() -> None:
+    from unittest.mock import patch
+
+    from app.modules.parsers.pdf import opencv_layout_analyzer as ola
+
+    buf = BytesIO()
+    cv = canvas.Canvas(buf, pagesize=letter)
+    cv.setFont("Helvetica", 8)
+    xs = [60.0, 160.0, 240.0]
+    for r, (a, b) in enumerate((("Name", "Value"), ("Item1", "10"), ("Item2", "20"))):
+        cv.drawString(xs[0] + 4, 700 - 20 * r, a)
+        cv.drawString(xs[1] + 4, 700 - 20 * r, b)
+    for r in range(4):
+        cv.line(xs[0], 710 - 20 * r, xs[-1], 710 - 20 * r)
+    for x in xs:
+        cv.line(x, 710, x, 650)
+    cv.showPage()
+    cv.save()
+    page = pdfplumber.open(BytesIO(buf.getvalue())).pages[0]
+    t = page.find_tables()[0]
+    # a header line taken out of row 0 goes above the row-aligned grid
+    band, body = [["Group", None]], [["Name", "Value"], ["Item1", "10"], ["Item2", "20"]]
+    with patch.object(ola, "_table_grid_and_band", return_value=(band, body)):
+        c = tq.candidate_from_table("lattice", 1, t)
+    assert c.grid == [*band, *body], "the published grid is unchanged"
+    assert len(c.rows) == len(c.cells) == 3, "one geometric row per drawn row"
+    assert [[txt for _, _, txt in row] for row in c.cells] == [["Group\nName", "Value"], ["Item1", "10"], ["Item2", "20"]]
+
+
+def _header_channels_cand(body_gap_x: tuple[float, float]) -> tuple[tq.Cand, list[dict]]:
+    # header: a 13 pt channel (50-63, narrow) and a 20 pt channel (90-110, wide: at least 2 line heights)
+    words = [word("Alpha", 0.0, 0.0, 50.0), word("Beta", 63.0, 0.0, 27.0), word("Gamma", 110.0, 0.0, 30.0),
+             word("aaa", 0.0, 12.0, body_gap_x[0]), word("bbb", body_gap_x[1], 12.0, 20.0)]
+    c = tq.Cand("t", 2, [(0.0, 10.0), (12.0, 22.0)], [[(0.0, 300.0, "Alpha Beta Gamma")], [(0.0, 300.0, "aaa bbb")]], 1,
+                [["Alpha Beta Gamma"], ["aaa bbb"]], (0.0, 0.0, 300.0, 22.0))
+    return c, words
+
+
+def test_one_body_gap_under_a_narrow_header_channel_is_not_a_strong_defect() -> None:
+    # the body gap (40-55) lines up with the narrow channel only; the wide channel has no body gap under it
+    c, words = _header_channels_cand((40.0, 55.0))
+    d = tq.defects(c, words, [], [], c.bbox)
+    assert d["under_split"] == 1 and not d["strong"]
+
+
+def test_one_body_gap_under_a_wide_header_channel_is_a_strong_defect() -> None:
+    c, words = _header_channels_cand((88.0, 105.0))
+    d = tq.defects(c, words, [], [], c.bbox)
+    assert d["under_split"] == 1 and d["strong"]

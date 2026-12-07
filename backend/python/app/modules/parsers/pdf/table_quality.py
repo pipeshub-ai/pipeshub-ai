@@ -84,18 +84,43 @@ def filled_set(line: Line, cuts: Sequence[float]) -> set[int]:
     return {col_of(s0 + 0.5, cuts) for s0, _, _ in segments(line)}
 
 
-def candidate_from_table(name: str, tier: int, t: Table) -> Cand:
-    """A candidate from a pdfplumber table; the text is whole words by centre, as the legacy path reads it."""
+def candidate_from_table(
+    name: str, tier: int, t: Table,
+    grid: list[list[str | None]] | None = None, row_of: Sequence[int] | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+) -> Cand:
+    """A candidate from a pdfplumber table; the text is whole words by centre, as the legacy path reads it.
+
+    ``grid`` (with ``row_of``, the table row each of its rows came from) is the grid as published when it is not
+    one row per table row: header lines taken out of row 0, a band split into records, trailing rows cut. The
+    geometry stays the drawn rows that the grid keeps; a drawn row's cells hold the text of every grid row that
+    came from it. ``bbox`` is the published extent (default: the table's)."""
     rows = list(t.rows)
+    if grid is None:
+        band, body = ola._table_grid_and_band(t)
+        grid = [*band, *body]
+        row_of = [0] * len(band) + list(range(len(body)))
+    if row_of is None or len(row_of) != len(grid) or any(not 0 <= r < len(rows) for r in row_of):
+        raise ValueError("row_of must name a table row for every grid row")
+    kept = sorted(set(row_of))
     tops = [min(c[1] for c in r.cells if c is not None) for r in rows]
     bands = [
         (tops[i], tops[i + 1] if i + 1 < len(rows) else max(c[3] for c in rows[i].cells if c is not None))
-        for i in range(len(rows))
+        for i in kept
     ]
-    xs = sorted({round(c[0], 1) for r in rows for c in r.cells if c is not None} | {round(c[2], 1) for r in rows for c in r.cells if c is not None})
-    grid = ola._table_grid_by_words(t)
-    cells = [[(c[0], c[2], str(v or "")) for c, v in zip(r.cells, g) if c is not None] for r, g in zip(rows, grid)]
-    return Cand(name, tier, bands, cells, max(1, len(xs) - 1), grid, tuple(float(v) for v in t.bbox))  # type: ignore[arg-type]
+    xs = sorted(
+        {round(c[0], 1) for i in kept for c in rows[i].cells if c is not None}
+        | {round(c[2], 1) for i in kept for c in rows[i].cells if c is not None}
+    )
+    cells = []
+    for i in kept:
+        mine = [g for g, r in zip(grid, row_of) if r == i]
+        cells.append([
+            (c[0], c[2], "\n".join(str(g[j]) for g in mine if j < len(g) and g[j] is not None and str(g[j]).strip()))
+            for j, c in enumerate(rows[i].cells) if c is not None
+        ])
+    box = bbox if bbox is not None else tuple(float(v) for v in t.bbox)
+    return Cand(name, tier, bands, cells, max(1, len(xs) - 1), grid, box)  # type: ignore[arg-type]
 
 
 def header_segments(line: Line, cuts: Sequence[float], body_lefts: dict[int, float]) -> list[tuple[float, list[Word]]]:
@@ -360,6 +385,7 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
     under = 0
     hch: list[tuple[float, float]] = []
     hl = 8.0
+    wide_hit = False
     if len(c.rows) >= 2:
         htop, hbot = c.rows[0]
         for ln in lines:
@@ -378,10 +404,14 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
                     ws = [w for w in ln["w"] if x0 - 0.5 <= cx(w) <= x1 + 0.5]
                     for a_, b_ in zip(ws, ws[1:]):
                         ga, gb = float(a_["x1"]), float(b_["x0"])
-                        if gb - ga >= UNDER_SPLIT_GAP * ln["h"] and any(min(gb, hb) > max(ga, ha) for ha, hb in hch):
-                            hit = True
+                        if gb - ga < UNDER_SPLIT_GAP * ln["h"]:
+                            continue
+                        matched = [(ha, hb) for ha, hb in hch if min(gb, hb) > max(ga, ha)]
+                        hit = hit or bool(matched)
+                        # the one-row exception holds only for the wide channel this gap lines up with
+                        wide_hit = wide_hit or any(hb - ha >= WIDE_HEADER_CHANNEL * hl for ha, hb in matched)
             under += hit
-    wide = under >= 1 and len(c.rows) >= 2 and any(b_ - a_ >= WIDE_HEADER_CHANNEL * hl for a_, b_ in hch)
+    wide = wide_hit
     d: dict[str, Any] = {
         "word_split": split, "xcross": f["xcross"], "fragment_rows": frag / max(1, len(c.cells) - 1), "under_split": under,
     }
