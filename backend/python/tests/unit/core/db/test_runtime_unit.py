@@ -1216,3 +1216,21 @@ async def test_reads_only_ends_with_its_block() -> None:
     with reads_only():
         assert _reads_only.get()
     assert not _reads_only.get()
+
+
+@pytest.mark.parametrize("unit", ["uow", "runtime_uow"])
+async def test_a_refused_write_on_a_new_event_loop_opens_no_pool(monkeypatch, unit: str) -> None:
+    from app.core.db import WritesRefused, uow
+    from app.core.db.uow import reads_only
+
+    db = _db()
+    db._pool, db._home_loop = _CountingPool(), object()  # type: ignore[assignment]  # this loop is a side loop
+
+    async def no_pool(**_: object) -> None:
+        pytest.fail("a refused write must not resolve a pool")
+
+    monkeypatch.setattr(db, "_pool_here", no_pool)
+    monkeypatch.setattr(uow, "_writes_refused", threading.Event())
+    with reads_only(), org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")), pytest.raises(WritesRefused):
+        async with getattr(db, unit)(write=True):
+            pytest.fail("body must not run")

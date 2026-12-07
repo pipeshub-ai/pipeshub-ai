@@ -377,6 +377,17 @@ def refuse_writes() -> None:
     _writes_refused.set()
 
 
+def writes_refused() -> bool:
+    """Whether this process (``refuse_writes``) or the work in hand (``reads_only``) may not write: the stores' own setup steps ask too."""
+    return _writes_refused.is_set() or _reads_only.get()
+
+
+def _refuse_a_write(write: bool) -> None:
+    # Before a pool is resolved: on a new event loop that would open a connection first, and a failing one would hide the refusal.
+    if write and writes_refused():
+        raise WritesRefused("this process serves reads only")
+
+
 @contextmanager
 def reads_only() -> Iterator[None]:
     """``refuse_writes`` for the work done inside this block only (its task and the tasks it starts), so a test can hold a read path to it."""
@@ -497,6 +508,7 @@ class KernelDB:
     @asynccontextmanager
     async def _open_org(self, *, write: bool, timeout_ms: int | None, isolation: str, lineage: bool, custom_plan: bool,
                       idempotent: bool, jobs: bool) -> AsyncIterator[Tx]:
+        _refuse_a_write(write)
         try:
             if jobs:
                 ctx = org_context.current_or_system()
@@ -527,6 +539,7 @@ class KernelDB:
     @asynccontextmanager
     async def _open_runtime(self, *, write: bool, timeout_ms: int | None, org: bool) -> AsyncIterator[Tx]:
         # Not tracked as the current unit: a key-value read may happen while an org unit is open (config lookups), on its own connection.
+        _refuse_a_write(write)
         org_id = (org_context.current().org_id or "") if org else ""
         pool = await self._pool_here(jobs=False)
         if pool is None:
@@ -597,8 +610,7 @@ class KernelDB:
                     custom_plan: bool = False, idempotent: bool = False) -> AsyncIterator[Tx]:
         if isolation not in _ISOLATION:
             raise ValueError(f"isolation must be one of {_ISOLATION}")
-        if write and (_writes_refused.is_set() or _reads_only.get()):
-            raise WritesRefused("this process serves reads only")
+        _refuse_a_write(write)
         if write and isolation != "read_committed":
             raise UnsupportedIsolation("write units of work run at read_committed only")
         tc = TIMEOUT_CLASSES[klass]

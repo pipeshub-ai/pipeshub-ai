@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -44,6 +45,7 @@ async def test_the_lifespan_refuses_writes_first_and_starts_nothing_but_the_plan
     monkeypatch.setattr(kh, "refuse_writes", lambda: calls.append("refuse_writes"))
     monkeypatch.setattr(kh, "register_viewer_scope_version", AsyncMock(side_effect=lambda *_: calls.append("viewer_scope")))
     monkeypatch.setattr(kh, "register_permission_epochs", AsyncMock(side_effect=lambda *_: calls.append("epochs")))
+    monkeypatch.setattr(kh, "check_main_redis_eviction_policy", AsyncMock(side_effect=lambda *_: calls.append("eviction")))
     keeper_started = asyncio.Event()
 
     async def keeper(provider, config_service, _logger) -> None:
@@ -68,10 +70,27 @@ async def test_the_lifespan_refuses_writes_first_and_starts_nothing_but_the_plan
         assert spawned == ["kh_plan_keeper"]
         assert app.state.graph_provider is graph and app.container is container
         assert len(asyncio.all_tasks() - tasks_before) == 1  # the plan keeper, and nothing started without spawn_detached
-        assert {"viewer_scope", "epochs"} <= set(calls)
+        assert {"viewer_scope", "epochs", "eviction"} <= set(calls)
         assert vars(app.state).keys() == {"config_service", "graph_provider"}
     config.close.assert_awaited_once()
     assert asyncio.all_tasks() - tasks_before == set()
+
+
+async def test_a_failed_config_close_is_logged_without_its_text(monkeypatch, caplog) -> None:
+    container = MagicMock()
+    container.data_store = AsyncMock(return_value=SimpleNamespace(graph_provider=object()))
+    container.config_service.return_value = SimpleNamespace(close=AsyncMock(side_effect=RuntimeError("SECRET-close-text")))
+    container.logger.return_value = logging.getLogger("test.kh_read")
+    monkeypatch.setattr(kh, "container", container)
+    for name in ("refuse_writes", "register_viewer_scope_version", "register_permission_epochs", "check_main_redis_eviction_policy"):
+        monkeypatch.setattr(kh, name, AsyncMock() if name != "refuse_writes" else MagicMock())
+    monkeypatch.setattr(kh, "_kh_plan_keeper", AsyncMock())
+    with caplog.at_level("WARNING"):
+        async with kh.lifespan(SimpleNamespace(state=SimpleNamespace())):
+            pass
+    records = [r for r in caplog.records if r.getMessage() == "kh_read.config_close_failed"]
+    assert records and records[0].exc_info is None
+    assert "SECRET" not in caplog.text and all("SECRET" not in str(vars(r)) for r in records)
 
 
 def test_the_module_runs_no_setup_step_of_the_connectors_service() -> None:
@@ -82,8 +101,11 @@ def test_the_module_runs_no_setup_step_of_the_connectors_service() -> None:
 class TestRun:
     @pytest.fixture(autouse=True)
     def _env(self, monkeypatch) -> None:
-        for var in ("KH_READ_WORKERS", "KH_READ_UVICORN_EXECED", "PIPESHUB_BIND_PORT", "PIPESHUB_BIND_HOST"):
+        for var in ("PIPESHUB_BIND_PORT", "PIPESHUB_BIND_HOST"):
             monkeypatch.delenv(var, raising=False)
+        # run_uvicorn writes these two; setenv records them for teardown even when they were unset (delenv of an unset one does not).
+        for var in ("KH_READ_WORKERS", "KH_READ_UVICORN_EXECED"):
+            monkeypatch.setenv(var, "")
 
     def test_several_workers_exec_the_uvicorn_cli_on_port_8089(self, monkeypatch) -> None:
         monkeypatch.setenv("KH_READ_WORKERS", "3")

@@ -29,11 +29,12 @@ from app.core.db.uow import (
     notify,
     refuse_writes,
     safe_request_id,
+    writes_refused,
 )
 
 __all__ = [
     "CapabilityError", "CommitOutcomeUnknown", "ConnectionLost", "DbConfig", "DbConfigError", "DbError", "DbTimeout",
     "DeadlockDetected", "FailedTransaction", "UowUsageError", "KernelDB", "LockTimeout", "OrgLimits", "PoolTimeout", "PrologueFailed", "ProfileEpochMismatch",
     "RetryableConflict", "SerializationConflict", "SessionRoleLeak", "TooManyConnections", "Tx", "UnsupportedIsolation", "WritesRefused", "notify", "refuse_writes",
-    "safe_request_id",
+    "safe_request_id", "writes_refused",
 ]

@@ -36,11 +36,13 @@ from app.containers.connector import _kh_plan_keeper  # noqa: E402
 from app.edition import check_runtime_settings  # noqa: E402
 from app.edition_containers import ConnectorAppContainer  # noqa: E402
 from app.edition_services import configure_app  # noqa: E402
+from app.modules.indexing.replay_set import check_main_redis_eviction_policy  # noqa: E402
 from app.services.permissions.wiring import (  # noqa: E402
     register_permission_epochs,
     register_viewer_scope_version,
 )
 from app.utils.process_hardening import mark_process_non_dumpable  # noqa: E402
+from app.utils import error_class  # noqa: E402
 from app.utils.time_conversion import get_epoch_timestamp_in_ms  # noqa: E402
 from app.utils.uvicorn_launcher import run_uvicorn, worker_count  # noqa: E402
 from app.utils.worker_scaling import set_process_worker_count  # noqa: E402
@@ -68,6 +70,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.container = container  # type: ignore[attr-defined]
     config_service = container.config_service()
     app.state.config_service = config_service
+    # It writes to the main Redis too (the viewer-scope cache), so it refuses an evicting one as the connectors service does.
+    await check_main_redis_eviction_policy(config_service, logger, "kh_read")
     app.state.graph_provider = data_store.graph_provider
     # The same permission caches the connectors service reads through, shared in Redis.
     await register_viewer_scope_version(config_service, logger)
@@ -83,7 +87,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await config_service.close()
         except Exception as e:
-            logging.getLogger(__name__).warning("kh_read.config_close_failed", exc_info=e)
+            error_class.log_failure(logger, "kh_read.config_close_failed", e, level=logging.WARNING, include_error_text=False)
 
 
 _app_dependencies = [Depends(ensure_org_context)] if ensure_org_context is not None else []
