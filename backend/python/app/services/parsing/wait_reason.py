@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from typing import Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import spawn_in_request
 from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 logger = logging.getLogger(__name__)
@@ -95,9 +96,12 @@ def note_parsing_capacity_wait() -> None:
     sink = _sink.get()
     if sink is None or sink.outstanding or sink.writes >= MAX_WRITES_PER_DELIVERY:
         return
+    write = _write(sink)
     try:
-        sink.task = asyncio.get_running_loop().create_task(_write(sink))
+        # Child work of this delivery: it keeps the delivery's context (and so its org) for the store call.
+        sink.task = spawn_in_request(write, name="parsing-capacity-wait-reason")
     except RuntimeError:  # no running loop: nothing can be written
+        write.close()
         return
     sink.writes += 1
     sink.outstanding = True

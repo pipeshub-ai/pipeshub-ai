@@ -9,6 +9,7 @@ shows a wait text only while the record is queued or in progress, and hides ever
 from __future__ import annotations
 
 import ast
+import copy
 import re
 from collections import Counter
 from pathlib import Path
@@ -375,6 +376,37 @@ SHOWN = {
 }
 
 
+def _field(part: ast.FormattedValue) -> str:
+    conversion = f"!{chr(part.conversion)}" if part.conversion != -1 else ""
+    spec = f":{ast.unparse(part.format_spec)[2:-1]}" if part.format_spec is not None else ""
+    return f"{{{ast.unparse(part.value)}{conversion}{spec}}}"
+
+
+class _FStrings(ast.NodeTransformer):
+    """Writes every f-string in one fixed quoting style.
+
+    ``ast.unparse`` quotes an f-string that has quotes inside its braces differently from one Python patch release to the
+    next (``f'a {', '.join(x)}'`` on one, ``f"a {', '.join(x)}"`` on another), so a key built from its output would only match
+    on the interpreter that wrote it. The tree is the same on all of them, so the text is built from the tree here: literal
+    parts as they are, each expression through ``ast.unparse``, in single quotes (double ones if a literal part has a single).
+    """
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> ast.AST:
+        self.generic_visit(node)
+        body = "".join(
+            part.value.replace("{", "{{").replace("}", "}}") if isinstance(part, ast.Constant) else _field(part)
+            for part in node.values
+            if isinstance(part, (ast.Constant, ast.FormattedValue))
+        )
+        quote = '"' if "'" in "".join(p.value for p in node.values if isinstance(p, ast.Constant)) else "'"
+        return ast.copy_location(ast.Name(id=f"f{quote}{body}{quote}", ctx=ast.Load()), node)
+
+
+def _text(node: ast.AST) -> str:
+    """``ast.unparse`` of the node, the same on every Python 3.12 patch release."""
+    return ast.unparse(_FStrings().visit(copy.deepcopy(node)))
+
+
 def scan() -> Counter[tuple[str, str, str]]:
     found: Counter[tuple[str, str, str]] = Counter()
     for path in sorted(APP.rglob("*.py")):
@@ -404,18 +436,18 @@ def _forms(source: str, rel: str) -> Counter[tuple[str, str, str]]:
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 if is_reason(key):
-                    found[(rel, "dict", ast.unparse(value))] += 1
+                    found[(rel, "dict", _text(value))] += 1
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Subscript) and is_reason(target.slice):
-                    found[(rel, "subscript", ast.unparse(node.value))] += 1
+                    found[(rel, "subscript", _text(node.value))] += 1
                 elif isinstance(target, ast.Attribute) and target.attr == "reason":
-                    found[(rel, "attribute", ast.unparse(node.value))] += 1
+                    found[(rel, "attribute", _text(node.value))] += 1
         elif isinstance(node, ast.Call):
             if about_status or _STATUS_CALL.search(ast.unparse(node.func)):
                 for kw in node.keywords:
                     if kw.arg == "reason":
-                        found[(rel, "keyword", ast.unparse(kw.value))] += 1
+                        found[(rel, "keyword", _text(kw.value))] += 1
         elif (
             isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) > 20
             and _QUERY_WRITE.search(node.value) and _QUERY_VERB.search(node.value)
@@ -465,6 +497,14 @@ def test_every_writer_form_is_found() -> None:
         assert found, form
         assert sum(found.values()) >= 1, form
     assert not _forms('log("reason")\nz = {"other": 1}\nf(note="t")', "x.py")
+
+
+def test_an_f_string_key_does_not_depend_on_the_python_patch_release() -> None:
+    """The key of a writer with quotes inside an f-string's braces is one fixed text (``ast.unparse`` varies by release)."""
+    (key,) = _forms("x = {'reason': f\"Invalid role: {', '.join(roles)}\"}", "x.py")
+    assert key == ("x.py", "dict", "f'Invalid role: {', '.join(roles)}'")
+    (key,) = _forms("x = {'reason': f\"It's {name}\"}", "x.py")
+    assert key == ("x.py", "dict", 'f"It\'s {name}"')
 
 
 def test_a_changed_value_is_a_different_writer() -> None:

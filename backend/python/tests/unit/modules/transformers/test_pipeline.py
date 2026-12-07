@@ -116,7 +116,7 @@ class TestApplyEmpty:
 
     @pytest.mark.asyncio
     async def test_empty_write_clears_the_wait_text(self, pipeline, doc_extraction) -> None:
-        from app.services.parsing import wait_reason  # noqa: PLC0415
+        from app.services.parsing import wait_reason
 
         graph = MagicMock()
         graph.update_node_fields_if_match = AsyncMock(return_value=True)
