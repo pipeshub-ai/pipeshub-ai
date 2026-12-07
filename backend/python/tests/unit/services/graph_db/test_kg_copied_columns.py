@@ -22,6 +22,7 @@ import sqlglot
 import yaml
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope
+from sqlglot.tokens import TokenType
 
 # sqlglot is a dev dependency: imported, not skipped, so the guard cannot go missing
 BACKEND = Path(__file__).resolve().parents[5]
@@ -453,7 +454,29 @@ def python_statements(path: Path) -> tuple[list[str], list[str]]:
     return texts, composed
 
 
-_PLPGSQL_INTO = re.compile(r"\bINTO\s+(?:STRICT\s+)?\w+(?:\s*,\s*\w+)*(?=\s+FROM\b|\s*$)", re.I)
+def _drop_plpgsql_into(stmt: str) -> str:
+    """A PL/pgSQL ``SELECT ... INTO [STRICT] v_a, v_b`` without its target variables: they are written, not read, and sqlglot reads INTO as one table. Found by sqlglot's
+    tokenizer, so an INTO inside a quoted identifier, a string or a subquery is left alone; a text the tokenizer refuses is left whole (its parse then names it)."""
+    try:
+        toks = sqlglot.tokenize(stmt, read="postgres")
+    except Exception:
+        return stmt
+    depth = 0
+    for i, tok in enumerate(toks):
+        depth += (tok.token_type == TokenType.L_PAREN) - (tok.token_type == TokenType.R_PAREN)
+        if depth or tok.token_type != TokenType.INTO:
+            continue
+        j = i + 1
+        if j + 1 < len(toks) and toks[j].text.upper() == "STRICT" and toks[j + 1].token_type == TokenType.VAR:
+            j += 1
+        if j >= len(toks) or toks[j].token_type != TokenType.VAR:
+            return stmt
+        while j + 2 < len(toks) and toks[j + 1].token_type == TokenType.COMMA and toks[j + 2].token_type == TokenType.VAR:
+            j += 2
+        if j + 1 < len(toks) and toks[j + 1].token_type not in (TokenType.FROM, TokenType.SEMICOLON):
+            return stmt
+        return stmt[:tok.start] + stmt[toks[j].end + 1:]
+    return stmt
 
 
 def _body_statements(body: str) -> list[str]:
@@ -466,7 +489,7 @@ def _body_statements(body: str) -> list[str]:
         if m:
             stmt = s[m.start(1):].strip()
             if m.group(1).upper() == "SELECT":     # PL/pgSQL's SELECT ... INTO v_a, v_b: the variables are written, not read, and sqlglot reads INTO as one table
-                stmt = _PLPGSQL_INTO.sub("", stmt, count=1)
+                stmt = _drop_plpgsql_into(stmt)
             out.append(stmt)
     return out
 
@@ -726,6 +749,14 @@ def test_a_pl_pgsql_select_into_variables_is_read_without_its_targets() -> None:
     stmts = _body_statements(body)
     assert all(" INTO v" not in s for s in stmts[:3]) and stmts[3].startswith("INSERT INTO kg.records")
     assert reads(stmts) == {"rule", "origin", "vrid"}
+
+
+def test_an_into_in_a_quoted_identifier_or_a_string_is_not_a_target() -> None:
+    body = ('BEGIN\n  SELECT "INTO v FROM src".rule FROM kg.records AS "INTO v FROM src";\n'
+            "  SELECT r.sk INTO v_sk FROM kg.records r WHERE r.name = 'INTO v FROM x' AND r.model = $1;\nEND")
+    stmts = _body_statements(body)
+    assert stmts[0] == 'SELECT "INTO v FROM src".rule FROM kg.records AS "INTO v FROM src"' and "INTO v_sk" not in stmts[1] and "'INTO v FROM x'" in stmts[1]
+    assert reads(stmts) == {"rule", "model"}
 
 
 def test_a_module_s_constants_fill_its_f_strings_and_a_computed_statement_is_named(tmp_path: Path) -> None:
