@@ -91,7 +91,8 @@
         "deployment/docker-compose/integration/docker-compose.integration.salesforce-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.servicenow-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml",
-        "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml"
+        "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zoom-sim.yml"
       ],
       "localDigest": null,
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
