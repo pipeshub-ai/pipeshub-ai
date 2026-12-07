@@ -2950,6 +2950,62 @@ class TestAuthenticateToolsetInstance:
             assert exc.value.status_code == 400
 
 
+class TestLumosApiTokenAuthentication:
+    """Lumos is checked against its real registry schema: the key the form sends must
+    pass the authenticate route, and the record saved must build a Lumos client."""
+
+    @pytest.fixture
+    def lumos_request(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        from app.agents.registry.toolset_registry import ToolsetRegistry
+
+        # The registry is a process-wide singleton; a fresh one keeps this test's discovery to itself.
+        monkeypatch.setattr(ToolsetRegistry, "_instance", None)
+        registry = ToolsetRegistry()
+        registry.discover_toolsets(["app.agents.actions.lumos.lumos"])
+        request = MagicMock()
+        request.app.state.toolset_registry = registry
+        return request
+
+    @staticmethod
+    def _lumos_instances() -> AsyncMock:
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(return_value=[
+            {"_id": "i1", "orgId": "o1", "toolsetType": "lumos", "authType": "API_TOKEN"},
+        ])
+        return config_service
+
+    @pytest.mark.asyncio
+    async def test_the_key_saves_and_builds_a_lumos_client(self, lumos_request: MagicMock) -> None:
+        from app.api.routes.toolsets import authenticate_toolset_instance
+        from app.sources.client.lumos.lumos import LumosClient
+
+        metadata = lumos_request.app.state.toolset_registry.get_toolset_metadata("lumos")
+        fields = metadata["config"]["auth"]["schemas"]["API_TOKEN"]["fields"]
+        # What the form sends: one value per field the schema declares.
+        body = {"auth": {field["name"]: "lumos-key" for field in fields}}
+        lumos_request.body = AsyncMock(return_value=json.dumps(body).encode())
+
+        with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
+            result = await authenticate_toolset_instance("i1", lumos_request, config_service=self._lumos_instances())
+
+        assert result["isAuthenticated"] is True
+        # The route saves the credentials under "auth"; the agent builds its client from that record.
+        record = {"authType": "API_TOKEN", "auth": body["auth"], "credentials": {}}
+        wrapper = await LumosClient.build_from_toolset(record, logging.getLogger("test"))
+        assert wrapper.get_client().get_token() == "lumos-key"
+
+    @pytest.mark.asyncio
+    async def test_the_old_api_key_field_is_refused(self, lumos_request: MagicMock) -> None:
+        from app.api.routes.toolsets import authenticate_toolset_instance
+
+        lumos_request.body = AsyncMock(return_value=json.dumps({"auth": {"apiKey": "lumos-key"}}).encode())
+
+        with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}):
+            with pytest.raises(HTTPException) as exc:
+                await authenticate_toolset_instance("i1", lumos_request, config_service=self._lumos_instances())
+        assert exc.value.status_code == 400
+
+
 class TestUpdateToolsetCredentials:
     @pytest.mark.asyncio
     async def test_success(self) -> None:
