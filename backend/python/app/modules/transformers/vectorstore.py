@@ -1944,7 +1944,10 @@ class VectorStore(Transformer):
             member_blocks=member_blocks,
         )
         with stage("vector.stray_sweep"):
-            swept = await self._sweep_stray_points(record, record.block_containers)
+            if not is_reconciliation and is_fresh_vrid(virtual_record_id):
+                swept = await self._sweep_stray_points(record, record.block_containers, first_index=True)
+            else:
+                swept = await self._sweep_stray_points(record, record.block_containers)
         await self._heal_lost_points(record, swept, log, titles, member_blocks)
         return indexed
 
@@ -2148,13 +2151,29 @@ class VectorStore(Transformer):
         run_md5 = record.md5_hash if isinstance(record.md5_hash, str) else None
         return bool(current_md5 and run_md5 and current_md5 != run_md5)
 
-    async def _sweep_stray_points(self, record: "Record", revision: BlocksContainer | None) -> "frozenset[str] | None":
+    async def _sweep_stray_points(
+        self, record: "Record", revision: BlocksContainer | None, *, first_index: bool = False,
+    ) -> "frozenset[str] | None":
         """Drop the record's points that *revision* (its whole current container) does not reference.
         Best effort: the record is already searchable, so a failure here is logged and not raised. Returns the kept blocks the listing
-        found a point for when it listed the record whole, else None."""
+        found a point for when it listed the record whole, else None.
+
+        *first_index*: this run minted the virtual record id for the record's first index, so no point existed under it before this run
+        and this run wrote only blocks of *revision*: there is nothing to drop and the listing is skipped. The store is still made
+        searchable, which is the one effect of the sweep a first index relies on. A run that did not mint the id (a redelivery after a
+        cut, a rebuild) never passes it."""
         if not sweep_enabled() or revision is None or not record.org_id or not record.virtual_record_id:
             return None
         vrid = record.virtual_record_id
+        if first_index:
+            try:
+                await self.vector_db_service.make_searchable(self.collection_registry.resolve_write_collection(
+                    self._record_context(record.org_id, record)))
+            except LeaseLost:
+                raise
+            except Exception as e:  # a backstop must not fail an indexed record
+                self.logger.warning(f"Stray point sweep of {vrid} could not refresh the store: {e}")
+            return None
         try:
             if await self._run_superseded(record):
                 self.logger.info(f"Stray point sweep of {vrid} skipped: the record is on another revision now")
