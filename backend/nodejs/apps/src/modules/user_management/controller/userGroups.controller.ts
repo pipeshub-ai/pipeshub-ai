@@ -52,8 +52,7 @@ async function saveGroupName<T>(write: () => Promise<T>): Promise<T> {
 export class UserGroupController {
   constructor() {}
 
-  // safeParsePagination throws a plain Error for an out-of-range page or limit,
-  // which the error middleware reports as a 500. A bad query string is a 400.
+  // A bad page or limit in the query string is the caller's 400.
   private parsePagination(req: AuthenticatedUserRequest): {
     page: number;
     limit: number;
