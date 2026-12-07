@@ -57,9 +57,15 @@ from app.config.constants.arangodb import (
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
-from app.core.org_context import MissingOrgContext, org_optional, require_system
+from app.core.org_context import (
+    MissingOrgContext,
+    org_optional,
+    require_system,
+    system_unscoped,
+)
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
+    GraphIndexNotReady,
     GraphLockUnavailableError,
     GraphQueryError,
     GraphWriteError,
@@ -230,12 +236,19 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    WALK_PARENTS_PER_RECORD,
+    WALK_RELATION,
     CandidateKey,
     RecordCandidates,
     Seed,
+    WalkEdge,
+    bounded_walk,
     classified_entities,
     matches_nothing,
+    pushed_list_property,
     record_query_seed,
+    walk_levels,
+    with_walked_records,
 )
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
@@ -299,6 +312,7 @@ from app.services.graph_db.common.utils import (
     soft_delete_result,
     trash_purge_row,
     uploaded_document_id,
+    waiting_marked,
     within_param,
 )
 from app.services.graph_db.conditions import (
@@ -325,6 +339,7 @@ from app.services.graph_db.dated_scope import (
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
     ENTITY_INDEX_SOURCES,
+    ENTITY_INDEX_STATE_FIELD,
     build_entity_index_candidate_aql,
     build_entity_index_source_page_aql,
     entity_index_source,
@@ -346,11 +361,14 @@ from app.services.graph_db.interface.graph_db_provider import (
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
+    WAITING_RECORD_STATUSES,
+    WAITING_SPLIT_KINDS,
     AccessibleContainers,
     CodeFileInfo,
     FolderChangedDuringDelete,
     IGraphDBProvider,
     ScopeCursor,
+    WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
     promoted_duplicate_extraction_status,
@@ -1228,6 +1246,22 @@ FOR r IN @@records OPTIONS {{ indexHint: "{TRASH_LIST_INDEX}" }}
 # records[orgId, deletedAtTimestamp, _key]: one org's trash, in purge order. An
 # index with these fields that already exists keeps its own name.
 PURGE_WALK_INDEX = "records_org_deleted_at"
+# The index a page of waiting records seeks: found by its definition (ensureIndex answers an existing definition under the name it has).
+_WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
+# Fixed names, so that an index rebuilt after a drop is the one the hint names (an unnamed index gets a new generated name on every build). An install that
+# already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
+_WAITING_PAGE_INDEX_NAME = "records_waiting_page"
+# The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
+# {name: (fields, sparse)}. The due and deferral indexes are DENSE: on 3.12 a sparse persistent index is used only when every one of its fields is tested by equality, and
+# their seeks need a range on the clock; a dense index holds every record, which costs a little on each write (measured in the pull request). The upload index is sparse (every
+# field is an equality, the key a range). The names are new: an earlier build of this branch (never released) had sparse indexes named records_waiting_due / _deferral, which no seek could use.
+_WAITING_SPLIT_INDEXES = {
+    "records_due_seek": (["orgId", "connectorId", "indexingStatus", "waitingMarker", "queuedAtTimestamp", "_key"], False),
+    "records_deferral_seek": (["orgId", "indexingStatus", "deferralPending", "retryNotBefore", "_key"], False),
+    "records_waiting_upload": (["orgId", "connectorId", "indexingStatus", "strandRepublish", "_key"], True),
+}
+_WAITING_SPLIT_INDEX_OF_KIND = {"due": "records_due_seek", "deferral": "records_deferral_seek", "upload": "records_waiting_upload"}
+_MAPPING_ORG_KEY_INDEX_NAME = "mapping_org_key"
 _PURGE_WALK_FIELDS = ("orgId", "deletedAtTimestamp", "_key")
 # Waiting this long for the purge's exclusive locks means syncs are busy; the next tick tries again.
 _PURGE_LOCK_TIMEOUT_SECONDS = 30
@@ -1351,6 +1385,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self._skill_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The walk index's actual name, found by its fields (is_trash_walk_index_ready).
         self._purge_walk_index = PURGE_WALK_INDEX
+        self._index_names: dict[tuple[str, tuple[str, ...], bool], str] = {}
+        self._missing_index_said: set[tuple[str, tuple[str, ...], bool]] = set()
         # Edge collections per graph, read once: see _edge_collections_of_graph.
         self._edge_collections_by_graph: dict[str, list[str]] = {}
 
@@ -1931,6 +1967,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
             ["virtualRecordId"],
         )
+        # COMPOSITE: one org's mappings by key, the orphan sweep's keyset walk (an org filter with the key sort needs both in one index).
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
+            ["orgId", "_key"],
+            name=_MAPPING_ORG_KEY_INDEX_NAME,
+        )
 
         # COMPOSITE: externalRecordId + connectorId (ALWAYS queried together)
         # Pattern: FOR record IN records FILTER record.externalRecordId == @id AND record.connectorId == @cid
@@ -2032,7 +2074,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         await self.http_client.ensure_persistent_index(
             CollectionNames.RECORDS.value,
             ["orgId", "connectorId", "indexingStatus", "_key"],
+            name=_WAITING_PAGE_INDEX_NAME,
         )
+
+        # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
+        for name, (fields, sparse) in _WAITING_SPLIT_INDEXES.items():
+            await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name, sparse=sparse)
 
         # COMPOUND: "is every record of this repo indexed yet?", asked once per
         # code file that finishes. The connector-leading index above does not
@@ -3657,7 +3704,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 UPDATE doc WITH @fields IN @@collection
                 RETURN 1
             """,
-            {"@collection": CollectionNames.RECORDS.value, "keys": unique_ids, "fields": dict(fields)},
+            {"@collection": CollectionNames.RECORDS.value, "keys": unique_ids, "fields": dict(waiting_marked(CollectionNames.RECORDS.value, fields))},
         )
         return len(rows or [])
 
@@ -3901,6 +3948,184 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return list(rows or [])
 
+    async def _index_name_by_fields(self, collection: str, fields: list[str], *, sparse: bool = False) -> str | None:
+        """The name of a collection's non-sparse persistent index on ``fields``, found by definition and remembered; None (said once) where it does
+        not exist yet. (ensureIndex answers an existing definition under the name it has, so a name is never assumed.)"""
+        cache_key = (collection, tuple(fields), sparse)
+        if cache_key not in self._index_names:
+            for index in await self.http_client.get_indexes(collection):
+                if index.get("type") == "persistent" and index.get("fields") == fields and bool(index.get("sparse")) == sparse and index.get("name"):
+                    self._index_names[cache_key] = str(index["name"])
+                    break
+            else:
+                # Not remembered: the next page looks again, so it is hinted as soon as the schema is applied. Said once per index and process.
+                if cache_key not in self._missing_index_said:
+                    self._missing_index_said.add(cache_key)
+                    self.logger.warning("An index of %s on %s is not there yet; its pages are read without it until the schema is applied", collection, fields)
+                return None
+        return self._index_names[cache_key]
+
+    def _index_hint_failed(self, error: Exception, cache_key: tuple[str, tuple[str, ...], bool]) -> bool:
+        """Whether ``error`` is the server refusing a forced index hint (error 1577: the index is gone, or has another name since a rebuild). The remembered
+        name is dropped, so the next call looks the index up again, and the caller skips the scan for this pass."""
+        refused = getattr(error, "error_num", None) == 1577 or "index hint" in str(error).lower()
+        if refused:
+            self._index_names.pop(cache_key, None)
+        return refused
+
+    async def _waiting_page_index_name(self) -> str | None:
+        return await self._index_name_by_fields(CollectionNames.RECORDS.value, _WAITING_PAGE_FIELDS)
+
+    @override
+    async def get_waiting_record_page(
+        self,
+        org_id: str,
+        connector_id: str,
+        status: str,
+        after_key: str | None,
+        limit: int,
+        *,
+        count_foreign: bool = True,
+    ) -> list[dict[str, Any]]:
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_record_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        # A range seek of the (orgId, connectorId, indexingStatus, _key) index, forced: a hint the server cannot use is an error here, not a
+        # silent change of plan (the same read without the connector took the status index and sorted every waiting record per page).
+        try:
+            index = await self._waiting_page_index_name()
+            if index is None:
+                # Without it the planner reads the status index and sorts every waiting record per page: a scan of a recovery job skips the pass instead.
+                raise GraphIndexNotReady("the index of the waiting records is not there: the scan is skipped for this pass")
+            options = " OPTIONS { indexHint: @index, forceIndexHint: true }"
+            bind: dict[str, Any] = {
+                "@records": CollectionNames.RECORDS.value,
+                "org_id": org_id,
+                "connector_id": connector_id,
+                "status": status,
+                "after": after_key or "",
+                "limit": max(1, int(limit)),
+            }
+            bind["index"] = index
+            rows = await self.http_client.execute_aql(
+                f"""
+                FOR r IN @@records{options}
+                    FILTER r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r._key > @after
+                    SORT r._key
+                    LIMIT @limit
+                    RETURN r
+                """,
+                bind,
+            )
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            if self._index_hint_failed(e, (CollectionNames.RECORDS.value, tuple(_WAITING_PAGE_FIELDS), False)):
+                raise GraphIndexNotReady("the index of the waiting records is gone: the scan is skipped for this pass") from e
+            raise GraphQueryError(f"Could not page the waiting records of connector {connector_id}") from e
+        docs = list(rows or [])
+        unmarked = [d.get("_key") for d in docs if d.get("waitingMarker") is not True]
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, unmarked=unmarked)
+
+    @override
+    async def mark_waiting_records(self, org_id: str, rows: list[tuple[str, float]], deferring: Sequence[str] = ()) -> int:
+        if not rows:
+            return 0
+        try:
+            out = await self.http_client.execute_aql(
+                """
+                FOR row IN @rows
+                    LET d = DOCUMENT(@@records, row.key)
+                    FILTER d != null AND d.orgId == @org_id AND d.indexingStatus IN @waiting
+                    LET clock = (IS_NUMBER(d.queuedAtTimestamp) AND d.queuedAtTimestamp >= 0) ? d.queuedAtTimestamp : row.clock
+                    UPDATE d WITH MERGE({ queuedAtTimestamp: clock, waitingMarker: true }, (row.key IN @deferring AND IS_NUMBER(d.retryNotBefore) AND clock < d.retryNotBefore AND (d.lastRepublishedAt == null OR d.lastRepublishedAt < d.retryNotBefore)) ? { deferralPending: true } : {}) IN @@records
+                    RETURN 1
+                """,
+                {"rows": [{"key": k, "clock": max(0.0, c)} for k, c in rows], "org_id": org_id, "waiting": list(WAITING_RECORD_STATUSES), "deferring": list(deferring), "@records": CollectionNames.RECORDS.value},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not mark the waiting records") from e
+        return len(out or [])
+
+    @override
+    async def get_waiting_split_page(
+        self, org_id: str, kind: str, status: str, connector_id: str | None, bound: float, after: tuple[float, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        if kind not in WAITING_SPLIT_KINDS:
+            raise ValueError(f"get_waiting_split_page reads {WAITING_SPLIT_KINDS}, not {kind!r}")
+        if status not in WAITING_RECORD_STATUSES:
+            raise ValueError(f"get_waiting_split_page pages {WAITING_RECORD_STATUSES}, not {status!r}")
+        if kind != "deferral" and not connector_id:
+            raise ValueError(f"get_waiting_split_page needs a connector for {kind!r}")
+        default_name = _WAITING_SPLIT_INDEX_OF_KIND[kind]
+        fields, sparse = _WAITING_SPLIT_INDEXES[default_name]
+        # Found by definition: ensureIndex keeps the name of an equivalent index that already exists (``custom_due``), and the forced hint must name that one.
+        name = await self._index_name_by_fields(CollectionNames.RECORDS.value, list(fields), sparse=sparse)
+        if name is None:
+            raise GraphIndexNotReady(f"the index of the {kind} waiting seek is not there yet: the scan is skipped for this pass")
+        clock, after_id = after if after is not None else (0, "")
+        bind: dict[str, Any] = {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "status": status, "after": after_id, "limit": max(1, int(limit)), "index": name}
+        hint = "OPTIONS { indexHint: @index, forceIndexHint: true }"
+        if kind == "upload":
+            bind["connector_id"] = connector_id
+            query = (f"FOR r IN @@records {hint} FILTER r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.strandRepublish == true "
+                     "AND r._key > @after SORT r._key LIMIT @limit RETURN r")
+        else:
+            # The keyset cursor (clock > c OR (clock = c AND key > k)) as two branches that each are an equality prefix on the index plus one range, so each is served in the
+            # index's own order with no sort (a single OR is a filter: the index cannot start at it, and the hint is not honoured): the rows at the cursor's clock after its key,
+            # and the rows after its clock. The first branch holds the rows of the cursor's clock and the second those after it, so their concatenation is already in order: it is cut to the page.
+            clock_field = "queuedAtTimestamp" if kind == "due" else "retryNotBefore"
+            prefix = ("r.orgId == @org_id AND r.connectorId == @connector_id AND r.indexingStatus == @status AND r.waitingMarker == true" if kind == "due"
+                      else "r.orgId == @org_id AND r.indexingStatus == @status AND r.deferralPending == true")
+            if kind == "due":
+                bind["connector_id"] = connector_id
+            bind["clock"] = clock
+            bind["bound"] = bound
+            at_clock = (f"FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} == @clock AND r._key > @after SORT r._key LIMIT @limit RETURN r")
+            if clock >= bound:
+                # Nothing is left after the cursor's clock within the bound (the page before ended on a row at the bound): that range is empty, the optimizer proves it so and drops the
+                # index, and the forced hint then fails; only the rows at the cursor's clock remain.
+                query = at_clock
+            else:
+                query = (
+                    f"LET at_clock = ({at_clock}) "
+                    f"LET after_clock = (FOR r IN @@records {hint} FILTER {prefix} AND r.{clock_field} > @clock AND r.{clock_field} <= @bound SORT r.{clock_field}, r._key LIMIT @limit RETURN r) "
+                    "FOR r IN APPEND(at_clock, after_clock) LIMIT @limit RETURN r"
+                )
+            if clock >= bound:
+                bind.pop("bound")
+        try:
+            rows = await self.http_client.execute_aql(query, bind)
+        except Exception as e:
+            if self._index_hint_failed(e, (CollectionNames.RECORDS.value, tuple(fields), sparse)):
+                raise GraphIndexNotReady(f"the index {name} is gone: the scan is skipped for this pass") from e
+            raise GraphQueryError(f"Could not page the {kind} waiting records") from e
+        docs = list(rows or [])
+        clock_field = {"due": "queuedAtTimestamp", "deferral": "retryNotBefore"}.get(kind)
+        return WaitingRecordPage(docs, rows_read=len(docs), last_key=docs[-1].get("_key") if docs else None, last_clock=docs[-1].get(clock_field) if docs and clock_field else None)
+
+    @override
+    @system_unscoped
+    async def get_virtual_record_mappings_page(self, org_id: str | None, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+        try:
+            if org_id is None:
+                # The primary index, in key order.
+                query, bind = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @limit RETURN d", {}
+            else:
+                index = await self._index_name_by_fields(collection, ["orgId", "_key"])
+                if index is None:
+                    raise GraphIndexNotReady("the index of the mappings of an org is not there: the scan is skipped for this pass")
+                query = "FOR d IN @@c OPTIONS { indexHint: @index, forceIndexHint: true } FILTER d.orgId == @org_id AND d._key > @after SORT d._key LIMIT @limit RETURN d"
+                bind = {"org_id": org_id, "index": index}
+            rows = await self.http_client.execute_aql(query, {"@c": collection, "after": after_key or "", "limit": max(1, int(limit)), **bind})
+        except GraphIndexNotReady:
+            raise
+        except Exception as e:
+            if org_id is not None and self._index_hint_failed(e, (collection, ("orgId", "_key"), False)):
+                raise GraphIndexNotReady("the index of the mappings of an org is gone: the scan is skipped for this pass") from e
+            raise GraphQueryError("Could not page the virtual record mappings") from e
+        return list(rows or [])
+
     async def transition_unsupported(self, record_ids: list[str], to_status: str) -> list[str]:
         keys = [rid for rid in dict.fromkeys(record_ids) if isinstance(rid, str) and rid]
         if not keys:
@@ -4015,17 +4240,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def stage_states_stale(
         self, statuses: list[str], updated_before_ms: int, limit: int
     ) -> list[dict[str, Any]]:
-        rows = await self._stage_aql(
-            """
-            FOR doc IN @@collection
-                FILTER doc.status IN @statuses AND doc.updatedAtMs < @before
-                SORT doc.updatedAtMs ASC
-                LIMIT @limit
-                RETURN doc
-            """,
-            {"statuses": statuses, "before": updated_before_ms, "limit": limit},
-        )
-        return [self._stage_doc_from_arango(row) for row in rows]
+        # One ordered seek of (status, updatedAtMs) per status: the oldest `limit` of each, then the oldest `limit` of those. One read for
+        # the list of statuses sorted every old state of them on each poll.
+        found: list[dict[str, Any]] = []
+        for status in dict.fromkeys(statuses):
+            rows = await self._stage_aql(
+                """
+                FOR doc IN @@collection
+                    FILTER doc.status == @status AND doc.updatedAtMs < @before
+                    SORT doc.updatedAtMs ASC
+                    LIMIT @limit
+                    RETURN doc
+                """,
+                {"status": status, "before": updated_before_ms, "limit": limit},
+            )
+            found.extend(self._stage_doc_from_arango(row) for row in rows)
+        found.sort(key=lambda doc: doc.get("updatedAtMs") or 0)
+        return found[:limit]
 
     @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
@@ -4545,7 +4776,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return True
 
             # Translate nodes from generic format to ArangoDB format
-            arango_nodes = self._translate_nodes_to_arango(nodes)
+            arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
 
             if collection != CollectionNames.RECORDS.value:
                 result = await self.http_client.batch_insert_documents(
@@ -4592,6 +4823,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def _upsert_record_nodes(self, arango_nodes: list[dict], transaction: str | None) -> bool:
         """batch_upsert_nodes on ``records``."""
         try:
+            arango_nodes = [waiting_marked(CollectionNames.RECORDS.value, n) for n in arango_nodes]
             if record_created_at_insert_only():
                 await self._upsert_record_base_docs(arango_nodes, transaction)
                 return True
@@ -4627,6 +4859,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         if not docs:
             return
+        docs = [waiting_marked(CollectionNames.RECORDS.value, d) for d in docs]
         remaining = docs
         promoting = [d for d in docs if d["_key"] in promotes]
         if promoting:
@@ -4665,7 +4898,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         merge into the stored document), and AQL modifies a collection once per
         query, so the releases go through the same INSERT.
         """
-        docs = self._translate_nodes_to_arango(nodes)
+        docs = [waiting_marked(CollectionNames.RECORDS.value, d) for d in self._translate_nodes_to_arango(nodes)]
         await self.execute_query(
             """
             LET releases = (
@@ -4725,7 +4958,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return
         if self.http_client is None:
             raise RuntimeError("ArangoDB provider is not connected")
-        arango_nodes: list[dict[str, Any]] = self._translate_nodes_to_arango(nodes)
+        arango_nodes: list[dict[str, Any]] = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
         # overwriteMode "ignore": an existing _key is left as is and is not an error.
         result = await self.http_client.batch_insert_documents(
             collection, arango_nodes, txn_id=transaction, overwrite=True, overwrite_mode="ignore"
@@ -4792,6 +5025,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bool: True if successful
         """
         try:
+            updates = waiting_marked(collection, updates)
             if collection == CollectionNames.RECORDS.value and _scope_changed_keys([{**updates, "_key": key}]):
                 # one statement: the record, and its code file's copy of its scope
                 done = await self.http_client.execute_aql(f"""
@@ -4855,7 +5089,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return await self.update_node_fields_if_match(key, collection, updates, expected, transaction)
         if any(snapshot.get(name) != value for name, value in expected.items()):
             return False
-        return await self.http_client.patch_document_if_match(collection, key, updates, revision, txn_id=transaction)
+        return await self.http_client.patch_document_if_match(collection, key, waiting_marked(collection, updates), revision, txn_id=transaction)
 
     async def update_node_if_match(
         self,
@@ -4872,7 +5106,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         `match_value` and `expected` holds. FILTER + REPLACE is one AQL statement
         so a concurrent overwrite cannot sneak in between the check and the write."""
         try:
-            arango_node = self._translate_node_to_arango(node)
+            arango_node = waiting_marked(collection, self._translate_node_to_arango(node))
             arango_node["_key"] = key
             bind_vars: dict[str, Any] = {
                 "@collection": collection,
@@ -4920,7 +5154,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 return True
 
             # Translate nodes from generic format to ArangoDB format
-            arango_nodes = self._translate_nodes_to_arango(nodes)
+            arango_nodes = [waiting_marked(collection, n) for n in self._translate_nodes_to_arango(nodes)]
 
             # Build AQL query for batch UPDATE (not UPSERT)
             # Missing documents are skipped by the FILTER (reported as False below).
@@ -6887,6 +7121,36 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "Could not look up a record by its external id"
             ) from e
 
+    async def get_records_by_connector_external_ids(
+        self,
+        connector_id: str,
+        external_ids: list[str],
+        transaction: str | None = None,
+        visibility: RecordVisibility = RecordVisibility.LIVE,
+    ) -> dict[str, Record]:
+        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query."""
+        wanted = list(dict.fromkeys(external_ids))
+        if not wanted:
+            return {}
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        query = f"""
+        FOR doc IN {CollectionNames.RECORDS.value}
+            FILTER doc.externalRecordId IN @external_ids
+            AND doc.connectorId == @connector_id
+            AND {aql_record_visibility("doc", visibility)}
+            RETURN doc
+        """
+        try:
+            results = await self.http_client.execute_aql(
+                query, bind_vars={"external_ids": wanted, "connector_id": connector_id}, txn_id=transaction,
+            )
+            found: dict[str, Record] = {}
+            for doc in results or []:
+                found.setdefault(doc["externalRecordId"], Record.from_arango_base_record(self._translate_node_from_arango(doc)))
+            return found
+        except Exception as e:
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
+
     async def get_records_by_external_ids(
         self,
         org_id: str,
@@ -7809,10 +8073,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         *,
         sweep_before: int | None = None,
         transaction: str | None = None,
+        state_field: str = ENTITY_INDEX_STATE_FIELD,
     ) -> dict | None:
         """See :meth:`IGraphDBProvider.get_entity_index_candidate`."""
         query = build_entity_index_candidate_aql(
-            collection, with_sweep=sweep_before is not None,
+            collection, with_sweep=sweep_before is not None, state_field=state_field,
         )
         bind_vars: dict = {"marker": marker}
         if sweep_before is not None:
@@ -7860,7 +8125,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             raise ValueError("update_node_fields_if_match needs an expectation")
         if clock_at_most is not None and transaction is not None:
             raise ValueError("update_node_fields_if_match: clock_at_most is checked in a transaction of its own on ArangoDB, not in the caller's")
-        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(updates)}
+        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(waiting_marked(collection, updates))}
         filters = []
         for i, (name, value) in enumerate(expected.items()):
             bind_vars[f"f{i}"] = name
@@ -7977,7 +8242,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         check_conditions(conditions)
         filters, condition_vars = self._condition_filters(conditions)
-        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(updates), **condition_vars}
+        bind_vars: dict[str, Any] = {"@collection": collection, "key": key, "updates": dict(waiting_marked(collection, updates)), **condition_vars}
         options = " OPTIONS { mergeObjects: false, keepNull: false }" if replace_objects else ""
         newline = "\n                "
         if unset:
@@ -8176,7 +8441,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return []
         filters, bind_vars = self._condition_filters(conditions)
         bind_vars.update({"@collection": collection, "keys": list(updates_by_key),
-                          "updates": {k: dict(v) for k, v in updates_by_key.items()}})
+                          "updates": {k: dict(waiting_marked(collection, v)) for k, v in updates_by_key.items()}})
         newline = "\n                "
         rows = await self._retry_write_conflicts(
             lambda: self.http_client.execute_aql(
@@ -8237,7 +8502,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 """,
                 # The generic `id` becomes the `_key`, as in `batch_upsert_nodes`: a collection with a
                 # strict schema refuses a document that carries both.
-                bind_vars={"@collection": collection, "node": {**self._translate_node_to_arango(node), "_key": key}},
+                bind_vars={"@collection": collection, "node": {**waiting_marked(collection, self._translate_node_to_arango(node)), "_key": key}},
                 txn_id=transaction,
             ),
             transaction,
@@ -8259,7 +8524,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 raise ValueError("update_nodes_fields_if_match needs an expectation per row")
             params.append({
                 "key": key,
-                "updates": dict(updates),
+                "updates": dict(waiting_marked(collection, updates)),
                 "fields": list(expected),
                 "values": list(expected.values()),
             })
@@ -12200,7 +12465,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     UPDATE cur WITH UNSET(doc, "_key") IN @@collection
                     RETURN 1
             """,
-            {"nodes": self._translate_nodes_to_arango(updates), "@collection": CollectionNames.RECORDS.value},
+            {
+                "nodes": [waiting_marked(CollectionNames.RECORDS.value, n) for n in self._translate_nodes_to_arango(updates)],
+                "@collection": CollectionNames.RECORDS.value,
+            },
             txn_id=transaction,
         )
         return len(rows or [])
@@ -19490,6 +19758,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not restores:
             return []
         items, reclaims = restore_items(restores, connector_id)
+        items = [{**item, "set": waiting_marked(CollectionNames.RECORDS.value, item["set"])} for item in items]
         # keepNull false drops the cleared fields instead of storing nulls.
         cleared = {"isDeleted": False, **dict.fromkeys(TRASH_STATE_FIELDS)}
         # The same checks and writes as Neo4j's single statement, so both backends
@@ -21720,10 +21989,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         LET kh_user_ok = {aql_has_org(org)} AND u.orgId == {org}
         LET kh_via_membership = !kh_user_ok ? [] : (
             FOR p IN {CollectionNames.PERMISSION.value}
-                FILTER p._from == u._id AND p.type == "USER"
+                FILTER p._from == u._id
                 FILTER STARTS_WITH(p._to, "{CollectionNames.GROUPS.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.ROLES.value}/")
                     OR STARTS_WITH(p._to, "{CollectionNames.TEAMS.value}/")
+                // The edge index answers the two tests above without reading an edge; testing the type in place would read every
+                // edge (most are grants on records). An edge with no type, or one gone, has no "USER" type here either.
+                FILTER DOCUMENT(p._id).type == "USER"
                 LET kh_principal = DOCUMENT(p._to)
                 FILTER kh_principal != null
                 FILTER {aql_principal_of_org("kh_principal", org)}
@@ -24833,11 +25105,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER IS_SAME_COLLECTION("{CollectionNames.TICKETS.value}", v) LIMIT 1 RETURN v)
                     LET d = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.DEALS.value}", v) LIMIT 1 RETURN v)
+                    LET pj = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.PROJECTS.value}", v) LIMIT 1 RETURN v)
+                    LET pull = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.PULLREQUESTS.value}", v) LIMIT 1 RETURN v)
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
                     RETURN {{
-                        "_key": r._key, "recordName": r.recordName, "recordType": r.recordType,
+                        "_key": r._key, "externalRecordId": r.externalRecordId,
+                        "recordName": r.recordName, "recordType": r.recordType,
                         "connectorName": r.connectorName, "connectorId": r.connectorId,
                         "recordGroupId": r.recordGroupId, "webUrl": r.webUrl,
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
@@ -24845,7 +25122,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         "ticket": t == null ? null : {{
                             status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
+                            stateCategory: t.stateCategory, type: t.type, labels: t.labels,
+                            milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
+                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints,
                         }},
+                        "project": pj == null ? null : {{
+                            status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
+                            progress: pj.progress, startAt: pj.startDateTimestamp,
+                            targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
+                            stateCategory: pj.stateCategory,
+                        }},
+                        "pullRequest": pull == null ? null : {{status: pull.status, stateCategory: pull.stateCategory}},
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
@@ -25020,6 +25307,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)
                 condition = f"({condition} OR {self._RECORD_QUERY_UNDECIDED})"
             where.append(condition)
+        # Known misses only: a record with no stored state category or list, or no type
+        # node, stays for the evaluator, which state categories it from its status or
+        # counts it unknown.
+        is_of_type = CollectionNames.IS_OF_TYPE.value
+        tickets, projects = CollectionNames.TICKETS.value, CollectionNames.PROJECTS.value
+        pulls = CollectionNames.PULLREQUESTS.value
+        for i, categories in enumerate(pushed.get("state_categories", [])):
+            bind_vars[f"state_categories_{i}"] = list(categories)
+            where.append(f"""LENGTH(FOR w IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER (IS_SAME_COLLECTION("{tickets}", w) OR IS_SAME_COLLECTION("{projects}", w)
+                                OR IS_SAME_COLLECTION("{pulls}", w))
+                            AND w.stateCategory != null AND w.stateCategory NOT IN @state_categories_{i}
+                        LIMIT 1 RETURN 1) == 0""")
+        for i, entry in enumerate(pushed.get("lists", [])):
+            prop = pushed_list_property(entry)
+            bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
+                            AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
+                        LIMIT 1 RETURN 1) == 0""")
 
         seed = record_query_seed(pushed)
         loop = self._record_query_seed_aql(seed, pushed, bind_vars)
@@ -25080,11 +25387,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """See :meth:`IGraphDBProvider.get_record_query_candidates`."""
         if not org_id or not connector_ids or matches_nothing(pushdown):
             return RecordCandidates()
+        cap = max(1, scan_cap)
+        walk, walk_capped = (), False
+        if "walk" in pushdown:
+            walk, walk_capped = await self._record_query_walk(org_id, pushdown, cap, timeout_seconds)
+            if not walk:
+                return RecordCandidates(walk_capped=walk_capped)
+            pushdown = with_walked_records(pushdown, walk)
         built = self._record_query_aql(pushdown)
         if built is None:
             return RecordCandidates()
         query, bind_vars = built
-        cap = max(1, scan_cap)
         rows = await self.execute_query(
             query,
             bind_vars={
@@ -25099,7 +25412,76 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         found = (rows or [{}])[0] or {}
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
-        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap)
+        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
+                                walk_capped=walk_capped)
+
+    _WALK_OK = "v.orgId == @org_id AND v.isDeleted != true AND v.recordType IN @record_types"
+    # The walk: the records each root links to as members (one hop),
+    # then a breadth-first walk down PARENT_CHILD from the roots and those,
+    # each record visited once a start, never entering a record of a type
+    # outside @record_types; then every PARENT_CHILD parent of each walked record, so a record
+    # reached from several parents keeps each edge. Shallowest first, so a
+    # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
+    # and @parents_per_node parents a record.
+    _WALK_QUERY = f"""
+        LET starts = (FOR r IN {CollectionNames.RECORDS.value}
+            FILTER r._key IN @roots AND r.orgId == @org_id AND r.isDeleted != true RETURN r)
+        LET linked = LENGTH(@links) == 0 ? [] : (
+            FOR s IN starts
+                FOR v, e IN 1..1 ANY s {CollectionNames.RECORD_LINKS.value}
+                    FILTER e.relationshipType IN @links AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
+                        AND {_WALK_OK}
+                    LIMIT @limit
+                    RETURN {{id: v._id, key: v._key, parent: s._key, connectorId: v.connectorId, depth: 1}})
+        LET walked = (
+            FOR s IN APPEND((FOR r IN starts RETURN {{id: r._id, base: 0}}),
+                            (FOR l IN linked RETURN DISTINCT {{id: l.id, base: 1}}))
+                FOR v, e, p IN 1..@levels OUTBOUND s.id {CollectionNames.NODE_RELATIONS.value}
+                    PRUNE e != null AND (e.relationshipType != "{WALK_RELATION}" OR NOT ({_WALK_OK})
+                        OR s.base + LENGTH(p.edges) >= @levels)
+                    OPTIONS {{bfs: true, uniqueVertices: "global",
+                              vertexCollections: ["{CollectionNames.RECORDS.value}"]}}
+                    FILTER e.relationshipType == "{WALK_RELATION}" AND {_WALK_OK}
+                        AND s.base + LENGTH(p.edges) <= @levels
+                    LIMIT @limit
+                    RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
+                             depth: s.base + LENGTH(p.edges)}})
+        FOR n IN APPEND(walked, linked[* RETURN UNSET(CURRENT, "parent")])
+            COLLECT id = n.id, key = n.key, connectorId = n.connectorId AGGREGATE depth = MIN(n.depth)
+            SORT depth, key
+            LET parents = (FOR pv, pe IN 1..1 INBOUND id {CollectionNames.NODE_RELATIONS.value}
+                FILTER pe.relationshipType == "{WALK_RELATION}"
+                    AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
+                LIMIT @parents_per_node RETURN pv._key)
+            RETURN {{id: key, connectorId, parents,
+                     linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
+
+    async def _record_query_walk(
+        self, org_id: str, pushed: Pushdown, cap: int, timeout_seconds: float | None,
+    ) -> tuple[tuple[WalkEdge, ...], bool]:
+        """The walk as edges: at most ``cap`` records, and whether a bound stopped it."""
+        spec = pushed["walk"]
+        roots = list(spec["ids"])
+        rows = await self.execute_query(
+            self._WALK_QUERY,
+            bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
+                       "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
+                       "limit": cap + 1, "parents_per_node": WALK_PARENTS_PER_RECORD},
+            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        rows = [r for r in rows or [] if r]
+        walked = {str(r["id"]) for r in rows}
+        known = walked | set(roots)
+        edges = [
+            WalkEdge(str(r["id"]), str(parent), str(r.get("connectorId") or ""))
+            for r in rows for parent in [*(r.get("linkedFrom") or []), *(r.get("parents") or [])]
+            if parent in known
+        ]
+        walk, dropped = bounded_walk(roots, edges, cap)
+        capped = dropped or len(walked - set(roots)) > cap
+        self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
+                          walk_levels(pushed), len(walk), len({e.id for e in walk}), capped)
+        return walk, capped
 
     # A connector document is written only when a pair is new: one write per
     # connector on every edge batch would make its sync transactions conflict.

@@ -75,6 +75,28 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.false
     })
 
+    // Spaces alone started a blank chat.
+    it('should reject a query of whitespace only, with the missing-query message', () => {
+      for (const query of ['   ', '\n\t ']) {
+        const result = enterpriseSearchCreateSchema.safeParse({ body: { query } })
+        expect(result.success).to.be.false
+        expect(result.error?.issues[0]?.message).to.equal('Query is required')
+      }
+      const streamResult = enterpriseSearchStreamCreateSchema.safeParse({
+        body: { query: '  ', chatMode: 'internal_search' },
+      })
+      expect(streamResult.success).to.be.false
+      expect(streamResult.error?.issues).to.have.length(1)
+      expect(streamResult.error?.issues[0]?.path).to.deep.equal(['body', 'query'])
+      expect(streamResult.error?.issues[0]?.message).to.equal('Query is required')
+    })
+
+    it('should keep the query as typed, surrounding spaces included', () => {
+      const result = enterpriseSearchCreateSchema.safeParse({ body: { query: '  hello ' } })
+      expect(result.success).to.be.true
+      expect(result.data?.body.query).to.equal('  hello ')
+    })
+
     it('should accept optional filters', () => {
       const data = {
         body: {

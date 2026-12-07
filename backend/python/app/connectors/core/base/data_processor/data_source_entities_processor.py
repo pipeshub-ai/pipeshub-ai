@@ -772,6 +772,19 @@ class DataSourceEntitiesProcessor:
         """Whether a full sync of this connector is in progress, so what it does not write is unlinked after it."""
         return self._full_sync_run(connector_id) is not None
 
+    def full_sync_memo(self, connector_id: str) -> dict[str, object] | None:
+        """A dict a connector may keep reads in for the rest of the full sync in progress; None when none runs."""
+        run = self._full_sync_run(connector_id)
+        return run.memo if run is not None else None
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        """The full sync in progress, if any, could not note stored nodes it means to keep, so nothing it did not
+        write may be unlinked after it. The runner reads this beside the connector's own coverage, so a connector
+        that carries on past the failure cannot let the unlink run."""
+        run = self._full_sync_run(connector_id)
+        if run is not None:
+            run.has_gap = True
+
     def _full_sync_run(self, connector_id: str | None) -> FullSyncSeen | None:
         runs = getattr(self, "_full_sync_runs", None)
         return runs.get(connector_id) if runs and connector_id else None
@@ -4066,9 +4079,10 @@ class DataSourceEntitiesProcessor:
             if current_status == ProgressStatus.QUEUED.value:
                 self.logger.debug(f"Record {record_id} already has status {current_status}, skipping reset")
                 return
-            # Only the status: re-upserting the whole stored document would make strict validation see every legacy key.
+            # Only the status and the clock the stranded sweep ages it from: re-upserting the whole stored document would make strict validation see every legacy key.
             await tx_store.batch_update_nodes(
-                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value}], CollectionNames.RECORDS.value
+                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms()}],
+                CollectionNames.RECORDS.value,
             )
             self.logger.debug(f"Reset record {record_id} status from {current_status} to QUEUED")
         except Exception as e:
@@ -7481,15 +7495,26 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id, external_id=external_record_id, raise_on_error=raise_on_error,
             )
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many ids in one read: ``{external id: Record}`` for those that exist."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids))
+
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Record | None:
         """Like ``get_record_by_external_id``, but as its subclass (WebpageRecord, FileRecord, ...).
 
         The external-id lookup returns a base Record, which cannot be queued for indexing.
+        ``raise_on_error`` propagates a failed read instead of answering None, for a caller
+        that would otherwise take None for "nothing stored".
         """
-        record = await self.get_record_by_external_id(connector_id, external_record_id)
+        record = await self.get_record_by_external_id(connector_id, external_record_id, raise_on_error=raise_on_error)
         graph = getattr(self.data_store_provider, "graph_provider", None)
         if record is None or graph is None:
             return record
+        if raise_on_error:
+            return await graph.get_record_by_id(record.id, raise_on_error=True)
         return await graph.get_record_by_id(record.id)
 
     async def get_slack_message_records_in_span(

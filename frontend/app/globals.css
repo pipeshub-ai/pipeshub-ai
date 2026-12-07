@@ -49,6 +49,11 @@
   font-display: swap;
 }
 
+/* A page that embeds the chat sets this to cap the composer's panels; zero specificity, so any value of its own wins. */
+:where(:root) {
+  --chat-input-panel-max-height: none;
+}
+
 /* ========================
    Custom Accent Color Scale
    Base color: #047857 (Emerald)
@@ -929,11 +934,6 @@ input.secret-field-masked::placeholder {
     scrollbar-width: thin;
     scrollbar-color: var(--gray-8) var(--fill-muted);
   }
-}
-
-/* The composer row scrolls when its content outgrows it. */
-.chat-composer-row {
-  overflow-y: auto;
 }
 
 .kb-search-input::placeholder {

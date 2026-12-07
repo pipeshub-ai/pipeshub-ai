@@ -26,6 +26,7 @@ from app.core import org_context
 from app.services.featureflag import platform_settings
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from tests.support.log_capture import assert_not_logged
 
 _TAXONOMY = {"department", "category", "subcategory", "topic", "language"}
 
@@ -290,6 +291,88 @@ class TestRecordQuery:
         assert (policy.record_query, policy.label) == (False, "full")
         if graph is not None:
             assert graph.asked == ["get_record_query_candidates"]
+
+
+class _Apps:
+    """A graph store listing the org's apps, counting the reads."""
+
+    def __init__(self, apps: list[dict[str, Any]] | None = None, *, fail: bool = False) -> None:
+        self.apps = apps or []
+        self.fail = fail
+        self.reads = 0
+
+    def serves(self, method: str) -> bool:
+        return True
+
+    async def get_org_apps(self, org_id: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self.reads += 1
+        if self.fail:
+            raise RuntimeError("store unreachable")
+        return self.apps
+
+
+class TestDomainPackKinds:
+    """The kinds the domain packs declare in the org's apps, decided once with the mode."""
+
+    @pytest.fixture
+    def kinds_pack(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tests.unit.modules.retrieval.kind_pack_fakes import use_ops_pack
+
+        use_ops_pack(monkeypatch)
+
+    async def _decide(self, graph: _Apps, flags: dict[str, bool] | None = None) -> KnowledgeGraphPolicy:
+        state: dict[str, Any] = {"config_service": _Settings(flags or {}), "graph_provider": graph}
+        with org_context.for_org("org-1", job="test"):
+            return await decide_knowledge_graph_policy(state)
+
+    async def test_without_packs_nothing_is_read_and_no_kind_is_offered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.record_index import packs
+
+        # Whatever domain_packs is set to, this test starts with no pack loaded.
+        monkeypatch.setitem(packs._loaded, "packs", packs.PackRegistry())
+        graph = _Apps([{"id": "jira-1", "type": "JIRA"}])
+        policy = await self._decide(graph)
+        assert policy.entity_kinds == () and graph.reads == 0
+
+    @pytest.mark.usefixtures("kinds_pack")
+    async def test_the_kinds_of_the_orgs_apps_are_offered(self) -> None:
+        graph = _Apps([{"id": "desk-1", "type": "SERVICENOW"}, {"_key": "wiki-1", "type": "CONFLUENCE"}])
+        policy = await self._decide(graph)
+        assert policy.entity_kinds == ("dataset", "incident", "recording", "runbook") and graph.reads == 1
+
+    @pytest.mark.usefixtures("kinds_pack")
+    async def test_an_org_without_apps_has_no_kinds(self) -> None:
+        assert (await self._decide(_Apps([]))).entity_kinds == ()
+
+    @pytest.mark.usefixtures("kinds_pack")
+    async def test_with_entity_tools_off_nothing_is_read(self) -> None:
+        graph = _Apps([{"id": "jira-1", "type": "JIRA"}])
+        policy = await self._decide(graph, _flags(False, None))
+        assert policy.entity_kinds == () and graph.reads == 0
+
+    @pytest.mark.usefixtures("kinds_pack")
+    async def test_an_unreadable_app_list_leaves_the_kinds_out(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING):
+            policy = await self._decide(_Apps(fail=True))
+        assert policy.entity_kinds == ()
+        assert "domain-pack kinds left out" in caplog.text
+        assert_not_logged(caplog.records, "store unreachable")
+
+    async def test_a_kind_named_as_an_entity_type_stays_that_type(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.record_index import packs
+        from app.modules.record_index.pack_api import KindRule
+        from tests.unit.modules.retrieval.kind_pack_fakes import OpsHandbookPack
+
+        class Clashing(OpsHandbookPack):
+            name = "clashing"
+
+            def kinds(self, org_id: str, connector_name: str, connector_id: str) -> list[KindRule]:
+                return [KindRule("topic", record_types={"TICKET"}), KindRule("matter", record_types={"CASE"})]
+
+        registry = packs.PackRegistry()
+        registry.register(Clashing())
+        monkeypatch.setitem(packs._loaded, "packs", registry)
+        assert (await self._decide(_Apps([{"id": "sf-1", "type": "SALESFORCE"}]))).entity_kinds == ("matter",)
 
 
 @pytest.mark.parametrize("mode", list(KnowledgeGraphMode))

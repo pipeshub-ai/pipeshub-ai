@@ -42,6 +42,7 @@ from app.models.entities import (
     RecordType,
     Status,
 )
+from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -80,6 +81,14 @@ def _status_from_pr(pr: Any) -> str:
     if state == "closed":
         return Status.CANCELLED.value
     return Status.OPEN.value
+
+
+# The normalised status already says merged, dropped or open (a draft is open).
+_CATEGORY_BY_PR_STATUS = {
+    Status.DONE.value: StateCategory.DONE,
+    Status.CANCELLED.value: StateCategory.CANCELLED,
+    Status.OPEN.value: StateCategory.OPEN,
+}
 
 
 class PullRequestsSync:
@@ -324,6 +333,7 @@ class PullRequestsSync:
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=pr.html_url,
                 status=status,
+                state_category=_CATEGORY_BY_PR_STATUS[status],
                 mergeable=str(mergeable_raw) if mergeable_raw is not None else None,
                 merged_by=merged_by_raw.get("login") if isinstance(merged_by_raw, dict) else None,
                 external_revision_id=str(epoch_ms_or_now(pr.updated_at)),
@@ -402,7 +412,7 @@ class PullRequestsSync:
         pull_request = pr_res.data
 
         markdown_raw: str = getattr(pull_request, "body", "") or ""
-        body_with_images = await c.comments.embed_images_as_base64(markdown_raw)
+        body_with_images = await c.comments.embed_images_as_base64(markdown_raw, record)
         linked: set[str] = set()
         child_records, remaining = await c.comments.make_child_records_of_attachments(markdown_raw, record, linked)
 
