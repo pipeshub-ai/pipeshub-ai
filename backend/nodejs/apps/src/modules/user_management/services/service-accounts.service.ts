@@ -549,7 +549,17 @@ export class ServiceAccountsService {
     // An account is an ordinary user record, so it may have added its own actions and MCP servers (main #4324).
     await this.personalInstances?.eraseUser(orgId, idOf(account));
 
-    await getUserRepository().markDeleted(orgId, account._id);
+    // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
+    if (
+      !(await getUserRepository().markDeleted(orgId, account._id, {
+        onlyLive: true,
+      }))
+    ) {
+      throw userRefusal(
+        new NotFoundError('Service account not found'),
+        'not_found',
+      );
+    }
     auditUserChange('service_account.delete', idOf(account));
 
     await this.tokenRevoker?.revokeAllForServiceAccount(orgId, idOf(account));

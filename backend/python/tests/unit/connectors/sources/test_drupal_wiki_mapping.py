@@ -12,11 +12,11 @@ import pytest
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.drupal_wiki.connector import (
-    MEMBERS_REFUSED,
     PAGE_ID_PREFIX,
     DrupalWikiConnector,
     source_id_from_external,
 )
+from app.connectors.sources.drupal_wiki.vocabulary import MEMBERS_REFUSED
 from app.models.entities import RecordType
 from app.models.permission import EntityType, PermissionType
 from app.sources.external.drupal_wiki.graphql import (

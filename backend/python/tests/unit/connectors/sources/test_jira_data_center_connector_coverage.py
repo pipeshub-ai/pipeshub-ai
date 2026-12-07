@@ -17,11 +17,13 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.filters import IndexingFilterKey, ListOperator, SyncFilterKey
 from app.models.blocks import ChildRecord, ChildType, GroupSubType
-from app.connectors.sources.atlassian.core.jira_issue_security import IssueSecurityContext, SchemeKnowledge
+from app.ee.permission_sync.jira_issue_security import IssueSecurityContext, SchemeKnowledge
 from app.connectors.sources.atlassian.jira_data_center.connector import (
+    JiraDataCenterConnector,
+)
+from app.ee.permission_sync.jira_data_center import (
     GroupMemberships,
     GroupPickerPage,
-    JiraDataCenterConnector,
     _normalize_jira_dc_group_row,
 )
 from app.models.entities import (
@@ -36,6 +38,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.api_call import ApiCallError
 
 
 def _make_logger() -> logging.Logger:
@@ -53,11 +56,15 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
 
     dsp = MagicMock()
     cs = MagicMock()
@@ -203,8 +210,9 @@ async def test_get_project_options_bad_http():
     ds.list_projects_get_v2 = AsyncMock(return_value=bad)
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+        with pytest.raises(ApiCallError, match="Failed to fetch projects: HTTP 500") as raised:
             await conn._get_project_options(1, 10, None)
+    assert raised.value.status_code == 500
 
 
 @pytest.mark.asyncio
@@ -218,7 +226,7 @@ async def test_get_project_options_json_parse_none():
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         with patch.object(conn, "_safe_json_parse", return_value=None):
-            with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+            with pytest.raises(RuntimeError, match="Failed to parse project list response"):
                 await conn._get_project_options(1, 10, None)
 
 
@@ -233,7 +241,7 @@ async def test_get_project_options_unexpected_json_shape():
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         with patch.object(conn, "_safe_json_parse", return_value={"not": "a list"}):
-            with pytest.raises(RuntimeError, match="Failed to fetch project options"):
+            with pytest.raises(RuntimeError, match="Unexpected project list shape"):
                 await conn._get_project_options(1, 10, None)
 
 

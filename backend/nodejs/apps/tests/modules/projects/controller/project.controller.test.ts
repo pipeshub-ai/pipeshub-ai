@@ -189,7 +189,7 @@ describe('project.controller', () => {
       expect(listStub.firstCall.args[2]).to.deep.include({
         includeArchived: false,
         isArchived: true,
-        visibleConversations: LIST_FILTER,
+        visibleConversations: { editionFilter: LIST_FILTER },
       })
     })
 
@@ -741,8 +741,9 @@ describe('project.controller', () => {
 
       const filter = findStub.firstCall.args[0] as any
       expect(Object.keys(filter)).to.deep.equal(['$and'])
-      expect(filter.$and[0]).to.equal(listFilter)
-      expect(filter.$and[1].projectId.toString()).to.equal(PROJECT_ID)
+      expect(filter.$and[0]).to.deep.equal({ $and: [listFilter, { isTemporary: { $ne: true } }] })
+      const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
+      expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
       expect(countStub.firstCall.args[0]).to.equal(filter)
     })
 
@@ -1012,8 +1013,47 @@ describe('project.controller', () => {
       return next.firstCall.args[0]
     }
 
-    it('keeps "Team not found" (400) for a 403 from the team service, as before', async () => {
-      const forwarded = await teamCheck(async () => ({ statusCode: 403, data: { detail: 'Missing scope team:read' } }))
+    it('relays a 403 from the team service (a token without team:read) in its words, not "Team not found"', async () => {
+      const forwarded = await teamCheck(async () => ({
+        statusCode: 403,
+        data: { detail: 'Insufficient scope. Required: team:read' },
+      }))
+      expect(forwarded).to.be.instanceOf(ForbiddenError)
+      expect(forwarded.statusCode).to.equal(403)
+      expect(forwarded.message).to.equal('Insufficient scope. Required: team:read')
+    })
+
+    it("relays a proxy's 401 with no JSON body as a 401, not \"Team not found\"", async () => {
+      // A non-JSON error body reaches the command's caller as no data and the status text.
+      const forwarded = await teamCheck(async () => ({ statusCode: 401, data: null, msg: 'Unauthorized' }))
+      expect(forwarded.statusCode).to.equal(401)
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('relays a 429 from the team service with its Retry-After', async () => {
+      const forwarded = await teamCheck(async () => ({
+        statusCode: 429,
+        data: { detail: 'Too many requests' },
+        headers: { 'retry-after': '3' },
+      }))
+      expect(forwarded.statusCode).to.equal(429)
+      expect(forwarded.metadata?.retryAfter).to.equal('3')
+    })
+
+    it("relays a 400 from the team service in the service's words", async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 400, data: { detail: 'Invalid team id.' } }))
+      expect(forwarded).to.be.instanceOf(BadRequestError)
+      expect(forwarded.message).to.equal('Invalid team id.')
+    })
+
+    it('does not take a 2xx other than 200 (no team in the answer) as "the team exists"', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 204, data: null }))
+      expect(forwarded).to.be.instanceOf(Error)
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('keeps "Team not found" (400) for a 404 with no JSON body', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 404, data: null, msg: 'Not Found' }))
       expect(forwarded).to.be.instanceOf(BadRequestError)
       expect(forwarded.message).to.equal(`Team not found: ${VALID_OID2}`)
     })

@@ -65,6 +65,36 @@ def _fresh_connector_name_cache() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_last_read_knowledge_graph_flags() -> None:
+    """A failed settings read answers the org's last good read (``knowledge_graph_flags``); a test must not see another's."""
+    platform_settings = sys.modules.get("app.services.featureflag.platform_settings")
+    if platform_settings is not None:
+        platform_settings.reset_last_read_knowledge_graph_flags()
+
+
+@pytest.fixture(autouse=True)
+def _a_state_that_decided_no_knowledge_graph_policy_gets_the_default_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that decided no knowledge-graph policy is served the closed one (``CLOSED_POLICY``: no entity tools,
+    no record query). Most knowledge-graph tests build a bare state and assert what the tools do with the defaults, so
+    they get those; the test of the closed policy itself reads it from a private copy of the module."""
+    policy = sys.modules.get("app.agents.agent_loop.knowledge_graph_policy")
+    if policy is not None:
+        monkeypatch.setattr(policy, "CLOSED_POLICY", policy.KnowledgeGraphPolicy())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_libreoffice_probe_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A LibreOffice probe's answer, its task and the sample it made are kept per process (``libreoffice_convert``);
+    a test must not see another's. A real odt probe left a finished task that a later "starts no probe" check counted,
+    and a sample a fake run made would stand in for the one a later profile probe makes."""
+    libreoffice_convert = sys.modules.get("app.utils.libreoffice_convert")
+    if libreoffice_convert is not None:
+        monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+        monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
+        monkeypatch.setattr(libreoffice_convert, "_probe_samples", {})
+
+
+@pytest.fixture(autouse=True)
 def _no_registered_caller_node_ensurer() -> None:
     """Building the entity message handler registers its caller-node ensurer process-wide; a test must not see
     another's (a mocked one would answer every missing-user lookup)."""

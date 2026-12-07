@@ -250,6 +250,24 @@ describe('ai model discover, batch, and rotate', () => {
     expect(passed.metadata.retryAfter).to.equal('5');
   });
 
+  it('maps a JSON error answer too, so a 422 reads as words naming the field, never the raw body', async () => {
+    execute.resolves({
+      statusCode: 422,
+      data: { detail: [{ type: 'missing', loc: ['body', 'provider'], msg: 'Field required' }] },
+    });
+    const { res } = sseResponse();
+    let passed: any;
+    await discoverAIModels(memoryStore(seedConfig()) as any, appConfig)(
+      { body: { provider: 'openAI', configuration: { model: 'gpt-4o', apiKey: 'k' } }, headers: {} } as any,
+      res as any,
+      (error: unknown) => { passed = error; },
+    );
+    expect(res.body).to.equal(undefined);
+    expect(passed.statusCode).to.equal(422);
+    expect(passed.message).to.equal('Provider: Field required');
+    expect(passed.metadata.fieldErrors).to.deep.equal([{ field: 'provider', message: 'Field required' }]);
+  });
+
   it('returns 404 when the model key is unknown', async () => {
     const store = memoryStore(seedConfig());
     const { res } = sseResponse();
@@ -409,6 +427,30 @@ describe('ai model discover, batch, and rotate', () => {
         : { statusCode: 200, data: { status: 'healthy' } };
     };
 
+  // The AI service's sign-in 503 comes before any check, as FastAPI's `{detail}`: a sentence we wrote is shown, any
+  // other text is not (a 503's words are about the service).
+  for (const [detail, shown] of [
+    [
+      "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
+      "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
+    ],
+    ['upstream pool exhausted at 10.0.0.7', 'This part of PipesHub is briefly unavailable. Please try again in 5 seconds.'],
+  ] as const) {
+    it(`a model refused before its check by a 503 says "${shown}"`, async () => {
+      const store = memoryStore();
+      execute.resolves({ statusCode: 503, data: { detail }, headers: { 'retry-after': '5' } });
+
+      const { events } = await runBatch(store, {
+        configuration: { apiKey: 'sk' },
+        models: [{ model: 'gpt-a', isMultimodal: false, isReasoning: false }],
+      });
+
+      const failed = events.find((event) => event.event === 'progress' && (event.data as { status?: string }).status === 'failed');
+      expect(failed?.data).to.deep.equal({ model: 'gpt-a', status: 'failed', message: shown });
+      expect(store.snapshot()?.llm ?? []).to.deep.equal([]);
+    });
+  }
+
   it('joins an existing connection when a matching connectionId is sent', async () => {
     const store = memoryStore(seedConfig());
     execute.callsFake(healthyUnless('none'));
@@ -517,6 +559,31 @@ describe('ai model discover, batch, and rotate', () => {
     expect(res.statusCode).to.equal(400);
     const saved = store.snapshot();
     expect((saved?.llm ?? []).every((entry) => entry.configuration.apiKey === 'sk-stored')).to.equal(true);
+  });
+
+  it("relays the AI service's sign-in 503 as a 503 with Retry-After; a check's own 503 stays 400", async () => {
+    const signIn = "We couldn't confirm your sign-in just now. Please try again in a few seconds.";
+    const store = memoryStore(seedConfig());
+    const rotate = async () => {
+      const { res } = sseResponse();
+      const next = sinon.stub();
+      await rotateConnectionCredentials(store as any, appConfig)(
+        { params: { connectionId: 'conn-1' }, body: { configuration: { apiKey: 'sk-new' } }, headers: {} } as any,
+        res as any,
+        next,
+      );
+      return { res, error: next.firstCall?.args[0] };
+    };
+
+    execute.resolves({ statusCode: 503, data: { detail: signIn }, headers: { 'retry-after': '5' } });
+    const refused = await rotate();
+    expect([refused.error?.statusCode, refused.error?.message, refused.error?.metadata?.retryAfter]).to.deep.equal([503, signIn, '5']);
+    expect(refused.res.statusCode).to.not.equal(400);
+
+    execute.resolves({ statusCode: 503, data: { status: 'error', message: 'provider down' } });
+    const failed = await rotate();
+    expect([failed.res.statusCode, failed.error]).to.deep.equal([400, undefined]);
+    expect((store.snapshot()?.llm ?? []).every((entry) => entry.configuration.apiKey === 'sk-stored')).to.equal(true);
   });
 
   it('rotates the key and leaves the saved endpoint and model id alone', async () => {

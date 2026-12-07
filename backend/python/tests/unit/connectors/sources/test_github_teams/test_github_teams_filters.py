@@ -263,15 +263,14 @@ class TestGetFilterOptionsDispatch:
         assert resp.success is False
         assert "not initialized" in (resp.message or "").lower()
 
-    async def test_unexpected_exception_returns_failure_response(self) -> None:
+    async def test_unexpected_exception_reaches_the_route(self) -> None:
+        """Raised for the route to answer; its text is never sent to the picker as a 200."""
         c = make_mock_connector()
         helper = FiltersHelper(c)
         helper._org_filter_options = AsyncMock(side_effect=RuntimeError("picker exploded"))
 
-        resp = await helper.get_filter_options(SyncFilterKey.ORG_IDS.value)
-
-        assert resp.success is False
-        assert "picker exploded" in (resp.message or "")
+        with pytest.raises(RuntimeError, match="picker exploded"):
+            await helper.get_filter_options(SyncFilterKey.ORG_IDS.value)
 
 
 class TestClampPerPage:

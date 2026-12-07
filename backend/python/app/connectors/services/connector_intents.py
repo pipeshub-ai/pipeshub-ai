@@ -53,9 +53,14 @@ UNSCOPED_AT = "_unscopedAt"
 _SETTLED = "settled-"
 
 
-def _merged(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    """The newest of one connector's entries, with the record groups all of them name."""
+def _merged(entries: list[dict[str, Any]], keep_first: tuple[str, ...] = ()) -> dict[str, Any]:
+    """The newest of one connector's entries, with the record groups all of them name, and the ``keep_first`` fields of
+    the oldest entry that has any: a later request (a redelivery after the app row went) can no longer read them."""
     merged = dict(max(entries, key=lambda e: int(e.get("requestedAt") or 0)))
+    first = min((e for e in entries if any(e.get(k) is not None for k in keep_first)),
+                key=lambda e: int(e.get("requestedAt") or 0), default=None)
+    if first is not None:
+        merged |= {k: first.get(k) for k in keep_first}
     lists = [merged.get("recordGroupIds"), *(e.get("recordGroupIds") for e in entries)]
     groups = [group for groups in lists if isinstance(groups, list) for group in groups]
     if groups:
@@ -68,8 +73,9 @@ class ConnectorIntentStore:
     removes the entries that were read and no other. So nothing recorded meanwhile, by the same org or another one, can
     be removed or replaced, and no check has to be atomic with a write."""
 
-    def __init__(self, directory: str, error_type: type[Exception], what: str) -> None:
+    def __init__(self, directory: str, error_type: type[Exception], what: str, keep_first: tuple[str, ...] = ()) -> None:
         self.directory = directory
+        self.keep_first = keep_first
         self.error_type = error_type
         self.what = what
 
@@ -133,6 +139,15 @@ class ConnectorIntentStore:
         key = own[0] if own else self.prefix(str(owner_of(intent)), str(intent["connectorId"])) + request
         return bool(await config_service.set_config(key, updated))
 
+    async def clear_for_org(self, config_service: ConfigurationService, org_id: str) -> int:
+        """Drop every intent of one erased org: the org purge removes what they would clean up, and they would fail
+        for ever once the org's graph and settings are gone. Returns how many were dropped."""
+        dropped = 0
+        for intent in await self.list(config_service):
+            if owner_of(intent) == org_id and await self.clear(config_service, intent):
+                dropped += 1
+        return dropped
+
     async def list(self, config_service: ConfigurationService) -> list[dict[str, Any]]:
         """Every pending intent, one per org and connector, oldest first; malformed entries are skipped."""
         return await self._pending(config_service, await config_service.list_keys_in_directory(self.directory))
@@ -170,5 +185,5 @@ class ConnectorIntentStore:
                 values.append(earlier)
                 extra[UNSCOPED_AT] = earlier.get("requestedAt")
             if values:
-                intents.append({**_merged(values), **extra})
+                intents.append({**_merged(values, self.keep_first), **extra})
         return sorted(intents, key=lambda i: (int(i.get("requestedAt") or 0), str(i["connectorId"])))

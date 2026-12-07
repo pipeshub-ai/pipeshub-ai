@@ -116,9 +116,19 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.drupal_wiki.common.apps import DrupalWikiApp
+from app.connectors.sources.drupal_wiki.vocabulary import (
+    OPEN_SPACE_ACCESS_STATUSES,
+    PAGE_SIZE,
+    DrupalWikiAuthError,
+    DrupalWikiRefusedItemError,
+    DrupalWikiSyncError,
+    SpaceProblem,
+    _as_int,
+    _more_windows,
+)
+from app.ee.permission_sync.drupal_wiki import DrupalWikiPermissionsMixin
 from app.models.entities import (
     AppUser,
-    AppUserGroup,
     FileRecord,
     Record,
     RecordGroup,
@@ -143,6 +153,7 @@ from app.sources.external.drupal_wiki.graphql import (
     DrupalWikiGraphQLError,
     DrupalWikiGraphQLRefusedError,
 )
+from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
 
 T = TypeVar("T")
@@ -196,12 +207,6 @@ def source_id_from_external(external_id: str, prefix: str) -> int | None:
 # ---------------------------------------------------------------------------
 # Spaces
 # ---------------------------------------------------------------------------
-SPACE_ACCESS_PRIVATE = "PRIVATE"
-SPACE_ACCESS_AUTHENTICATED = "AUTHENTICATED"
-SPACE_ACCESS_ANONYMOUS = "ANONYMOUS"
-# Everyone on the wiki can read these, so they map to an org-wide permission.
-OPEN_SPACE_ACCESS_STATUSES = frozenset({SPACE_ACCESS_AUTHENTICATED, SPACE_ACCESS_ANONYMOUS})
-
 # The only grants this connector writes on a private space. A stored space whose grants
 # include anything else (an org-wide one from when the space was open) cannot stand in
 # for a member list.
@@ -214,7 +219,6 @@ USER_STATUS_DISABLED = "DISABLED"
 # ---------------------------------------------------------------------------
 # Sync
 # ---------------------------------------------------------------------------
-PAGE_SIZE = 100  # the API allows up to 2000; 100 keeps responses small
 RECORD_BATCH_SIZE = 100
 # Stored pages a run looks up one by one because their space no longer lists them. The
 # rest wait for the next run, which finds them again.
@@ -236,33 +240,6 @@ def _epoch_millis(seconds: int | str | None) -> int | None:
 # ============================================================================
 # Connector
 # ============================================================================
-
-class DrupalWikiSyncError(RuntimeError):
-    """A sync phase failed; the run is reported as failed and no checkpoint moves."""
-
-
-class DrupalWikiRefusedItemError(DrupalWikiSyncError):
-    """The wiki refused one item while the token still reads the wiki: the token's user may
-    not read it (moved to a space they cannot read, or into the trash)."""
-
-
-class DrupalWikiAuthError(RuntimeError):
-    """The wiki rejected the token. Nothing else can be read, so the run fails.
-
-    Not a ``DrupalWikiSyncError``: those are recorded and skipped one item at a time.
-    """
-
-
-@dataclass(frozen=True)
-class SpaceProblem:
-    """A problem that hits spaces the same way, reported as one line that names them.
-
-    ``incomplete``: the run did not read the whole wiki, so a full sync unlinks nothing.
-    """
-
-    message: str
-    incomplete: bool
-
 
 @dataclass
 class PageListing:
@@ -308,12 +285,6 @@ TREE_UNREADABLE = SpaceProblem(
 # in all, rather than the sync's retries and timeouts.
 GRAPHQL_PROBE_TIMEOUT_S = 10.0
 
-MEMBERS_REFUSED = SpaceProblem(
-    "Drupal Wiki refused to list the members of the protected spaces {spaces}, so their pages "
-    "are synced but nobody can see them in PipesHub until it lists them.",
-    incomplete=False,
-)
-
 # The space types whose readers the vendor documents: content spaces, open or protected.
 # Not the trash (https://help.drupal-wiki.com/node/460: "Auf den Papierkorb haben Nutzer mit
 # den Systemrollen 'System-Administrator' und 'Space & Content Supervisor' Zugriff."), not a
@@ -358,25 +329,6 @@ def _edge_source_key(edge: dict[str, Any]) -> str | None:
         return str(edge["from_id"])
     source = edge.get("_from")
     return str(source).split("/", 1)[-1] if source else None
-
-
-def _as_int(value: object) -> int | None:
-    """Ids arrive as numbers, strings or nulls depending on the endpoint."""
-    try:
-        return int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-
-
-def _more_windows(payload: dict[str, Any], content: list[Any], what: str) -> bool:
-    """Whether a Spring envelope says another window follows. An absent ``last`` stops rather
-    than loops; an empty window that says it is not the last leaves the listing unfinished,
-    and an unfinished listing is never read as complete."""
-    if payload.get("last", True):
-        return False
-    if not content:
-        raise DrupalWikiSyncError(f"Drupal Wiki answered {what} with an empty window that is not the last")
-    return True
 
 
 def _grants_digest(permissions: list[Permission] | None) -> str:
@@ -465,7 +417,7 @@ def _grants_digest(permissions: list[Permission] | None) -> str:
         .with_agent_support(False)
     )\
     .build_decorator()
-class DrupalWikiConnector(BaseConnector):
+class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     """Syncs a Drupal Wiki instance: users, groups, spaces, pages and attachments."""
 
     def __init__(
@@ -573,13 +525,15 @@ class DrupalWikiConnector(BaseConnector):
                     f"The Drupal Wiki token has no access to users: {reason}. Use a token whose "
                     "user can read the wiki."
                 )
-            raise ConnectorInitError(f"Drupal Wiki failed the connection test: {reason}")
+            message = f"Drupal Wiki failed the connection test: {reason}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=response.status)
 
         spaces = await self.data_source.list_spaces(size=1)
         if spaces.status >= HttpStatusCode.BAD_REQUEST.value:
             reason = describe_response(spaces)
             self.logger.error("Drupal Wiki connection test: listing spaces failed: %s", reason)
-            raise ConnectorInitError(f"Drupal Wiki could not list spaces: {reason}")
+            message = f"Drupal Wiki could not list spaces: {reason}"
+            raise ConnectorInitError(message) from ApiCallError(message, status_code=spaces.status)
         # A proxy or SSO page in front of the wiki answers 200 with HTML.
         try:
             _ = self._safe_json_parse(response, "testing the connection")
@@ -773,6 +727,8 @@ class DrupalWikiConnector(BaseConnector):
             )
             return None
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped anything (a space whose members could not be read,
         a page, a group, a whole phase) did not read the whole wiki, so nothing it did
@@ -923,79 +879,6 @@ class DrupalWikiConnector(BaseConnector):
             and (record.get("email") or "").strip().lower() == (user.email or "").lower()
         )
 
-    async def _sync_groups(self, users_by_id: dict[str, AppUser]) -> None:
-        """Sync every group with its members.
-
-        Membership is replaced wholesale, so a member removed in the wiki loses access
-        on the next run. A group the wiki refuses to read while the token still reads the
-        wiki is written with no members; any other failed read keeps them. Groups deleted in the wiki are left in place, as Jira's
-        connector does: their grants disappear anyway when space permissions are
-        rewritten, so a leftover group node grants nothing.
-        """
-        synced = 0
-        page = 0
-        while True:
-            payload = await self._require_ok(
-                await self.data_source.list_groups(page=page, size=PAGE_SIZE), "reading the list of groups"
-            )
-            content = payload.get("content") or []
-            groups_with_members: list[tuple[AppUserGroup, list[AppUser]]] = []
-            for group in content:
-                group_id = _as_int(group.get("id"))
-                if group_id is None:
-                    self.logger.warning(
-                        "Ignoring a Drupal Wiki group that arrived without an id"
-                    )
-                    continue
-                try:
-                    detail = await self._require_ok(
-                        await self.data_source.get_group(group_id), f"reading the members of group {group_id}"
-                    )
-                except DrupalWikiAuthError:
-                    raise
-                except DrupalWikiRefusedItemError as e:
-                    # Refused while the token still reads the wiki: its members are not known,
-                    # so the stored ones go rather than keep reading the spaces it is granted
-                    # (fail closed, as for pages and people).
-                    self.logger.info("Drupal Wiki: %s; group %s keeps no members", e, group_id)
-                    detail = {}
-                except Exception as e:
-                    # Passing an empty member list here would wipe the group's edges,
-                    # so a failed fetch (a 5xx, a timeout) leaves the previous membership in place.
-                    self._fail(
-                        str(e) if isinstance(e, DrupalWikiSyncError)
-                        else f"Could not read the members of group {group_id}: {describe_exception(e)}"
-                    )
-                    continue
-
-                members = [
-                    users_by_id[str(member.get("id"))]
-                    for member in (detail.get("members") or [])
-                    if str(member.get("id")) in users_by_id
-                    and users_by_id[str(member.get("id"))].is_active
-                ]
-                source = group.get("groupSource")
-                groups_with_members.append((
-                    AppUserGroup(
-                        app_name=Connectors.DRUPAL_WIKI,
-                        connector_id=self.connector_id,
-                        org_id=self.data_entities_processor.org_id,
-                        source_user_group_id=str(group_id),
-                        name=group.get("name") or f"Group {group_id}",
-                        description=f"source={source}" if source else None,
-                    ),
-                    members,
-                ))
-
-            if groups_with_members:
-                await self.data_entities_processor.on_new_user_groups(groups_with_members)
-                synced += len(groups_with_members)
-            if not _more_windows(payload, content, "the list of groups"):
-                break
-            page += 1
-
-        self.logger.info("Synced %d Drupal Wiki group(s)", synced)
-
     # ------------------------------------------------------------------
     # Spaces -> record groups and their permissions
     # ------------------------------------------------------------------
@@ -1012,6 +895,8 @@ class DrupalWikiConnector(BaseConnector):
         filter) is removed with its pages, so no grant it carries is left behind.
         """
         allowed_ids, exclude_ids = self._get_space_id_filters()
+        # Without a licence key no access is read from Drupal Wiki: spaces are still written, as containers.
+        copies_access = not await self._copies_no_source_access()
         spaces: dict[int, dict[str, Any]] = {}
         named: set[str] = set()
         unidentified = False
@@ -1041,7 +926,9 @@ class DrupalWikiConnector(BaseConnector):
                 if exclude_ids and str(space_id) in exclude_ids:
                     continue
                 access_status = (space.get("accessStatus") or "").upper()
-                if access_status in OPEN_SPACE_ACCESS_STATUSES:
+                if not copies_access:
+                    permissions = []
+                elif access_status in OPEN_SPACE_ACCESS_STATUSES:
                     permissions = [Permission(
                         external_id=None, email=None, type=PermissionType.READ, entity_type=EntityType.ORG,
                     )]
@@ -1112,57 +999,6 @@ class DrupalWikiConnector(BaseConnector):
             if not await self.data_entities_processor.on_record_group_deleted(external_id, self.connector_id) and \
                     await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, external_id):
                 self._fail(f"Could not remove the Drupal Wiki space {external_id}, which the wiki no longer lists")
-
-    async def _protected_space_permissions(self, space_id: int, space_name: str) -> list[Permission] | None:
-        """A protected space's members, as the GraphQL member query names them: each enabled
-        person (by email) and each group. None when they cannot be read this run (the people
-        directory or the query failed): the space is left as it is. A wiki that refuses the
-        query gets no grants (fail closed), and the admin is told.
-
-        shortcut: the vendor's pages disagree on who reads a protected space. Node 226 says
-        members ("Geschlossen: Der Space ist explizit nur für Mitglieder des Space sichtbar";
-        "Fügt man einen Benutzer zu einem Space hinzu, hat er zunächst nur Leserechte"), node
-        363 says the Reader role ("Steht der Space-Status auf 'Geschützt', haben nur Nutzer und
-        Gruppen mit der Rolle 'Leser' Zugriff auf den Space"), and the member query names every
-        role holder without their roles. So a member whose roles leave out Reader is granted
-        read here. Narrow it to Reader holders once a documented API names them.
-        """
-        if self._enabled_emails is None:
-            self._fail(
-                f"Could not read the list of people from Drupal Wiki, so the protected space "
-                f"'{space_name}' was left as it is this time"
-            )
-            return None
-        try:
-            members = await self._graphql_read(self.graphql.get_space_members(space_id))
-        except DrupalWikiGraphQLRefusedError:
-            self._report_space_problem(MEMBERS_REFUSED, f"'{space_name}'")
-            return []
-        except DrupalWikiGraphQLError as e:
-            self._fail(
-                f"Could not read who has access to the Drupal Wiki space '{space_name}', so it was "
-                f"left as it is this time: {e}"
-            )
-            return None
-        users, groups = (members or {}).get("users"), (members or {}).get("groups")
-        if not isinstance(users, list) or not isinstance(groups, list):
-            self._fail(f"Drupal Wiki answered the members of the space '{space_name}' without their lists, "
-                       "so it was left as it is this time")
-            return None
-        grants: dict[tuple[str, str], Permission] = {}
-        for user in users:
-            email = ((user or {}).get("email") or "").strip().lower()
-            if email in self._enabled_emails:
-                grants.setdefault(("user", email), Permission(
-                    external_id=None, email=email, type=PermissionType.READ, entity_type=EntityType.USER,
-                ))
-        for group in groups:
-            group_id = _as_int((group or {}).get("id"))
-            if group_id is not None:
-                grants.setdefault(("group", str(group_id)), Permission(
-                    external_id=str(group_id), email=None, type=PermissionType.READ, entity_type=EntityType.GROUP,
-                ))
-        return list(grants.values())
 
     # ------------------------------------------------------------------
     # Pages and attachments

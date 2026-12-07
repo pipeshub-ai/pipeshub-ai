@@ -71,7 +71,11 @@ const kbBeingDeleted = (): HttpError =>
 
 /** Fields of the record detail response read before a file replace. */
 interface RecordDetailData {
-  record?: { externalRecordId?: string; externalRevisionId?: string };
+  record?: {
+    externalRecordId?: string;
+    externalRevisionId?: string;
+    mimeType?: string;
+  };
   knowledgeBase?: { id?: string };
 }
 import {
@@ -79,8 +83,15 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
+import {
+  CONTENT_MISMATCH_MESSAGE,
+  contentMatchesType,
+  hasContentSignature,
+} from '../../../libs/middlewares/file_processor/fp.service';
 import { getFileExtension } from '../../../libs/utils/file-extension.util';
 import { scopedStorageServiceJwtGenerator } from '../../../libs/utils/createJwt';
+import { createUploadCleanup } from '../utils/upload-cleanup';
+import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 const logger = Logger.getInstance({
   service: 'Knowledge Base Controller',
 });
@@ -961,6 +972,19 @@ const streamKbUpload = async (opts: {
       appConfig.scopedJwtSecret,
       userId,
     );
+    const cleanup = createUploadCleanup({
+      storageUrl: () =>
+        storedServiceEndpoint(
+          keyValueStoreService,
+          'storage',
+          appConfig.storage.endpoint,
+        ),
+      storageToken,
+      connectorBackend: appConfig.connectorBackend,
+      kbId,
+      headers: req.headers as Record<string, string>,
+      logger,
+    });
 
     // 1) Files the processor rejected up front (oversize / unsupported type).
     for (const rf of rejectedFiles) {
@@ -1024,6 +1048,7 @@ const streamKbUpload = async (opts: {
             keyValueStoreService,
             appConfig.storage,
             storageToken,
+            kbId,
           );
           return { placeholderResult, metadata };
         } catch (placeholderError: any) {
@@ -1066,6 +1091,7 @@ const streamKbUpload = async (opts: {
           userId: String(userId ?? ''),
           folderId,
         },
+        cleanup,
       );
       succeeded += counts.succeeded;
       failed += counts.failed;
@@ -1364,6 +1390,17 @@ export const updateRecord =
           );
         }
 
+        // The record keeps its type, and the stream serves the new bytes under it.
+        const recordMimeType = recordDetail.record?.mimeType;
+        if (
+          !contentMatchesType(
+            hasFileBuffer as Buffer, // the uploaded bytes (see hasFileBuffer above)
+            recordMimeType,
+          )
+        ) {
+          throw new BadRequestError(CONTENT_MISMATCH_MESSAGE);
+        }
+
         storageDocumentId = recordDetail?.record?.externalRecordId;
 
         if (!storageDocumentId) {
@@ -1381,7 +1418,11 @@ export const updateRecord =
         });
 
         try {
-          const fileBuffer = req.body.fileBuffer;
+          const fileBuffer = req.body.fileBuffer as FileBufferInfo;
+          // Store the checked bytes under the type they were checked against, not the client's.
+          if (hasContentSignature(recordMimeType)) {
+            fileBuffer.mimetype = recordMimeType;
+          }
           const storageToken = scopedStorageServiceJwtGenerator(
             orgId,
             appConfig.scopedJwtSecret,

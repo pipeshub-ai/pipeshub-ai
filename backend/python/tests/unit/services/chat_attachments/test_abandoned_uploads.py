@@ -1,0 +1,196 @@
+"""The abandoned chat upload sweep: untracked uploads no message carries, past the window, are erased."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+
+from app.services.chat_attachments import abandoned
+from app.services.chat_attachments.abandoned import (
+    PAGE,
+    CarriedLookupError,
+    ChatAbandonedUploadsTask,
+    NodeCarriedLookup,
+)
+from app.services.janitor.settings import HOUR_MS, RetentionSettings
+from app.services.janitor.state import AttemptLedger, TaskState
+from app.services.janitor.task import BatchResult, JanitorContext, JanitorTask
+
+NOW = 1_800_000_000_000
+OLD = NOW - 48 * HOUR_MS
+RECENT = NOW - HOUR_MS
+
+
+def _record(key: str, org: str = "o1", created: int = OLD, **extra: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {
+        "_key": key, "orgId": org, "connectorName": "ATTACHMENTS", "recordType": "FILE",
+        "createdAtTimestamp": created, **extra,
+    }
+
+
+class _Graph:
+    def __init__(self, records: list[dict[str, Any]], orgs: tuple[str, ...] = ("o1",)) -> None:
+        self.records = records
+        self.orgs = orgs
+        self.filters: list[dict[str, Any]] = []
+
+    async def get_all_orgs(self, *, active: bool = True, is_external: bool = False, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        return [] if is_external else [{"_key": o} for o in self.orgs]
+
+    async def get_documents_paginated(self, collection, *, skip, limit, filters, sort_field, raise_on_error, after_key) -> list[dict[str, Any]]:
+        self.filters.append(filters)
+        rows = sorted(
+            (r for r in self.records if all(r.get(k) == v for k, v in filters.items())), key=lambda r: r["_key"],
+        )
+        return [r for r in rows if after_key is None or r["_key"] > after_key][:limit]
+
+
+def _ctx(graph: _Graph | None, *, dry_run: bool = False, cursor: dict | None = None, attempts: AttemptLedger | None = None) -> JanitorContext:
+    return JanitorContext(
+        app_container=None, graph_provider=graph, config_service=MagicMock(), raw_config_service=MagicMock(),
+        settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
+        attempts=attempts if attempts is not None else AttemptLedger(TaskState(), now_ms=NOW), now_ms=NOW, logger=MagicMock(),
+    )
+
+
+def _task(carried: set[str] | Exception, erased: list[str], fail: set[str] = frozenset()) -> ChatAbandonedUploadsTask:
+    async def lookup(org_id: str, ids: list[str]) -> set[str]:
+        if isinstance(carried, Exception):
+            raise carried
+        return carried & set(ids)
+
+    async def erase(org_id: str, record_id: str, record: dict[str, Any]) -> int:
+        if record_id in fail:
+            raise RuntimeError("storage down")
+        erased.append(record_id)
+        return 1
+
+    return ChatAbandonedUploadsTask(carried=lookup, erase=erase)
+
+
+async def _run_all(task: ChatAbandonedUploadsTask, graph: _Graph, **kw: Any) -> list[BatchResult]:  # noqa: ANN401
+    results, cursor = [], {}
+    for _ in range(20):
+        result = await task.run_batch(_ctx(graph, cursor=cursor, **kw))
+        results.append(result)
+        cursor = result.cursor or {}
+        if not result.more:
+            break
+    return results
+
+
+def test_is_a_dry_run_janitor_task_on_the_upload_window() -> None:
+    task = ChatAbandonedUploadsTask()
+    assert isinstance(task, JanitorTask)
+    assert task.name == "chatAbandonedUploads" and task.default_dry_run is True and task.leased
+    assert task.setting_keys == ("abandonedUploadHours",)
+
+
+async def test_erases_only_old_untracked_uploads_no_message_carries() -> None:
+    graph = _Graph([
+        _record("a"),                               # abandoned
+        _record("b"),                               # carried by a message
+        _record("c", created=RECENT),               # inside the window
+        _record("d", awaitingSend=True),            # the unsent collector's
+        _record("e", awaitingSend=False),           # tracked and sent
+        _record("f", recordType="ARTIFACT"),        # an artifact filed under the attachments connector
+        _record("g", connectorName="KB"),
+        _record("h", org="o2"),                     # another org's: its own walk
+    ], orgs=("o1",))
+    erased: list[str] = []
+    results = await _run_all(_task({"b"}, erased), graph)
+    assert erased == ["a"]
+    assert sum(r.deleted for r in results) == 1
+    assert graph.filters[0] == {"orgId": "o1", "connectorName": "ATTACHMENTS", "recordType": "FILE"}
+    assert results[-1].cursor == {} and not results[-1].more
+
+
+async def test_dry_run_counts_and_erases_nothing() -> None:
+    graph = _Graph([_record("a"), _record("b")])
+    erased: list[str] = []
+    results = await _run_all(_task(set(), erased), graph, dry_run=True)
+    assert erased == []
+    assert sum(r.deleted for r in results) == 2
+
+
+async def test_node_failure_erases_nothing_and_keeps_the_cursor() -> None:
+    graph = _Graph([_record("a")])
+    erased: list[str] = []
+    result = await _task(CarriedLookupError("status 503"), erased).run_batch(_ctx(graph))
+    assert erased == []
+    assert result.failed == 1 and result.deleted == 0 and not result.more
+    assert result.cursor == {"orgs": ["o1"], "index": 0, "after": None}
+
+
+async def test_walks_every_org_and_pages_by_key() -> None:
+    records = [_record(f"k{i:04d}") for i in range(PAGE + 3)] + [_record("z", org="o2")]
+    graph = _Graph(records, orgs=("o1", "o2"))
+    erased: list[str] = []
+    results = await _run_all(_task(set(), erased), graph)
+    assert len(erased) == PAGE + 4
+    assert [r.more for r in results] == [True, True, False]
+    assert results[0].cursor == {"orgs": ["o1", "o2"], "index": 0, "after": f"k{PAGE - 1:04d}"}
+
+
+async def test_a_failing_upload_is_retried_then_skipped() -> None:
+    graph = _Graph([_record("a"), _record("b")])
+    erased: list[str] = []
+    ledger = AttemptLedger(TaskState(), now_ms=NOW, max_attempts=1)
+    first = await _task(set(), erased, fail={"a"}).run_batch(_ctx(graph, attempts=ledger))
+    assert first.failed == 1 and erased == ["b"]
+    second = await _task(set(), erased, fail={"a"}).run_batch(_ctx(graph, attempts=ledger))
+    assert second.skipped == 1 and second.failed == 0
+
+
+async def test_no_graph_or_no_org_does_nothing() -> None:
+    erased: list[str] = []
+    assert (await _task(set(), erased).run_batch(_ctx(None))).processed == 0
+    assert (await _task(set(), erased).run_batch(_ctx(_Graph([], orgs=())))).cursor == {}
+
+
+class _Config:
+    def __init__(self, secret: str | None = "s3cret") -> None:
+        self.secret = secret
+
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False) -> object:
+        if "secret" in key.lower():
+            return {"scopedJwtSecret": self.secret} if self.secret else {}
+        return {"nodejs": {"endpoint": "http://node:3000/"}}
+
+
+async def test_node_lookup_asks_with_the_scoped_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["Authorization"]
+        seen["body"] = request.content
+        return httpx.Response(200, json={"carried": ["r1"]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(abandoned.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    minted: list[dict] = []
+    monkeypatch.setattr(abandoned, "mint_service_token", lambda secret, claims: minted.append(claims) or "tok")
+    assert await NodeCarriedLookup(_Config())("o1", ["r1", "r2"]) == {"r1"}
+    assert seen["url"] == "http://node:3000/api/v1/conversations/internal/attachments/carried"
+    assert seen["auth"] == "Bearer tok"
+    assert minted == [{"orgId": "o1", "scopes": ["conversation:attachment-refs"]}]
+
+
+@pytest.mark.parametrize("status", [401, 500])
+async def test_node_lookup_raises_on_a_refusal(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        abandoned.httpx, "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(status, json={})), **kw),
+    )
+    with pytest.raises(CarriedLookupError):
+        await NodeCarriedLookup(_Config())("o1", ["r1"])
+
+
+async def test_node_lookup_raises_without_the_secret() -> None:
+    with pytest.raises(CarriedLookupError):
+        await NodeCarriedLookup(_Config(secret=None))("o1", ["r1"])
