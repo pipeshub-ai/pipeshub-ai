@@ -2751,6 +2751,10 @@ apply_requested_image_source() {
     requested=prebuilt
   fi
   [[ -n "$requested" && "$requested" != "${IMAGE_SOURCE:-prebuilt}" ]] || return 0
+  # The engine steps alone never start the app on another image, so the switch would only be saved for a later run.
+  if $ENGINES_ONLY; then
+    die "Switching the image source (--build or PIPESHUB_IMAGE_SOURCE) needs a run that starts the app. Add --upgrade to this command to switch it and change the engines in one run."
+  fi
   if [[ "$requested" == local && ! -f "${SCRIPT_DIR}/../../Dockerfile" ]]; then
     die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
   fi
@@ -2769,7 +2773,14 @@ apply_requested_image_source() {
 # Saved only once the run's checks have passed, so a refused upgrade leaves .env as it was, and a later plain
 # --upgrade keeps doing what this run did.
 persist_requested_image_source() {
-  if ${_IMAGE_SOURCE_CHANGED:-false}; then persist_env_var IMAGE_SOURCE "$IMAGE_SOURCE"; fi
+  ${_IMAGE_SOURCE_CHANGED:-false} || return 0
+  persist_env_var IMAGE_SOURCE "$IMAGE_SOURCE"
+  # A build has no digest to pin, and the command --print-env-only prints would build against the release's pins.
+  if [[ "$IMAGE_SOURCE" == local ]]; then
+    PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
+    persist_env_var PIPESHUB_APP_PINNED ""
+    persist_env_var PIPESHUB_SANDBOX_PINNED ""
+  fi
 }
 
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too

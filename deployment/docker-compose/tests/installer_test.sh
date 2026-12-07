@@ -1749,12 +1749,19 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
   val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
   printf '%s\n' "DEPLOY_TYPE=slim" "IMAGE_TAG=0.9.0" "IMAGE_SOURCE=prebuilt" "COMPOSE_PROJECT_NAME=pxh-image-source" \
     "COMPOSE_PROFILES=graph-neo4j,sandbox" "SECRET_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
-    "APP_PORT=3000" "DATA_STORE=neo4j" "KV_STORE_TYPE=redis" "MESSAGE_BROKER=redis" >"$work/.env"
+    "APP_PORT=3000" "DATA_STORE=neo4j" "KV_STORE_TYPE=redis" "MESSAGE_BROKER=redis" \
+    "PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai@sha256:0a0a" "PIPESHUB_SANDBOX_PINNED=pipeshubai/pipeshub-sandbox@sha256:0b0b" >"$work/.env"
+
+  rc=0; out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --build --enable-engines --yes </dev/null 2>&1)" || rc=$?
+  check "--build with only an engine change is refused" "$out" "Add --upgrade to this command"
+  if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
+  check "and leaves the source and pins as they were" "$(val IMAGE_SOURCE) $(val PIPESHUB_APP_PINNED)" "prebuilt pipeshubai/pipeshub-ai@sha256:0a0a"
 
   out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --build --print-env-only </dev/null 2>&1)"
   check "--upgrade --build builds" "$out" "up -d --build"
   check "and says the source changed" "$out" "Image source: prebuilt -> local"
   check "and saves it" "$(val IMAGE_SOURCE)" "local"
+  check "and drops the release's pins, which the printed build would read" "[$(val PIPESHUB_APP_PINNED)][$(val PIPESHUB_SANDBOX_PINNED)]" "[][]"
   out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
   check "a later plain --upgrade keeps building" "$out" "up -d --build"
   out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
