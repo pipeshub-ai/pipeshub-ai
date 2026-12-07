@@ -32,7 +32,73 @@
     "small_record_s": null
   },
   "expected_fail_note": "any_of: the reason codes a row is expected to give, and at least one of them must appear. allowed: every code the row may give today. allowed is wider than any_of for two rows because a first run showed it: a_fast-* can also read under_target (a_fast-r4 gave 72% of the limit with 75% of requests answered 429), and run4-p4 can also lose a record (failed_records). A code outside allowed fails the row, so a new kind of failure is still caught.",
-  "expected_fail_before_limiter": {},
+  "expected_fail_before_limiter": {
+    "a_fast-r4": {
+      "any_of": [
+        "throttled",
+        "failed_records"
+      ],
+      "allowed": [
+        "throttled",
+        "failed_records",
+        "under_target"
+      ]
+    },
+    "a_fast-r16": {
+      "any_of": [
+        "throttled",
+        "failed_records"
+      ],
+      "allowed": [
+        "throttled",
+        "failed_records",
+        "under_target"
+      ]
+    },
+    "run4-p1": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "run4-p4": {
+      "any_of": [
+        "under_target",
+        "throttled"
+      ],
+      "allowed": [
+        "under_target",
+        "throttled",
+        "failed_records"
+      ]
+    },
+    "a_slow-r1": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "t1e": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "t1f": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    }
+  },
   "parity": {
     "runs": 5,
     "note": "five records one after another, 500 documents each, against a provider that enforces nothing. The bands are seconds per record (median): this host measured 0.81 s (remote) and 8.32 s (local, twice); the CI-runner values replace them after the first scheduled run (runner.measured).",

@@ -65,7 +65,7 @@ def test_t1(case: str, tmp_path: Path) -> None:
     # it starts to bite when the driver gains a redelivery path.
     assert row["deliveries_max_per_record"] <= 1, f"{case}: a record was delivered more than once"
     assert row["offered_requests"] > 0, f"{case}: the provider received nothing; the driver measured nothing"
-    expected = gates.budgets()["expected_fail_before_limiter"]
+    expected = gates.expected_failures()
     if case in expected:
         problems = gates.check_expected_fail(case, verdict, window=window)
         assert not problems, "\n".join(problems)
@@ -98,8 +98,11 @@ def test_few_records_row_reaches_the_share_of_its_control(case: str, tmp_path: P
     sc = SCENARIOS[case]
     limited = driver.run_scenario(case, sc, DURATION, seed=SEED, work_dir=tmp_path / "limited")
     control = driver.run_scenario(f"control-{case}", scaled(sc, unlimited_provider=True), DURATION, seed=SEED, work_dir=tmp_path / "control")
+    assert limited["records_failed"] == 0 and control["records_failed"] == 0, \
+        f"{case}: failed records (limited {limited['failure_reasons']}, control {control['failure_reasons']}); a failed control is no ceiling"
     got = gates.evaluate_t1(limited)["numbers"]["achieved_tpm"]
     ceiling = gates.evaluate_t1(control)["numbers"]["achieved_tpm"]
+    assert ceiling > 0, f"{case}: the control supplied nothing"
     _emit(_out(tmp_path), limited, relative_to_control=round(100.0 * got / max(1, ceiling), 1), control_tpm=ceiling)
     assert got >= 0.85 * ceiling, f"{case}: {got} tokens a minute with the limit, {ceiling} without one"
 

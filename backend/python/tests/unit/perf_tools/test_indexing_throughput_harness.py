@@ -19,7 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from tests.perf.indexing_throughput import driver, gates
 from tests.perf.indexing_throughput import fake_provider as fp
-from tests.perf.indexing_throughput.scenarios import PARITY, SCENARIOS, T1_IDS
+from tests.perf.indexing_throughput.scenarios import CONTROL_IDS, PARITY, SCENARIOS, T1_IDS
 
 REPO = Path(__file__).resolve().parents[5]
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -326,11 +326,11 @@ def _check_widened(b: dict) -> None:
 
 def test_expected_fail_rows_are_the_t1_rows_still_listed() -> None:
     _check_expected_rows(BEFORE_THE_LIMITER["expected_fail_before_limiter"])
-    assert gates.budgets()["expected_fail_before_limiter"] == {}, "every throughput row is a required PASS now"
+    assert gates.budgets()["expected_fail_before_limiter"] == BEFORE_THE_LIMITER["expected_fail_before_limiter"]
 
 
 def test_widened_allowed_sets_are_the_documented_ones() -> None:
-    _check_widened({**gates.budgets(), **BEFORE_THE_LIMITER})
+    _check_widened(gates.budgets())
 
 
 def test_promoting_a_row_keeps_the_suite_green() -> None:
@@ -479,6 +479,14 @@ def test_driver_reports_a_process_that_fails_to_start(tmp_path: Path, monkeypatc
 # Wiring: the workflow and the registry that keeps `slow` lanes honest
 # --------------------------------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _fresh_tokenizer():
+    """The fake provider caches its tokenizer (or the failure to load one) for the process; no test inherits another's."""
+    fp._encoder.cache_clear()
+    yield
+    fp._encoder.cache_clear()
+
+
 def test_workflow_is_wired() -> None:
     text = (WORKFLOWS / "perf-embedding.yml").read_text()
     assert "EMBED_PERF: '1'" in text or 'EMBED_PERF: "1"' in text
@@ -491,6 +499,10 @@ def test_workflow_is_wired() -> None:
     longest = int(re.search(r'"\$DURATION_INPUT" -le (\d+)', text).group(1))
     timeout = int(re.search(r"--timeout=(\d+)", text).group(1))
     assert longest + 180 <= timeout, "a case at the longest accepted duration must fit its test timeout"
+    # Every timed run of the whole set, at the longest duration, plus a minute each for start-up and drain, fits the job.
+    job_minutes = int(re.search(r"timeout-minutes:\s*(\d+)", text).group(1))
+    timed_runs = len(T1_IDS) + len(CONTROL_IDS) + 2 * (len(CONTROL_IDS) - 1) + 1  # rows, controls, the paired rows, search
+    assert timed_runs * (longest + 60) <= job_minutes * 60, "the full set at the longest accepted duration must fit the job's timeout"
     indexing = (WORKFLOWS / "perf-indexing.yml").read_text()
     runner = re.search(r"^\s*runs-on: runs-on=.*?/(runner=[\w-]+)/", indexing, re.M)
     assert runner and re.search(rf"^\s*runs-on: runs-on=.*?/{runner.group(1)}/", text, re.M), "the 4-CPU runner of perf-indexing.yml"
@@ -563,3 +575,31 @@ def test_embedding_config_hash_is_byte_identical(monkeypatch: pytest.MonkeyPatch
         with_extra = [{**cfg[0], "configuration": {**cfg[0]["configuration"], "rateLimit": {"requestsPerMinute": 3000}}}]
         assert embedding_config_hash(with_extra) == golden[name], f"{name}: an unknown configuration key changed the hash"
     assert embedding_config_hash(None) == "default"
+
+
+def test_a_limited_row_never_runs_unlimited_where_the_tree_has_a_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    limited, free = SCENARIOS["t1f"], replace(SCENARIOS["t1f"], unlimited_provider=True)
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: False)
+    assert not driver.limiter_bound(limited), "no limiter in the tree: the row runs the pre-limiter code"
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: True)
+    assert driver.limiter_bound(limited) and not driver.limiter_bound(free)
+    monkeypatch.delenv("EMBED_PERF_REDIS_URL", raising=False)
+    with pytest.raises(RuntimeError, match="EMBED_PERF_REDIS_URL"):
+        asyncio.run(driver._build_store(limited, "http://127.0.0.1:1", "m"))
+    assert driver._s1_probes(limited)["limiter_bound"] is True and driver._s1_probes(free)["limiter_bound"] is False
+
+
+def test_rows_are_expected_to_fail_only_in_a_tree_without_the_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: False)
+    assert "t1e" in gates.expected_failures()
+    monkeypatch.setattr(gates, "limiter_in_tree", lambda: True)
+    assert gates.expected_failures() == {}
+
+
+def test_the_tokenizer_cache_is_filled_by_a_count() -> None:
+    assert fp._tokens("two words") >= 1
+    assert fp._encoder.cache_info().currsize == 1
+
+
+def test_the_tokenizer_cache_starts_empty_in_the_next_test() -> None:
+    assert fp._encoder.cache_info().currsize == 0

@@ -170,6 +170,8 @@ def _governed(vectors: Any) -> Any:
 
 async def _build_store(sc: Scenario, server: str, model: str):
     """The production ``VectorStore`` pointed at the fake provider, built while the provider enforces nothing."""
+    if limiter_bound(sc) and not os.environ.get("EMBED_PERF_REDIS_URL"):
+        raise RuntimeError(f"a limited row needs EMBED_PERF_REDIS_URL: without the shared store it would run unlimited ({sc})")
     logging.getLogger().setLevel(logging.ERROR)
     from app.modules.transformers import vectorstore as vsmod
     from app.services.vector_db.qdrant.qdrant import _QDRANT_CAPABILITIES
@@ -180,9 +182,9 @@ async def _build_store(sc: Scenario, server: str, model: str):
     config = {"provider": sc.provider, "isDefault": True, "configuration": {
         "model": model, "apiKey": "sk-bench-not-a-key", "endpoint": f"{server}/v1"}}
     redis_url = os.environ.get("EMBED_PERF_REDIS_URL")
-    if redis_url and not sc.unlimited_provider and _limiter_in_tree():
+    if limiter_bound(sc):
         # What the indexing service does: bind the fleet store and the home loop at start-up, then read the AI-model settings
-        # (the configured limit is applied when they are read). Without a store the run is the unlimited, pre-limiter behaviour.
+        # (the configured limit is applied when they are read). A tree without the limiter runs the unlimited, pre-limiter behaviour.
         await _bind_limiter_store(redis_url)
         config["configuration"]["rateLimit"] = {"requestsPerMinute": int(sc.rpm), "tokensPerMinute": int(sc.tpm)}
 
@@ -199,10 +201,9 @@ async def _build_store(sc: Scenario, server: str, model: str):
     return vs, vsmod
 
 
-def _limiter_in_tree() -> bool:
-    import importlib.util
-
-    return importlib.util.find_spec("app.services.llm_gateway.embed_rate") is not None
+def limiter_bound(sc: Scenario) -> bool:
+    """Whether this run limits the provider's key: a limited scenario in a tree that has the limiter."""
+    return not sc.unlimited_provider and gates.limiter_in_tree()
 
 
 async def _bind_limiter_store(url: str) -> None:
@@ -224,12 +225,13 @@ async def _bind_limiter_store(url: str) -> None:
     bind_fleet_redis(FleetRedis(client, os.environ.get("EMBED_PERF_REDIS_NS", "perf")))
 
 
-def _s1_probes() -> dict[str, Any]:
-    """What a limiter would add to the process: absent before it exists, so the counts are 0 and ``limiter_present`` False."""
+def _s1_probes(sc: Scenario) -> dict[str, Any]:
+    """What a limiter would add to the process: ``limiter_present`` is whether the tree has one, ``limiter_bound`` whether this run
+    limited the key with it. A limited row with ``limiter_bound`` False measured the unlimited, pre-limiter code."""
     import importlib.util
 
     present = importlib.util.find_spec("app.services.llm_gateway.rate_bucket") is not None
-    return {"limiter_present": present, "limiter_store_calls": 0, "reserve_calls": 0}
+    return {"limiter_present": present, "limiter_bound": limiter_bound(sc), "limiter_store_calls": 0, "reserve_calls": 0}
 
 
 async def child_index(sc: Scenario, k: int, server: str, duration: float, sync_dir: Path, seed: int) -> dict[str, Any]:
@@ -246,7 +248,7 @@ async def child_index(sc: Scenario, k: int, server: str, duration: float, sync_d
         "max_attempts": vsmod._EMBEDDING_BATCH_MAX_ATTEMPTS,
         "sparse": vs._sparse_embedder is not None,
         "embedding_size": vs.embedding_size,
-        **_s1_probes(),
+        **_s1_probes(sc),
     }
     fence = Fence("bench", "t0")
     # Warm the sparse model and the HTTP pool outside the measured run.

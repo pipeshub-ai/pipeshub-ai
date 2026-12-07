@@ -12,6 +12,7 @@ window for rates and for 429s. Offered load counts every request received, 429s 
 from __future__ import annotations
 
 import json
+import importlib.util
 from pathlib import Path
 from typing import Any
 
@@ -111,13 +112,22 @@ def evaluate_search(row: dict[str, Any], b: dict[str, Any] | None = None) -> dic
     return _verdict(reasons, {"query_limited": row["query_limited"], "query_p95_ms": p95, "query_p95_baseline_ms": base})
 
 
+def limiter_in_tree() -> bool:
+    """Whether this tree has the embedding rate limiter (the harness file is the same in trees with and without it)."""
+    return importlib.util.find_spec("app.services.llm_gateway.embed_rate") is not None
+
+
+def expected_failures(b: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The rows that must FAIL here: those of ``budgets.json`` while the tree has no limiter, none once it has one."""
+    return {} if limiter_in_tree() else (b or budgets())["expected_fail_before_limiter"]
+
+
 def check_expected_fail(case_id: str, verdict: dict[str, Any], b: dict[str, Any] | None = None,
                         window: dict[str, Any] | None = None) -> list[str]:
     """Problems with a result that must be a FAIL on today's code, as ``reason: text`` lines (empty when it is as expected).
 
     The row must FAIL; every reason it gives must be one the row is allowed to give (``allowed`` is wider than ``any_of`` on purpose, see ``expected_fail_note`` in ``budgets.json``); and at least one must be one the row is
-    expected to give. When the limiter lands the row turns PASS and this check fails with ``unexpected_pass``: the expectation
-    is then removed from ``budgets.json`` and the row becomes a required PASS.
+    expected to give. In a tree with the limiter the row is a required PASS instead (``expected_failures``).
     """
     b = b or budgets()
     spec = b["expected_fail_before_limiter"][case_id]
