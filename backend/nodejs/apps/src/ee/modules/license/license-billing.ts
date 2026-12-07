@@ -444,9 +444,10 @@ function isSafeLink(value: unknown): value is string {
   }
 }
 
-/** The billing service's redirect for this checkout, which hops to Stripe: the browser goes nowhere else. */
+/** The billing service's redirect for this checkout, on its own origin, which hops to Stripe: the browser goes nowhere else. */
 const isCheckoutRedirect = (value: unknown, id: string): value is string =>
   isSafeLink(value) &&
+  new URL(value).origin === new URL(billingBase()).origin &&
   new URL(value).pathname === `/v1/checkouts/${id}/redirect`;
 
 /** Starts a purchase for the verified email; keeps the poll token here and gives the browser only the redirect. */

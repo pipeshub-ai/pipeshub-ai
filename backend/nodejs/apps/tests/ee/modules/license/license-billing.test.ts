@@ -578,6 +578,8 @@ describe('licence: trial, development key, purchase and renewal through the bill
         `http://elsewhere.test/v1/checkouts/${CHECKOUT}/redirect`,
         `https://pay.test/v1/checkouts/chk_another0000000000000/redirect`,
         `https://user:pass@pay.test/v1/checkouts/${CHECKOUT}/redirect`,
+        // The right checkout on a host that is not the billing service.
+        `https://elsewhere.test/v1/checkouts/${CHECKOUT}/redirect`,
       ]) {
         replies['POST /v1/checkouts'] = started(url);
         const answer = await route('checkout', {
