@@ -1566,7 +1566,7 @@ def extract_layout_regions(
     page_index: int = 0,
 ) -> List[LayoutRegion]:
     try:
-        return _extract_layout_regions(page, pdf_path, raster_cache, model_raster_cache)
+        return _extract_layout_regions(page, pdf_path, raster_cache, model_raster_cache, table_collector, page_index)
     finally:
         # The entry holds the page's object lists, which the caller frees with page.close().
         _OBJECT_BOXES.pop(page, None)
@@ -1577,6 +1577,8 @@ def _extract_layout_regions(
     pdf_path: Optional[str],
     raster_cache: Optional[DocumentRasterCache],
     model_raster_cache: Optional[DocumentRasterCache],
+    table_collector: "TableJobCollector | None" = None,
+    page_index: int = 0,
 ) -> list[LayoutRegion]:
     page_w = float(page.width)
     page_h = float(page.height)
