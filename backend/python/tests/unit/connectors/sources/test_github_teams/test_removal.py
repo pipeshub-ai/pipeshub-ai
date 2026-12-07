@@ -26,6 +26,7 @@ from app.connectors.sources.github_teams.record_removal import RecordRemover
 from app.connectors.sources.github_teams.repo_scope import RepoScopeReconciler
 from app.connectors.sources.github_teams.runtime import RuntimeHelper
 from app.models.entities import RecordType
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.sources.client.github.github import GitHubResponse
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from tests.unit.connectors.sources.test_github_teams.conftest import (
@@ -70,6 +71,28 @@ class TestRecordRemover:
         p.on_records_detached_from_parent.assert_awaited_once_with(["child"])
         args, kwargs = p.on_records_deleted_cascade.call_args
         assert args[0] == ["parent"] and kwargs["cascade_children"] is False
+
+    async def test_a_pull_requests_files_go_with_it_but_its_other_children_do_not(self) -> None:
+        p = _processor()
+        p.get_records_by_parent = AsyncMock(return_value=[
+            _record("file", "https://x#1/pull/1", RecordType.FILE.value),
+            _record("other", "1/pull/9", RecordType.PULL_REQUEST.value)])
+        pr = _record("pr", "1/pull/1", RecordType.PULL_REQUEST.value)
+        await RecordRemover(p, "conn", MagicMock()).remove_records([pr])
+        assert p.on_records_deleted_cascade.call_args.args[0] == ["pr", "file"]
+
+    async def test_a_pull_requests_files_in_the_trash_go_with_it(self) -> None:
+        p = _processor()
+        trashed = _record("trashed-file", "https://x#1/pull/1", RecordType.FILE.value)
+
+        async def children(conn: str, parent: str, *a: object, visibility: RecordVisibility = RecordVisibility.LIVE,
+                           **k: object) -> list:
+            return [trashed] if visibility == RecordVisibility.ALL else []
+
+        p.get_records_by_parent = AsyncMock(side_effect=children)
+        await RecordRemover(p, "conn", MagicMock()).remove_records(
+            [_record("pr", "1/pull/1", RecordType.PULL_REQUEST.value)])
+        assert p.on_records_deleted_cascade.call_args.args[0] == ["pr", "trashed-file"]
 
     async def test_a_refused_delete_raises(self) -> None:
         p = _processor()
@@ -228,6 +251,12 @@ class TestIssueReconciler:
         subject, remover, _ = _reconciler({"graphql": []}, stored)
         await subject.remove_all(make_repo(), "1001-work-items")
         assert [r.id for r in remover.remove_records.call_args.args[0]] == ["r1", "r2"]
+
+    async def test_remove_all_for_pull_requests_takes_only_pull_requests(self) -> None:
+        stored = [_record("r1", "1001/pull/1", RecordType.PULL_REQUEST.value), _record("r2", "1001/issues/2")]
+        subject, remover, _ = _reconciler({"graphql": []}, stored)
+        await subject.remove_all(make_repo(), "1001-pull-requests", "pull")
+        assert [r.id for r in remover.remove_records.call_args.args[0]] == ["r1"]
 
     async def test_a_missed_issue_that_cannot_be_read_makes_the_sweep_unclear(self) -> None:
         subject, remover, _ = _reconciler({

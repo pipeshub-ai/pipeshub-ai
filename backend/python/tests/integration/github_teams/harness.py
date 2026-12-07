@@ -587,6 +587,8 @@ class World:
                 issue = repo.issues.get(int(tail))
                 return repo, issue if issue and not issue.deleted and issue.transferred_to is None else None
             if kind == "pull":
+                if not repo.has_pull_requests:  # GitHub hides every pull request (404) while they are off
+                    return repo, None
                 return repo, repo.pulls.get(int(tail))
             tree = self.tree(repo)
             if kind == "blob":
@@ -603,7 +605,7 @@ class World:
                 continue
             items: list[Any] = [i for i in repo.issues.values()
                                 if repo.has_issues and not i.deleted and i.transferred_to is None]
-            items += list(repo.pulls.values())
+            items += list(repo.pulls.values()) if repo.has_pull_requests else []
             for item in items:
                 texts = [item.body or "", *(c.body for c in item.comments)]
                 texts += [c.body for c in getattr(item, "review_comments", [])]
@@ -644,7 +646,7 @@ class World:
                 for issue in (repo.issues.values() if repo.has_issues else ()):
                     if not issue.deleted and issue.transferred_to is None and f"{rid}/issues/{issue.number}" not in docs:
                         out.missing.append(f"issue {repo.name}#{issue.number}")
-                for pr in repo.pulls.values():
+                for pr in (repo.pulls.values() if repo.has_pull_requests else ()):
                     if f"{rid}/pull/{pr.number}" not in docs:
                         out.missing.append(f"pr {repo.name}#{pr.number}")
                 for path in self.tree(repo):
