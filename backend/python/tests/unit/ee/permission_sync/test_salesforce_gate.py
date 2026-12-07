@@ -19,10 +19,7 @@ import pytest
 
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.salesforce.connector import SalesforceConnector
-from app.connectors.sources.salesforce.eligibility import (
-    FROZEN_USERS_SOQL,
-    READERS_SOQL,
-)
+from app.connectors.sources.salesforce.eligibility import READERS_SOQL
 from app.ee.permission_sync.salesforce import SalesforcePermissionsMixin
 
 SALESFORCE = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources" / "salesforce"
@@ -144,7 +141,7 @@ async def test_gated_full_run_reads_no_access_and_writes_no_permission_edge() ->
     connector._register_authenticated_identity = AsyncMock()
     connector.user_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
     connector.records_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
-    content_steps = ("_sync_users", "_withdraw_ineligible_users", "_sync_accounts", "_sync_contacts", "_sync_leads",
+    content_steps = ("_sync_user_list", "_sync_accounts", "_sync_contacts", "_sync_leads",
                      "_sync_products", "_sync_opportunities", "_sync_sold_in_edges", "_sync_cases", "_sync_tasks",
                      "_sync_files")
     for step in content_steps:
@@ -159,9 +156,8 @@ async def test_gated_full_run_reads_no_access_and_writes_no_permission_edge() ->
 
     for step in content_steps:
         getattr(connector, step).assert_awaited()
-    # Roles, groups, members, UserRecordAccess and product readers are never asked for. The frozen users are: the user
-    # sync links no account that cannot sign in.
-    assert connector._soql_query_paginated.read == [FROZEN_USERS_SOQL]
+    # Roles, groups, members, UserRecordAccess and product readers are never asked for.
+    assert connector._soql_query_paginated.read == []
     connector.data_source.composite.assert_not_awaited()
     assert connector.data_store_provider.method_calls == []
     for name in ("on_new_app_roles", "on_new_user_groups", "upsert_permission_edge"):
