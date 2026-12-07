@@ -17,7 +17,7 @@ from app.modules.transformers.blob_storage import (
     StorageLookupUnavailableError,
 )
 from app.utils.storage_move import MoveTreeError, MoveTreeSourceMissing
-
+from tests.support.log_capture import assert_not_logged, failure_line
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -2579,9 +2579,7 @@ class TestRelocateOnReindex:
         return [r for r in self._lines(caplog) if r.levelno >= logging.WARNING]
 
     def _assert_no_names(self, caplog: pytest.LogCaptureFixture) -> None:
-        for r in self._lines(caplog):
-            text = r.getMessage() + " " + " ".join(str(v) for v in vars(r).values())
-            assert "PP-682" not in text and "Platform Stability" not in text
+        assert_not_logged(self._lines(caplog), "PP-682", "Platform Stability", "records/")
 
     @pytest.mark.asyncio
     async def test_nothing_at_the_source_with_the_copy_at_its_destination_is_a_success(
@@ -2633,11 +2631,11 @@ class TestRelocateOnReindex:
         # Not moved: the record keeps the path its row has, and the row is not read again as if it moved.
         assert ctx.settings["storage_path"] == "records/vr-1"
         assert bs._get_current_document_path.await_count == 1
-        [line] = self._relocate_lines(caplog)
-        assert line.getMessage() == "blob.relocate.failed"
-        assert (line.levelno, line.outcome, line.error_class) == (logging.WARNING, "failure", "unavailable")
-        assert (line.virtual_record_id, line.record_id, line.document_id) == ("vr-1", "rec-1", "doc-1")
-        assert getattr(line, "error_message", None) is None
+        fields = failure_line(
+            self._lines(caplog), "blob.relocate.failed", "unavailable", logging.WARNING,
+            "PP-682", "Platform Stability", "records/",
+        )
+        assert (fields["virtual_record_id"], fields["record_id"], fields["document_id"]) == ("vr-1", "rec-1", "doc-1")
         self._assert_no_names(caplog)
 
     @pytest.mark.asyncio
