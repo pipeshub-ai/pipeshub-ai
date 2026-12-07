@@ -59,10 +59,10 @@ async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_b
     windows: list[tuple[int, int, int]] = []      # rows returned, rows the classes opened, rows the window read
     real = uow.Tx._run
 
-    async def spy(self, op, sql, *args, internal=False):
+    async def spy(self, op, sql, *args, internal=False) -> object:  # noqa: ANN001
         got = await real(self, op, sql, *args, internal=internal)
         if "pipeshub:kg.listing_page_admitted" in sql[:80]:
-            windows.append((len(got), sum(1 for r in got if r["ok"]), got[0]["window_rows"] if got and "window_rows" in got[0].keys() else len(got)))
+            windows.append((len(got), sum(1 for r in got if r["ok"]), got[0]["window_rows"] if got and "window_rows" in got[0] else len(got)))
         return got
     monkeypatch.setattr(uow.Tx, "_run", spy)
     got, _, _ = await walk(p, org, 2, granted=3)

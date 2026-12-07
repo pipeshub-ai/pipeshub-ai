@@ -549,7 +549,7 @@ class KhListingMixin(PgBase):
                             if r["id"] not in counted:
                                 counted[r["id"]] = r
                                 found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
-                    read = kgl.window_size(got, admit_sql is not None)
+                    read = kgl.window_size(got, admitted=admit_sql is not None)
                     scanned += read      # every read counts, a page's refills too: the budget and the cap hold across them
                     if read < window:
                         whole = True
@@ -828,7 +828,7 @@ class KhListingMixin(PgBase):
             for r in cand:
                 if r["ok"] if admit is None else r["id"] in allowed:
                     found["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
-            read = kgl.window_size(got, admit_sql is not None)
+            read = kgl.window_size(got, admitted=admit_sql is not None)
             scanned += read
             if read < window or scanned >= COUNT_SCAN:
                 return sum(found.values()), {k: v for k, v in found.items() if v}, read >= window

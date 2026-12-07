@@ -260,7 +260,7 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
             f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {ow}")
 
 
-def window_size(got: list[Any], admitted: bool) -> int:
+def window_size(got: list[Any], *, admitted: bool) -> int:
     """The rows a window of :func:`page_sql` read: its rows, or for an admitted window (``admit`` given) the count it carries."""
     return got[0]["window_rows"] if admitted and got else len(got)
 
