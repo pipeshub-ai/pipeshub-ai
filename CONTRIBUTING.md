@@ -294,6 +294,8 @@ signatures are a public API: change one only in a pull request that updates the 
 One exception: two paid features may live in this repository, permission sync's readers and the licence check.
 Their code goes in named `ee/` directories (listed under the edition guard below), and shared code may import from
 those directories and no other `ee/` directory.
+The licence check's admin page (`frontend/app/(main)/workspace/license/`) stays in the shared frontend by the same
+decision: its screens let an admin enter a key, start a trial or buy one, and call the licence check's routes.
 
 | Tier | File | What it holds | Default here |
 | --- | --- | --- | --- |
