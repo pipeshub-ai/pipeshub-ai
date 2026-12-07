@@ -36,6 +36,8 @@ EXEMPT = {            # cannot write a record's status or reason, and why
     "backfill_role_carriers": "the connector app's role-carrier state, not a record",
     "update_knowledge_base": "a record group",
     "update_sync_point_if": "sync points",
+    "settle_owed_copy": "fenced on a COMPLETED copy: it writes the enrichment outcome (extractionStatus, reason), which a record outside the park never moves into or out of; indexingStatus is not written",
+    "remove_orphan_owed_markers": "removes the owed markers of a copy that is not COMPLETED; neither the status nor the reason is written",
     "mark_waiting_records": "the waiting marker, the queue time and the deferral flag of a record that already waits; its status and reason are not written",
     "_stamp": "kh_scope: the browse's sort stamps",
     "ineligible": "kh_scope: the browse's eligibility",

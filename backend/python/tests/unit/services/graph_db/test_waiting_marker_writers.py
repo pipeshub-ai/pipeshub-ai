@@ -91,6 +91,8 @@ STATUS_TEXT_WITHOUT_MARKING = {
     "backfill_indexed_copy_flags": "writes hasIndexedCopy from the status; the status itself is not written",
     "mark_waiting_records": "the backfill: it writes waitingMarker itself, with the queue time, for records still waiting",
     "update_queued_duplicates_status": "builds the rows and hands them to _promote_queued_copies, which marks",
+    "settle_owed_copy": "fenced on a COMPLETED copy: it writes the enrichment outcome (extractionStatus, reason) and the owed markers, never indexingStatus",
+    "remove_orphan_owed_markers": "removes the owed markers of a copy that is not COMPLETED; the status is read as a fence and not written",
 }
 
 
