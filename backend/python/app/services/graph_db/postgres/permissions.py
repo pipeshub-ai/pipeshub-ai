@@ -67,9 +67,10 @@ def _timeout_ms(timeout: float | None) -> int | None:
     return max(1, int(timeout * 1000)) if timeout is not None else None
 
 
-# The connector gate in one statement (single-table seeks by key, as before; no plan depends on table statistics). ``ap`` reads each grantee's edges to apps
-# by edges_app_by_holder (graph_0032: the edges to apps by edge kind, holder, its collection), one seek per grantee id, principal collection and kind, then each
-# app by its key. The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
+# The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_holder (graph_0032: the edges to
+# apps by edge kind, holder, its collection), one seek per grantee id, principal collection and kind, then each app by its key; the planner keeps that seek even
+# with stale statistics (rows written after the last analyse, a leaf that looks nearly empty), where the other arms' seeks can turn into reads by org and kind
+# (test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the_statistics_say). The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
 # with the whole org); read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users).
 # Rows by kind:
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
