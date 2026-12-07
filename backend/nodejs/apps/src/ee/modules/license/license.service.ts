@@ -188,15 +188,9 @@ async function saveMark(
   store: LicenseStore,
   at: Date,
   clock: Date,
-): Promise<void> {
-  const update =
-    store.update?.bind(store) ??
-    (async (key: string, next: (current: unknown) => unknown) => {
-      const value = next(await store.read(key));
-      if (value !== undefined) await store.write(key, value);
-    });
+): Promise<boolean> {
   const outcome = { wrote: false };
-  await update(CLOCK_KEY, (current) => {
+  await updateLicenseKey(store, CLOCK_KEY, (current) => {
     const stored = markOf(current)?.at?.getTime();
     outcome.wrote = stored === undefined || stored <= at.getTime();
     return outcome.wrote
@@ -210,6 +204,18 @@ async function saveMark(
       highest: at.getTime(),
     };
   }
+  return outcome.wrote;
+}
+
+/** `store.update`, or for a store without one, a read and a write in two steps. */
+export async function updateLicenseKey(
+  store: LicenseStore,
+  key: string,
+  next: (current: unknown) => unknown,
+): Promise<void> {
+  if (store.update) return store.update(key, next);
+  const value = next(await store.read(key));
+  if (value !== undefined) await store.write(key, value);
 }
 
 /** A stored entry as read back: written by this module, but the store is not trusted to keep it whole. */
@@ -462,9 +468,11 @@ export function publishPermissionSync(
   const pass = publishing.then(async () => {
     const clock = now();
     const { files, valid } = await loadLicenses(store, clock);
-    const at = await licenseNow(store, clock);
-    // Only once a key is installed: an install that never had one writes nothing.
-    if (files.length > 0) await saveMark(store, at, clock);
+    let at = await licenseNow(store, clock);
+    // Only once a key is installed: an install that never had one writes nothing. When another replica saved a
+    // later mark first, this check decides from that mark, never from its own older time.
+    if (files.length > 0 && !(await saveMark(store, at, clock)))
+      at = await licenseNow(store, clock);
     const upgrade = enforced ? await upgradeRecord(store, at) : null;
     const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
     const answer = permissionSyncAnswer(
@@ -476,7 +484,10 @@ export function publishPermissionSync(
       at,
     );
     if (answer && !sameAnswer(stored, answer)) {
-      await store.write(PERMISSION_SYNC_LICENCE_KEY, answer);
+      // Only over the answer this pass read: one another replica wrote since is newer than this pass's decision.
+      await updateLicenseKey(store, PERMISSION_SYNC_LICENCE_KEY, (current) =>
+        JSON.stringify(current) === JSON.stringify(stored) ? answer : undefined,
+      );
     }
     return answer;
   });

@@ -13,7 +13,9 @@ import sinon from 'sinon';
 import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
 import {
   createLicenseRouter,
+  defaultStore,
   encryptedLicenseStore,
+  setLicenseStore,
 } from '../../../../src/ee/modules/license/license-boot';
 import {
   checkLicense,
@@ -177,9 +179,16 @@ describe('license check: features, install and the permission sync answer', () =
     else process.env[PUBLIC_URL_ENV] = previousAddress;
   });
 
+  // A running clock that stands still unless a test moves it: tests reuse the same instants, and the real one would
+  // add the milliseconds a test takes to licence time.
+  let restoreRunningClock: () => void;
+
   beforeEach(() => {
     store = new MemoryStore();
+    restoreRunningClock = useRunningClockForTesting(() => 0);
   });
+
+  afterEach(() => restoreRunningClock());
 
   describe('features (K2)', () => {
     it('keeps a features list under the signature', () => {
@@ -703,6 +712,55 @@ describe('license check: features, install and the permission sync answer', () =
       expect(await store.read(CLOCK_KEY)).to.deep.equal(later);
     });
 
+    /** The shared store, where another replica's writes land just before this pass's first update of `key`. */
+    const racingOn = (key: string, theirs: Record<string, unknown>) => {
+      const raced = { done: false };
+      const racing: LicenseStore = {
+        read: (k) => store.read(k),
+        write: (k, value) => store.write(k, value),
+        async update(k, next) {
+          if (k === key && !raced.done) {
+            raced.done = true;
+            for (const [theirKey, value] of Object.entries(theirs))
+              await store.write(theirKey, value);
+          }
+          const value = next(await store.read(k));
+          if (value !== undefined) await store.write(k, value);
+        },
+      };
+      return { racing, raced };
+    };
+
+    it('decides from a later mark another replica saved first, and never writes an answer from its own older time', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const denied = { allowed: false, until: null, status: 'expired' };
+      const later = at(GRACE_END, HOUR_MS).toISOString();
+      const { racing, raced } = racingOn(CLOCK_KEY, {
+        [CLOCK_KEY]: { at: later, clock: later },
+        [PERMISSION_SYNC_LICENCE_KEY]: denied,
+      });
+      const answer = await publishPermissionSync(racing, () => NOW);
+      expect(raced.done).to.equal(true);
+      expect(answer).to.deep.include({ allowed: false });
+      expect(store.answer()).to.deep.equal(denied);
+    });
+
+    it('does not overwrite an answer another replica wrote after this pass read it', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const theirs = {
+        allowed: true,
+        until: at(GRACE_END, 30 * DAY_MS).toISOString(),
+        status: 'active',
+      };
+      const { racing, raced } = racingOn(PERMISSION_SYNC_LICENCE_KEY, {
+        [PERMISSION_SYNC_LICENCE_KEY]: theirs,
+      });
+      // This pass decides "not allowed"; the other replica, holding a renewal this one has not read, wrote "allowed".
+      await publishPermissionSync(racing, () => at(GRACE_END, HOUR_MS));
+      expect(raced.done).to.equal(true);
+      expect(store.answer()).to.deep.equal(theirs);
+    });
+
     it('does not let a restart with the clock set back bring an ended key back', async () => {
       await installLicense(store, signed(payload()), NOW);
       await publishAt(at(GRACE_END, HOUR_MS));
@@ -733,6 +791,28 @@ describe('license check: features, install and the permission sync answer', () =
         allowed: true,
       });
       expect(await encrypted.read('/services/licence/missing')).to.equal(null);
+    });
+
+    it('go through the compare-and-set from the default store the periodic check uses', async () => {
+      const memory = new MemoryStore();
+      const updated: string[] = [];
+      setLicenseStore({
+        read: (key) => memory.read(key),
+        write: (key, value) => memory.write(key, value),
+        async update(key, next) {
+          updated.push(key);
+          const value = next(await memory.read(key));
+          if (value !== undefined) await memory.write(key, value);
+        },
+      });
+      try {
+        await installLicense(memory, signed(payload()), NOW);
+        updated.length = 0;
+        await publishPermissionSync(defaultStore, () => at(NOW, 60_000));
+        expect(updated).to.include(CLOCK_KEY);
+      } finally {
+        setLicenseStore(null);
+      }
     });
 
     it('never lowers the saved clock mark when another replica saved a later one first', async () => {
