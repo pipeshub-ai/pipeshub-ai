@@ -53,8 +53,11 @@ jobs:
     timeout-minutes: 45
     # Read only: the AI review runs in this job, and it reads text anyone can
     # write. Filing uses SWEEP_TOKEN, which only the filing step holds.
+    # issues: read lets a dry run without the secret list the open sweep
+    # issues it checks for duplicates.
     permissions:
       contents: read
+      issues: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
