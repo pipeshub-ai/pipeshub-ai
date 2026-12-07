@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import re
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -42,8 +44,15 @@ def render_defaults(value: str) -> str:
         value = rendered
 
 
+@cache
+def _parse(text: str) -> dict[str, Any]:
+    return yaml.load(text, Loader=ComposeLoader) or {}
+
+
 def load_compose(path: Path) -> dict[str, Any]:
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=ComposeLoader) or {}
+    # Parsed once per content: effective_service reloads a file (and the base) for every service it resolves, and
+    # the pure-Python parse of every manifest per service ran a cohesion case past the 30s test timeout on CI.
+    return copy.deepcopy(_parse(path.read_text(encoding="utf-8")))
 
 
 def compose_services(path: Path) -> dict[str, dict[str, Any]]:

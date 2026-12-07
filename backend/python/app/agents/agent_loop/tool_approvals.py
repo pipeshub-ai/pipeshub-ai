@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from pydantic import Field, ValidationError
 
+from app import edition
 from app.agent_loop_lib.core.messages import AssistantMessage, ToolMessage, UserMessage
 from app.agent_loop_lib.core.types import ToolCall
 from app.agent_loop_lib.events.base import AgentEvent, EventType, ToolCallStatus
@@ -402,6 +403,9 @@ async def _read(config_service: "ConfigurationService", key: str) -> Any:  # noq
 
 
 async def _write(config_service: "ConfigurationService", key: str, value: dict[str, Any], *, ttl_seconds: Optional[int] = None) -> bool:
+    if ttl_seconds is None:
+        # A rule record has no lifetime and is saved again whenever it changes; the build decides how (app.edition).
+        return await edition.save_config_record(config_service, key, value)
     return bool(await config_service.set_config(key, value, ttl_seconds=ttl_seconds, keep_in_cache=False))
 
 

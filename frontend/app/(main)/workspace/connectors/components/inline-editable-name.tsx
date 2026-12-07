@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -24,6 +24,8 @@ interface InlineEditableNameProps {
   style?: React.CSSProperties;
   /** The caller may not rename: the name is shown with a lock instead of the edit icon. */
   locked?: boolean;
+  /** Renaming is off for a reason other than permission (the connector is being removed): no edit icon, and the reason is announced. */
+  disabledReason?: string;
 }
 
 export function InlineEditableName({
@@ -36,12 +38,14 @@ export function InlineEditableName({
   truncate = false,
   style,
   locked = false,
+  disabledReason,
 }: InlineEditableNameProps) {
   const { t } = useTranslation();
   const {
     isEditing,
     editValue,
     isBusy,
+    renameError,
     inputRef,
     measureRef,
     inputWidth,
@@ -49,7 +53,14 @@ export function InlineEditableName({
     saveRename,
     handleKeyDown,
     handleChange,
+    cancelEditing,
   } = useInlineRename({ connectorId, currentName: name });
+  const errorId = useId();
+
+  // A rename open when the connector starts being removed is dropped, not saved: the server refuses it now.
+  useEffect(() => {
+    if (disabledReason && isEditing) cancelEditing();
+  }, [disabledReason, isEditing, cancelEditing]);
 
   return (
     <Flex align="center" style={{ position: 'relative', minWidth: 0, ...style }}>
@@ -67,41 +78,52 @@ export function InlineEditableName({
       />
 
       {isEditing ? (
-        <input
-          ref={inputRef}
-          aria-label={t('workspace.connectors.settingsTab.instanceName')}
-          value={editValue}
-          maxLength={INLINE_RENAME_MAX_LENGTH}
-          onChange={handleChange}
-          onBlur={() => void saveRename()}
-          onKeyDown={handleKeyDown}
-          onClick={(e) => e.stopPropagation()}
-          disabled={isBusy}
-          style={{
-            font: 'inherit',
-            fontSize,
-            color: 'var(--gray-12)',
-            backgroundColor: 'var(--color-surface)',
-            border: '1px solid var(--accent-8)',
-            borderRadius: 'var(--radius-1)',
-            padding: 'var(--space-1) var(--space-2)',
-            outline: 'none',
-            width: inputWidth ? `${inputWidth}px` : 'auto',
-            minWidth: '60px',
-            maxWidth: '100%',
-            boxSizing: 'border-box',
-          }}
-        />
+        <Flex direction="column" gap="1" style={{ minWidth: 0, maxWidth: '100%' }}>
+          <input
+            ref={inputRef}
+            aria-label={t('workspace.connectors.settingsTab.instanceName')}
+            value={editValue}
+            maxLength={INLINE_RENAME_MAX_LENGTH}
+            onChange={handleChange}
+            onBlur={() => void saveRename()}
+            onKeyDown={handleKeyDown}
+            onClick={(e) => e.stopPropagation()}
+            disabled={isBusy}
+            aria-invalid={renameError ? true : undefined}
+            aria-describedby={renameError ? errorId : undefined}
+            style={{
+              font: 'inherit',
+              fontSize,
+              color: 'var(--gray-12)',
+              backgroundColor: 'var(--color-surface)',
+              border: `1px solid ${renameError ? 'var(--red-8)' : 'var(--accent-8)'}`,
+              borderRadius: 'var(--radius-1)',
+              padding: 'var(--space-1) var(--space-2)',
+              outline: 'none',
+              width: inputWidth ? `${inputWidth}px` : 'auto',
+              minWidth: '60px',
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+            }}
+          />
+          {renameError ? (
+            <Text id={errorId} role="alert" size="1" color="red" onClick={(e) => e.stopPropagation()}>
+              {renameError}
+            </Text>
+          ) : null}
+        </Flex>
       ) : (
         <Flex
           align="center"
           gap="2"
           onClick={(e) => {
             e.stopPropagation();
-            if (!locked) startEditing();
+            if (!locked && !disabledReason) startEditing();
           }}
+          title={disabledReason}
+          aria-disabled={disabledReason ? true : undefined}
           style={{
-            cursor: locked ? 'default' : 'pointer',
+            cursor: locked || disabledReason ? 'default' : 'pointer',
             minHeight: 28,
             minWidth: 0,
             maxWidth: '100%',
@@ -123,7 +145,7 @@ export function InlineEditableName({
           >
             {name}
           </Text>
-          {locked ? (
+          {disabledReason ? null : locked ? (
             <PermissionLockIcon />
           ) : (
             <MaterialIcon

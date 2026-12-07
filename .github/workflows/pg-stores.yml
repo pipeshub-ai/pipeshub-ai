@@ -17,6 +17,7 @@ on:
       - 'backend/nodejs/apps/tests/storage/fingerprint-model/**'
       - 'backend/nodejs/apps/tests/stores/**'
       - 'backend/nodejs/apps/tests/libs/repositories/**'
+      - 'backend/nodejs/apps/tests/libs/db/pg-harness.ts'
       - 'backend/nodejs/apps/src/modules/agent-harness/**'
       - 'backend/nodejs/apps/src/modules/control-plane/**'
       - 'backend/nodejs/apps/tests/modules/agent-harness/**'
@@ -84,8 +85,8 @@ jobs:
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector" pgbouncer
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector" pgbouncer
           sudo systemctl stop postgresql || true
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
@@ -104,6 +105,23 @@ jobs:
           MONGO_IT_URI: mongodb://127.0.0.1:27017
           REPLICA_SET_AVAILABLE: 'false'
         run: npm run test:pg-stores -- --reporter xunit --reporter-option output="$RUNNER_TEMP/pg-stores-junit.xml"
+
+      - name: Clean-up contract on both document stores (test:cleanup-stores)
+        working-directory: backend/nodejs/apps
+        env:
+          PG_TEST_BINS: /usr/lib/postgresql/${{ matrix.pg }}/bin
+          PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer
+          PG_TEST_MIGRATE_PYTHON: ${{ runner.temp }}/migrate-venv/bin/python
+          PG_TEST_WORK: ${{ runner.temp }}
+          MONGO_IT_URI: mongodb://127.0.0.1:27017
+          REPLICA_SET_AVAILABLE: 'false'
+        run: npm run test:cleanup-stores -- --reporter xunit --reporter-option output="$RUNNER_TEMP/cleanup-stores-junit.xml"
+
+      - name: Import layer (test:pg-import)
+        working-directory: backend/nodejs/apps
+        env:
+          PG_TEST_BINS: /usr/lib/postgresql/${{ matrix.pg }}/bin
+        run: npm run test:pg-import -- --reporter xunit --reporter-option output="$RUNNER_TEMP/pg-import-junit.xml"
 
       - name: Agent harness and control-plane stores (test:pg-harness)
         working-directory: backend/nodejs/apps
@@ -133,7 +151,7 @@ jobs:
         # The chat cases that stay MongoDB-only until the follow-up moves chats onto the repositories (skipped in their files),
         # and the governed-memory case the in-memory collaborators skip: they keep no conversation to open to a project.
         run: >-
-          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-stores-junit.xml" "$RUNNER_TEMP/pg-harness-junit.xml"
+          python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-stores-junit.xml" "$RUNNER_TEMP/pg-harness-junit.xml" "$RUNNER_TEMP/cleanup-stores-junit.xml"
           --expect-suite "PostgreSQL content stores (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer DocumentRepository contract document store contract (state hidden)=3"
           --expect-suite "PostgreSQL content stores (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer DocumentRepository contract document store contract (fingerprint)=15"
           --expect-suite "document fingerprint=${{ env.FP_DEFINED }}"
@@ -147,3 +165,9 @@ jobs:
           --allow "SS1 participant events on PostgreSQL (/usr/lib/postgresql/${{ matrix.pg }}/bin) behind PgBouncer::PE-10: a recorder that succeeds commits the share with its event, in the same unit"
           --allow "continue privately (SS3): postgres::FK-3, AT-1: Bob forks Alice's shared session: his turns copied, hers stubbed, nothing of hers anywhere"
           --allow "postgres memory, in-memory collaborators::a chat open to its project, shared with nobody: its owner's personal memories stay out, as in a shared one"
+
+      # Checked on its own: its cases exist only for the versions in PG_TEST_BINS, so without it the file registers none, and the
+      # shared check above would still pass on the other reports' cases.
+      - name: The import layer ran, none skipped
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-import-junit.xml"

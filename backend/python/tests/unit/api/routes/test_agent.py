@@ -165,11 +165,6 @@ class TestExceptions:
         e = InvalidRequestError("missing field")
         assert e.status_code == 400
 
-    def test_llm_init_error(self) -> None:
-        from app.api.routes.agent import LLMInitializationError
-        e = LLMInitializationError()
-        assert e.status_code == 500
-
 
 class TestGetUserContext:
     def test_valid_user(self) -> None:
@@ -3121,6 +3116,8 @@ class TestUpdateAgent:
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
         services["graph_provider"].get_edges_from_node = AsyncMock(return_value=[])
         services["graph_provider"].commit_transaction = AsyncMock()
+        # A knowledge source an agent is given must be one of the org's apps.
+        services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
         body = json.dumps({"knowledge": [{"connectorId": "google_drive", "filters": {}}]})
@@ -3289,6 +3286,8 @@ class TestCreateAgentWithToolsetsAndKnowledge:
         services["graph_provider"].batch_upsert_nodes = AsyncMock(return_value=True)
         services["graph_provider"].batch_create_edges = AsyncMock(return_value=True)
         services["graph_provider"].commit_transaction = AsyncMock()
+        # A knowledge source an agent is given must be one of the org's apps.
+        services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
         body = json.dumps({
@@ -3760,7 +3759,7 @@ class TestChatStream:
 
     @pytest.mark.asyncio
     async def test_chat_stream_llm_init_error(self) -> None:
-        from app.api.routes.agent import LLMInitializationError, chat_stream
+        from app.api.routes.agent import chat_stream
 
         services = {
             "graph_provider": AsyncMock(),
@@ -3795,6 +3794,7 @@ class TestChatStream:
 
         assert "RUN_ERROR" in body or "event: error" in body
         assert "An admin can add one in Workspace" in body
+        assert '"code": "llm_not_configured"' in body
 
 
 # ===========================================================================

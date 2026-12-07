@@ -6,6 +6,7 @@ import {
   handleBackendError,
   retryAfterToSeconds,
   handleConnectorResponse,
+  fetchConnectorInstanceSummary,
   annotateLocalFsDesktopPresence,
   respondLocalFsDesktopRefusal,
   localFsRefusalFromBackend,
@@ -170,6 +171,16 @@ describe('tokens_manager/utils/connector.utils', () => {
       expect(retryAfterToSeconds(undefined, now)).to.be.undefined
     })
 
+    it('should forward the credential option: a 401 to a call with a token Node minted is a 502', () => {
+      const result = handleBackendError({ statusCode: 401, data: {}, message: '' }, 'test operation', {
+        credential: 'service',
+      })
+      expect(result).to.be.instanceOf(BadGatewayError)
+      expect(handleBackendError({ statusCode: 401, data: {}, message: '' }, 'test operation')).to.be.instanceOf(
+        UnauthorizedError,
+      )
+    })
+
     it('should return an already-mapped HTTP error unchanged', () => {
       const mapped = new ServiceUnavailableError('busy', { retryAfter: '5' })
       expect(handleBackendError(mapped, 'test operation')).to.equal(mapped)
@@ -289,8 +300,114 @@ describe('tokens_manager/utils/connector.utils', () => {
 
       expect(() =>
         handleConnectorResponse(connectorResponse, res, 'Test op', 'Not found'),
+      ).to.throw(NotFoundError, 'Test op failed: Not found')
+    })
+
+    it('throws NotFoundError when a 200 has no body at all', () => {
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+
+      expect(() =>
+        handleConnectorResponse({ statusCode: 200, data: undefined }, res, 'Test op', 'Not found'),
       ).to.throw(NotFoundError)
     })
+
+    it('relays a 204 as an empty 204, not "not found"', () => {
+      const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub(), end: sinon.stub() }
+
+      handleConnectorResponse({ statusCode: 204, data: undefined }, res, 'Test op', 'Not found')
+
+      expect(res.status.calledOnceWithExactly(204)).to.be.true
+      expect(res.end.calledOnce).to.be.true
+      expect(res.json.called).to.be.false
+    })
+
+    for (const answer of [false, 0, '']) {
+      it(`relays a 200 whose JSON is ${JSON.stringify(answer)} as it is, not "not found"`, () => {
+        const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+
+        handleConnectorResponse({ statusCode: 200, data: answer }, res, 'Test op', 'Not found')
+
+        expect(res.status.calledOnceWithExactly(200)).to.be.true
+        expect(res.json.calledOnceWithExactly(answer)).to.be.true
+      })
+    }
+  })
+
+  describe('fetchConnectorInstanceSummary', () => {
+    const appConfig: any = { connectorBackend: 'http://connectors.test' }
+    const connector = { _key: 'conn 1', type: 'Web', scope: 'team', createdBy: 'user-1' }
+
+    const withConnector = { success: true, connector }
+
+    const readAnswers = (statusCode: number, data: unknown) => {
+      const connectorUtils = require('../../../../src/modules/tokens_manager/utils/connector.utils')
+      return sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode, data })
+    }
+
+    const failure = async (): Promise<Error> => {
+      try {
+        await fetchConnectorInstanceSummary('conn 1', appConfig, { authorization: 'Bearer t' })
+      } catch (error) {
+        return error as Error
+      }
+      throw new Error('expected the read to throw')
+    }
+
+    for (const statusCode of [200, 201, 299]) {
+      it(`returns the connector for a ${statusCode}`, async () => {
+        const call = readAnswers(statusCode, withConnector)
+        const result = await fetchConnectorInstanceSummary('conn 1', appConfig, { authorization: 'Bearer t' })
+        expect(result).to.deep.equal(connector)
+        expect(call.firstCall.args.slice(0, 3)).to.deep.equal([
+          'http://connectors.test/api/v1/connectors/conn%201',
+          'GET',
+          { authorization: 'Bearer t' },
+        ])
+      })
+    }
+
+    for (const statusCode of [199, 300]) {
+      it(`throws a 500 that names the read for a ${statusCode}, even with a connector`, async () => {
+        readAnswers(statusCode, withConnector)
+        const error = await failure()
+        expect(error).to.be.instanceOf(InternalServerError)
+        expect(error.message).to.include('tried to load this connector')
+      })
+    }
+
+    it("keeps the service's 404 and its words", async () => {
+      readAnswers(404, { detail: 'This connector was not found.' })
+      const error = await failure()
+      expect(error).to.be.instanceOf(NotFoundError)
+      expect(error.message).to.equal('This connector was not found.')
+    })
+
+    it('keeps a 503', async () => {
+      readAnswers(503, { detail: 'starting up' })
+      expect(await failure()).to.be.instanceOf(ServiceUnavailableError)
+    })
+
+    it('answers a 5xx with a 502 that names the read', async () => {
+      readAnswers(500, { detail: 'arangodb: connection refused' })
+      const error = await failure()
+      expect(error).to.be.instanceOf(BadGatewayError)
+      expect(error.message).to.include('tried to load this connector')
+      expect(error.message).to.not.include('arangodb')
+    })
+
+    for (const [what, statusCode, data] of [
+      ['a 200 without the connector', 200, { success: true }],
+      ['a 204 with no body', 204, undefined],
+      ['a 200 with a JSON null body', 200, null],
+    ] as const) {
+      it(`throws a 500 "Failed to fetch connector state" for ${what}`, async () => {
+        readAnswers(statusCode, data)
+        const error = await failure()
+        expect(error).to.be.instanceOf(InternalServerError)
+        expect((error as InternalServerError).code).to.equal('HTTP_INTERNAL_SERVER_ERROR')
+        expect(error.message).to.equal('Failed to fetch connector state')
+      })
+    }
   })
 })
 

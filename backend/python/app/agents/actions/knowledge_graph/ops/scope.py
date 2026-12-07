@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Mapping, Sequence
 
 from app.services.graph_db.interface.graph_db_provider import (
-    ALLOWED_FILTER_KEYS,
+    SCOPE_CARRIED_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
@@ -171,7 +171,7 @@ def _navigation_is_limited(state: "Mapping[str, object]") -> bool:
     return (
         _has_selection(filters)
         or _turn_picked_apps(state) is not None
-        or any(key in filters for key in ALLOWED_FILTER_KEYS)
+        or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
     )
 
 
@@ -210,7 +210,7 @@ def search_scope(state: "ChatState") -> KnowledgeScope:
         if filters.get(key)
     }
     # A bound that lists nothing still bounds: it admits nothing.
-    passthrough.update({key: tuple(filters[key] or ()) for key in ALLOWED_FILTER_KEYS if key in filters})
+    passthrough.update({key: tuple(filters[key] or ()) for key in SCOPE_CARRIED_FILTER_KEYS if key in filters})
     if state.get("is_placeholder_agent", False) and not _has_selection(filters):
         apps, kbs = state.get("apps") or [], state.get("kb") or []
     else:
@@ -287,9 +287,15 @@ async def ids_within_scope(
     filters = state.get("filters") or {}
     ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
     picked = _turn_picked_apps(state)
-    scoped = _has_selection(filters) or picked is not None or any(key in filters for key in ALLOWED_FILTER_KEYS)
-    if not scoped or not ids:
+    scoped = _has_selection(filters) or picked is not None or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
+    if not ids:
         return set(ids)
+    scopes = None
+    if not scoped:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the ids.
+        _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
+        if not scopes:
+            return set(ids)
     earlier = [
         attachment
         for turn in state.get("previous_conversations") or [] if isinstance(turn, dict)
@@ -308,7 +314,8 @@ async def ids_within_scope(
             return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
         )
         attached = {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
-    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
+    if scopes is None:
+        _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
     if picked is not None:
         scopes = [*scopes, SelectionScope(app_ids=picked)]
     access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes)
@@ -373,13 +380,13 @@ async def ids_outside_scope(
     filters = state.get("filters") or {}
     scoped = (
         _has_selection(filters) or _turn_picked_apps(state) is not None
-        or any(key in filters for key in ALLOWED_FILTER_KEYS)
+        or any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
     )
     if not scoped:
         return []
     from app.modules.retrieval.selection_scope import resolve_user_key
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return list(record_ids)
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, record_ids)
@@ -425,7 +432,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
 
         user_id = knowledge_user_id_of(state)
         org_id = state.get("org_id", "")
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
         user_key = (user.get("_key") or user.get("id")) if user else None
         if not user_key:
             return None
@@ -543,12 +550,12 @@ async def list_selected_nodes(
     filters: dict = state.get("filters") or {}
     if not _has_selection(filters):
         return None
-    user_key = await resolve_user_key(graph_provider, user_id) or ""
+    user_key = await resolve_user_key(graph_provider, user_id, org_id) or ""
     selected = {
         key: [i for i in filters.get(key) or [] if isinstance(i, str) and i and i != _NO_KB_SENTINEL]
         for key in ("apps", "kb", *SELECTION_FILTER_KEYS)
     }
-    bound_filters = {key: filters[key] for key in ALLOWED_FILTER_KEYS if key in filters}
+    bound_filters = {key: filters[key] for key in SCOPE_CARRIED_FILTER_KEYS if key in filters}
     _, bounds = await resolve_request_scopes(graph_provider, user_key, org_id, bound_filters)
     lines: list[str] = []
     named_nodes = await readable_named_nodes(graph_provider, user_key, org_id, selected, bounds)
@@ -577,7 +584,9 @@ async def list_selected_nodes(
     hint = (
         "Pass one of these ids to knowledgegraph__navigate to see what is inside it, "
         "to knowledgegraph__list_files(query=..., source_ids=[<id>]) to find something in it by name, "
-        "or use knowledgegraph__search to search inside all of them."
+        "or use knowledgegraph__search to search inside all of them; to search inside just one "
+        "record group, pass its id as entity_ids to knowledgegraph__search or "
+        "knowledgegraph__search_timeline."
     )
     if more or cursor:
         header = (

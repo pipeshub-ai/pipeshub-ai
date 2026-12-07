@@ -10,7 +10,7 @@ import threading
 import time
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Dict, List, NamedTuple, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Union
 from urllib.parse import quote
 
 from qdrant_client import AsyncQdrantClient  # type: ignore
@@ -21,6 +21,7 @@ from qdrant_client.http.models import (  # type: ignore
     BinaryQuantizationQueryEncoding,
     CollectionParamsDiff,
     CompressionRatio,
+    Datatype,
     Disabled,
     Distance,
     Filter,
@@ -72,6 +73,7 @@ from app.services.vector_db.filters import (
     is_missing,
     keep_org_in_overwrite,
     require_filter_org,
+    split_metadata_keys,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.layout_autotune.model import (
@@ -117,7 +119,11 @@ from app.services.vector_db.qdrant.utils import (
     QdrantUtils,
     env_number,
 )
+from app.utils.env_config import env_choice
 from app.utils.logger import create_logger
+
+if TYPE_CHECKING:
+    from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
 
 logger = create_logger("qdrant_service")
 
@@ -136,6 +142,9 @@ DEFAULT_HNSW_EF_CONSTRUCT = 256
 QDRANT_WAL_CAPACITY_MB_ENV = "QDRANT_WAL_CAPACITY_MB"
 DEFAULT_WAL_CAPACITY_MB = 32
 MAX_WAL_CAPACITY_MB = 1024
+# float16 (default) or float32 for the dense originals of collections created after it is set: Qdrant fixes a
+# vector's datatype at creation and cannot change it. float32 sends no datatype, the request as before.
+QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 
@@ -696,6 +705,7 @@ class QdrantService(IVectorDBService):
         # Explicitly assigned client (tests / legacy callers); served to every
         # loop as-is when set.
         self._client_override: Optional[AsyncQdrantClient] = None
+        self._record_index: "QdrantRecordIndex | None" = None
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
@@ -849,6 +859,13 @@ class QdrantService(IVectorDBService):
     def get_capabilities(self) -> VectorDBCapabilities:
         return _QDRANT_CAPABILITIES
 
+    def record_index(self) -> "QdrantRecordIndex":
+        from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
+
+        if self._record_index is None:
+            self._record_index = QdrantRecordIndex(self)
+        return self._record_index
+
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_qdrant_search_error(error)
 
@@ -993,6 +1010,11 @@ class QdrantService(IVectorDBService):
                 distance=qdrant_distance,
                 on_disk=_on_disk(tiers.originals, legacy=config.on_disk_vectors),
                 memory=_memory(tiers.originals),
+                datatype=(
+                    Datatype.FLOAT16
+                    if env_choice(QDRANT_DENSE_DATATYPE_ENV, "float16", ("float16", "float32")) == "float16"
+                    else None
+                ),
             )
         }
         sparse_vectors_config = (
@@ -1635,15 +1657,20 @@ class QdrantService(IVectorDBService):
             return
         # A plain id list fails the whole call with a 404 if any id is missing;
         # an id filter skips those, as the interface requires.
-        await self.client.set_payload(  # type: ignore
-            collection_name=collection_name,
-            payload=payload,
-            points=FilterSelector(filter=Filter(must=[
-                HasIdCondition(has_id=list(point_ids)),
-                QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id)),
-            ])),
-            wait=True,
-        )
+        points = FilterSelector(filter=Filter(must=[
+            HasIdCondition(has_id=list(point_ids)),
+            QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id)),
+        ]))
+        top, nested = split_metadata_keys(payload)
+        if top:
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name, payload=top, points=points, wait=True,
+            )
+        if nested:
+            # Qdrant takes a dotted key literally; ``key`` merges into the nested object instead.
+            await self.client.set_payload(  # type: ignore
+                collection_name=collection_name, payload=nested, points=points, key="metadata", wait=True,
+            )
 
     generation_fence = True
 

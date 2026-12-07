@@ -105,12 +105,16 @@ const files = (dir: string): string[] =>
     return name.endsWith('.ts') ? [full] : [];
   });
 
+let scanned: string[] | undefined;
+// Parsing every source file takes most of the default 10 s on a CI runner, so both checks share one scan.
 const scan = (): string[] =>
-  ROOTS.flatMap((root) => files(join(APP, root)))
+  (scanned ??= ROOTS.flatMap((root) => files(join(APP, root)))
     .flatMap((file) => handRolledDigests(relative(APP, file), readFileSync(file, 'utf8')))
-    .sort();
+    .sort());
 
-describe('C-35 one digest scheme (Node)', () => {
+describe('C-35 one digest scheme (Node)', function () {
+  this.timeout(60_000);
+
   it('nothing hashes JSON text outside the canonical helper', () => {
     expect(scan().filter((hit) => !(hit in ALLOWED))).to.deep.equal([]);
   });

@@ -43,7 +43,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import RecordType
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.selection_scope import unavailable_message
-from app.services.graph_db.interface.graph_db_provider import ALLOWED_FILTER_KEYS
+from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -206,7 +206,7 @@ def _bound_as_selection(filters: dict[str, Any]) -> dict[str, Any]:
         if bound["recordGroups"] or bound["records"]:
             for key, ids in selection.items():
                 ids.extend(i for i in bound[key] if i not in ids)
-    bounded = {key: filters[key] for key in ALLOWED_FILTER_KEYS if key in filters}
+    bounded = {key: filters[key] for key in SCOPE_CARRIED_FILTER_KEYS if key in filters}
     return {**bounded, **selection, "kb": []}
 
 
@@ -319,6 +319,7 @@ async def plan_listing(
         has_selection,
         resolve_request_scopes,
         resolve_user_key,
+        selection_scopes,
     )
 
     # Input normalization
@@ -388,12 +389,21 @@ async def plan_listing(
     # narrower, and the listing service knows nothing of it.
     bound_user_key: str | None = None
     partial_ids: set[str] = set()
+    row_scoped = False
     parent_id: str | None = None
     parent_type: str | None = None
-    if selection_search or any(key in filters for key in ALLOWED_FILTER_KEYS):
-        bound_user_key = await resolve_user_key(graph_provider, user_id)
+    carried = any(key in filters for key in SCOPE_CARRIED_FILTER_KEYS)
+    if selection_search or carried:
+        bound_user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not bound_user_key:
             return False, "User not found."
+    else:
+        # No scope key in the request: a scope an edition adds (``extra_request_scopes``) may still bound the rows, as it does in a search.
+        key_or_none = await resolve_user_key(graph_provider, user_id, org_id)
+        if key_or_none:
+            _, extra = await resolve_request_scopes(graph_provider, key_or_none, org_id, filters)
+            if extra:
+                bound_user_key, row_scoped = key_or_none, True
     if selection_search:
         # Every row is checked against the selection and the bounds below;
         # a source the call names only narrows where the search starts.
@@ -428,13 +438,19 @@ async def plan_listing(
             if info is None:
                 return False, SELECTION_OUTSIDE_MESSAGE
             parent_id, parent_type = start, info["nodeType"]
-    elif bound_user_key:
-        _, bounds = await resolve_request_scopes(graph_provider, bound_user_key, org_id, filters)
+    elif bound_user_key and carried:
+        _, all_bounds = await resolve_request_scopes(graph_provider, bound_user_key, org_id, filters)
+        # A scope an edition adds decides by ``admits`` alone: it names no sources to narrow by, so every listed row is
+        # checked against it below (``inside``) instead.
+        bounds = selection_scopes(all_bounds)
+        row_scoped = len(bounds) != len(all_bounds)
         if not use_connector_ids and bounds:
             use_connector_ids = sorted(bounds[0].connector_ids)
         for bound in bounds:
             use_connector_ids = [sid for sid in use_connector_ids if sid in bound.connector_ids]
-        if not use_connector_ids:
+        # Only row scopes (no selection naming sources): list every source the person reads; each row is checked below.
+        only_row_scopes = row_scoped and not bounds
+        if not use_connector_ids and not only_row_scopes:
             return True, _render_flat_text(KnowledgeHubNodesResponse(success=True, items=[]), query)
         # Sources a bound reaches only through some of its folders or files.
         partial_ids = {sid for sid in use_connector_ids if any(sid not in b.app_ids for b in bounds)}
@@ -453,6 +469,9 @@ async def plan_listing(
         flattened: bool | None = True
     else:
         flattened = _wants_flat_listing(query, matched, wants_contents=wants_contents, single_source=single_source)
+    if flattened is False and row_scoped and not use_connector_ids:
+        # The root names only sources, which a row scope does not admit: list what is inside them.
+        flattened = True
     if flattened is False and wants_contents:
         # The root holds only sources: listed by record type it is empty.
         node_types = record_types = None
@@ -485,7 +504,7 @@ async def plan_listing(
         )
 
     inside = None
-    if bound_user_key and (partial_ids or selection_search):
+    if bound_user_key and (partial_ids or selection_search or row_scoped):
         key = bound_user_key
 
         async def inside(ids: list[str]) -> set[str]:

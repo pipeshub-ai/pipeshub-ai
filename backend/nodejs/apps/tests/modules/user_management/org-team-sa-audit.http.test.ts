@@ -209,6 +209,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       removeFromAll: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', isDeleted: false } : null),
       update: async (o: string, f: Row) => ({ _id: o, ...f }),
       softDelete: async (o: string) => ({ _id: o, isDeleted: true }),
@@ -421,6 +422,15 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       reply('PUT', teamPath(TEAM_ID), refused(409, 'A team with this name already exists'));
       expect((await call('PUT', `/api/v1/teams/${TEAM_ID}`, ada, { name: 'Taken' })).status).to.equal(409);
       expect(audits()).to.deep.equal([{ event: 'team.update', outcome: 'failure', reason: 'name_taken', actor: ada._id, target: TEAM_ID }]);
+    });
+
+    it('T5c another edit of the team kept winning (409 with its own reason) → no name_taken line; the reader gets its words', async () => {
+      const message = 'Someone else changed this team at the same time. Refresh the page and try again.';
+      reply('PUT', teamPath(TEAM_ID), { status: 409, body: { detail: { reasonCode: 'team_changed_meanwhile', message } } });
+      const res = await call('PUT', `/api/v1/teams/${TEAM_ID}`, ada, { updateUserRoles: [{ userId: max._id, role: 'WRITER' }] });
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.include({ message, reasonCode: 'team_changed_meanwhile' });
+      expect(audits()).to.deep.equal([]);
     });
 
     it('T6 delete → team.delete success', async () => {

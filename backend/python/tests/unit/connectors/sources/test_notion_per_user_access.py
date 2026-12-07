@@ -31,12 +31,24 @@ from app.connectors.sources.notion.per_user import (
     active_connection,
     check_identity,
     parse_identity,
-    with_user_grant,
 )
+from app.ee.permission_sync.notion_per_user import with_user_grant
 from app.models.entities import RecordGroup, RecordType
 from app.models.permission import EntityType, PermissionType
 
 _MOD = "app.connectors.sources.notion.connector"
+
+
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +84,7 @@ def _connector(scope: str = "team") -> NotionConnector:
     ):
         setattr(dep, name, AsyncMock())
     dep.get_all_app_users.return_value = []
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed: the per-user grant is read
     connector = NotionConnector(
         logger=MagicMock(), data_entities_processor=dep, data_store_provider=MagicMock(),
         config_service=AsyncMock(), connector_id="notion-1", scope=scope, created_by="admin",
@@ -506,6 +519,18 @@ class TestDeleteRecordsNobodySees:
         connector._delete_records = AsyncMock(return_value=True)
         await connector._delete_records_nobody_sees([SimpleNamespace(id="n1")])
         connector._delete_records.assert_awaited_once_with([unheld])
+
+    async def test_unlicensed_deletes_nothing(self) -> None:
+        # Without a licence no grant is written, so every newly synced page would look unheld.
+        connector = _connector()
+        connector.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+        connector.data_entities_processor.get_records_by_record_type.side_effect = (
+            lambda _c, rt: [_record("p2", "r2")] if rt == RecordType.WEBPAGE else []
+        )
+        connector.data_entities_processor.get_user_granted_records.return_value = []
+        connector._delete_records = AsyncMock(return_value=True)
+        await connector._delete_records_nobody_sees([SimpleNamespace(id="n1")])
+        connector._delete_records.assert_not_awaited()
 
 
 class TestWorkspaceGroup:
