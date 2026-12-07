@@ -8,12 +8,15 @@ import { licenseAddressProblem } from './license-binding';
 import { checkLicense, LicenseError } from './license-codec';
 import {
   LEGACY_FEATURES,
+  LICENSE_ENFORCED,
   licenseGrants,
   PERMISSION_SYNC_FEATURE,
+  UPGRADE_GRACE_MS,
 } from './license-policy';
 import { evaluateLicenses, licenseTime, neverInForce } from './license-state';
 import {
   type LicenseEvaluation,
+  type LicensePayload,
   type LicenseStatus,
   type SignedLicense,
   type VerifiedLicense,
@@ -21,8 +24,23 @@ import {
 
 /** Every license file installed here, as signed: `{ licenses: SignedLicense[] }`. */
 export const LICENSE_FILES_KEY = '/services/licence/files';
-/** Read by the Python connectors (`permission_sync_gate.py`); they act on `allowed` alone. */
+/** Read by the Python connectors (`permission_sync_gate.py`); they act on `allowed` and a passed `until`. */
 export const PERMISSION_SYNC_LICENCE_KEY = '/services/licence/permissionSync';
+/** When enforcement first ran here, and whether the install was using paid features then: an `UpgradeRecord`. */
+export const UPGRADE_KEY = '/services/licence/upgrade';
+/** Written by the Python connectors at start-up (`permission_sync_gate.install_affected`): `{ affected: boolean, ... }`. */
+export const INSTALL_AFFECTED_KEY = '/services/licence/affected';
+
+/**
+ * Saved at the first start with enforcement on. `affected` is the first
+ * answer the connectors give after that, kept from then on: an install that
+ * was not using paid features at the upgrade gets no grace by adding them later.
+ */
+export interface UpgradeRecord {
+  upgradedAt: string;
+  /** Null until the connectors have reported; an install not known to be unaffected gets the grace. */
+  affected: boolean | null;
+}
 
 /** The configuration store as this module uses it: one JSON value per key. */
 export interface LicenseStore {
@@ -32,8 +50,11 @@ export interface LicenseStore {
 
 /**
  * What the connectors read. `allowed` is the whole decision; `until` is when
- * the license in force ends its grace period (a renewal already installed may
- * carry it further), null when not allowed.
+ * the answer may next turn to not allowed, null when not allowed. Outside the
+ * upgrade grace it is when the license in force ends its grace period (a
+ * renewal already installed may carry it further). During the upgrade grace it
+ * is the later of that and the upgrade grace end, so a missing, shorter or
+ * lapsed license never shortens it.
  */
 export interface PermissionSyncAnswer {
   allowed: boolean;
@@ -49,6 +70,8 @@ export interface LicenseView {
   /** What the license turns on; a license without the field shows LEGACY_FEATURES. */
   features: string[];
   url: string | null;
+  /** A development license: every page says the install is not for production use. */
+  notForProduction: boolean;
   startDate: string;
   endDate: string;
   graceEndsAt: string;
@@ -63,6 +86,8 @@ export interface LicenseStatusView {
   permissionSync: PermissionSyncAnswer | null;
   /** Installed files that do not count here: the signature, the trusted key or the web address does not match. */
   ignored: number;
+  /** Set once enforcement is on: when the upgrade grace ends (null when none is given), and whether the install needed it. */
+  upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
 }
 
 /** A stored entry as read back: written by this module, but the store is not trusted to keep it whole. */
@@ -95,18 +120,30 @@ const evaluate = (valid: VerifiedLicense[], now: Date): LicenseEvaluation =>
   // shortcut: no saved clock mark, so a clock set back counts only down to the newest issue date; add one if that matters.
   evaluateLicenses(valid, licenseTime(now, null, valid));
 
+/** The `seats` of the license in force (active, expiring or in grace), or null when none is. */
+export async function seatsInForce(
+  store: LicenseStore,
+  now: Date,
+): Promise<LicensePayload['seats'] | null> {
+  const { valid } = await loadLicenses(store, now);
+  return evaluate(valid, now).effective?.payload.seats ?? null;
+}
+
+/** When the upgrade grace ends, or null for an install known not to need one. */
+export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
+  if (upgrade.affected === false) return null;
+  return new Date(Date.parse(upgrade.upgradedAt) + UPGRADE_GRACE_MS);
+}
+
 /**
- * The answer for the connectors, or null to write nothing. Until the release
- * that turns the check on, an install where no license has ever started (none
- * installed, or only valid ones dated ahead) keeps its key missing, which the
- * connectors read as licensed. Once one has started, the license decides: a
+ * What the licenses alone decide, or null while none has ever started here
+ * (none installed, or only valid ones dated ahead, with nothing stored). A
  * pending evaluation after a license stopped counting (an installed file no
  * longer verifies, or an answer is already stored, as when the file that
  * stopped verifying was replaced under its id) denies sync rather than leaving
- * that license's answer in place while its renewal waits. Only an install
- * with nothing stored and every file dated ahead still writes nothing.
+ * that license's answer in place while its renewal waits.
  */
-export function permissionSyncAnswer(
+function licenseAnswer(
   evaluation: LicenseEvaluation,
   installed: number,
   valid: number,
@@ -126,6 +163,40 @@ export function permissionSyncAnswer(
   };
 }
 
+/**
+ * The answer for the connectors, or null to write nothing.
+ * - Enforcement off (`upgrade` null): the licenses decide once one has
+ *   started; before that the key stays missing, which the connectors read as
+ *   licensed, as before licenses existed.
+ * - Enforcement on: through the upgrade grace, allowed whatever the licenses
+ *   say, until the later of the grace end and the licenses' own `until`: a
+ *   license (a trial, say) only ever extends access, never shortens the grace.
+ *   After the grace, the licenses decide, and no license means not allowed.
+ */
+export function permissionSyncAnswer(
+  evaluation: LicenseEvaluation,
+  installed: number,
+  valid: number,
+  answerStored: boolean,
+  upgrade: UpgradeRecord | null = null,
+  now: Date = new Date(),
+): PermissionSyncAnswer | null {
+  const byLicense = licenseAnswer(evaluation, installed, valid, answerStored);
+  if (!upgrade) return byLicense;
+  const graceEnd = upgradeGraceEnd(upgrade);
+  if (!graceEnd || now.getTime() >= graceEnd.getTime()) {
+    return (
+      byLicense ?? { allowed: false, until: null, status: evaluation.status }
+    );
+  }
+  const licenseUntil = byLicense?.allowed ? byLicense.until : null;
+  const until =
+    licenseUntil !== null && Date.parse(licenseUntil) > graceEnd.getTime()
+      ? licenseUntil
+      : graceEnd.toISOString();
+  return { allowed: true, until, status: evaluation.status };
+}
+
 const viewOf = (license: VerifiedLicense | null): LicenseView | null =>
   license && {
     licenseId: license.licenseId,
@@ -134,10 +205,64 @@ const viewOf = (license: VerifiedLicense | null): LicenseView | null =>
     seats: license.payload.seats,
     features: [...(license.payload.features ?? LEGACY_FEATURES)],
     url: license.payload.url ?? null,
+    notForProduction: license.payload.type === 'development',
     startDate: license.startDate.toISOString(),
     endDate: license.endDate.toISOString(),
     graceEndsAt: license.graceEndsAt.toISOString(),
   };
+
+const readUpgrade = async (
+  store: LicenseStore,
+): Promise<UpgradeRecord | null> => {
+  const stored = (await store.read(UPGRADE_KEY)) as UpgradeRecord | null;
+  return typeof stored?.upgradedAt === 'string' ? stored : null;
+};
+
+/**
+ * How long before the upgrade record a connectors' report may be dated and still count as this boot's: the
+ * connectors and this service start together, and either may finish first.
+ */
+export const AFFECTED_REPORT_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * The upgrade record, made at the first check with enforcement on. Its
+ * `affected` is filled in once, from the first answer the connectors give for
+ * this boot. `true` (the grace stands) is taken from any report; `false` only
+ * from one checked at or after the upgrade, so a report left from an earlier
+ * boot, before connectors were added, cannot take the grace away.
+ */
+async function upgradeRecord(
+  store: LicenseStore,
+  now: Date,
+): Promise<UpgradeRecord> {
+  const stored = await readUpgrade(store);
+  const record: UpgradeRecord = stored ?? {
+    upgradedAt: now.toISOString(),
+    affected: null,
+  };
+  let changed = stored === null;
+  if (record.affected === null) {
+    const reported = (await store.read(INSTALL_AFFECTED_KEY)) as {
+      affected?: unknown;
+      checkedAt?: unknown;
+    } | null;
+    const checkedAt =
+      typeof reported?.checkedAt === 'string'
+        ? Date.parse(reported.checkedAt)
+        : Number.NaN;
+    const thisBoot =
+      checkedAt >= Date.parse(record.upgradedAt) - AFFECTED_REPORT_SKEW_MS;
+    if (
+      reported?.affected === true ||
+      (reported?.affected === false && thisBoot)
+    ) {
+      record.affected = reported.affected;
+      changed = true;
+    }
+  }
+  if (changed) await store.write(UPGRADE_KEY, record);
+  return record;
+}
 
 export async function licenseStatus(
   store: LicenseStore,
@@ -145,6 +270,8 @@ export async function licenseStatus(
 ): Promise<LicenseStatusView> {
   const { files, valid } = await loadLicenses(store, now);
   const evaluation = evaluate(valid, now);
+  // Only enforcement writes the record, so with it off this is null.
+  const upgrade = await readUpgrade(store);
   return {
     status: evaluation.status,
     license: viewOf(evaluation.effective ?? evaluation.latest),
@@ -154,8 +281,14 @@ export async function licenseStatus(
       files.length,
       valid.length,
       isStored(await store.read(PERMISSION_SYNC_LICENCE_KEY)),
+      upgrade,
+      now,
     ),
     ignored: files.length - valid.length,
+    upgradeGrace: upgrade && {
+      endsAt: upgradeGraceEnd(upgrade)?.toISOString() ?? null,
+      affected: upgrade.affected,
+    },
   };
 }
 
@@ -175,16 +308,20 @@ let publishing: Promise<unknown> = Promise.resolve();
 export function publishPermissionSync(
   store: LicenseStore,
   now: () => Date = () => new Date(),
+  enforced: boolean = LICENSE_ENFORCED,
 ): Promise<PermissionSyncAnswer | null> {
   const pass = publishing.then(async () => {
     const at = now();
     const { files, valid } = await loadLicenses(store, at);
+    const upgrade = enforced ? await upgradeRecord(store, at) : null;
     const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
     const answer = permissionSyncAnswer(
       evaluate(valid, at),
       files.length,
       valid.length,
       isStored(stored),
+      upgrade,
+      at,
     );
     if (answer && !sameAnswer(stored, answer)) {
       await store.write(PERMISSION_SYNC_LICENCE_KEY, answer);
