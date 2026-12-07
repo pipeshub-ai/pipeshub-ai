@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { takeSignInRefusal, useAuthStore } from '@/config';
 import { toast } from '@/lib/store/toast-store';
@@ -238,6 +238,16 @@ export function useAuthActions({
 
   // ── SAML SSO ────────────────────────────────────────────────────────────────
 
+  // The desktop SAML sign-in this form started: unmounting cancels it, and a result that comes back late is dropped.
+  const samlDesktopFlowRef = useRef<{ cancel: () => void } | null>(null);
+  useEffect(
+    () => () => {
+      samlDesktopFlowRef.current?.cancel();
+      samlDesktopFlowRef.current = null;
+    },
+    [],
+  );
+
   /**
    * SAML SSO redirect through /api/v1/saml/signIn, with the auth session token
    * so the server knows the organisation. The browser proves the sign-in with a
@@ -293,11 +303,13 @@ export function useAuthActions({
         params.set('state', state);
         params.set('code_challenge', challenge);
 
-        const result = await runDesktopOAuth({
+        const flow = runDesktopOAuth({
           provider: 'saml',
           authUrl: samlSignInHref(),
           expectedState: state,
-        }).promise;
+        });
+        samlDesktopFlowRef.current = flow;
+        const result = await flow.promise;
 
         if (result.saml_error) {
           toast.error(i18n.t('auth.login.samlErrorTitle'), {
@@ -308,6 +320,9 @@ export function useAuthActions({
         if (!result.code) throw new Error('No sign-in code was returned.');
 
         const response = await AuthApi.exchangeSamlDesktopCode(result.code, verifier);
+        // Cancelling cannot stop an exchange already under way: the form may have gone meanwhile.
+        if (samlDesktopFlowRef.current !== flow) return;
+        samlDesktopFlowRef.current = null;
         if (!response.accessToken || !response.refreshToken) {
           throw new Error('SSO sign-in did not return a session.');
         }
