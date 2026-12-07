@@ -33,6 +33,9 @@ on:
       - 'backend/python/app/core/db/**'
       - 'backend/python/app/utils/graph_call_metrics.py'
       - 'backend/python/tests/support/graph_call_overhead.py'
+      # The Knowledge Hub read service, answered against the connectors service on a real graph (graph_db/postgres/test_kh_read_service_pg.py).
+      - 'backend/python/app/kh_read_main.py'
+      - 'backend/python/app/api/middlewares/service_auth.py'
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
       - 'backend/python/app/connectors/sources/local_folder/**'
       - 'backend/python/app/agents/agent_loop/skills/**'

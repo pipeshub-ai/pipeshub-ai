@@ -15,6 +15,7 @@ import asyncpg
 import pytest
 
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
+from app.core.db.uow import reads_only
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_browse, kh_listing
@@ -357,7 +358,8 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     rows: list[str] = []
     cursor = None
     for _ in range(200):
-        page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        with reads_only():
+            page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
         if not rows and not cursor:      # the first page: a stranger (no node in the world's org) is answered 404 "User not found", and nobody else is
             refused = not page.success and (page.errorCode, page.error) == (404, "User not found")
             if refused != is_stranger(world, viewer):
@@ -441,7 +443,7 @@ async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provid
         await PgLayer.preload(lay, [world])      # stored, never copied
         ns = await lay._ns(world)
         viewer = world.users()[0]
-        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), pytest.raises(KnowledgeHubListingNotReady):
+        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), reads_only(), pytest.raises(KnowledgeHubListingNotReady):
             await search_page(pg_provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=5, secret=None)
     finally:
         await lay.release(list(lay._prefix))
@@ -526,7 +528,8 @@ async def _flat_pages(layer: KhPgLayer, world, viewer: str, node: str, parent_ty
     for _ in range(100):
         args = {"user_id": ns.id(viewer), "org_id": ns.org, "parent_id": ns.id(node), "parent_type": parent_type, "limit": 50, "sort_by": "name", "sort_order": "asc",
                 "flattened": True, "depth": depth}
-        page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
+        with reads_only():
+            page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
         if not page.success:
             return None
         rows |= {ns.local(i.id): i for i in page.items}

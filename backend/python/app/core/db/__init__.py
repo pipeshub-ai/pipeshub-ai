@@ -20,11 +20,20 @@ from app.core.db.errors import (
     TooManyConnections,
     UnsupportedIsolation,
     UowUsageError,
+    WritesRefused,
 )
-from app.core.db.uow import KernelDB, OrgLimits, Tx, notify, safe_request_id
+from app.core.db.uow import (
+    KernelDB,
+    OrgLimits,
+    Tx,
+    notify,
+    refuse_writes,
+    safe_request_id,
+)
 
 __all__ = [
     "CapabilityError", "CommitOutcomeUnknown", "ConnectionLost", "DbConfig", "DbConfigError", "DbError", "DbTimeout",
     "DeadlockDetected", "FailedTransaction", "UowUsageError", "KernelDB", "LockTimeout", "OrgLimits", "PoolTimeout", "PrologueFailed", "ProfileEpochMismatch",
-    "RetryableConflict", "SerializationConflict", "SessionRoleLeak", "TooManyConnections", "Tx", "UnsupportedIsolation", "notify", "safe_request_id",
+    "RetryableConflict", "SerializationConflict", "SessionRoleLeak", "TooManyConnections", "Tx", "UnsupportedIsolation", "WritesRefused", "notify", "refuse_writes",
+    "safe_request_id",
 ]

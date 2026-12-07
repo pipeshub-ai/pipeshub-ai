@@ -11,7 +11,7 @@ Human onboarding is [CONTRIBUTING.md](./CONTRIBUTING.md).
 ```text
 frontend/                 Next.js dashboard. UI conventions: frontend/AGENTS.md
 backend/nodejs/apps/     Express — auth, orgs, KB, gateway, MCP, and (in Docker) the built UI
-backend/python/          FastAPI: connectors :8088, indexing :8091, query :8000,
+backend/python/          FastAPI: connectors :8088, Knowledge Hub read :8089, indexing :8091, query :8000,
                           docling :8081, embedding :8002, parsing :8092, extraction :8093
 deployment/               Docker Compose and Helm
 ```
@@ -97,6 +97,7 @@ Redis can be KV, vector, and broker at once; that does not make it the graph or 
 **Python** (`backend/python/`):
 
 - **Connectors** `:8088` (`app.connectors_main`) — OAuth, token refresh, sync from Slack/Drive/Jira/… into the graph. New sources extend `ConnectorFactory`.
+- **Knowledge Hub read** `:8089` (`app.kh_read_main`) — the connectors service's Knowledge Hub routes, served by read-only worker processes (`KH_READ_WORKERS`, `app/capacity/kh_read.py`). No syncs or background jobs; every write unit of work is refused. Nothing starts it by default, and the connectors service keeps serving the same routes.
 - **Indexing** `:8091` (`app.indexing_main`) — parse, chunk, embed; write records through `IGraphDBProvider` and `IVectorDBService`. How it works end to end (consumer loop, heavy/light tiers, gates, leases, governor, recovery, known throughput-collapse root cause): [docs/indexing-service.md](./docs/indexing-service.md). Read it before touching `app/services/messaging/`, `app/services/resource_governor/`, `app/events/`, `app/modules/transformers/`, or `app/modules/pipeline/`.
 - **Agent context** (what each model call receives) — history replay, the current request, the PRE_MODEL shaping pipeline, protection and the final guard: [docs/context-engineering.md](./docs/context-engineering.md). Read it before touching `app/agent_loop_lib/context/`, `app/agent_loop_lib/hooks/middleware/builtin/`, `app/agents/agent_loop/history_window.py`, history seeding in `factory.py`, `converters.py` or the transports. The kernel's core types, hook pipeline and transports now live in `backend/python/harness_core/` (`kernel/`, `models/transports/`); their old `app.agent_loop_lib` paths are import shims, so change the `harness_core` module.
 - **Text fragments** (`#:~:text=` citation links) — built only by `app/utils/text_fragments/`; do not hand-roll a fragment or strip one with a regex. Design, encoding rules, golden corpus and browser verification: [docs/text-fragments.md](./docs/text-fragments.md). Read it before touching `app/utils/text_fragments/`, the fragment call sites in `chat_helpers.py`/`citations.py`/`tool_handlers.py`, or `slack-bot/src/utils/citations.ts`.

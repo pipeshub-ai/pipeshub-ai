@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from contextlib import asynccontextmanager
+import threading
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar
@@ -1170,3 +1171,48 @@ def test_a_driver_error_on_a_connection_the_pool_already_took_back_is_a_lost_con
     tx._con = SimpleNamespace(is_closed=released)  # type: ignore[assignment]
     err = asyncpg.InternalClientError("unexpected message while the backend was ended")
     assert isinstance(_db().map_error(err, tx), ConnectionLost)
+
+
+# ---- a process that serves reads only ------------------------------------------------------------------------
+class _CountingPool:
+    def __init__(self) -> None:
+        self.acquired = 0
+
+    async def acquire(self, timeout: float) -> None:
+        self.acquired += 1
+        raise PoolTimeoutProbe
+
+
+class PoolTimeoutProbe(Exception):
+    """Raised by ``_CountingPool.acquire``: the unit got as far as taking a connection."""
+
+
+@pytest.mark.parametrize("scope", ["process", "block"])
+async def test_a_write_unit_is_refused_before_it_takes_a_connection_and_a_read_unit_is_not(monkeypatch, scope: str) -> None:
+    from app.core.db import WritesRefused, refuse_writes, uow
+    from app.core.db.uow import reads_only
+
+    monkeypatch.setattr(uow, "_writes_refused", threading.Event())
+    db, pool = _db(), _CountingPool()
+    db._pool, db._home_loop = pool, asyncio.get_running_loop()  # type: ignore[assignment]
+    guard = reads_only() if scope == "block" else nullcontext()
+    if scope == "process":
+        refuse_writes()
+    with guard, org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")):
+        for open_unit in (lambda: db.uow(write=True), lambda: db.runtime_uow(write=True), lambda: db.uow(write=True, idempotent=True)):
+            with pytest.raises(WritesRefused):
+                async with open_unit():
+                    pytest.fail("body must not run")
+        assert pool.acquired == 0
+        with pytest.raises(PoolTimeoutProbe):
+            async with db.uow():
+                pytest.fail("the probe pool hands out no connection")
+        assert pool.acquired == 1
+
+
+async def test_reads_only_ends_with_its_block() -> None:
+    from app.core.db.uow import _reads_only, reads_only
+
+    with reads_only():
+        assert _reads_only.get()
+    assert not _reads_only.get()

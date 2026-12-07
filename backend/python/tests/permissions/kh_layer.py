@@ -36,6 +36,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.localKB.handlers.kh_search import search_page
+from app.core.db.uow import reads_only
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 from . import oracle
@@ -89,7 +90,7 @@ async def listing(layer: GraphCheckLayer, world: World, viewer: str, filters: di
     first = None
     totals: set[int] = set()
     for _ in range(MAX_PAGES):
-        with world_org(ns):
+        with world_org(ns), reads_only():
             page = await search_page(
                 layer._provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=PAGE,
                 filters=filters, cursor_token=token, secret=None)
@@ -318,7 +319,7 @@ async def children_of(
     )
 
     ns = await layer._ns(world)
-    with world_org(ns):
+    with world_org(ns), reads_only():
         page = await KnowledgeHubService(logging.getLogger("kh-layer"), layer._provider, _Config()).get_nodes(
             user_id=ns.id(viewer), org_id=ns.org, parent_id=ns.id(node), parent_type=parent_type, limit=PAGE, sort_by="name", sort_order="asc",
             only_containers=only_containers, flattened=flattened)
@@ -370,7 +371,7 @@ async def browse_pages(
                 "sort_by": "name", "sort_order": "asc", "include": ["counts"], "only_containers": only_containers}
         if cursor:
             args["cursor"] = cursor
-        with world_org(ns):
+        with world_org(ns), reads_only():
             page = await service.get_nodes(**args)
         if not _opened(page):
             return None
@@ -401,14 +402,14 @@ async def counts_from_the_second_page(
     service = KnowledgeHubService(logging.getLogger("kh-layer"), layer._provider, _Config())
     args = {"user_id": ns.id(viewer), "org_id": ns.org, "parent_id": ns.id(node), "parent_type": parent_type, "limit": page_size,
             "sort_by": "name", "sort_order": "asc"}
-    with world_org(ns):
+    with world_org(ns), reads_only():
         first = await service.get_nodes(**args)
     assert first.success and first.counts is None, first.error
     items, cursor, pages = list(first.items), first.pagination.nextCursor, []
     for _ in range(MAX_PAGES):
         if not cursor:
             return items, pages
-        with world_org(ns):
+        with world_org(ns), reads_only():
             page = await service.get_nodes(**args, cursor=cursor, include=["counts"])
         assert page.success, page.error
         items += page.items

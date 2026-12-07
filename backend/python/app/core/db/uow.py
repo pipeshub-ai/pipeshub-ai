@@ -18,8 +18,20 @@ import random
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+    suppress,
+)
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar, cast
 
@@ -47,6 +59,7 @@ from app.core.db.errors import (
     SessionRoleLeak,
     UnsupportedIsolation,
     UowUsageError,
+    WritesRefused,
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state
 from app.telemetry.backend import METRICS_BACKEND
@@ -354,6 +367,26 @@ def _site(sql: str) -> str:
 MAX_SIDE_LOOPS = 4  # event loops besides the one that started KernelDB (the indexing consumers each run one)
 
 
+_writes_refused = threading.Event()
+_reads_only: contextvars.ContextVar[bool] = contextvars.ContextVar("pipeshub_reads_only", default=False)
+
+
+def refuse_writes() -> None:
+    """From now on every write unit of work in this process raises ``WritesRefused`` before it takes a connection. For a process that
+    serves reads only (``app.kh_read_main``): its read units already run ``READ ONLY``, and this turns a write on its path into a loud error."""
+    _writes_refused.set()
+
+
+@contextmanager
+def reads_only() -> Iterator[None]:
+    """``refuse_writes`` for the work done inside this block only (its task and the tasks it starts), so a test can hold a read path to it."""
+    token = _reads_only.set(True)
+    try:
+        yield
+    finally:
+        _reads_only.reset(token)
+
+
 class KernelDB:
     """One per process, built from the profile. Opt-in: nothing constructs it unless a feature selects PostgreSQL."""
 
@@ -564,6 +597,8 @@ class KernelDB:
                     custom_plan: bool = False, idempotent: bool = False) -> AsyncIterator[Tx]:
         if isolation not in _ISOLATION:
             raise ValueError(f"isolation must be one of {_ISOLATION}")
+        if write and (_writes_refused.is_set() or _reads_only.get()):
+            raise WritesRefused("this process serves reads only")
         if write and isolation != "read_committed":
             raise UnsupportedIsolation("write units of work run at read_committed only")
         tc = TIMEOUT_CLASSES[klass]
