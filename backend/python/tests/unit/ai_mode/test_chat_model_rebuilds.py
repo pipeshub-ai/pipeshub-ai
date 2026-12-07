@@ -14,11 +14,14 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 
+import httpcore
 import httpx
 import pytest
 
 from app.ai_mode import cache_params, runtime
+from app.ai_mode import guard as guard_mod
 from app.services.llm_gateway.wire import find_http_clients
+from app.utils import model_egress
 from app.utils.aimodels import get_generator_model
 from tests.support.ai_mode_world import ModeConfig
 
@@ -162,3 +165,96 @@ async def test_the_bundled_key_never_goes_to_another_endpoint_after_many_builds(
         model = get_generator_model("openAICompatible", _entry(server, local=True), "m")
     assert (await model.ainvoke("hi")).content == "ok"
     assert FakeOpenAI.seen_auth == ["Bearer entry-key"]
+
+
+GUARDS = {"VettedAsyncBackend", "_PrivateOnlyAsyncBackend"}
+
+
+def _pool(client: Any) -> Any:  # noqa: ANN401
+    transport = client._transport
+    return getattr(transport, "inner", transport)._pool
+
+
+def _kinds(client: Any) -> list[str]:  # noqa: ANN401
+    """Every layer of the pool's network backend, through ``_inner`` and ``_backend`` links."""
+    backend, out = _pool(client)._network_backend, []
+    while backend is not None:
+        out.append(type(backend).__name__)
+        backend = getattr(backend, "_inner", None) or getattr(backend, "_backend", None)
+    return out
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Records, in dial order, each guard's address check."""
+    calls: list[str] = []
+    vetted, private = model_egress._vetted, guard_mod._private_addresses
+
+    def egress(host: str, addresses: list[Any], *, allow_private: bool) -> list[Any]:
+        calls.append("egress")
+        return vetted(host, addresses, allow_private=allow_private)
+
+    def local(host: str, addresses: list[Any]) -> list[Any]:
+        calls.append("local")
+        return private(host, addresses)
+
+    monkeypatch.setattr(model_egress, "_vetted", egress)
+    monkeypatch.setattr(guard_mod, "_private_addresses", local)
+    return calls
+
+
+class _ForeignInner(httpcore.AsyncNetworkBackend):
+    """Another library's backend wrapper that links its inner backend as ``_inner``, like ours."""
+
+    def __init__(self, inner: Any) -> None:  # noqa: ANN401
+        self._inner = inner
+
+    async def connect_tcp(self, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        return await self._inner.connect_tcp(*a, **k)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class _ForeignOther(httpcore.AsyncNetworkBackend):
+    """One that links it under another name, so the walk cannot see past it."""
+
+    def __init__(self, inner: Any) -> None:  # noqa: ANN401
+        self._backend = inner
+
+    async def connect_tcp(self, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        return await self._backend.connect_tcp(*a, **k)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("foreign", [_ForeignInner, _ForeignOther])
+async def test_a_foreign_wrapper_on_top_neither_skips_a_guard_nor_grows_the_chain(
+    server: str, foreign: type, recorder: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each guard must look down the whole chain: another wrapper on top must not make either re-wrap on every build."""
+    monkeypatch.delenv("PIPESHUB_LOCAL_LLM_URL", raising=False)
+    monkeypatch.delenv("PIPESHUB_LOCAL_LLM_API_KEY", raising=False)
+    config = ModeConfig("cpu")  # held: the runtime keeps only a weak reference
+    runtime.remember_config_service(config)
+    model = get_generator_model("openAICompatible", _entry(server, local=True), "m")
+    (client,) = [c for c in find_http_clients(model) if isinstance(c, httpx.AsyncClient)]
+    pool = _pool(client)
+    pool._network_backend = foreign(pool._network_backend)
+    depths = set()
+    for _ in range(300):
+        model = get_generator_model("openAICompatible", _entry(server, local=True), "m")
+        depths.add(len(_kinds(client)))
+    assert max(depths) <= 6, depths
+    assert len(depths) <= 2, depths  # at most one settling step, then constant
+    recorder.clear()
+    assert (await model.ainvoke("hi")).content == "ok"
+    assert "local" in recorder and "egress" in recorder, recorder
+    if foreign is _ForeignInner:  # the walk sees through it: each guard stays exactly once, local first
+        assert [k for k in _kinds(client) if k in GUARDS] == ["_PrivateOnlyAsyncBackend", "VettedAsyncBackend"]
+        # A Private-mode call may open several connections (endpoint probes); each passes each guard once.
+        assert recorder == ["local", "egress"] * (len(recorder) // 2), recorder
+    with pytest.raises(guard_mod.EndpointNotPrivate):
+        await pool._network_backend.connect_tcp("8.8.8.8", 443, timeout=0.5)
