@@ -34,6 +34,8 @@ EDITED = {
         # Read-only admission explain: a rule tag on the returned state, no change to any limit.
         "_with_rule", "_feedback_services", "assign:_GROWTH_HOLDS", "assign:_SHRINK_CAUSE",
         "_feedback_for", "assign:SERVICE_POOL",  # a Docling-only report brakes INDEX_HEAVY only; no memory gate reads feedback
+        "_downstream_shrink_target",  # timeouts take at least one off (TestDownstreamBrake); no memory gate reads feedback
+        "_scaled_shrink",  # new; the index shrink step the downstream and yield brakes share, yield's result unchanged
         "resolve_ceilings",  # two keyword arguments (cells, profile); profile="legacy" (the default) runs the old body, so the capacity-profile test pins the equality
     },
     "memory_budget.py": {
