@@ -9,6 +9,7 @@ import datetime
 import importlib
 import inspect
 import json
+import logging
 import pkgutil
 import random
 import secrets
@@ -43,6 +44,7 @@ from app.services.vector_db.qdrant.utils import QdrantUtils
 from app.services.vector_db.redis.redis_vector import RedisVectorService
 from tests.support import wire_points as wp
 from tests.support import wire_serialisers as ws
+from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
@@ -175,7 +177,7 @@ async def test_grant_racing_a_cancel_is_given_back() -> None:
             t.cancel()
         with suppress(asyncio.CancelledError):
             (await t).release()
-        await _until(lambda: b.held == 0 and b.waiting == 0)
+        await _until(lambda b=b: b.held == 0 and b.waiting == 0)
         assert b.held == 0 and b.waiting == 0, f"cancel_after_delivery={cancel_after_delivery}"
 
 
@@ -252,9 +254,26 @@ async def test_a_failing_listener_is_logged_as_a_classified_failure_and_the_rest
         await _waiting(b, 1)
     held.release()
     (await t).release()
-    records = [r for r in caplog.records if r.getMessage() == "byte_budget.listener_failed"]
-    assert len(records) == 1 and ran == [1]
-    assert records[0].error_type == "ZeroDivisionError" and records[0].outcome == "failure" and records[0].error_class
+    assert ran == [1]
+    fields = failure_line(caplog.records, "byte_budget.listener_failed", "internal", logging.WARNING)
+    assert fields["error_type"] == "ZeroDivisionError"
+
+
+async def test_a_listener_that_gives_the_grant_away_and_then_cancels_leaves_no_bytes_held() -> None:
+    """The listener frees the held bytes (which grants this very waiter, delivery pending) and then raises
+    ``CancelledError``: the granted bytes must come back, not stay charged to a request no one owns."""
+    b = ByteBudget(100)
+    held = await b.reserve(100)
+
+    def listener() -> None:
+        held.release()
+        raise asyncio.CancelledError
+
+    b.add_pressure_listener(listener)
+    with pytest.raises(asyncio.CancelledError):
+        await b.reserve(10)
+    await _until(lambda: b.held == 0 and b.waiting == 0)
+    (await settle(b.reserve(100))).release()  # would wait for ever if 10 bytes stayed charged
 
 
 async def test_a_failing_listener_does_not_break_the_budget() -> None:

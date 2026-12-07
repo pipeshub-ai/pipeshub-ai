@@ -141,6 +141,32 @@ async def test_the_replication_factor_is_read_again_after_a_disconnect_a_connect
     assert svc._replication_cache() == {}
 
 
+@pytest.mark.parametrize("invalidate", ["new_client", "disconnect", "forget_collection"])
+async def test_a_factor_read_that_was_in_flight_during_an_invalidation_is_not_cached(invalidate: str) -> None:
+    svc = _service(2)
+    entered, release = asyncio.Event(), asyncio.Event()
+    answer = SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(replication_factor=3)))
+
+    async def slow_get_collection(*_a: object, **_k: object) -> SimpleNamespace:
+        entered.set()
+        await release.wait()
+        return answer
+
+    svc.client.get_collection = slow_get_collection
+    with svc.strong_reads():
+        lookup = asyncio.create_task(svc._replication_factor("records"))
+        await asyncio.wait_for(entered.wait(), 5)
+        if invalidate == "new_client":
+            svc.client = AsyncMock()
+        elif invalidate == "disconnect":
+            await svc.disconnect()
+        else:
+            svc._forget_replication("records")
+        release.set()
+        assert await asyncio.wait_for(lookup, 5) == 3  # the caller still gets its answer
+    assert svc._replication_cache() == {}, "the answer read before the invalidation must not outlive it"
+
+
 def test_the_transport_follows_the_client_that_is_assigned_not_the_stored_configuration() -> None:
     from qdrant_client import AsyncQdrantClient
 

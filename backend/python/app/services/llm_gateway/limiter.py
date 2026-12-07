@@ -186,10 +186,15 @@ class _ByteGate:
             if future.done() and not future.cancelled():
                 self._give(n)  # granted in the same instant we were cancelled: the bytes are ours to return
             else:
+                queued = True
                 with self._lock:
-                    with contextlib.suppress(ValueError):  # not found: already granted; the delivery sees the cancelled future and gives them back
+                    try:
                         self._waiters.remove(entry)
+                    except ValueError:
+                        queued = False  # already granted: the bytes are charged and the delivery is scheduled
                     head_moved = bool(self._waiters)
+                if not queued:
+                    future.cancel()  # the delivery then sees a cancelled future and gives the bytes back
                 if head_moved:
                     self._grant_waiters()  # the head may have been the one that did not fit
             raise

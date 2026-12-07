@@ -743,7 +743,7 @@ class QdrantService(IVectorDBService):
     @client.setter
     def client(self, value: Optional[AsyncQdrantClient]) -> None:
         self._client_override = value
-        self._replication_cache().clear()  # another client may reach another server
+        self._drop_replication()  # another client may reach another server
 
     def _get_client_for_current_loop(self) -> AsyncQdrantClient:
         try:
@@ -804,7 +804,7 @@ class QdrantService(IVectorDBService):
                 raise ValueError("Qdrant configuration not found")
 
             cfg = QdrantConfig.from_dict(raw)
-            self._replication_cache().clear()  # a new connection may reach another server, whose collections are laid out as it says
+            self._drop_replication()  # a new connection may reach another server, whose collections are laid out as it says
 
             client_kwargs: dict = dict(
                 host=cfg.host,
@@ -843,7 +843,7 @@ class QdrantService(IVectorDBService):
             raise
 
     async def disconnect(self) -> None:
-        self._replication_cache().clear()
+        self._drop_replication()
         with self._clients_lock:
             clients = list(self._clients.values())
             self._clients.clear()
@@ -1181,8 +1181,12 @@ class QdrantService(IVectorDBService):
     def _replication_cache(self) -> dict[str, int]:
         return self.__dict__.setdefault("_replication_factors", {})
 
+    def _drop_replication(self) -> None:
+        """Forget every known factor. The cache is replaced, never edited, so a read already under way keeps the old one and cannot refill this."""
+        self.__dict__["_replication_factors"] = {}
+
     def _forget_replication(self, collection_name: str) -> None:
-        self._replication_cache().pop(collection_name, None)
+        self.__dict__["_replication_factors"] = {k: v for k, v in self._replication_cache().items() if k != collection_name}
 
     async def _replication_factor(self, collection_name: str) -> int:
         """The collection's replication factor, read once and kept until it is created or deleted through this service.
@@ -1195,7 +1199,8 @@ class QdrantService(IVectorDBService):
             return known
         raw = await self.get_collection(collection_name)
         factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
-        cache[collection_name] = factor
+        if self._replication_cache() is cache:  # not dropped or forgotten while the read was in flight
+            cache[collection_name] = factor
         return factor
 
     async def _read_options(self, collection_name: str) -> dict:
