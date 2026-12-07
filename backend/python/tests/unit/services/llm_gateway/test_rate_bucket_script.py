@@ -41,12 +41,15 @@ async def _same_store(redis, state: ops.BucketState) -> None:
     assert stored == state.members
 
 
-@pytest.mark.parametrize("shard", range(20 if os.environ.get("RATE_BUCKET_FULL") == "1" else 6))
+SEQUENCES_PER_TEST = 20  # one test stays a few seconds of CPU, far inside the per-test timeout on a loaded runner
+
+
+@pytest.mark.parametrize("shard", range(100 if os.environ.get("RATE_BUCKET_FULL") == "1" else 30))
 async def test_lua_matches_reference(shard) -> None:
-    """2,000 seeded random sequences (100 per shard; 600 unless RATE_BUCKET_FULL=1) of every op, invalid arguments and clock jumps, each with a
+    """2,000 seeded random sequences (20 per test; 600 unless RATE_BUCKET_FULL=1) of every op, invalid arguments and clock jumps, each with a
     burst segment (200 ADMITs inside 1 s from 8 members, then SETTLEs out of order); replies and stored strings identical."""
     script = clocked_script()
-    for seed in range(shard * 100, shard * 100 + 100):
+    for seed in range(shard * SEQUENCES_PER_TEST, (shard + 1) * SEQUENCES_PER_TEST):
         rng = random.Random(seed)
         redis = fakeredis.FakeAsyncRedis(decode_responses=True)
         state = ops.BucketState()

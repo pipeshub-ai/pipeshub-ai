@@ -717,7 +717,7 @@ class TestGetDefaultEmbeddingModel:
 # get_embedding_model - provider branches
 # ---------------------------------------------------------------------------
 
-def _beneath_limiter(client):  # noqa: ANN001, ANN202
+def _beneath_limiter(client):  # noqa: ANN202
     """The client a remote embedding model was built from: every remote client sits under the rate-limit wrapper."""
     from app.services.llm_gateway.embed_rate import unwrap_embeddings
 

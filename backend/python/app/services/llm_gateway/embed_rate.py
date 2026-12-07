@@ -296,6 +296,8 @@ def _extra(floor: _FloorCount, cost: Cost) -> Cost | None:
 class RateLimitedEmbeddings(Embeddings):
     """An embeddings client that charges what it sends to its provider key's bucket (see the module text)."""
 
+    wire_transparent = True  # the wire-hook search looks through it at no cost in depth (``wire.find_http_clients``)
+
     def __init__(self, inner: Embeddings, adapter: EmbeddingRateAdapter) -> None:
         self._inner = inner
         self._pipeshub_rate_adapter = adapter

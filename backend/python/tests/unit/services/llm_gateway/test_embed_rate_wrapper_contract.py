@@ -381,3 +381,22 @@ def test_the_key_cache_holds_no_credential_text() -> None:
             assert secret not in text, secret
     finally:
         fb.bind_install_secret(old)
+
+
+def test_a_wrapped_client_is_found_at_the_same_depth_as_an_unwrapped_one() -> None:
+    """The wire-hook search looks through the rate wrapper at no cost in depth, so a client at the search limit stays reachable."""
+    import httpx
+
+    from app.services.llm_gateway import wire
+    from app.services.llm_gateway.embed_rate import RateLimitedEmbeddings
+
+    class Node:
+        def __init__(self, child: object) -> None:
+            self.child = child
+
+    client = httpx.Client()
+    inner = Node(Node(Node(Node(client))))  # the client sits at the default depth limit
+    assert wire.find_http_clients(inner) == [client]
+    wrapped = RateLimitedEmbeddings(inner, object())  # type: ignore[arg-type]
+    assert wire.find_http_clients(wrapped) == [client]
+    client.close()
