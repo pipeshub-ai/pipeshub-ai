@@ -3282,7 +3282,8 @@
         "schedules": "Zeitpläne",
         "memories": "Erinnerungen",
         "aiSettings": "KI-Einstellungen",
-        "agentActivity": "Agentenaktivität"
+        "agentActivity": "Agentenaktivität",
+        "license": "Lizenz"
       }
     },
     "actions": {
@@ -6453,6 +6454,63 @@
         "write": "fragt zuerst den Benutzer",
         "destructive": "blockiert, sofern die Aktionsregeln des Agenten es nicht erlauben"
       }
+    },
+    "license": {
+      "title": "Lizenz",
+      "subtitle": "Installieren Sie den Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
+      "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
+      "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
+      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "statusTitle": "Status",
+      "status": {
+        "active": "Aktiv",
+        "expiring": "Endet bald",
+        "grace": "In der Kulanzzeit",
+        "expired": "Abgelaufen",
+        "pending": "Beginnt später",
+        "none": "Kein Lizenzschlüssel"
+      },
+      "type": {
+        "trial": "Testversion",
+        "pro": "Pro",
+        "development": "Entwicklung"
+      },
+      "notForProduction": "Nicht für den Produktivbetrieb",
+      "unlimitedSeats": "Unbegrenzt",
+      "fields": {
+        "type": "Typ",
+        "licensee": "Lizenziert für",
+        "seats": "Benutzer",
+        "endDate": "Endet am",
+        "graceEndsAt": "Kulanzzeit endet",
+        "upcoming": "Nächster Schlüssel beginnt",
+        "permissionSync": "Berechtigungssynchronisierung"
+      },
+      "on": "Ein",
+      "off": "Aus",
+      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
+      "installTitle": "Lizenzschlüssel installieren",
+      "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
+      "keyLabel": "Lizenzschlüssel",
+      "keyPlaceholder": "Lizenzschlüsseldatei hier einfügen",
+      "upload": "Datei hochladen",
+      "install": "Schlüssel installieren",
+      "getTrial": "Testschlüssel anfordern",
+      "requestExtension": "Verlängerung um 14 Tage anfragen",
+      "toasts": {
+        "installed": "Lizenzschlüssel installiert",
+        "alreadyInstalled": "Dieser Lizenzschlüssel ist bereits installiert"
+      },
+      "errors": {
+        "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
+        "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
+        "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
+        "malformed": "Das ist keine Lizenzschlüsseldatei. Fügen Sie die ganze Datei ein, einschließlich der öffnenden und schließenden geschweiften Klammern.",
+        "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut.",
+        "fileRead": "Die Datei konnte nicht gelesen werden. Versuchen Sie es erneut oder fügen Sie den Schlüssel ein."
+      },
+      "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat."
     }
   },
   "filePreview": {
@@ -7718,38 +7776,6 @@
     "description": "Wählen Sie aus, was für „{{name}}“ indexiert werden soll.",
     "thisItemOnly": "Nur dieses Element",
     "withChildren": "Dieses Element und alle untergeordneten Elemente"
-  },
-  "apiError": {
-    "cancelled": "Die Anfrage wurde abgebrochen.",
-    "timedOut": "Zeitüberschreitung der Anfrage. Bitte versuchen Sie es erneut.",
-    "network": "Netzwerkfehler. Bitte prüfen Sie Ihre Verbindung.",
-    "sessionExpired": "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
-    "forbidden": "Sie haben keine Berechtigung für diese Aktion.",
-    "notFound": "Die angeforderte Ressource wurde nicht gefunden.",
-    "invalidRequest": "Ungültige Anfrage. Bitte prüfen Sie Ihre Eingabe.",
-    "uploadTooLarge": "Der Upload ist zu groß. Versuchen Sie es mit einer kleineren Datei oder mit weniger Dateien.",
-    "conflict": "Es ist ein Konflikt aufgetreten. Bitte versuchen Sie es erneut.",
-    "busy": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in ein paar Sekunden erneut.",
-    "busyIn_one": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunde erneut.",
-    "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
-    "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
-    "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
-    "paymentRequired": "Dafür ist eine Änderung an Ihrem Tarif oder an der Abrechnung nötig. Wenden Sie sich an Ihren Workspace-Admin.",
-    "gone": "Dies ist nicht mehr verfügbar.",
-    "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
-    "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
-    "notImplemented": "Der Server unterstützt dies noch nicht.",
-    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
-    "stream": {
-      "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
-      "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
-      "offline": "PipesHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es dann erneut.",
-      "interrupted": "Die Verbindung zu PipesHub ist abgebrochen, bevor der Vorgang abgeschlossen war. Bitte versuchen Sie es erneut.",
-      "unavailable": "PipesHub hat gerade Probleme. Bitte versuchen Sie es in einer Minute erneut.",
-      "chatInterrupted": "Die Antwort wurde unterbrochen, bevor sie fertig war. Klicken Sie auf „Neu generieren“ oder senden Sie Ihre Nachricht erneut.",
-      "chatUnavailable": "PipesHub konnte gerade nicht antworten. Bitte versuchen Sie es in einer Minute erneut.",
-      "uploadStalled": "PipesHub hat nicht mehr geantwortet, bevor dieser Upload abgeschlossen war. Bitte laden Sie diese Dateien erneut hoch."
-    }
   },
   "errorToast": {
     "reconnecting": "Verbindung wird wiederhergestellt …",
@@ -10915,6 +10941,71 @@
     "deniedTitle": "Nichts wurde verknüpft",
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
+  },
+  "licenseNotices": {
+    "dismiss": "Schließen",
+    "developmentKey": "Diese Installation läuft mit einem Entwicklungs-Lizenzschlüssel. Sie ist nicht für den Produktivbetrieb bestimmt.",
+    "grace_one": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tag, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "grace_other": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tagen, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "installKey": "Lizenzschlüssel installieren",
+    "limited_one": "{{count}} unternehmensweiter Connector ist auf die Person beschränkt, die ihn erstellt hat, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
+    "limited_other": "{{count}} unternehmensweite Connectors sind auf die Personen beschränkt, die sie erstellt haben, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
+    "restoring": {
+      "admin_one": "Zugriff wird wiederhergestellt: {{count}} Connector führt die vollständige Synchronisierung aus, die seinen Zugriff zurückbringt.",
+      "admin_other": "Zugriff wird wiederhergestellt: {{count}} Connectors führen die vollständigen Synchronisierungen aus, die ihren Zugriff zurückbringen.",
+      "member": "Der Zugriff auf einige Unternehmensquellen wird wiederhergestellt. Bis dahin sind Ihre Ergebnisse womöglich unvollständig.",
+      "queued": "wartet auf Synchronisierung",
+      "syncing": "wird synchronisiert",
+      "waiting": "wartet"
+    },
+    "memberLimited": "Einige Unternehmensquellen sind gerade nicht in Ihren Ergebnissen enthalten. Wenden Sie sich an Ihre Administration, wenn Sie sie brauchen.",
+    "memberRestoring": "Der Zugriff auf einige Unternehmensquellen wird wiederhergestellt, daher sind Ihre Ergebnisse vorerst womöglich unvollständig.",
+    "connector": {
+      "affected": "Wird beschränkt",
+      "affectedTooltip": "Dieser Connector übernimmt Zugriffsrechte aus seiner Quelle, wofür ein Lizenzschlüssel nötig ist. Ohne ihn kann ab {{date}} nur die Person, die ihn erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "limited": "Beschränkt",
+      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht.",
+      "restoring": "Zugriff wird wiederhergestellt",
+      "restoringTooltip": "Ein Lizenzschlüssel ist vorhanden. Der Zugriff kehrt zurück, sobald die vollständige Synchronisierung dieses Connectors abgeschlossen ist."
+    },
+    "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen.",
+    "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
+    "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
+    "openLicensePage": "Lizenzeinstellungen öffnen"
+  },
+  "apiError": {
+    "cancelled": "Die Anfrage wurde abgebrochen.",
+    "timedOut": "Zeitüberschreitung der Anfrage. Bitte versuchen Sie es erneut.",
+    "network": "Netzwerkfehler. Bitte prüfen Sie Ihre Verbindung.",
+    "sessionExpired": "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
+    "forbidden": "Sie haben keine Berechtigung für diese Aktion.",
+    "notFound": "Die angeforderte Ressource wurde nicht gefunden.",
+    "invalidRequest": "Ungültige Anfrage. Bitte prüfen Sie Ihre Eingabe.",
+    "uploadTooLarge": "Der Upload ist zu groß. Versuchen Sie es mit einer kleineren Datei oder mit weniger Dateien.",
+    "conflict": "Es ist ein Konflikt aufgetreten. Bitte versuchen Sie es erneut.",
+    "busy": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in ein paar Sekunden erneut.",
+    "busyIn_one": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunde erneut.",
+    "busyIn_other": "PipesHub ist gerade ausgelastet. Bitte versuchen Sie es in {{count}} Sekunden erneut.",
+    "serverError": "Serverfehler. Bitte versuchen Sie es später erneut.",
+    "unexpected": "Ein unerwarteter Fehler ist aufgetreten.",
+    "paymentRequired": "Dafür ist eine Änderung an Ihrem Tarif oder an der Abrechnung nötig. Wenden Sie sich an Ihren Workspace-Admin.",
+    "gone": "Dies ist nicht mehr verfügbar.",
+    "preconditionFailed": "Dies wurde geändert, seit Sie es geöffnet haben. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
+    "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
+    "notImplemented": "Der Server unterstützt dies noch nicht.",
+    "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "stream": {
+      "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
+      "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
+      "offline": "PipesHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es dann erneut.",
+      "interrupted": "Die Verbindung zu PipesHub ist abgebrochen, bevor der Vorgang abgeschlossen war. Bitte versuchen Sie es erneut.",
+      "unavailable": "PipesHub hat gerade Probleme. Bitte versuchen Sie es in einer Minute erneut.",
+      "chatInterrupted": "Die Antwort wurde unterbrochen, bevor sie fertig war. Klicken Sie auf „Neu generieren“ oder senden Sie Ihre Nachricht erneut.",
+      "chatUnavailable": "PipesHub konnte gerade nicht antworten. Bitte versuchen Sie es in einer Minute erneut.",
+      "uploadStalled": "PipesHub hat nicht mehr geantwortet, bevor dieser Upload abgeschlossen war. Bitte laden Sie diese Dateien erneut hoch."
+    }
   },
   "dataExplorer": {
     "title": "Daten-Explorer",

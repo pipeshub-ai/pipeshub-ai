@@ -2739,6 +2739,63 @@ apply_requested_tag() {
   fi
 }
 
+# --build and PIPESHUB_IMAGE_SOURCE are likewise read only inside the wizard. Without this, `--upgrade --build` sources
+# the old IMAGE_SOURCE (or none, which means prebuilt) back out of .env, then pulls and starts the release image
+# instead of building the checkout it was asked to build.
+_REQUESTED_SOURCE_VARS=()
+apply_requested_image_source() {
+  local requested=""
+  if $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; then
+    requested=local
+  elif [[ "${PIPESHUB_IMAGE_SOURCE:-}" == prebuilt ]]; then
+    requested=prebuilt
+  fi
+  [[ -n "$requested" && "$requested" != "${IMAGE_SOURCE:-prebuilt}" ]] || return 0
+  # The engine steps alone never start the app on another image, so the switch would only be saved for a later run.
+  if $ENGINES_ONLY; then
+    die "Switching the image source (--build or PIPESHUB_IMAGE_SOURCE) needs a run that starts the app. Add --upgrade to this command to switch it and change the engines in one run."
+  fi
+  if [[ "$requested" == local && ! -f "${SCRIPT_DIR}/../../Dockerfile" ]]; then
+    die "Dockerfile not found at ${SCRIPT_DIR}/../../Dockerfile. Run install.sh from deployment/docker-compose/ inside the repository."
+  fi
+  # A local build is tagged "local", which no registry has: pulling it would fail and start the cached build again.
+  # Only --upgrade applies --version to a reused .env, so elsewhere the saved tag is the one that would be pulled.
+  local tag="${IMAGE_TAG:-}"
+  if $FLAG_UPGRADE; then tag="${CLI_VERSION:-${PIPESHUB_VERSION:-$tag}}"; fi
+  if [[ "$requested" == prebuilt && "$tag" == local ]]; then
+    die "This install's image tag is \"local\", which only a build makes. Pass --upgrade --version with the release to pull, e.g. --upgrade --version latest."
+  fi
+  info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
+  _REQUESTED_SOURCE_VARS=("IMAGE_SOURCE=$requested")
+  if [[ "$requested" == local ]]; then
+    # A build has no digest to pin; Compose tags it with the service's image, where a digest is a tag Docker refuses.
+    _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
+    # Compose also tags the build with IMAGE_TAG, so on a release tag it would overwrite the pulled release image, which
+    # a later switch back to prebuilt falls back to when its pull fails. A first --build tags "local" for the same reason.
+    if ! $FLAG_UPGRADE || [[ -z "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ]]; then
+      _REQUESTED_SOURCE_VARS+=(IMAGE_TAG=local)
+      if [[ "${SANDBOX_DOCKER_IMAGE:-}" == pipeshubai/pipeshub-sandbox:* ]]; then
+        _REQUESTED_SOURCE_VARS+=(SANDBOX_DOCKER_IMAGE=pipeshubai/pipeshub-sandbox:local)
+      fi
+    fi
+  fi
+  export_requested_image_source
+}
+
+# Re-applied after every re-read of .env, which still holds the old values until the save below.
+export_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do export "${kv%%=*}=${kv#*=}"; done
+}
+
+# Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
+# MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
+persist_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do persist_env_var "${kv%%=*}" "${kv#*=}"; done
+  _REQUESTED_SOURCE_VARS=()
+}
+
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too
 # unless --reconfigure was also passed (wizard still runs, then we rotate).
 if $FLAG_ROTATE_SIGNING_SECRETS && ! $ENV_EXISTS; then
@@ -2749,6 +2806,8 @@ if $FLAG_UPGRADE; then
   info "Upgrade mode — reusing existing .env."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  # Before the engine check, which reads the capabilities of the image this run will start.
+  apply_requested_image_source
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -2758,6 +2817,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   info "Existing .env found — reusing. Pass --reconfigure to overwrite."
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
+  apply_requested_image_source
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -3685,6 +3745,7 @@ header "Deployment summary"
 
 # Source .env so all variables are available for display (and for launch)
 set -a; . "$ENV_FILE"; set +a
+export_requested_image_source
 
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
@@ -4011,11 +4072,13 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
   ROTATE_SIGNING_SECRETS="$(gen_secret 16)"
   persist_env_var ROTATE_SIGNING_SECRETS "$ROTATE_SIGNING_SECRETS"
   set -a; . "$ENV_FILE"; set +a
+  export_requested_image_source
   success "Wrote a new ROTATE_SIGNING_SECRETS id. The app will rotate secrets on next start."
 fi
 
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
+  persist_requested_image_source
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
@@ -4117,6 +4180,20 @@ snapshot_mongo_restarts() {
   for id in $(mongo_container_ids); do
     n="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
     _MONGO_RESTART_BASELINE="${_MONGO_RESTART_BASELINE}${id} ${n:-0}
+"
+  done
+}
+
+# Every container's RestartCount, running state and start time before this run starts anything. The count is a
+# lifetime one, so a container that crash-looped weeks ago would read as looping now and end the health wait early;
+# only restarts since then count. Docker resets the count when a stopped container is started, hence the state.
+_RESTART_BASELINE=""
+snapshot_restarts() {
+  local id
+  _RESTART_BASELINE=""
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
+    _RESTART_BASELINE="${_RESTART_BASELINE}${id} $(docker inspect "$id" \
+      --format '{{.RestartCount}} {{.State.Running}} {{.State.StartedAt}}' 2>/dev/null || echo 0 false -)
 "
   done
 }
@@ -5383,6 +5460,7 @@ prepare_mongo_for_launch() {
   # Baseline before anything starts, so the post-start checks below can tell a
   # crash loop from restarts this run had nothing to do with.
   snapshot_mongo_restarts
+  snapshot_restarts
 }
 
 if $_USE_BUILD; then
@@ -5390,18 +5468,22 @@ if $_USE_BUILD; then
   info "Building image from source and starting containers..."
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
+  # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
+  # once the run can no longer be declined.
+  export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
   if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
     # The broker runs from the app image, so it is built before the switch.
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
       || die "Fix the build error above and re-run install.sh."
   fi
-  # A local build has no registry digest or release signature to pin.
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  env_file_set PIPESHUB_APP_PINNED ""
+  env_file_set PIPESHUB_SANDBOX_PINNED ""
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   if ! compose_up_with_mongo_heal "up --build" --build; then
@@ -5452,6 +5534,7 @@ else
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
@@ -5529,9 +5612,18 @@ sys.exit(0 if all(s.get(k) == 'healthy' for k in required) else 1)
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
 crash_looping_containers() {
-  local id name count exit_code
+  local id name count started base_count base_running base_started exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
-    count="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
+    read -r count started < <(docker inspect "$id" --format '{{.RestartCount}} {{.State.StartedAt}}' 2>/dev/null \
+      || echo 0 -)
+    # A container this run created or recreated has a new id, so all of its restarts are this run's.
+    read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
+      | awk -v i="$id" '$1==i{print $2, $3, $4; exit}') || true
+    if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
+      continue  # not started during this run, so none of its restarts are this run's
+    elif [[ "${base_running:-}" == true ]]; then
+      count=$(( ${count:-0} - ${base_count:-0} ))
+    fi
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"
