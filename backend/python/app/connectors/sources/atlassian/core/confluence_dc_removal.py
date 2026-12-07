@@ -132,6 +132,8 @@ class ConfluenceDataCenterRemovalMixin:
     _sync_read_incomplete = False
     _spaces_listed = 0
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that left part of Confluence unread unlinks nothing it did not see."""
         return FullSyncCoverage(complete=not self._sync_read_incomplete)

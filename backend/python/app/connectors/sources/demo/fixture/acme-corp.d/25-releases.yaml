@@ -1,0 +1,105 @@
+# Releases and iterations as the connectors store them: one record per Jira
+# version and sprint, GitHub milestone and Linear cycle, in the container the
+# source keeps it in, with that container's audience. Each id is the external
+# id the real connector writes (jira-version-<id>, jira-sprint-<id>,
+# github-milestone-<id>, linear-cycle-<id>). The FLOW tickets name the same
+# releases and sprints in their own fix version and sprint lists.
+#
+# FLOW-310 is the epic over the 2026.05.12 work; its stories, like KEEL-1's,
+# say `parent:`, which the sync writes as the epic's children.
+
+records:
+  # --- Jira FLOW: versions -----------------------------------------------------
+  - id: jira-version-10412
+    container: jira-flow
+    type: RELEASE
+    title: "flow-engine 2026.04.28"
+    created: 2026-04-06T09:00:00Z
+    updated: 2026-04-28T17:00:00Z
+    web_url: https://jira.acme-demo.example/projects/FLOW/versions/10412
+    body: |
+      **Status:** Released · **Start date:** 2026-04-06 · **Target date:** 2026-04-28 · **Completed:** 2026-04-28
+
+      The field-mapping fix for custom fields with dots in their names (FLOW-312).
+  - id: jira-version-10413
+    container: jira-flow
+    type: RELEASE
+    title: "flow-engine 2026.05.12"
+    created: 2026-04-29T09:00:00Z
+    updated: 2026-04-29T09:00:00Z
+    web_url: https://jira.acme-demo.example/projects/FLOW/versions/10413
+    body: |
+      **Status:** Unreleased · **Start date:** 2026-04-29 · **Target date:** 2026-05-12
+
+      Sync lag visibility per connection and on the status page, and backoff for
+      Salesforce rate limits during bulk syncs.
+
+  # --- Jira FLOW: sprints ------------------------------------------------------
+  - id: jira-sprint-114
+    container: jira-flow
+    type: ITERATION
+    title: "FLOW Sprint 14"
+    created: 2026-04-10T15:00:00Z
+    updated: 2026-04-24T16:30:00Z
+    web_url: https://jira.acme-demo.example/projects/FLOW/sprints/114
+    body: |
+      **Status:** Closed · **Start date:** 2026-04-13 · **Target date:** 2026-04-24 · **Completed:** 2026-04-24
+
+      Goal: ship the field-mapping fix and start on sync lag on the status page.
+  - id: jira-sprint-115
+    container: jira-flow
+    type: ITERATION
+    title: "FLOW Sprint 15"
+    created: 2026-04-24T16:30:00Z
+    updated: 2026-04-27T09:00:00Z
+    web_url: https://jira.acme-demo.example/projects/FLOW/sprints/115
+    body: |
+      **Status:** Active · **Start date:** 2026-04-27 · **Target date:** 2026-05-08
+
+      Goal: sync lag visible per connection and Salesforce bulk syncs that back off
+      instead of failing.
+
+  # --- Jira FLOW: the epic over the 2026.05.12 work ------------------------------
+  - id: jira-flow-310
+    container: jira-flow
+    type: TICKET
+    title: "FLOW-310: Acme Flow 2026.05 — sync lag visibility and Salesforce rate limits"
+    author: grace
+    reporter: grace
+    assignee: grace
+    created: 2026-04-17T10:00:00Z
+    updated: 2026-04-28T11:30:00Z
+    web_url: https://jira.acme-demo.example/browse/FLOW-310
+    body: |
+      **Type:** Epic · **Status:** In progress · **Fix version:** flow-engine 2026.05.12
+
+      Customers cannot see how far behind a sync is, and Salesforce bulk syncs fail on
+      rate limits. Child work: FLOW-315 sync lag on the status page, FLOW-318
+      Salesforce 429s, FLOW-320 the fixed-pause retry (not done), FLOW-351 lag per
+      connection in the admin console and FLOW-352 the status page component.
+
+  # --- GitHub acme/flow-engine: milestones --------------------------------------
+  - id: github-milestone-9120044
+    container: gh-flow-engine
+    type: RELEASE
+    title: "flow-engine 2026.04.28"
+    created: 2026-04-06T09:30:00Z
+    updated: 2026-04-28T17:05:00Z
+    web_url: https://github.acme-demo.example/flow-engine/milestone/7
+    body: |
+      **Status:** Released · **Target date:** 2026-04-28 · **Completed:** 2026-04-28
+
+      Release train for flow-engine 2026.04.28.
+
+  # --- Linear ENG: cycles -----------------------------------------------------
+  - id: linear-cycle-6f1c2a9e
+    container: linear-eng
+    type: ITERATION
+    title: "Cycle 12"
+    created: 2026-04-20T08:00:00Z
+    updated: 2026-04-27T08:00:00Z
+    web_url: https://linear.acme-demo.example/acme/team/ENG/cycle/12
+    body: |
+      **Status:** Active · **Start date:** 2026-04-27 · **Target date:** 2026-05-11
+
+      Engineering's two-week cycle starting 27 April.

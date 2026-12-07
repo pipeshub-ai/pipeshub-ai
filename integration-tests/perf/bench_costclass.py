@@ -111,7 +111,7 @@ BUSY_MIN_CORES = 0.10  # an interval counts as the process being busy at or abov
 PROC_SAMPLE_S = 0.25
 CALIBRATION_PID_REFRESH_S = 2.0  # a docker top per two seconds of one unit: light next to a 0.25 s /proc sample
 # Scopes the run cannot work without: a stack that refuses one stops the run at credentials.
-REQUIRED_SCOPES = frozenset({"kb:read", "kb:write", "kb:upload", "kb:delete", "config:read", "config:write"})
+REQUIRED_SCOPES = frozenset({"kb:read", "kb:write", "kb:upload", "kb:delete", "config:read"})
 SMOKE_P95_BUDGET_S = 600.0
 SMOKE_WALL_BUDGET_S = 1800.0
 # What the bench stack is, for the result's environment block (it starts one stack and does not vary it).

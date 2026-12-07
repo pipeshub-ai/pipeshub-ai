@@ -330,7 +330,8 @@ async def test_reindex_of_a_collection_record_needs_a_role_and_publishes_by_dept
     assert (await p.reindex_single_record("k1", "ext-other", p.org))["code"] == 403                              # a user with no role on the collection
     one = await p.reindex_single_record("k1", "ext-me", p.org)
     assert one["success"] and one["userRole"] == "WRITER" and one["eventData"]["topic"] == "record-events" and one["eventData"]["eventType"] == "newRecord"
-    assert (await p.get_document("k1", "records"))["indexingStatus"] == "NOT_STARTED"                           # the terminal status is cleared for the consumer
+    # the provider leaves the status as it was: the route clears it once its own checks admit the reindex (test_reindex_admission.py)
+    assert (await p.get_document("k1", "records"))["indexingStatus"] == "COMPLETED"
     deep = await p.reindex_single_record("k1", "ext-me", p.org, depth=-1, status_filters=["FAILED"])
     assert deep["eventData"]["topic"] == "sync-events" and deep["eventData"]["payload"]["depth"] == 100 and deep["eventData"]["payload"]["statusFilters"] == ["FAILED"]
 
@@ -367,7 +368,7 @@ async def test_a_purge_page_of_no_rows_is_empty_and_a_restore_of_the_wrong_batch
     p = bound(pg_db)
     await tree(p)
     await trash(p, ["m"], "bt1")
-    assert await p.get_purgeable_trashed_records(p.org, 10**12, limit=0) == {"records": [], "held": 0, "next": None}
+    assert await p.get_purgeable_trashed_records(p.org, 10**12, limit=0) == {"records": [], "held": 0, "liveHeld": [], "next": None}
     assert await p.restore_records([{"id": "m"}], None) == []                                   # the batch must match: None means a record with no batch
     assert await p.restore_records([{"id": "m"}, {"id": "m"}], "bt1") == ["m"]                  # an id named twice is restored once
 

@@ -197,6 +197,8 @@ class Records:
         }
 
     async def get_document(self, key: str, collection: str, **_: object) -> dict[str, Any] | None:
+        if collection == CollectionNames.APPS.value:  # a live connector: a twin of a deleting one is not reused
+            return {"_key": key, "isActive": True}
         row = self.rows.get(key) if collection == CollectionNames.RECORDS.value else None
         return dict(row) if row is not None else None
 

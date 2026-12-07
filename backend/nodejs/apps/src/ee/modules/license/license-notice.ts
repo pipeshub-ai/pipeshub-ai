@@ -214,25 +214,51 @@ export async function licenseNotice(
 }
 
 /** Warnings for the startup log: a development key, and the upgrade grace with its end. */
-export function startupWarnings(view: LicenseStatusView, now: Date): string[] {
-  const warnings: string[] = [];
+/** A start-up warning: a fixed message, with its dates in fields (the logging contract). */
+export interface StartupWarning {
+  message: string;
+  fields: Record<string, string>;
+}
+
+export function startupWarnings(
+  view: LicenseStatusView,
+  now: Date,
+): StartupWarning[] {
+  const warnings: StartupWarning[] = [];
   if (IN_FORCE.has(view.status) && view.license?.notForProduction === true) {
-    warnings.push(
-      'A development license key is in force: this installation is not for production use.',
-    );
+    warnings.push({
+      message:
+        'A development license key is in force: this installation is not for production use.',
+      fields: {},
+    });
   }
   const grace = upgradeGraceNotice(view, now);
   if (grace !== null) {
-    const keeps = `The upgrade grace keeps company-wide connectors copying access from their sources until ${grace.endsAt}`;
-    const key =
+    const keeps =
+      'The upgrade grace keeps company-wide connectors copying access from their sources until it ends';
+    const graceEndsAt = grace.endsAt;
+    const keyDate = grace.keyDate ?? '';
+    warnings.push(
       grace.key === 'startsLater' && grace.keyIncludesSync
-        ? `The installed license key starts at ${grace.keyDate ?? ''}. ${keeps}; if the grace ends first, they are limited to their creators until the key starts.`
+        ? {
+            message: `The installed license key starts later. ${keeps}; if the grace ends first, they are limited to their creators until the key starts.`,
+            fields: { graceEndsAt, keyStartsAt: keyDate },
+          }
         : grace.key === 'startsLater'
-          ? `The installed license key starts at ${grace.keyDate ?? ''} but does not include copying access from sources. ${keeps}; after that they are limited to their creators, even once the key starts.`
+          ? {
+              message: `The installed license key starts later but does not include copying access from sources. ${keeps}; after that they are limited to their creators, even once the key starts.`,
+              fields: { graceEndsAt, keyStartsAt: keyDate },
+            }
           : grace.key === 'ended'
-            ? `The license key ended at ${grace.keyDate ?? ''}. ${keeps}; after that they are limited to their creators until a new key is installed.`
-            : `No license key is installed. ${keeps}; after that they are limited to their creators until a key is installed.`;
-    warnings.push(key);
+            ? {
+                message: `The license key has ended. ${keeps}; after that they are limited to their creators until a new key is installed.`,
+                fields: { graceEndsAt, keyEndedAt: keyDate },
+              }
+            : {
+                message: `No license key is installed. ${keeps}; after that they are limited to their creators until a key is installed.`,
+                fields: { graceEndsAt },
+              },
+    );
   }
   return warnings;
 }

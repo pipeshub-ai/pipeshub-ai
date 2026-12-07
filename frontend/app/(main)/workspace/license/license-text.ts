@@ -71,8 +71,15 @@ export function procurementErrorMessage(t: TFunction, reason: string | null, ser
 const isFuture = (iso: string | null | undefined): iso is string =>
   !!iso && Date.parse(iso) > Date.now();
 
-/** The upgrade grace in force: no license key is in force and the grace has not ended. A key only extends it. */
+/**
+ * The upgrade grace while it is what keeps permission sync on: it has not ended, and no key in force that includes
+ * permission sync lasts longer (counting that key's own grace). A key only ever extends it.
+ */
 export function upgradeGraceEnd(view: LicenseStatusView): string | null {
-  const noLicense = view.status === 'none' || view.status === 'pending' || view.status === 'expired';
-  return noLicense && isFuture(view.upgradeGrace?.endsAt) ? view.upgradeGrace.endsAt : null;
+  const endsAt = view.upgradeGrace?.endsAt;
+  if (!isFuture(endsAt)) return null;
+  const inForce = view.status === 'active' || view.status === 'expiring' || view.status === 'grace';
+  const keyUntil =
+    inForce && view.license?.features.includes('permissionSync') ? view.license.graceEndsAt : null;
+  return keyUntil && Date.parse(keyUntil) >= Date.parse(endsAt) ? null : endsAt;
 }

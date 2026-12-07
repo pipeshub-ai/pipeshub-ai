@@ -74,6 +74,8 @@ export default function LicensePage() {
   const [keyText, setKeyText] = useState('');
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
+  const inputGeneration = useRef(0);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === false) router.replace('/workspace/general');
@@ -94,6 +96,8 @@ export default function LicensePage() {
 
   const installed = (result: InstallResult, title: string) => {
     setView(result.status);
+    // A key is in: a first load that failed no longer applies.
+    setLoadFailed(false);
     // The banners and connector notices change with the key.
     revalidateSwrNamespace(SWR_NS.licenseNotice);
     addToast({ variant: 'success', title });
@@ -127,8 +131,16 @@ export default function LicensePage() {
 
   const readFile = async (file: File | undefined) => {
     if (!file) return;
-    setKeyText(await file.text());
-    setInstallError(null);
+    const generation = ++inputGeneration.current;
+    try {
+      const text = await file.text();
+      if (generation !== inputGeneration.current) return;
+      setKeyText(text);
+      setInstallError(null);
+    } catch {
+      // The field keeps what it holds, so the admin can retry or paste the key.
+      if (generation === inputGeneration.current) setInstallError(t('workspace.license.errors.fileRead'));
+    }
   };
 
   if (!isProfileInitialized || isAdmin !== true) return null;
@@ -222,7 +234,11 @@ export default function LicensePage() {
                 aria-label={t('workspace.license.keyLabel')}
                 placeholder={t('workspace.license.keyPlaceholder')}
                 value={keyText}
-                onChange={(e) => setKeyText(e.target.value)}
+                onChange={(e) => {
+                  inputGeneration.current += 1;
+                  setKeyText(e.target.value);
+                }}
+                disabled={installing}
                 rows={6}
                 style={{ fontFamily: 'monospace' }}
               />
@@ -240,7 +256,7 @@ export default function LicensePage() {
                 </Callout.Root>
               )}
               <Flex gap="2" wrap="wrap">
-                <Button variant="outline" color="gray" onClick={() => fileInput.current?.click()}>
+                <Button variant="outline" color="gray" onClick={() => fileInput.current?.click()} disabled={installing}>
                   <MaterialIcon name="upload_file" size={16} />
                   {t('workspace.license.upload')}
                 </Button>

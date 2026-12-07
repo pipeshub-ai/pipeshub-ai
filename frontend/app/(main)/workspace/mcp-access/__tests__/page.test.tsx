@@ -18,8 +18,11 @@ vi.mock('@/lib/store/user-store', () => ({
   selectIsProfileInitialized: (s: { isProfileInitialized: boolean }) => s.isProfileInitialized,
 }));
 
+const toast = vi.hoisted(() => ({ error: vi.fn(), update: vi.fn() }));
 vi.mock('@/lib/store/toast-store', () => ({
   useToastStore: (selector: (s: { addToast: () => void }) => unknown) => selector({ addToast: vi.fn() }),
+  toast,
+  isToastActive: () => false,
 }));
 
 vi.mock('@/app/components/ui/lottie-loader', () => ({
@@ -60,6 +63,7 @@ vi.mock('../api', () => ({
 
 import McpAccessPage from '../page';
 import { McpAccessApi } from '../api';
+import { refusal } from '../../__tests__/refusal';
 
 beforeEach(() => {
   vi.mocked(McpAccessApi.getPolicy).mockResolvedValue({ enabled: true, allowWriteTools: true, disabledTools: [] });
@@ -172,6 +176,22 @@ describe('McpAccessPage', () => {
         disabledTools: ['pipeshub_search'],
       });
     });
+  });
+
+  it("says why a save was refused: the call is quiet, so this toast is the only place the reason shows", async () => {
+    vi.mocked(McpAccessApi.savePolicy).mockRejectedValue(
+      refusal(403, 'Only the workspace owner can change MCP access'),
+    );
+    renderPage();
+    await openGroups();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Semantic search' }));
+    fireEvent.click(screen.getByText('save'));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(strings.toasts.saveError, {
+        description: 'Only the workspace owner can change MCP access. Reference: req-e9e',
+        showCloseButton: true,
+      }),
+    );
   });
 
   it('shows write tools as off and locked while write tools are not allowed', async () => {

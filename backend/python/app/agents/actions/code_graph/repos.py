@@ -101,14 +101,10 @@ async def _readable(
     gate: asyncio.Semaphore,
 ) -> bool:
     async with gate:
-        records = await graph_provider.get_records_by_record_group(
-            record_group_id=repo.group_id, connector_id=repo.connector_id,
-            org_id=org_id, depth=0, limit=_ACCESS_SAMPLE,
-        ) or []
-        ids = [
-            getattr(r, "id", None) for r in records
-            if getattr(r, "record_type", None) == RecordType.CODE_FILE
-        ]
+        # Raises on a failed read: a repo is never dropped from the list because the graph did not answer.
+        ids = await graph_provider.sample_record_ids_in_group(
+            repo.group_id, repo.connector_id, org_id, RecordType.CODE_FILE.value, _ACCESS_SAMPLE,
+        )
         return bool(await access.readable(ids))
 
 

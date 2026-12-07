@@ -1653,7 +1653,8 @@ async def create_embeddings(
         logger.exception("Embedding failed for model=%s", request.model)
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to generate embeddings: {exc}",
+            # Not the exception text: it can quote the input. logger.exception above keeps it.
+            detail="Failed to generate embeddings",
         ) from exc
 
     token_estimate = sum(max(1, len(t.split()) * 4 // 3) for t in texts)

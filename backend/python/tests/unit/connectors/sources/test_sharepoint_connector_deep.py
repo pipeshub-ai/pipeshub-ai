@@ -46,6 +46,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 def _make_mock_deps():
     logger = logging.getLogger("test.sharepoint.deep")
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-sp-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -85,6 +86,7 @@ def _stub_run_sync_parts(c) -> None:
     c.drive_delta_sync_point.read_sync_point = AsyncMock(return_value={"version": PERMISSION_MODEL_VERSION})
     c.drive_delta_sync_point.update_sync_point = AsyncMock()
     c._sync_users = AsyncMock()
+    c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
     c._sync_user_groups = AsyncMock()
     c._remove_deleted_sites = AsyncMock()
     c._get_site_permissions = AsyncMock(return_value=[])
