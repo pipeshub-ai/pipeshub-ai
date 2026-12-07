@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import re
 
-_FENCE = re.compile(r"(^|\n)(```[ \t]*(?:diff|patch)[^\n]*\n)(.*?)(\n```)", re.S)
+# A closed block: the closing line is a backtick run at least as long as the opener's, then only spaces or tabs.
+_FENCE = re.compile(r"(^|\n)((`{3,})[ \t]*(?:diff|patch)[^\n]*\n)(.*?)(\n\3`*[ \t]*)(?=\n|$)", re.S)
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 _FILE_META = ("index ", "new file mode", "deleted file mode", "old mode", "new mode", "similarity index", "rename ")
 
@@ -23,37 +24,49 @@ def repair_diff_blocks(text: str) -> str:
     streaming) and text outside diff blocks are returned as they are."""
     if "```" not in text or "@@" not in text:
         return text
-    return _FENCE.sub(lambda m: m.group(1) + m.group(2) + _repair_diff(m.group(3)) + m.group(4), text)
+    return _FENCE.sub(lambda m: m.group(1) + m.group(2) + _repair_diff(m.group(4)) + m.group(5), text)
 
 
 def _repair_diff(diff: str) -> str:
     lines = diff.split("\n")
-    out: list[str] = []
+    out: list[tuple[str, bool]] = []  # (line, part of a hunk body)
     i = 0
     while i < len(lines):
         m = _HUNK.match(lines[i])
         if not m:
-            out.append(lines[i])
+            out.append((lines[i], False))
             i += 1
             continue
+        declared_old, declared_new = int(m.group(2) or 1), int(m.group(4) or 1)
         body: list[str] = []
         i += 1
-        while i < len(lines) and not _starts_section(lines, i) and _is_body_line(lines[i]):
+        while i < len(lines) and _is_body_line(lines[i]) and not _starts_section(lines, i, body, declared_old, declared_new):
             body.append(lines[i])
             i += 1
         after: list[str] = []
-        # Not hunk lines: blank separators, and a "---" rule ending the block (the answer's confidence trailer,
-        # which a model sometimes writes inside the fence). Kept as text after the hunk.
-        while body and body[-1] in ("", "---") and (body[-1] == "" or i >= len(lines) or not _is_body_line(lines[i])):
+        # Not hunk lines: blank separators, and a "---" rule the answer's confidence trailer starts, which a model
+        # sometimes writes inside the fence. Text after it marks a trailer; at the end of the block the header decides,
+        # since "---" is also the deletion of a line "--".
+        while body and (body[-1] == "" or (body[-1] == "---" and _is_trailer_rule(body, text_follows=i < len(lines), declared_old=declared_old))):
             after.insert(0, body.pop())
         if not body:
             continue  # a header with nothing under it is not a hunk; patch reports the diff malformed
         body = [b or " " for b in body]  # an empty line inside a hunk is a blank context line that lost its space
-        old = sum(1 for b in body if b[:1] in (" ", "-"))
-        new = sum(1 for b in body if b[:1] in (" ", "+"))
-        out.append(_header(m, old, new))
-        out += body + after
+        old, new = _counts(body)
+        out.append((_header(m, old, new), False))
+        out += [(b, True) for b in body] + [(a, False) for a in after]
     return "\n".join(_drop_empty_files(out))
+
+
+def _counts(body: list[str]) -> tuple[int, int]:
+    return sum(1 for b in body if b[:1] in (" ", "-")), sum(1 for b in body if b[:1] in (" ", "+"))
+
+
+def _is_trailer_rule(body: list[str], *, text_follows: bool, declared_old: int) -> bool:
+    """Whether the ``---`` ending ``body`` is a trailer rule, not a removed line ``--``."""
+    if text_follows:
+        return True
+    return _counts(body)[0] != declared_old  # the header counts it as a removed line: keep it
 
 
 def _is_body_line(line: str) -> bool:
@@ -61,12 +74,28 @@ def _is_body_line(line: str) -> bool:
     return line == "" or line[0] in (" ", "-", "+", "\\")
 
 
-def _starts_section(lines: list[str], i: int) -> bool:
-    """A new hunk or file. ``--- `` alone is not one: a removed line whose text starts with ``-- `` looks the same."""
+def _starts_section(lines: list[str], i: int, body: list[str], declared_old: int, declared_new: int) -> bool:
+    """A new hunk or file. A ``--- ``/``+++ `` pair is a file header only when a hunk follows it and it names a file
+    (both sides the same path, or ``/dev/null``) or the current hunk has no room left; otherwise it is a line
+    ``-- old`` replaced by ``++ new`` inside the hunk."""
     line = lines[i]
     if line.startswith(("@@ ", "diff --git ")):
         return True
-    return line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
+    if not (line.startswith("--- ") and i + 2 < len(lines) and lines[i + 1].startswith("+++ ")):
+        return False
+    if not lines[i + 2].startswith("@@ "):
+        return False
+    if _names_a_file(line[4:], lines[i + 1][4:]):
+        return True
+    old, new = _counts(body)
+    return old >= declared_old and new >= declared_new
+
+
+def _names_a_file(old: str, new: str) -> bool:
+    old, new = old.split("\t")[0].strip(), new.split("\t")[0].strip()
+    if "/dev/null" in (old, new):
+        return True
+    return old.removeprefix("a/") == new.removeprefix("b/")
 
 
 def _header(m: re.Match[str], old: int, new: int) -> str:
@@ -77,16 +106,20 @@ def _header(m: re.Match[str], old: int, new: int) -> str:
     return f"@@ -{old_start},{old} +{new_start},{new} @@{tail}"
 
 
-def _drop_empty_files(lines: list[str]) -> list[str]:
-    """Remove a ``---``/``+++`` pair (and its ``diff --git``/index lines) whose hunks were all dropped."""
-    out: list[str] = []
-    for k, line in enumerate(lines):
-        out.append(line)
-        has_hunk = k + 1 < len(lines) and lines[k + 1].startswith("@@ ")
-        if line.startswith("+++ ") and len(out) >= 2 and out[-2].startswith("--- ") and not has_hunk:
+def _drop_empty_files(lines: list[tuple[str, bool]]) -> list[str]:
+    """Remove a ``---``/``+++`` file header (and its ``diff --git``/index lines) whose hunks were all dropped. Lines
+    inside a hunk body are never a file header."""
+    out: list[tuple[str, bool]] = []
+    for k, (line, in_hunk) in enumerate(lines):
+        out.append((line, in_hunk))
+        if in_hunk or not line.startswith("+++ ") or len(out) < 2:
+            continue
+        prev, prev_in_hunk = out[-2]
+        has_hunk = k + 1 < len(lines) and lines[k + 1][0].startswith("@@ ")
+        if prev.startswith("--- ") and not prev_in_hunk and not has_hunk:
             del out[-2:]
-            while out and out[-1].startswith(_FILE_META):
+            while out and not out[-1][1] and out[-1][0].startswith(_FILE_META):
                 out.pop()
-            if out and out[-1].startswith("diff --git "):
+            if out and not out[-1][1] and out[-1][0].startswith("diff --git "):
                 out.pop()
-    return out
+    return [line for line, _ in out]

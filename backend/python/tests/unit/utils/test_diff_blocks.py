@@ -58,6 +58,19 @@ class TestRecount:
         assert "@@ -1,2 +1,2 @@\n select 1;\n--- old comment\n+-- new comment\n" in out
 
 
+    def test_replaced_line_that_looks_like_a_file_header_stays_in_its_hunk(self) -> None:
+        # "-- old" replaced by "++ new": the body lines read "--- old" / "+++ new", and the next hunk follows.
+        diff = (
+            "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n select 1;\n--- old\n+++ new\n"
+            "@@ -9,2 +9,2 @@\n x\n-y\n+z\n"
+        )
+        out = repair_diff_blocks(_block(diff))
+        assert "@@ -1,2 +1,2 @@\n select 1;\n--- old\n+++ new\n@@ -9,2 +9,2 @@" in out
+
+    def test_replaced_header_like_lines_at_the_end_of_the_block_are_kept(self) -> None:
+        diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n select 1;\n--- old\n+++ new\n"
+        assert repair_diff_blocks(_block(diff)) == _block(diff)
+
 class TestTextAfterTheHunk:
     def test_confidence_trailer_inside_the_fence_is_not_counted_into_the_hunk(self) -> None:
         # One SWE-bench Lite answer put PipesHub's "---" / "Confidence:" trailer inside the diff fence; its header was
@@ -65,6 +78,11 @@ class TestTextAfterTheHunk:
         diff = RECOUNTED + " \n---\nConfidence: High\n"
         expected = RECOUNTED.replace("@@ -9,5 +9,6 @@", "@@ -9,6 +9,7 @@") + " \n---\nConfidence: High\n"
         assert repair_diff_blocks(_block(diff)) == _block(expected)
+
+    def test_deleting_a_line_of_two_dashes_at_the_end_is_kept(self) -> None:
+        # Body line "---" is the removal of a line "--"; the header counts it, so it is not a trailer rule.
+        diff = "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +0,0 @@\n---\n"
+        assert repair_diff_blocks(_block(diff)) == _block(diff)
 
     def test_prose_line_ends_the_hunk(self) -> None:
         diff = MISCOUNTED + "That changes one line.\n"
@@ -98,6 +116,16 @@ class TestLeftAlone:
     def test_unclosed_block_still_streaming_is_untouched(self) -> None:
         text = "The fix:\n\n```diff\n" + MISCOUNTED
         assert repair_diff_blocks(text) == text
+
+    def test_fence_line_with_a_language_does_not_close_the_block(self) -> None:
+        # "```python" inside a diff block is not its closing line, so the block is still open.
+        text = "```diff\n" + MISCOUNTED + "```python\nprint(1)\n"
+        assert repair_diff_blocks(text) == text
+
+    def test_longer_opening_fence_needs_as_long_a_closer(self) -> None:
+        text = "````diff\n" + MISCOUNTED + "```\n"
+        assert repair_diff_blocks(text) == text
+        assert repair_diff_blocks("````diff\n" + MISCOUNTED + "````\n") == "````diff\n" + RECOUNTED + "````\n"
 
     def test_text_around_the_block_is_kept(self) -> None:
         out = repair_diff_blocks(_block(MISCOUNTED))

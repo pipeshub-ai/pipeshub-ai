@@ -556,6 +556,7 @@ class AnswerFinalizer:
         prior_web_records = self._collector.web_records
 
         clean_output, _ = parse_confidence_from_answer(streamed_answer)
+        clean_output = repair_diff_blocks(clean_output)  # a diff closed before the stop is saved as it was shown
         completion_data: dict[str, Any] = {"status": "stopped"}
         # No answer text yet: the last text streamed was narration before a tool call, and stays.
         self._attach_parts(completion_data, final_text=clean_output, append=not clean_output)

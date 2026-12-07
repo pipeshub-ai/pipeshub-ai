@@ -557,6 +557,20 @@ class TestCancelledPath:
         assert event_types == ["answer_chunk", "complete"]
         assert sink.events[0]["data"]["accumulated"] == "Here is the partial answer"
 
+    async def test_stopped_answer_saves_a_closed_diff_with_recounted_headers(self) -> None:
+        # The live display repairs a closed diff block; the saved stopped answer must not bring the miscount back.
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        streamed = "Fix:\n\n```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,9 +1,9 @@\n a\n-b\n+c\n```\n\nNext I"
+
+        result = await finalizer.run(
+            agent_success=False, agent_error="Cancelled", agent_output=None,
+            event_sink=_RecordingSink(), streamed_answer=streamed, agent_cancelled=True,
+        )
+
+        assert result["status"] == "stopped"
+        assert "@@ -1,2 +1,2 @@" in result["answer"] and "@@ -1,9 +1,9 @@" not in result["answer"]
+
     async def test_cancelled_before_any_text_streamed_persists_an_empty_answer_not_a_fallback(
         self,
     ) -> None:
