@@ -973,6 +973,8 @@ class FakeBoxRecordsDb:
 
     async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
         self._check("withdraw_app_user_access")
+        if await self.skips_permission_writes(connector_id):
+            return  # as the processor's: unlicensed, every link stays
         ids = {u.id for u in users if u.id}
         for email in [e for e, u in self.app_users.items() if u.id in ids]:
             self.app_users.pop(email)
@@ -1004,8 +1006,10 @@ class FakeBoxRecordsDb:
     async def remove_grants_on_records_owned_by(
         self, connector_id: str, owner_emails: list[str], owned_group_ids: list[str] | None = None,
     ) -> int:
-        """Every grant on these owners' records (by stored owner or drive) goes, whoever holds it."""
+        """Every grant on these owners' records (by stored owner or drive) goes, whoever holds it. Unlicensed, none."""
         self._check("remove_grants_on_records_owned_by")
+        if await self.skips_permission_writes(connector_id):
+            return 0
         removed = 0
         for external_id in self._owned(owner_emails, owned_group_ids):
             removed += len(self.permissions.get(external_id, {}))
@@ -1013,8 +1017,10 @@ class FakeBoxRecordsDb:
         return removed
 
     async def remove_grants_from_records(self, record_ids: list[str], connector_id: str) -> int:
-        """Every grant on these records themselves goes, whoever holds it; what they inherit stays."""
+        """Every grant on these records themselves goes, whoever holds it; what they inherit stays. Unlicensed, none."""
         self._check("remove_grants_from_records")
+        if await self.skips_permission_writes(connector_id):
+            return 0
         removed = 0
         for external_id in [e for e, r in self.records.items() if r.id in set(record_ids)]:
             removed += len(self.permissions.get(external_id, {}))
@@ -1104,6 +1110,8 @@ class FakeBoxRecordsDb:
             self.unlinked.discard(record.external_record_id)
             self._note_seen("records", record.id)
             self._note_seen("permissionsRewritten", record.id)
+            if await self.skips_permission_writes(record.connector_id):
+                continue  # as the processor's: unlicensed, its grants and share links stay as stored
             links = self.shared_links.setdefault(record.external_record_id, set())
             links.update(g for g in record.shared_with_me_record_group_ids or [] if g in self.record_groups)
             if replace:
@@ -1117,6 +1125,8 @@ class FakeBoxRecordsDb:
     async def link_shared_records(self, connector_id: str, external_group_id: str, external_record_ids: Any) -> int:  # noqa: ANN401
         """As the processor does: each stored record not in the group yet, and whose own group it is not, joins it."""
         self._check("link_shared_records")
+        if await self.skips_permission_writes(connector_id):
+            return 0
         if external_group_id not in self.record_groups:
             return 0
         linked = 0
@@ -1181,6 +1191,8 @@ class FakeBoxRecordsDb:
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         self._check("on_new_app_users")
+        # As the processor's: unlicensed, no link is written.
+        users = [u for u in users if not await self.skips_permission_writes(getattr(u, "connector_id", None))]
         for user in users:
             email = user.email.lower()
             stored = self.app_users.get(email)
@@ -1256,8 +1268,10 @@ class FakeBoxRecordsDb:
     async def remove_principal_grant(
         self, connector_id: str, record_external_id: str, principal_type: str, principal_id: str,
     ) -> int:
-        """As the processor's: the one edge the principal (by node id) holds on the record itself goes."""
+        """As the processor's: the one edge the principal (by node id) holds on the record itself goes. Unlicensed, none."""
         self._check("remove_principal_grant")
+        if await self.skips_permission_writes(connector_id):
+            return 0
         self.removed_principals.append((record_external_id, principal_type, principal_id))
         stored = self.permissions.get(record_external_id, {})
         if principal_type == "USER":
