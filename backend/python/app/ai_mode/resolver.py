@@ -233,7 +233,7 @@ class AiModeResolver:
         if self._contract.is_private(mode):
             ceiling = await self._caps.max_private_mode()
             # Only ever down to a less demanding Private mode, never to cloud: with no local endpoint able to serve,
-            # the calls are refused, not sent elsewhere.
+            # the answer stays Private, and a caller honouring it refuses the call rather than sending it elsewhere.
             if (
                 ceiling is not None
                 and self._contract.knows(ceiling)
