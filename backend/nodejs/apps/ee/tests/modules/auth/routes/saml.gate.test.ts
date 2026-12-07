@@ -31,6 +31,7 @@ import {
   SAML_NOT_AVAILABLE,
 } from '../../../../../src/ee/modules/auth/routes/saml.routes';
 import { setSignInGate } from '../../../../../src/libs/edition/sign-in-gate';
+import { samlAcsUrl } from '../../../../../src/ee/modules/auth/controller/saml.controller';
 import {
   makeOrgContext,
   runWithOrgContext,
@@ -391,6 +392,20 @@ describe('ee/auth SAML licence gate', () => {
         ).status,
       ).to.equal(200);
       expect(kvSet.calledOnce).to.equal(true);
+    });
+  });
+
+  describe('the address to register at the identity provider', () => {
+    it('is the one the sign-in request names, on the public URL', async () => {
+      await install(['sso']);
+      const read = await call(
+        'GET',
+        '/api/v1/configurationManager/authConfig/sso',
+      );
+      expect(read.status).to.equal(200);
+      const { acsUrl } = JSON.parse(read.text) as { acsUrl?: string };
+      expect(acsUrl).to.equal('http://frontend/api/v1/saml/signIn/callback');
+      expect(acsUrl).to.equal(samlAcsUrl('http://frontend/'));
     });
   });
 

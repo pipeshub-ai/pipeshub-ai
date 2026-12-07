@@ -49,6 +49,14 @@ import {
 
 export const samlSsoCallbackUrl = 'api/v1/saml/signIn/callback';
 
+/**
+ * Where the identity provider posts its response (the ACS URL): on the public
+ * URL, which the SAML settings page also shows the admin to register, so the
+ * two always match. A single-host install serves the API on that origin.
+ */
+export const samlAcsUrl = (frontendUrl: string): string =>
+  `${frontendUrl.replace(/\/+$/, '')}/${samlSsoCallbackUrl}`;
+
 export const SAML_LOGOUT_UNSUPPORTED_MESSAGE =
   "Signing out through your identity provider isn't supported. To sign out, use Sign out in PipesHub.";
 
@@ -227,7 +235,7 @@ export class SamlController {
     return {
       entryPoint: idp.entryPoint,
       idpCert: idp.cert,
-      callbackUrl: `${this.config.authBackend}/${samlSsoCallbackUrl}`,
+      callbackUrl: samlAcsUrl(this.config.frontendUrl),
       issuer: this.config.samlIssuer,
       identifierFormat: null,
       // The assertion is always signed; the Response too unless the assertion names its request.

@@ -117,7 +117,8 @@ describe('ee/auth/SamlController: per-request IdP settings, replay protection an
         // Names no request in its assertion, so the whole Response must be signed.
         wantAuthnResponseSigned: true,
         issuer: 'pipeshub',
-        callbackUrl: 'http://auth/api/v1/saml/signIn/callback',
+        // The public URL the settings page shows, never the internal auth address.
+        callbackUrl: 'http://fe/api/v1/saml/signIn/callback',
       });
       expect(SAML_MAX_ASSERTION_AGE_MS).to.be.greaterThan(0);
       // One provider on the shared cache, the same object on every request.

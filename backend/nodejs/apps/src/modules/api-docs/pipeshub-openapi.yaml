@@ -83043,8 +83043,8 @@ paths:
         - Authentication Configuration
       summary: Get SAML single sign-on configuration
       description: |
-        The saved SAML settings and the SP entity ID, or only the SP entity ID when nothing is
-        saved. Available while the install's licence key covers SSO.
+        The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
+        is saved. Available while the install's licence key covers SSO.
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -83065,6 +83065,9 @@ paths:
                   spEntityId:
                     type: string
                     description: The SP entity ID and audience (`SAML_SP_ENTITY_ID`, by default the frontend URL), to enter at the identity provider
+                  acsUrl:
+                    type: string
+                    description: The ACS URL to register at the identity provider, on the public URL (`FRONTEND_PUBLIC_URL`). Sign-in requests name this same address
         '401':
           description: Unauthorized
           content:
@@ -83115,6 +83118,9 @@ paths:
                   spEntityId:
                     type: string
                     description: The SP entity ID and audience (`SAML_SP_ENTITY_ID`, by default the frontend URL), to enter at the identity provider
+                  acsUrl:
+                    type: string
+                    description: The ACS URL to register at the identity provider, on the public URL (`FRONTEND_PUBLIC_URL`). Sign-in requests name this same address
         '401':
           description: Scoped token missing, invalid, expired, or lacking `fetch:config`
           content:

@@ -283,31 +283,21 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
     ],
 
     async loadValues() {
-      const SAML_CALLBACK_PATH = '/api/v1/saml/signIn/callback';
-      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? '').trim();
-
-      let currentAcsUrl: string;
-      let recommendedAcsUrl: string;
-
-      if (apiBaseUrl) {
-        // Split-deployment: backend URL is authoritative — no mismatch possible
-        const base = apiBaseUrl.replace(/\/+$/, '');
-        currentAcsUrl = `${base}${SAML_CALLBACK_PATH}`;
-        recommendedAcsUrl = currentAcsUrl;
-      } else {
-        const rawFrontendUrl = await FrontendUrlApi.getFrontendUrl();
-        let normalizedUrl = rawFrontendUrl.trim().replace(/\/+$/, '');
-        if (!/^https?:\/\//i.test(normalizedUrl)) {
-          normalizedUrl = `https://${normalizedUrl}`;
-        }
-        currentAcsUrl = `${window.location.origin}${SAML_CALLBACK_PATH}`;
-        recommendedAcsUrl = `${normalizedUrl}${SAML_CALLBACK_PATH}`;
-      }
-
       const config = await AuthConfigApi.getSamlConfig();
+      // The server names the ACS URL its sign-in requests carry, so the page shows exactly
+      // that. Without an answer, the same rule: the public URL plus the callback path.
+      const acsUrl =
+        config?.acsUrl ??
+        `${(await FrontendUrlApi.getFrontendUrl()).trim().replace(/\/+$/, '')}/api/v1/saml/signIn/callback`;
+      let acsOrigin = '';
+      try {
+        acsOrigin = new URL(acsUrl).origin;
+      } catch {
+        // Not a full address; the warning below says to register the value shown.
+      }
       return {
-        acsUrl: recommendedAcsUrl,
-        _acsUrlMismatch: currentAcsUrl !== recommendedAcsUrl,
+        acsUrl,
+        _acsUrlMismatch: acsOrigin !== window.location.origin,
         spEntityId: config?.spEntityId ?? 'pipeshub',
         entryPoint: config?.entryPoint ?? '',
         certificate: config?.certificate ?? '',

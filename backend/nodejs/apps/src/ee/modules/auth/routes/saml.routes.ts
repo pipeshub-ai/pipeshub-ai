@@ -37,6 +37,7 @@ import {
   isValidEmail,
   orgSignInPolicy,
   policyAllowsSaml,
+  samlAcsUrl,
 } from '../controller/saml.controller';
 import { assertMethodAllowedAtStep } from '../../../../modules/auth/utils/authMethodGuard';
 import { withoutRemovedSignInMethods } from '../../../../modules/auth/utils/removedSignInMethods';
@@ -741,14 +742,18 @@ export function createSamlConfigRouter(container: Container): Router {
         process.env.SAML_SP_ENTITY_ID ||
         process.env.FRONTEND_PUBLIC_URL ||
         'pipeshub';
+      // The address sign-in requests name, so the page shows exactly what to register.
+      const acsUrl = samlAcsUrl(
+        container.get<AppConfig>('AppConfig').frontendUrl,
+      );
       if (encryptedSsoConfig) {
         const ssoConfig = JSON.parse(
           encryption().decrypt(encryptedSsoConfig),
         ) as Record<string, unknown>;
-        res.status(200).json({ ...ssoConfig, spEntityId });
+        res.status(200).json({ ...ssoConfig, spEntityId, acsUrl });
         return;
       }
-      res.status(200).json({ spEntityId });
+      res.status(200).json({ spEntityId, acsUrl });
     } catch (error) {
       next(error);
     }

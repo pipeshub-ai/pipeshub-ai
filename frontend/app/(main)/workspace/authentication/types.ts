@@ -55,6 +55,8 @@ export interface SamlConfig {
   samlPlatform?: string;
   /** SP Entity ID (issuer) — set via SAML_SP_ENTITY_ID env var, defaults to 'pipeshub' */
   spEntityId?: string;
+  /** The ACS URL the server's sign-in requests carry, to register at the identity provider */
+  acsUrl?: string;
 }
 
 // ── Config status (which providers are fully configured) ─────
