@@ -64,6 +64,9 @@ LINKED = """/* pipeshub:kg.depth_linked */ SELECT p.sk AS parent, l.child_sk AS 
 # The connector's rows by key after $3 (records_app), $4 at most: the clean-up pass gives depth 0 to those the walk did not reach.
 STORED = """/* pipeshub:kg.depth_stored */ SELECT sk, coll, id, kind, hdepth FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND kind IN (2, 3) AND sk > $3
     ORDER BY sk LIMIT $4"""
+# The rows a sync added while this run ran (-1, kg.depth_stale(): records_depth_pending) and the rows they name as parents.
+ADDED = "/* pipeshub:kg.depth_added */ SELECT sk, coll, id, kind, parent_sk FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND hdepth = -1"
+PARENT_ROWS = "/* pipeshub:kg.depth_parents */ SELECT sk, app_sk, kind, hdepth FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[])"
 STATE = "/* pipeshub:kg.depth_state */ SELECT depth_ready FROM kg.projection_state WHERE org_id = $1 AND app_sk = $2"
 APP_KEY = "/* pipeshub:kg.depth_app */ SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = $2"
 # The connectors of the org whose copy is finished and whose depths are not ready (none, or a pending token), by key.
@@ -180,7 +183,8 @@ async def recompute(db: KernelDB, org: str, app_id: str, *, stop: asyncio.Event 
             if not page:
                 break
             keys = np.array([r["sk"] for r in page], dtype=np.int64)
-            writes += [(r["sk"], r["coll"], r["id"], r["kind"], 0) for r, reached in zip(page, _member(seen, keys).tolist(), strict=True) if not reached and r["hdepth"] != 0]
+            writes += [(r["sk"], r["coll"], r["id"], r["kind"], 0) for r, reached in zip(page, _member(seen, keys).tolist(), strict=True)
+                       if not reached and r["hdepth"] not in (0, -1)]      # -1: added by a sync during this run, derived at the end
             if len(writes) >= BATCH:
                 await run.write(writes)
                 writes = []
@@ -190,11 +194,52 @@ async def recompute(db: KernelDB, org: str, app_id: str, *, stop: asyncio.Event 
         token = secrets.randbits(62) + 1
 
         async def end(tx: Tx) -> bool:
-            await lock_apps(tx, org, {app_id}, org_wide=False)
-            return await KgWriter(tx).depth_ready(app_sk, run.pending, token)
+            await lock_apps(tx, org, {app_id}, org_wide=False)       # no projection of the connector writes until this commits
+            if await tx.fetchval(STATE, org, app_sk) != run.pending:
+                return False
+            added = await _derive_added(tx, org, app_sk)
+            if added is None:
+                return False
+            w = KgWriter(tx)
+            if added:
+                await w.depth_set(added)
+            return await w.depth_ready(app_sk, run.pending, token)
         return "ready" if await db.run(end, write=True) else "changed"
     except Changed:
         return "changed"
+
+
+async def _derive_added(tx: Tx, org: str, app_sk: int) -> list[tuple] | None:
+    """The depths of the rows a sync added during the run (-1), from their parents as kg.depth_stale() gives an added row's: 1 under the connector, one more than a
+    parent's, 0 with no parent, a parent not there or not reached; a parent added too is derived first. None when one cannot be derived (a parent of another
+    connector, or of no stored depth): the connector is not made ready."""
+    rows = {r["sk"]: r for r in await tx.fetch(ADDED, org, app_sk)}
+    if not rows:
+        return []
+    parents = {r["sk"]: r for r in await tx.fetch(PARENT_ROWS, org, sorted({r["parent_sk"] for r in rows.values() if r["parent_sk"] is not None}))}
+    got: dict[int, int] = {}
+    left = dict(rows)
+    while left:
+        done = {}
+        for sk, r in left.items():
+            p = r["parent_sk"]
+            if p is None or (p not in parents and p not in rows):
+                done[sk] = 0 if p != app_sk else 1
+            elif p == app_sk:
+                done[sk] = 1
+            elif p in rows:
+                if p in got:
+                    done[sk] = 0 if got[p] == 0 else got[p] + 1
+            elif parents[p]["app_sk"] == app_sk and parents[p]["kind"] in (2, 3) and parents[p]["hdepth"] is not None and 0 <= parents[p]["hdepth"] < DEPTH_MAX:
+                done[sk] = 0 if parents[p]["hdepth"] == 0 else parents[p]["hdepth"] + 1
+            else:
+                return None
+        if not done:                      # what is left only names rows left as parents: a cycle no way from the connector reaches
+            done = dict.fromkeys(left, 0)
+        got.update(done)
+        for sk in done:
+            del left[sk]
+    return [(sk, rows[sk]["coll"], rows[sk]["id"], rows[sk]["kind"], d) for sk, d in got.items()]
 
 
 class DueState:

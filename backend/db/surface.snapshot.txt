@@ -2106,7 +2106,7 @@ func kg.count_change() owner=pipeshub_owner secdef=false leakproof=false volatil
 func kg.count_keys(kg.records[],bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=search_path=pg_catalog, pg_temp body=e38f492d83d1b0c2389cc707e58d855f ext=-
 func kg.count_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=afda13637bd674ab8c91ebd15ebc5560 ext=-
 func kg.depth_restored() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=53f627e8187ac76ef2990efe72c6215b ext=-
-func kg.depth_stale() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=bd3338780319fbd78cd75d944a99866b ext=-
+func kg.depth_stale() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=81026bdc809fb14c0b82ac3d36a7ac8b ext=-
 func kg.edge_ends(text,text,text,text,text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=57337d71b2e3db93f671dd871f50f648 ext=-
 func kg.edge_sem(text,jsonb) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=4ee117750a97059370f78e27a2b20ea6 ext=-
 func kg.log_graph_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp;enable_nestloop=off;jit=off body=3b9ed755d10934b1f4428a71e6fb5bcc ext=-
@@ -2745,6 +2745,7 @@ index kg.records_children_name_desc on kg.records unique=false exclusion=false v
 index kg.records_children_updated_asc on kg.records unique=false exclusion=false valid=true def=84cf4379c58cd3c42b788447233e2769
 index kg.records_children_updated_desc on kg.records unique=false exclusion=false valid=true def=fc59ac81553df71071705201bc0ddbbb
 index kg.records_depth_name on kg.records unique=false exclusion=false valid=true def=66647f8d8067a46248c4171f2b1e34b7
+index kg.records_depth_pending on kg.records unique=false exclusion=false valid=true def=33407156d6234be21b896a547443c55b
 index kg.records_fence on kg.records unique=false exclusion=false valid=true def=acd966d0d85df5042518c2d4790ed800
 index kg.records_group on kg.records unique=false exclusion=false valid=true def=f09dd2a84fcfd376871782231a60ea03
 index kg.records_hiders on kg.records unique=false exclusion=false valid=true def=01992b7650c083b1b083b168d9d1c2e5

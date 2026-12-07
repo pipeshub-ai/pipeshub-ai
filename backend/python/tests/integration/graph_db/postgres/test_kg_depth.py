@@ -328,3 +328,31 @@ async def test_a_second_process_does_not_take_a_connector_whose_run_renewed_its_
     assert await _ready(pg_db, org) == fresh
     await _admin_ready(org, -((int(__import__("time").time() * 1000) - int(depth.LEASE_S * 1000) - 1000) * 1000))
     assert await _recompute(pg_db, org) == "ready"
+
+
+async def test_rows_a_sync_adds_during_a_recompute_get_their_depths_at_its_end_and_a_moved_leaf_keeps_it_ready(pg_db, monkeypatch) -> None:
+    """n1 (under f2) and n2 (under g1) arrive while the recompute runs, after its walk: the run ends ready and they hold the walk's depths. Then r3 moves from f2 to
+    g1: a leaf, so the connector stays ready with r3 two hops down."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    real = depth._Run.write
+    added: list[bool] = []
+
+    async def add_then_write(self, rows, *, renew=False) -> None:
+        if rows and not added:
+            added.append(True)
+            with ctx(org):
+                await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for k in ("n1", "n2")],
+                                           "records")
+                await p.batch_create_edges([edge("f2", "records", "n1", "records", relationshipType="PARENT_CHILD"),
+                                            edge("g1", "recordGroups", "n2", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+            await drain_org(pg_db, org)
+        await real(self, rows, renew=renew)
+    monkeypatch.setattr(depth._Run, "write", add_then_write)
+    assert await _recompute(pg_db, org) == "ready"
+    stored = await _stored(pg_db, org)
+    assert (stored["n1"], stored["n2"]) == (4, 2), stored
+    monkeypatch.setattr(depth._Run, "write", real)
+    await _change(p, pg_db, org, drop=[("f2", "records", "r3")], add=[("g1", "recordGroups", "r3")])
+    assert await _ready(pg_db, org) > 0
+    assert (await _stored(pg_db, org))["r3"] == 2

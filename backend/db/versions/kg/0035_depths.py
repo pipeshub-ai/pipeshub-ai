@@ -21,7 +21,9 @@ ONLINE_COLUMNS = [{"table": "kg.records", "name": "hdepth", "type": "smallint"}]
 # (kg.listing.depth_scopes), the rows the walk from the connector does not reach (0) among them, so that every range is an equality on the index.
 LIVE = "kind IN (2, 3) AND NOT deleted AND NOT placeholder AND NOT alien"
 ONLINE_INDEXES = [{"table": "kg.records", "name": "records_depth_name", "cols": 'org_id, app_sk, hdepth, substring(name_sort FROM 1 FOR 1024) ASC NULLS LAST, (id COLLATE "C")',
-                   "where": LIVE}]
+                   "where": LIVE},
+                  # the rows a sync added while a recompute ran (depth -1), which the recompute's end derives under the connector's lock: few, never a read of the connector
+                  {"table": "kg.records", "name": "records_depth_pending", "cols": "org_id, app_sk, sk", "where": "hdepth = -1"}]
 TRIGGERS = [(f"kg_{t}_depth_{e}", f"kg.{t}") for t in ("records", "links") for e in ("insert", "update", "delete")]
 
 

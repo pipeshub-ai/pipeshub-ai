@@ -907,3 +907,32 @@ def test_a_sync_keeps_a_ready_connector_ready_with_the_depths_the_walk_would_giv
         call(c, "kg.w_records_upsert", a, _rec(70, 5, 50, "r9"))                   # the link's child arrives: its depth is the link's too, and 6 reaches a row of 5
         assert _hd(c, a, 70) is None and _depths(c)[(a, 5)] is None and _depths(c)[(a, 6)] is None
         clean(c)
+
+
+def test_a_leaf_moved_in_a_ready_connector_keeps_it_ready_and_a_row_added_during_a_recompute_waits_for_its_end(pdb):
+    """A leaf moved inside a ready connector takes its depth from its new parent and ready stays; a row with a child moved clears it. While a recompute runs (a
+    pending token) a row added under the connector's own row is marked -1 for the recompute's end and the token stays; one under another connector's row clears it."""
+    a = ORG_A
+    with conn(pdb) as c:
+        clean(c)
+        for app in (5, 6):
+            call(c, "kg.w_projection_set", a, (app, 1, "shadow", None, None, None))
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 5, "f1"))
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 50, "f2"))
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 51, "r1"))
+        call(c, "kg.w_records_upsert", a, _rec(60, 6, 6, "g6"))
+        call(c, "kg.w_depth_set", a, ([50, 51, 52], [3, 3, 3], ["f1", "f2", "r1"], [3, 3, 3], [1, 2, 3]))
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 5, "f2"))                    # a row with a child: not derived
+        assert _depths(c)[(a, 5)] is None
+        call(c, "kg.w_depth_set", a, ([51, 52], [3, 3], ["f2", "r1"], [3, 3], [1, 2]))
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 50, "r1"))                   # a leaf: under f1 now, still two hops
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 5, "r1"))                    # and under the connector: one hop
+        assert _hd(c, a, 52) == 1 and _depths(c)[(a, 5)] == 7
+        call(c, "kg.w_depth_pending", a, (5, -7))
+        call(c, "kg.w_records_upsert", a, _rec(53, 5, 50, "r2"))
+        assert _hd(c, a, 53) == -1 and _depths(c)[(a, 5)] == -7
+        call(c, "kg.w_records_upsert", a, _rec(54, 5, 60, "r3"))                   # under connector 6's row
+        assert _hd(c, a, 54) is None and _depths(c)[(a, 5)] is None
+        clean(c)
