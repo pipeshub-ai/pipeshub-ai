@@ -220,16 +220,19 @@ export default function ServicesPage() {
   const fetchHealth = useCallback(async (showToast = false) => {
     void fetchVectorDbMemory();
     try {
-      const [infraResp, servicesResp] = await Promise.allSettled([
+      const [infraResp, servicesResp, extraResp] = await Promise.allSettled([
         apiClient.get('/api/v1/health', { suppressErrorToast: true }),
         apiClient.get('/api/v1/health/services', { suppressErrorToast: true }),
+        // Added checks for an admin: kept apart from the health store the app's gates read.
+        apiClient.get('/api/v1/health/services/extra', { suppressErrorToast: true }),
       ]);
 
       const infraData = infraResp.status === 'fulfilled' ? infraResp.value.data : null;
       const servicesData = servicesResp.status === 'fulfilled' ? servicesResp.value.data : null;
+      const extraServices = extraResp.status === 'fulfilled' ? extraResp.value.data?.services : null;
 
       setLocalInfra(infraData?.services ?? null);
-      setLocalApp(servicesData?.services ?? null);
+      setLocalApp(servicesData?.services ? { ...extraServices, ...servicesData.services } : null);
       setLocalServiceNames(infraData?.serviceNames ?? null);
       setLocalDeployment(infraData?.deployment ?? null);
       setAgentHarness(agentHarnessHealthOf(infraData?.agentHarness));
