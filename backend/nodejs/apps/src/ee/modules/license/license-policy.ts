@@ -24,6 +24,8 @@ export const ISSUED_AT_LEEWAY_MS = DAY_MS;
 export const CLOCK_ROLLBACK_TOLERANCE_MS = 60 * 60 * 1000;
 
 export const MAX_LICENSE_SEATS = 100_000;
+/** The most seats a `development` license may hold. */
+export const DEVELOPMENT_SEATS = 10;
 /** The `seats` value of a license with no seat cap. */
 export const UNLIMITED_SEATS = 'unlimited' as const;
 /** A real license file is well under 1 KB. */
@@ -47,3 +49,15 @@ export const licenseGrants = (
   payload: { features?: readonly string[] },
   feature: string,
 ): boolean => (payload.features ?? LEGACY_FEATURES).includes(feature);
+
+/**
+ * Whether an install with no license in force is held to the free edition.
+ * Off until the release that turns the license check on: until then such an
+ * install keeps every feature, as before licenses existed. Read in one place,
+ * `publishPermissionSync`.
+ */
+export const LICENSE_ENFORCED: boolean = false;
+
+/** Once enforcement is on, an install already using paid features keeps them this long from its first start on that version. */
+export const UPGRADE_GRACE_DAYS = 21;
+export const UPGRADE_GRACE_MS = UPGRADE_GRACE_DAYS * DAY_MS;
