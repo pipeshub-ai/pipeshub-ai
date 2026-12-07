@@ -6,7 +6,8 @@ model built before a mode change still follows the new mode. Per request it reso
 - in ``cloud``, sends the request untouched (the same bytes as before this module existed);
 - in a Private mode, lowers the output limit to the call's budget, ends the call at its ``call_timeout_s``, adds the
   conversation salt (``cache_params``), and on llama.cpp takes a slot lease and sends ``id_slot`` and
-  ``cache_prompt``. It logs the server's ``prompt_n`` and ``cache_n`` for the call (counts only).
+  ``cache_prompt``. Thinking stays off unless the asker chose a reasoning effort; then, on llama.cpp only, it is
+  turned on per request with the budget's thinking cap (``_apply_thinking``). It logs the server's ``prompt_n`` and ``cache_n`` for the call (counts only).
 
 When the mode cannot be read, the salt is still added and nothing else changes: the endpoint is local, so the only
 thing at stake is isolation between conversations.
@@ -31,7 +32,13 @@ from typing import TYPE_CHECKING, Any, Final
 import httpx
 
 from app.ai_mode import cache_params, runtime
-from app.ai_mode.budget import UNCHANGED, EndpointBudget, budget_for
+from app.ai_mode.budget import (
+    THINKING_DECODE_TOKENS_PER_S,
+    UNCHANGED,
+    EndpointBudget,
+    budget_for,
+    thinking_tokens_for,
+)
 from app.ai_mode.caps import CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
 from harness_core.contracts.canonical_json import canonical_digest
@@ -260,15 +267,6 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         from app.ai_mode.slots import lease_for
 
         started = time.monotonic()
-        timeout = plan.budget.call_timeout_s
-        deadline = None if timeout is None else started + timeout
-        if request.headers.get(SDK_RETRY_HEADER, "0") != "0":
-            first = _call_deadline.get()
-            if first is not None:
-                deadline = first if deadline is None else min(deadline, first)
-            if deadline is not None and deadline <= started:
-                raise httpx.ReadTimeout("the model call ran past its time limit")
-        _call_deadline.set(deadline)
         body = json.loads(await request.aread())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
@@ -277,6 +275,18 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         body["messages"] = messages
         cache_params.lower_output_limit(body, plan.budget.max_output_tokens)
         llama = plan.caps is not None and plan.caps.server_kind == "llama_cpp"
+        thinking = _apply_thinking(body, plan.budget, llama=llama)
+        timeout = plan.budget.call_timeout_s
+        if timeout is not None and thinking is not None:
+            timeout += thinking / THINKING_DECODE_TOKENS_PER_S
+        deadline = None if timeout is None else started + timeout
+        if request.headers.get(SDK_RETRY_HEADER, "0") != "0":
+            first = _call_deadline.get()
+            if first is not None:
+                deadline = first if deadline is None else min(deadline, first)
+            if deadline is not None and deadline <= started:
+                raise httpx.ReadTimeout("the model call ran past its time limit")
+        _call_deadline.set(deadline)
         lease_pool = None
         lease = None
         if llama and salted and plan.caps is not None and plan.caps.total_slots:
@@ -294,7 +304,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        prefix_digest = self._remember_prefix(body, request.headers) if llama and salted else None
+        # A thinking call renders a different system turn (the template's thinking switch): never the prefix to warm.
+        prefix_digest = self._remember_prefix(body, request.headers) if llama and salted and thinking is None else None
 
         released = False
 
@@ -395,6 +406,27 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
         return digest
+
+
+def _apply_thinking(body: dict[str, Any], budget: EndpointBudget, *, llama: bool) -> int | None:
+    """Turns thinking on for this call when the asker chose a reasoning effort (``reasoning_effort`` other than
+    ``none``), capped on the server: llama.cpp ends the thought at ``thinking_budget_tokens`` and the answer keeps its
+    own ``max_tokens`` on top. Returns the cap; None leaves the request as it came (thinking off).
+
+    Any other server is not known to hold a per-request thinking cap, so thinking stays off there."""
+    cap = thinking_tokens_for(budget, body.get("reasoning_effort"))
+    if cap is None:
+        return None
+    if not llama:
+        body["reasoning_effort"] = "none"
+        return None
+    kwargs = body.get("chat_template_kwargs")
+    body["chat_template_kwargs"] = {**(kwargs if isinstance(kwargs, dict) else {}), "enable_thinking": True}
+    body["thinking_budget_tokens"] = cap
+    for name in cache_params.OUTPUT_FIELDS:
+        if isinstance(body.get(name), int):
+            body[name] += cap
+    return cap
 
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):

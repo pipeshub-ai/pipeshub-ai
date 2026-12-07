@@ -2372,6 +2372,15 @@ export function isModelReasoningCapable(
   );
 }
 
+/** Whether `model` is a self-hosted (`locality: 'local'`) model in `ctxKey`'s list: it thinks only when an effort is chosen. */
+export function isModelLocal(ctxKey: string, model: import('./types').ModelOverride | null): boolean {
+  if (!model) return false;
+  const models = useChatStore.getState().settings.availableModels[ctxKey]?.models ?? [];
+  return (
+    models.find((m) => m.modelKey === model.modelKey && m.modelName === model.modelName)?.locality === 'local'
+  );
+}
+
 /**
  * The model's own default reasoning effort for `model` in `ctxKey`'s list, or
  * `null` when none is stored.

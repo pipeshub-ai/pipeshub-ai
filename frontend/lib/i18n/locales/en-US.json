@@ -1832,6 +1832,8 @@
       "medium": "Medium",
       "high": "High",
       "max": "Max",
+      "off": "Off",
+      "localHint": "Thinking makes answers slower on a self-hosted model, most of all on CPU.",
       "effortLabel": "Effort",
       "faster": "Faster",
       "smarter": "Smarter",

@@ -1904,6 +1904,8 @@
       "medium": "Střední",
       "high": "Vysoká",
       "max": "Maximální",
+      "off": "Vypnuto",
+      "localHint": "Přemýšlení zpomaluje odpovědi u modelu na vlastních serverech, hlavně na CPU.",
       "effortLabel": "Míra",
       "faster": "Rychlejší",
       "smarter": "Chytřejší",

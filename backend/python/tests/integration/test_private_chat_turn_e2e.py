@@ -445,3 +445,66 @@ class TestARealSizedCpuTurn:
         assert evidence >= CPU.evidence_tokens - 200 or CPU.max_prompt_tokens - CPU.fetch_tokens - size <= 300
         if evidence < CPU.evidence_tokens - 200:
             assert "evidence.shrunk_for_prompt" in caplog.text
+
+
+_THOUGHT = "The handbook says every 14 days; see https://wiki.example/retention for the table."
+
+
+class _ThinkingModel(_Model):
+    """Streams its thinking first, as a local server's `reasoning_content` reaches LangChain
+    (`app.utils.local_chat_model.ChatOpenAI`), then the answer."""
+
+    async def _astream(self, messages: list[BaseMessage], stop: list[str] | None = None,
+                       run_manager: object = None, **kwargs: object) -> Any:  # noqa: ANN401
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+
+        yield ChatGenerationChunk(message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": _THOUGHT}))
+        async for chunk in super()._astream(messages, stop, run_manager, **kwargs):
+            yield chunk
+
+
+class TestThinking:
+    async def test_thinking_streams_as_reasoning_is_stored_and_is_never_the_answer(self) -> None:
+        events = await _turn({"query": KIT_Q1, "chatMode": "internal_search", "reasoningEffort": "high"},
+                             _ThinkingModel())
+        live = "".join(e["delta"] for e in events.get("REASONING_MESSAGE_CONTENT", []))
+        assert live == _THOUGHT
+        result = events["RUN_FINISHED"][0]["result"]
+        assert [turn["content"] for turn in result["reasoning"]] == [_THOUGHT]
+        assert "14 days; see" not in result["answer"] and "wiki.example" not in result["answer"]
+        assert all("wiki.example" not in e["delta"] for e in events.get("TEXT_MESSAGE_CONTENT", []))
+
+    async def test_an_earlier_answers_thinking_is_never_sent_again(self) -> None:
+        rows = [
+            {"role": "user_query", "content": KIT_Q1},
+            {"role": "bot_response", "content": "Every 14 days.",
+             "reasoning": [{"content": "EARLIER-THOUGHT about the table"}],
+             "parts": [{"type": "reasoning", "content": "EARLIER-THOUGHT part"}]},
+        ]
+        model = _Model()
+        await _turn({"query": KIT_Q2, "chatMode": "internal_search", "previousConversations": rows}, model)
+        sent = json.dumps([_text(m) for m in model.calls[0]])
+        assert "EARLIER-THOUGHT" not in sent and "Every 14 days." in sent
+
+    @pytest.mark.parametrize(("chosen", "built"), [(None, "none"), ("medium", "medium")])
+    async def test_the_model_is_built_with_the_askers_choice_or_with_thinking_off(
+        self, chosen: str | None, built: str | None,
+    ) -> None:
+        build = AsyncMock(return_value=(
+            _Model(), {"provider": "openAICompatible", "isMultimodal": False, "contextLength": 32768}, {},
+        ))
+        body = {"query": KIT_Q1, "chatMode": "internal_search", **({"reasoningEffort": chosen} if chosen else {})}
+        with (
+            patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.utils.fetch_slack_thread.has_slack_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.api.routes.chatbot.get_llm_for_chat", new=build),
+            patch("app.agents.chat_modes.setup.prefetch_retrieval", new=fx.fake_prefetch),
+        ):
+            response = await askAIStream(
+                request=_request({"conversationId": _CONVERSATION, **body, **_TIME}),
+                retrieval_service=_mock_retrieval_service(), graph_provider=_graph(),
+                config_service=_CpuConfig(), cancellation_registry=_mock_cancellation_registry(),
+            )
+            await _drain(response)
+        assert build.await_args.kwargs["reasoning_effort"] == built

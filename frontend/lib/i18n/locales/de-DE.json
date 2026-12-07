@@ -1703,6 +1703,8 @@
       "medium": "Mittel",
       "high": "Hoch",
       "max": "Maximal",
+      "off": "Aus",
+      "localHint": "Nachdenken macht Antworten bei einem selbst gehosteten Modell langsamer, vor allem auf der CPU.",
       "effortLabel": "Aufwand",
       "faster": "Schneller",
       "smarter": "Gründlicher",

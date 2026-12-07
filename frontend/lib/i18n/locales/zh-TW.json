@@ -1831,6 +1831,8 @@
       "medium": "中",
       "high": "高",
       "max": "最高",
+      "off": "關閉",
+      "localHint": "在自行託管的模型上，思考會讓回答變慢，在 CPU 上尤其明顯。",
       "effortLabel": "強度",
       "faster": "更快",
       "smarter": "更聰明",

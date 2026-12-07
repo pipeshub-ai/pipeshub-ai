@@ -94,10 +94,12 @@ def test_the_budget_fits_the_slot_and_never_raises_the_answer_limit() -> None:
     assert small is not None
     start = STARTING_BUDGETS["cpu"]
     assert small.max_output_tokens == start.max_output_tokens
-    assert small.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS
+    # The thinking an asker may choose is reserved too, so a thinking call still fits the slot.
+    assert small.thinking_tokens == start.thinking_tokens == 256
+    assert small.max_prompt_tokens == 4096 - 500 - 256 - probe_module.CONTEXT_MARGIN_TOKENS
     tiny = budget_from_caps("cpu", EndpointCaps("llama_cpp", 1024, 2, None, None, 0))
     assert tiny is not None and tiny.max_output_tokens == 256
-    assert tiny.max_prompt_tokens + tiny.max_output_tokens <= 1024
+    assert tiny.max_prompt_tokens + tiny.max_output_tokens + (tiny.thinking_tokens or 0) <= 1024
     assert budget_from_caps("cpu", None) is None
     assert budget_from_caps("cpu", EndpointCaps("openai_compatible", None, None, None, None, 0)) is None
 
@@ -111,7 +113,7 @@ async def test_the_budget_probe_reads_stored_answers_and_refreshes_a_missing_one
     assert started == ["k1"]
     await CapsStore(config).put("http://llm:8080/v1", EndpointCaps("llama_cpp", 4096, 2, None, None, 1e12))
     budget = await budget_probe.probed("cpu", "k1")
-    assert budget is not None and budget.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS
+    assert budget is not None and budget.max_prompt_tokens == 4096 - 500 - 256 - probe_module.CONTEXT_MARGIN_TOKENS
     assert started == ["k1"]
 
 
@@ -231,3 +233,12 @@ async def test_the_probe_never_goes_through_an_environment_proxy(monkeypatch: py
     with pytest.raises(httpx.ConnectError):
         await probe_module.probe_and_store(config, entry)
     assert dialled == ["10.0.0.5"], f"the probe dialled {dialled}"
+
+
+@pytest.mark.parametrize("mode", ["cpu", "gpu_small", "gpu_large"])
+def test_a_thinking_call_fits_its_slot(mode: str) -> None:
+    for n_ctx in (1_024, 4_096, 8_192, 16_384, 32_768):
+        budget = budget_from_caps(mode, EndpointCaps("llama_cpp", n_ctx, 2, None, None, 0))
+        assert budget is not None and budget.max_prompt_tokens is not None and budget.max_output_tokens is not None
+        thinking = budget.thinking_tokens or 0
+        assert budget.max_prompt_tokens + budget.max_output_tokens + thinking <= n_ctx

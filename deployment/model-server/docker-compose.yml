@@ -60,8 +60,12 @@ x-flags: &flags
   - "-fa"
   - "on"
   - "--jinja"
+  # Thinking off unless a request asks for it (chat_template_kwargs.enable_thinking, with thinking_budget_tokens as
+  # its cap), and returned apart from the answer (reasoning_content). Not a setting: on by default it is unbounded.
   - "--reasoning"
-  - "${REASONING:-off}"
+  - "off"
+  - "--reasoning-format"
+  - "deepseek"
   - "--no-kv-unified"
   - "--cache-reuse"
   - "0"

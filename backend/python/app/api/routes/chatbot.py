@@ -2679,7 +2679,7 @@ async def _stream_chat_via_agent_loop(
         profile = await chat_profile(config_service, org_id, query_info.modelKey)
         return profile, await get_llm_for_chat(
             config_service, query_info.modelKey, query_info.modelName, query_info.chatMode,
-            reasoning_effort=profile.reasoning_effort or query_info.reasoningEffort,
+            reasoning_effort=profile.reasoning_effort(query_info.reasoningEffort),
         )
 
     llm_task = asyncio.ensure_future(_turn_model())

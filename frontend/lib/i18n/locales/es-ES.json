@@ -1771,6 +1771,8 @@
       "medium": "Medio",
       "high": "Alto",
       "max": "Máximo",
+      "off": "Desactivado",
+      "localHint": "Pensar hace que las respuestas tarden más con un modelo autoalojado, sobre todo en CPU.",
       "effortLabel": "Esfuerzo",
       "faster": "Más rápido",
       "smarter": "Más inteligente",

@@ -36,7 +36,7 @@ class TestCloudIsToday:
     def test_cloud_changes_nothing(self, profile: ChatProfile) -> None:
         assert not profile.private and not profile.compact
         assert profile.tools is None and profile.web_search and profile.built_agents
-        assert profile.reasoning_effort is None
+        assert profile.reasoning_effort(None) is None and profile.reasoning_effort("max") == "max"
         assert profile.window(128_000) == 128_000
         assert all(profile.side_call(name) for name in ("grep", "rewrite", "expansion", "compaction", "intent"))
         for policy in (AGENT_POLICY, WEB_SEARCH_POLICY, INTERNAL_SEARCH_POLICY):
@@ -53,7 +53,8 @@ class TestCpu:
         assert cpu.tools == (SEARCH_TOOL, FETCH_TOOL)
         assert not any(cpu.side_call(n) for n in ("grep", "rewrite", "expansion", "compaction", "intent", "planner"))
         assert not cpu.web_search and not cpu.built_agents and cpu.agent_chat_as_quick
-        assert cpu.reasoning_effort == "low"
+        # Off is "none" (not floored to "low"), and the asker's choice wins.
+        assert cpu.reasoning_effort(None) == "none" and cpu.reasoning_effort("medium") == "medium"
 
     def test_the_window_is_never_more_than_the_call_budget(self) -> None:
         cpu = _profile("cpu")
@@ -79,3 +80,11 @@ class TestGpuSmall:
         policy = private_mode_policy(resolve_agent_policy(AgentCapabilities(web_search=True, deep_search=True)), small)
         assert policy.name == "agent" and not policy.include_web_search and not policy.deep_research
         assert small.side_call("intent") and not small.side_call("grep")
+
+
+@pytest.mark.parametrize(("mode", "default"), [("cpu", "none"), ("gpu_small", "low"), ("gpu_large", "high")])
+def test_with_no_choice_the_mode_decides_and_a_choice_always_wins(mode: str, default: str) -> None:
+    profile = _profile(mode)
+    assert profile.reasoning_effort(None) == default
+    assert profile.reasoning_effort("") == default
+    assert profile.reasoning_effort("low") == "low"

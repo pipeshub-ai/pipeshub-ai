@@ -8,7 +8,8 @@ The profile is bound for the turn (`bound_profile`), so call sites deep in tools
 rewrite) read it without new parameters; with nothing bound they behave as today.
 
 The contract's override keys this module reads, through the resolver's policy: ``promptProfile``, ``webSearch``,
-``agentChatMode`` and ``reasoning``.
+``agentChatMode`` and ``reasoning`` (the default effort when the asker chose none; a choice always wins, and a local
+model's thinking is capped by the call budget, ``app/ai_mode/local_wire.py``).
 """
 
 from __future__ import annotations
@@ -89,15 +90,12 @@ class ChatProfile:
     def side_call(self, name: str) -> bool:
         return not self.private or name in self.resolved.policy.side_calls  # type: ignore[union-attr]
 
-    @property
-    def reasoning_effort(self) -> str | None:
-        """What the chat model is built with in place of the request's reasoning effort; None keeps the request's.
-
-        "off" asks for the least the model factory honours ("low"; it floors "none" to it). A local server started
-        with reasoning off ignores it."""
-        if not self.private:
-            return None
-        return {"off": "low", "low": "low", "on": "high"}.get(self.resolved.policy.reasoning)  # type: ignore[union-attr]
+    def reasoning_effort(self, requested: str | None) -> str | None:
+        """The reasoning effort the turn's model is built with: the asker's choice, and with none the mode's default
+        (``reasoning``: off is ``none``, so a local model does not think). Cloud keeps the request's."""
+        if not self.private or requested:
+            return requested
+        return {"off": "none", "low": "low", "on": "high"}.get(self.resolved.policy.reasoning, "none")  # type: ignore[union-attr]
 
     def window(self, model_window: int) -> int:
         """The context window a turn is shaped for: the model's, and in a Private mode never more than the call

@@ -103,6 +103,7 @@ In a Private mode (`app/agents/chat_modes/private_mode.py::ChatProfile`, read on
 - **Citations.** Only ids of this turn's evidence are kept (`evidence.accept_turn_citations`, run before `normalize_citations_and_chunks`): any other link keeps its words and loses its target, and a bare id or URL outside the set is removed.
 - **Side calls** the mode turns off (grep generation, the `/search` rewrite and expansion, the LLM summariser of L7) do not run; their deterministic fallbacks do.
 - A tool call a local model writes as text is read as a call only when it is the whole reply, offered, valid, names only records shown, and does not occur in the model's input (`text_tool_calls.py`).
+- **Thinking** is off unless the asker picked a reasoning effort (a local model's factory sends `none` otherwise). With one, the local model wire turns it on for that request only, capped on the server (`thinking_budget_tokens` from `budget.thinking_tokens`), with the answer's own `max_tokens` on top (`ai_mode/local_wire.py::_apply_thinking`). It streams as reasoning, is stored as the answer's `reasoning`, and is never replayed: earlier turns are questions and answers only. A thinking request renders a different system turn on Gemma (its thinking switch), so it reuses no cached prefix and is never the prefix slots are warmed with.
 
 ## 4. One turn, end to end
 

@@ -83,9 +83,9 @@ first_private_ipv4() {
 }
 
 case "$mode" in
-  cpu)       model="gemma-4-E4B_q4_0-it.gguf"; slots=2; ctx=16384;  reasoning=off;  profile=cpu ;;
-  gpu_small) model="gemma-4-26B_q4_0-it.gguf"; slots=4; ctx=65536;  reasoning=auto; profile=gpu ;;
-  gpu_large) model="gemma-4-26B_q4_0-it.gguf"; slots=8; ctx=262144; reasoning=auto; profile=gpu ;;
+  cpu)       model="gemma-4-E4B_q4_0-it.gguf"; slots=2; ctx=16384;  profile=cpu ;;
+  gpu_small) model="gemma-4-26B_q4_0-it.gguf"; slots=4; ctx=65536;  profile=gpu ;;
+  gpu_large) model="gemma-4-26B_q4_0-it.gguf"; slots=8; ctx=262144; profile=gpu ;;
   "") die "--mode is required: cpu, gpu_small or gpu_large" ;;
   *) die "--mode must be cpu, gpu_small or gpu_large, not '${mode}'" ;;
 esac
@@ -141,7 +141,6 @@ MODELS_DIR=${models_dir}
 SLOTS=${slots}
 CTX=${ctx}
 THREADS=${threads}
-REASONING=${reasoning}
 BIND_ADDRESS=${bind}
 PORT=${port}
 MODEL_SERVER_GID=${server_gid}

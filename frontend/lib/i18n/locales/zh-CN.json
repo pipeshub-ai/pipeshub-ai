@@ -1831,6 +1831,8 @@
       "medium": "中",
       "high": "高",
       "max": "最高",
+      "off": "关闭",
+      "localHint": "在自托管模型上，思考会让回答变慢，在 CPU 上尤其明显。",
       "effortLabel": "强度",
       "faster": "更快",
       "smarter": "更聪明",

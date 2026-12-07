@@ -4037,6 +4037,22 @@ describe('ConfigurationManager Controller', () => {
       expect(body).to.not.include('secret')
     })
 
+    it('marks the models of an entry declared local, and only those', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({ llm: [
+        { provider: 'openAICompatible', modelKey: 'k-local', locality: 'local', isReasoning: true,
+          configuration: { model: 'gemma-a, gemma-b', endpoint: 'http://local-llm:8080/v1' } },
+        { provider: 'openAI', modelKey: 'k-cloud', configuration: { model: 'gpt-x' } },
+      ] }))
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
+      const res = createMockResponse()
+      await getAvailableModelsByType(kvs)(createMockRequest({ params: { modelType: 'llm' } }), res, createMockNext())
+
+      const models = res.json.firstCall.args[0].models
+      expect(models.map((m: any) => m.locality)).to.deep.equal(['local', 'local', undefined])
+      expect(models[2]).to.not.have.property('locality')
+      expect(JSON.stringify(models)).to.not.include('local-llm:8080')
+    })
+
     describe('defaultReasoningEffort', () => {
       async function availableLlms(entries: Record<string, unknown>[]): Promise<any[]> {
         mockEncService.decrypt.returns(JSON.stringify({ llm: entries }))
