@@ -179,3 +179,16 @@ def test_the_literals_of_a_class_line_are_every_number_but_the_class_id() -> Non
     doc = "\n".join(f"{c} {json.dumps(cl)}" for c, cl in CLASSES.items())
     assert kg_read._literals_of(doc) == sorted({x for cl in CLASSES.values() for clause in cl for x in clause if x != SELF})
     assert list(kg_read._lines(doc)) == list(CLASSES.items())
+
+
+def test_empty_connectors_count_against_the_cap_and_a_cap_of_zero_keeps_none(monkeypatch) -> None:
+    """A source with no class has no clause, but its entry still takes a place: distinct empty sources cannot pile up past the cap, and a cap of 0 keeps nothing."""
+    empty = _ix({}, ANSWERS)
+    assert empty.clauses == 0
+    monkeypatch.setattr(kg_read, "CLASS_CACHE_MAX", 2)
+    kept = kg_read._classes_kept()
+    for app in range(5):
+        assert kept.keep(("o1", app), 1, empty)
+    assert list(kept.by_key) == [("o1", 3), ("o1", 4)] and kept.used == 2
+    monkeypatch.setattr(kg_read, "CLASS_CACHE_MAX", 0)
+    assert kg_read._classes_kept().keep(("o1", 9), 1, empty) is False

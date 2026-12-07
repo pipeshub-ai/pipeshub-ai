@@ -371,7 +371,8 @@ class EpochKept:
         return got[1]
 
     def keep(self, key: Hashable, epoch: int, value: Any) -> bool:  # noqa: ANN401
-        """Keep ``value`` (read at ``epoch``), evicting the least recently used. False when it is larger than the cap (not kept)."""
+        """Keep ``value`` (read at ``epoch``), evicting the least recently used. False when it is larger than the cap, or the cap is 0 (not kept). ``size`` must be positive,
+        or entries the cap cannot evict would pile up."""
         with self._lock:
             return self._keep(key, epoch, value)
 
@@ -380,7 +381,7 @@ class EpochKept:
         if got is not None and got[0] > epoch:
             return True
         size, cap = self._size(value), self._cap()
-        if size > cap:
+        if cap <= 0 or size > cap:
             return False
         if got is not None:
             self._drop(key)
@@ -397,7 +398,7 @@ class EpochKept:
 
 
 def _classes_kept() -> EpochKept:
-    return EpochKept(lambda: CLASS_CACHE_MAX, lambda ix: ix.clauses, CLASS_CACHE_SIZE)
+    return EpochKept(lambda: CLASS_CACHE_MAX, lambda ix: max(ix.clauses, 1), CLASS_CACHE_SIZE)      # a source with no class still takes a place: the cap bounds how many
 
 
 CLASSES_KEPT = _classes_kept()
