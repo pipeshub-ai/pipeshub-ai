@@ -125,6 +125,9 @@ class TestHindiRecordsTakeEnglishRules:
             ("पं. जवाहरलाल नेहरू आए. अंत.", ["पं. जवाहरलाल नेहरू आए. ", "अंत."]),
             ("उसने पीएच.डी. किया. अंत.", ["उसने पीएच.डी. किया. ", "अंत."]),
             ("उ. प्र. में चुनाव हुए. अंत.", ["उ. प्र. में चुनाव हुए. ", "अंत."]),
+            # After a label separator or opening bracket, with no space.
+            ("नाम:डॉ. शर्मा आए। अगला वाक्य।", ["नाम:डॉ. शर्मा आए। ", "अगला वाक्य।"]),
+            ("लेखक (डॉ. वर्मा) आए। अगला वाक्य।", ["लेखक (डॉ. वर्मा) आए। ", "अगला वाक्य।"]),
             # Everyday words that are also letter names or units, inside a dotted run or after a number.
             ("इसे जी.आई. डायट कहते हैं.", ["इसे जी.आई. डायट कहते हैं."]),
             ("लेखक डी. के. गुप्ता हैं. अंत.", ["लेखक डी. के. गुप्ता हैं. ", "अंत."]),
@@ -204,10 +207,19 @@ class TestHindiRecordsTakeEnglishRules:
 
     def test_abbreviation_check_takes_linear_time_on_a_long_word(self) -> None:
         # Guard: the check reads only a piece's tail; a $-anchored search over 200,000 letters would be quadratic.
-        text = "क" * 200_000 + ". अंत."
-        started = time.perf_counter()
-        assert split_into_sentences(text, "hi") == ["क" * 200_000 + ".", "अंत."]
-        assert time.perf_counter() - started < 5
+        def best_seconds(letters: int) -> float:
+            text = "क" * letters + ". अंत."
+            best = float("inf")
+            for _ in range(2):
+                started = time.perf_counter()
+                pieces = split_into_sentences(text, "hi")
+                best = min(best, time.perf_counter() - started)
+            # The long-text path (the 200,000-letter case) drops the whitespace after a piece; the short one keeps it.
+            assert [piece.rstrip() for piece in pieces] == ["क" * letters + ".", "अंत."]
+            return best
+
+        control, ten_times_longer = best_seconds(20_000), best_seconds(200_000)
+        assert ten_times_longer < 30 * control + 0.05
 
     def test_pipe_no_longer_ends_a_sentence(self) -> None:
         """Hindi rules read | as a danda, which cut table text into cells; a | typed for a danda is lost with it."""
