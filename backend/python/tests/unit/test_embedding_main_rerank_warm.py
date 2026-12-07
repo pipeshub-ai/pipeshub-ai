@@ -154,14 +154,24 @@ class TestACallWhileTheModelLoads:
         # The install's floor has no local reranker, so nothing loads at start (an org that chose it in settings).
         monkeypatch.setenv("PIPESHUB_AI_MODE", "cloud")
         loads: list[str] = []
-        reranker = LocalReranker(threads=1, loader=_slow_loader(_model(), loads))
+        release = threading.Event()
+
+        def held_loader(name: str) -> MagicMock:
+            loads.append(name)
+            release.wait(30)
+            return _model()
+
+        reranker = LocalReranker(threads=1, loader=held_loader)
         with _server(reranker):
             async with _listening():
-                for _ in range(3):
-                    started = time.perf_counter()
-                    with pytest.raises(RerankerLoading):
-                        await _client().rerank("tides", DOCUMENTS)
-                    assert time.perf_counter() - started < SLOW_LOAD_S / 2
+                try:
+                    for _ in range(3):
+                        with pytest.raises(RerankerLoading):
+                            await _client().rerank("tides", DOCUMENTS)
+                        # Answered while the load is still held: the call never waited for it.
+                        assert not release.is_set()
+                finally:
+                    release.set()
                 assert await until(lambda: reranker.state(CPU_RERANKER_MODEL) == "ready")
                 hits = await _client().rerank("tides", DOCUMENTS)
         assert [hit.index for hit in hits] == [0, 2, 1]  # longest first, as the fake scores
