@@ -550,6 +550,16 @@ class TestAppendTaskMarkers:
         ):
             assert _flatten_unusable_markdown_links(text) == expected
 
+    def test_a_crlf_closing_fence_ends_the_block(self) -> None:
+        text = "```py\r\nd[k](v)\r\n```\r\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\r\nd[k](v)\r\n```\r\na"
+
+    def test_an_escaped_backtick_opens_no_code_span(self) -> None:
+        text = "Use \\` to escape. [a](out/a.pdf) Then `x`."
+        assert _flatten_unusable_markdown_links(text) == "Use \\` to escape. a Then `x`."
+        # An escaped backslash leaves the backtick after it a real code span.
+        assert _flatten_unusable_markdown_links("\\\\`d[k](v)`") == "\\\\`d[k](v)`"
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
