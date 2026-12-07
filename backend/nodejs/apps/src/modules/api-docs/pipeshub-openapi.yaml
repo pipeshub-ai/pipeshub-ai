@@ -31554,7 +31554,7 @@ components:
                     auth:
                       type: object
                       nullable: true
-                      description: The credential fields the calling user saved for a non-OAuth instance, returned as stored (an API token is not masked). Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
+                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
 security:
   - bearerAuth: []
@@ -73242,7 +73242,7 @@ paths:
             /instances/{instance_id}/oauth/authorize endpoint to authenticate.`); `auth` is missing or empty
             (`Credentials are required.`) or not an object (`auth must be an object.`); `auth` holds a field
             the toolset does not declare (`Unexpected credential fields for this toolset: ...`); or a field
-            the auth type requires is missing (`Invalid authentication configuration: ...`). The path id
+            the auth type requires is missing (`Invalid authentication configuration: ...`). A field sent as the mask `••••••••` is refused (`A masked value cannot be saved. Enter the value again.`). The path id
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
@@ -73346,7 +73346,7 @@ paths:
             validator has dropped unlisted fields (`Credentials are required.`, checked before the instance
             is looked up); the instance uses OAuth (`OAuth toolsets sign in through the OAuth flow. Use
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
-            (`Unexpected credential fields for this toolset: ...`). The path id contains `/`, `\`, `?`, `#`,
+            (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
