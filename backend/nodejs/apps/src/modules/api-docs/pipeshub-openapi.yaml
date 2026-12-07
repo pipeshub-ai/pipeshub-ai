@@ -39563,7 +39563,7 @@ paths:
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
         `Invalid emails are found` before anything is created. An address at
         `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
-        way, with `400` naming those addresses. Body fields other than `emails`,
+        way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
 
         **Middleware chain:**
