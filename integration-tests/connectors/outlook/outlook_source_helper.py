@@ -106,6 +106,14 @@ class OutlookSourceHelper:
         finally:
             await exchange.close()
 
+    async def shared_mailbox_addresses(self) -> list[str]:
+        """The addresses of every shared mailbox in the tenant."""
+        exchange = ExchangeAdminClient(self._graph_client.get_client().credential, self._tenant_id)
+        try:
+            return [mailbox.address for mailbox in await exchange.shared_mailboxes()]
+        finally:
+            await exchange.close()
+
     async def close(self) -> None:
         try:
             await self._graph_client.get_client().close()

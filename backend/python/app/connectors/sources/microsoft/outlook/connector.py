@@ -608,7 +608,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # Listed before the users: a shared mailbox whose account is enabled is also a listed user, and is
             # synced only as a shared mailbox.
             shared_mailboxes = await self._list_shared_mailboxes()
-            self._shared_mailbox_ids = {mailbox.object_id for mailbox in shared_mailboxes or ()}
+            self._shared_mailbox_ids = await self._known_shared_mailbox_ids(shared_mailboxes)
 
             # Sync users and get list of users to process
             users_to_sync = await self._sync_users()
@@ -634,10 +634,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             async for status in self._process_users(org_id, users_to_sync):
                 self.logger.info(status)
 
+            # Before the check below: shared mailboxes are synced even when every user mailbox failed.
+            await self._process_shared_mailboxes(org_id, shared_mailboxes)
+
             if users_to_sync and self._skipped["mailboxes"] == len(users_to_sync):
                 raise Exception(f"All {len(users_to_sync)} mailboxes failed to sync")
-
-            await self._process_shared_mailboxes(org_id, shared_mailboxes)
 
             self.logger.info("Outlook sync completed successfully")
             await notify_sync_outcome(self, None, self._skipped)
@@ -674,6 +675,24 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             return None
         self.logger.info(f"Found {len(mailboxes)} shared mailboxes")
         return mailboxes
+
+    async def _known_shared_mailbox_ids(self, mailboxes: list[SharedMailbox] | None) -> set[str]:
+        """Ids of the accounts that are shared mailboxes, so none is synced as its own user's mailbox.
+
+        An account stays a shared mailbox when Exchange can't be read (or the app lost its permission), so the
+        ids from the last listing are used then: an owner grant would replace its holders' access.
+        shortcut: kept in a sync point, which a full sync clears; a listing that fails during a full sync falls
+        back to none until a listing succeeds.
+        """
+        key = generate_record_sync_point_key(
+            OutlookSyncPointKeys.RECORD_TYPE_SHARED_MAILBOXES, OutlookSyncPointKeys.SEGMENT_SHARED_MAILBOX_INVENTORY, "all",
+        )
+        if mailboxes is None:
+            stored = await self.email_delta_sync_point.read_sync_point(key) or {}
+            return set(stored.get(OutlookSyncPointKeys.SHARED_MAILBOX_IDS) or [])
+        ids = {mailbox.object_id for mailbox in mailboxes}
+        await self.email_delta_sync_point.update_sync_point(key, {OutlookSyncPointKeys.SHARED_MAILBOX_IDS: sorted(ids)})
+        return ids
 
     async def _process_shared_mailboxes(self, org_id: str, mailboxes: list[SharedMailbox] | None) -> None:
         """Sync each shared mailbox like a user's, granted to its Full Access holders instead of an owner.
@@ -1921,21 +1940,25 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         """The stored record of the mail in this mailbox's thread whose conversation index is ``parent_index``."""
         if not self.external_outlook_client:
             return None
-        # shortcut: reads the first page of the thread (top 250 mails), fine for real threads; page it if longer ones show up.
-        response = await self.external_outlook_client.users_list_messages(
-            user_id=mailbox_id,
-            filter=f"conversationId eq '{thread_id.replace(chr(39), chr(39) * 2)}'",
-            select=["id", "conversationIndex"],
-            top=250,
-        )
-        if not response.success or not response.data:
-            self.logger.warning(f"Could not read thread {thread_id} of mailbox {mailbox_id}: {response.error}")
-            return None
-        for message in getattr(response.data, "value", None) or []:
-            if normalize_conversation_index(message.conversation_index) == parent_index:
-                parent = await self.data_entities_processor.get_record_by_external_id(self.connector_id, message.id)
-                return parent.id if parent else None
-        return None
+        next_url = None
+        while True:
+            response = await self.external_outlook_client.users_list_messages(
+                user_id=mailbox_id,
+                filter=f"conversationId eq '{thread_id.replace(chr(39), chr(39) * 2)}'",
+                select=["id", "conversationIndex"],
+                top=250,
+                next_url=next_url,
+            )
+            if not response.success or not response.data:
+                self.logger.warning(f"Could not read thread {thread_id} of mailbox {mailbox_id}: {response.error}")
+                return None
+            for message in getattr(response.data, "value", None) or []:
+                if normalize_conversation_index(message.conversation_index) == parent_index:
+                    parent = await self.data_entities_processor.get_record_by_external_id(self.connector_id, message.id)
+                    return parent.id if parent else None
+            next_url = getattr(response.data, "odata_next_link", None)
+            if not next_url:
+                return None
 
     async def _create_all_thread_edges_for_user(self, org_id: str, user: AppUser, user_mail_records: list[MailThreadRef]) -> int:
         """Create thread edges for all email messages of a user by searching ArangoDB for parents."""
@@ -2371,6 +2394,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             )
 
             if not folders:
+                if grants is not None:
+                    # The audience was read: a mailbox in transition (one just converted to shared) gets it now.
+                    await self.data_entities_processor.on_new_record_groups(
+                        [(self._transform_to_mailbox_record_group(user), grants)]
+                    )
                 # One "no mailbox" answer deletes nothing: Graph also gives it for a mailbox in
                 # transition. Its stored mail is unlinked by the next full sync if it stays gone.
                 if not self._no_mailbox:

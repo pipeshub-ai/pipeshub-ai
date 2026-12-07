@@ -121,6 +121,8 @@ class OutlookWorld:
     # The shared mailbox, or None with the reason its cases skip.
     shared: Mailbox | None = None
     shared_skip: str = ""
+    # Every shared mailbox in the tenant, so a filter can exclude them all.
+    shared_addresses: list[str] = field(default_factory=list)
     folders: dict[str, str] = field(default_factory=dict)
     messages: dict[str, str] = field(default_factory=dict)
     attachments: dict[str, str] = field(default_factory=dict)
@@ -555,6 +557,7 @@ async def outlook_world(
         world.shared_skip = "the app lacks the Exchange.ManageAsApp permission that shared mailboxes need"
     else:
         world.shared = await _resolve_mailbox(helper, shared_address)
+        world.shared_addresses = await helper.shared_mailbox_addresses()
     try:
         for mailbox in (primary, secondary):
             mailbox.pipeshub_user_id, created = ensure_pipeshub_user_exists(users_client, mailbox.email)
@@ -588,9 +591,8 @@ def baseline_sync_values(world: OutlookWorld) -> dict[str, Any]:
         "custom_folders": bool_value(True),
         "received_date": datetime_after(int(cutoff.timestamp() * 1000)),
     }
-    if world.shared is not None:
-        # Only the seed shared mailbox: the tenant's other shared mailboxes stay out of the run.
-        values["shared_mailboxes"] = list_value("in", [world.shared.email])
+    # Only the seed shared mailbox, or none: the tenant's other shared mailboxes stay out of the run.
+    values["shared_mailboxes"] = list_value("in", [world.shared.email if world.shared else C.NO_SHARED_MAILBOX])
     return values
 
 

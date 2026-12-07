@@ -628,8 +628,14 @@ class TestB0Baseline:
     async def test_tc_ol_shmbx_002_filter_options_list_the_shared_mailbox(self, ctx: Ctx) -> None:
         """The Shared Mailboxes filter picker lists the shared mailbox, found by search."""
         shared = _shared(ctx)
-        found = ctx.client.get_filter_options(ctx.cid, "shared_mailboxes", search=shared.email.split("@")[0])
-        ids = {str(o["id"]).lower() for o in found.get("options") or []}
+        ids: set[str] = set()
+        page = 1
+        while shared.email.lower() not in ids:
+            found = ctx.client.get_filter_options(ctx.cid, "shared_mailboxes", search=shared.email.split("@")[0], page=page)
+            ids |= {str(o["id"]).lower() for o in found.get("options") or []}
+            if not found.get("hasMore"):
+                break
+            page += 1
         assert shared.email.lower() in ids, f"shared mailbox missing from the filter options: {ids}"
 
     @pytest.mark.order(19)
@@ -1391,7 +1397,8 @@ async def phase_f2(ctx: Ctx, phase_f1b: None) -> None:
     values["users"] = list_value("in", [ctx.s.email.upper()])  # matched case-insensitively
     values["groups"] = list_value("not_in", [w.group_mail, w.throwaway_group_mail])
     if w.shared is not None:
-        values["shared_mailboxes"] = list_value("not_in", [w.shared.email.upper()])  # matched case-insensitively
+        # Every shared mailbox: the tenant's others must not be synced either. Matched case-insensitively.
+        values["shared_mailboxes"] = list_value("not_in", sorted({w.shared.email.upper(), *w.shared_addresses}))
     await ctx.filter_sync("F2 users=[S], groups excluded", values, {})
 
 

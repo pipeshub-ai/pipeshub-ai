@@ -229,6 +229,43 @@ class TestSharedMailboxes:
         assert (HELP_ADDRESS, PermissionType.OWNER) not in mailbox_grants(db)
         assert mailbox_grants(db) == [(ANA, PermissionType.READ), (BO, PermissionType.READ)]
 
+    async def test_a_failed_listing_still_keeps_a_sign_in_enabled_one_out_of_the_users(self, connector, api, db, exchange) -> None:  # noqa: F811
+        grant_exchange_role(api)
+        serve_tenant(api, help_enabled=True)
+        db.add_mailbox_user(HELP_ADDRESS, "pipeshub-help")
+        await connector.run_sync()
+        exchange.mailboxes = graph_error(500, "InternalServerError")
+
+        await connector.run_sync()
+
+        # Not synced as the account's own mailbox: an owner grant would replace the holders' access.
+        assert mailbox_grants(db) == [(ANA, PermissionType.READ), (BO, PermissionType.READ)]
+        assert connector.full_sync_coverage().complete is False
+
+    async def test_they_sync_even_when_every_user_mailbox_fails(self, connector, api, db, exchange) -> None:  # noqa: F811
+        grant_exchange_role(api)
+        serve_tenant(api)
+        db.add_mailbox_user(ANA, "pipeshub-ana")
+        api.on("GET", "/v1.0/users/u-ana/mailFolders", graph_error(500, "InternalServerError"))
+
+        with pytest.raises(Exception, match="mailboxes failed"):
+            await connector.run_sync()
+
+        assert "h1" in db.records
+        assert mailbox_grants(db) == [(ANA, PermissionType.READ), (BO, PermissionType.READ)]
+
+    async def test_one_with_no_folders_yet_gets_its_holders(self, connector, api, db, exchange) -> None:  # noqa: F811
+        grant_exchange_role(api)
+        serve_tenant(api)
+        api.on("GET", f"/v1.0/users/{HELP}/mailFolders", page([]))  # a mailbox mid-conversion
+        db.record_group_permissions[f"mailbox:{HELP}"] = [
+            Permission(email=HELP_ADDRESS, type=PermissionType.OWNER, entity_type=EntityType.USER),
+        ]
+
+        await connector.run_sync()
+
+        assert mailbox_grants(db) == [(ANA, PermissionType.READ), (BO, PermissionType.READ)]
+
     async def test_a_disabled_holder_is_not_granted(self, connector, api, db, exchange) -> None:  # noqa: F811
         grant_exchange_role(api)
         serve_tenant(api)
@@ -335,15 +372,17 @@ class TestSharedMailboxThreads:
             [{**message("h2", "Re: Printer broken"), "conversationId": "conv-1", "conversationIndex": reply}],
             delta_link=delta_url("H2", HELP, HELP_INBOX),
         ))
-        api.on("GET", f"/v1.0/users/{HELP}/messages", page([
-            {"id": "h2", "conversationIndex": reply}, {"id": "h1", "conversationIndex": root},
-        ]))
+        second_page = f"https://graph.microsoft.com/v1.0/users/{HELP}/messages?$skiptoken=2"
+        api.on("GET", f"/v1.0/users/{HELP}/messages", lambda request: json_response(
+            page([{"id": "h1", "conversationIndex": root}]) if "skiptoken" in str(request.url)
+            else page([{"id": "h2", "conversationIndex": reply}], next_link=second_page)
+        ))
 
         await connector.run_sync()
 
         assert [(e["from_id"], e["to_id"]) for e in created] == [(db.records["h1"].id, db.records["h2"].id)]
-        (lookup,) = api.calls("GET", f"/v1.0/users/{HELP}/messages")
-        assert "conversationId eq 'conv-1'" in unquote(str(lookup.url)).replace("+", " ")
+        first, _ = api.calls("GET", f"/v1.0/users/{HELP}/messages")  # the parent is on the second page
+        assert "conversationId eq 'conv-1'" in unquote(str(first.url)).replace("+", " ")
 
 
 class TestExchangeClient:
