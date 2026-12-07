@@ -2704,7 +2704,9 @@ export class UserController {
   protected refuseServiceAccountAddresses(emails: readonly string[]): void {
     const reserved = emails.filter((email) => isServiceAccountEmail(email));
     if (reserved.length > 0) {
-      throw new BadRequestError('Addresses reserved for service accounts cannot be invited.');
+      throw new BadRequestError(
+        'Addresses reserved for service accounts cannot be invited.',
+      );
     }
   }
 
