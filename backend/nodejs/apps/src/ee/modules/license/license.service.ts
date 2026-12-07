@@ -39,7 +39,11 @@ export const UPGRADE_KEY = '/services/licence/upgrade';
 export const INSTALL_AFFECTED_KEY = '/services/licence/affected';
 /** This install's ID, as the billing service issued it at registration: a string. */
 export const INSTALL_ID_KEY = '/services/licence/installId';
-/** The last periodic check: the licence time it ran at and the server clock then, `{ at: string, clock: string }`. */
+/**
+ * The last periodic check: the licence time it ran at and the server clock then, `{ at: string, clock: string }`.
+ * After a clock read far ahead, removing it starts licence time again from the clock. With several replicas, stop
+ * them all, remove it, then start them: a replica still running keeps the time it already gave out.
+ */
 export const CLOCK_KEY = '/services/licence/clock';
 
 /**
@@ -193,6 +197,8 @@ async function saveMark(
   at: Date,
   clock: Date,
 ): Promise<boolean> {
+  // Read with `at`, before the write: time spent saving still counts towards the next check.
+  const running = runningClock();
   const outcome = { wrote: false, first: false };
   await updateLicenseKey(store, CLOCK_KEY, (current) => {
     const stored = markOf(current)?.at?.getTime();
@@ -205,7 +211,7 @@ async function saveMark(
   if (outcome.wrote) {
     saved = {
       at: at.getTime(),
-      running: runningClock(),
+      running,
       // The floor carries over only while the mark it came from was still stored.
       highest: outcome.first
         ? at.getTime()

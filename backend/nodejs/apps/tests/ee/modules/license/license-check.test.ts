@@ -41,6 +41,7 @@ import {
   installId,
   installLicense,
   LICENSE_FILES_KEY,
+  licenseNow,
   licenseStatus,
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
@@ -703,6 +704,26 @@ describe('license check: features, install and the permission sync answer', () =
       expect((await licenseStatus(store, setBack)).status).to.equal('expired');
       expect(await publishAt(setBack)).to.deep.include({ allowed: false });
       expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+    });
+
+    it('counts the time spent saving the mark towards the next check', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const slow: LicenseStore = {
+        read: (key) => store.read(key),
+        write: (key, value) => store.write(key, value),
+        async update(key, next) {
+          if (key === CLOCK_KEY) running += 2 * 60 * 1000;
+          const value = next(await store.read(key));
+          if (value !== undefined) await store.write(key, value);
+        },
+      };
+      const T = at(NOW, DAY_MS);
+      await publishPermissionSync(slow, () => T);
+      running += 60 * 1000;
+      // The clock set back past the tolerance: only measured time counts, and all three minutes of it.
+      expect((await licenseNow(store, at(T, -2 * HOUR_MS))).toISOString()).to.equal(
+        at(T, 3 * 60 * 1000).toISOString(),
+      );
     });
 
     it('follows the clock again once the mark is removed, after a clock read far ahead', async () => {
