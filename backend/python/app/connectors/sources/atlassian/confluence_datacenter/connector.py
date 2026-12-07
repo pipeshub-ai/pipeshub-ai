@@ -10,7 +10,7 @@ import asyncio
 import uuid
 import re
 from collections.abc import AsyncGenerator
-from datetime import datetime
+from datetime import datetime, timezone
 from logging import Logger
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
@@ -471,6 +471,24 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             listing=self._user_listing,
         )
 
+    def _audit_sync_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "permissions", "audit_log")
+
+    async def _open_audit_window(self) -> None:
+        """Start the audit log window when the sync starts, if none is open yet, as Confluence Cloud does.
+
+        Without it the first sync opened the window only when it ended, so a restriction changed while it ran (after
+        its page was read) was never read again.
+        """
+        try:
+            if not await self.audit_log_sync_point.read_sync_point(self._audit_sync_key()):
+                await self.audit_log_sync_point.update_sync_point(
+                    self._audit_sync_key(), {"last_sync_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000)}
+                )
+        except Exception as e:
+            # The window then opens when the sync ends, as before.
+            self.logger.warning(f"Could not open the audit log window: {type(e).__name__}")
+
     async def run_sync(self) -> None:
         """
         Run full synchronization of Confluence Data Center data.
@@ -505,6 +523,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "confluencedatacenter", self.connector_id, self.logger
             )
+            await self._open_audit_window()
 
             # Step 1: Sync users
             async with self.removing_listed_authenticator_link_on_failure():
@@ -601,8 +620,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
     ) -> list[tuple[Record, list[Permission]] | None]:
         """Fetch one frontier level from source, aligned with ``frontier``; None when gone.
 
-        Placeholders carry no external_revision_id, so ``_check_and_fetch_updated_record``
-        always treats them as changed.
+        ``_check_and_fetch_updated_page`` reads a placeholder in full whatever its stored revision.
         """
         semaphore = asyncio.Semaphore(self._PLACEHOLDER_SWEEP_CONCURRENCY)
 
@@ -3510,8 +3528,13 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 self.logger.warning(f"Page {page_id} has no version number")
                 return None
 
-            # Compare versions
-            if record.external_revision_id and str(current_version) == record.external_revision_id:
+            # Compare versions. A placeholder is always read again (the sweep): answered unchanged, it would be
+            # written with no permissions, replacing the grants an earlier sweep read with none on a full sync.
+            if (
+                not record.is_placeholder
+                and record.external_revision_id
+                and str(current_version) == record.external_revision_id
+            ):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -3540,6 +3563,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 else AccessRule.STRICT
             )
             webpage_record.rewrite_permissions = True
+            # A filtered ancestor stays a stub until its real record syncs, whoever reads it (sweep or reindex).
+            webpage_record.is_placeholder = record.is_placeholder
 
             return (webpage_record, permissions)
 

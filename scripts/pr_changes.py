@@ -197,6 +197,10 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/limit_reach.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    # The connector gate cost test (tests/integration/connector_gate_cost) reuses the permission suite's stores and worlds.
+    f"{PYTHON}/tests/permissions/conftest.py",
+    f"{PYTHON}/tests/permissions/layers.py",
+    f"{PYTHON}/tests/permissions/test_connector_gate_by_org.py",
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
@@ -403,8 +407,17 @@ CONNECTOR_ROOTS = (
     f"{PYTHON}/app/sources/external",
     *_EXTRA["root"],
 )
-# Connector framework code, which starts every connector, so it may import any connector folder.
-CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
+# Connector framework code, which starts every connector, so it may import any connector folder. The permission
+# readers in ee/ belong to many connectors and import their folders, so they count as framework code too, unless a
+# downstream roots file already lists a folder that holds them or lies inside them: that listing decides instead.
+_EE_PERMISSION_SYNC = f"{PYTHON}/app/ee/permission_sync"
+_EE_LISTED = any(
+    f"{_EE_PERMISSION_SYNC}/".startswith(f"{p}/") or f"{p}/".startswith(f"{_EE_PERMISSION_SYNC}/")
+    for p in (*_EXTRA["root"], *_EXTRA["core"])
+)
+CONNECTOR_CORE = (
+    f"{PYTHON}/app/connectors/core", *(() if _EE_LISTED else (_EE_PERMISSION_SYNC,)), *_EXTRA["core"]
+)
 # A folder inside a connector root (a framework folder or another root) would read as a connector named after it.
 _LISTED = [("root", r) for r in CONNECTOR_ROOTS] + [("core", c) for c in CONNECTOR_CORE]
 for _i, (_kind, _folder) in enumerate(_LISTED):
@@ -447,17 +460,18 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "gitlab": ("gitlab",),
     "gitlab_personal": ("gitlab",),
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
-    "linear": ("linear",),
+    # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
+    "linear": ("linear", "demo"),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
     "nextcloud": ("nextcloud",),
     "rss": ("rss",),
-    "salesforce": ("salesforce",),
+    "salesforce": ("salesforce", "demo"),
     "servicenow": ("servicenow", "servicenow_sim"),
     "smb": ("smb",),
     "zammad": ("zammad", "zammad_sim"),
-    "zendesk": ("zendesk",),
+    "zendesk": ("zendesk", "demo"),
 }
 CONNECTOR_TESTS = "integration-tests/connectors"
 # A connector test folder's markers, where they differ from its name.

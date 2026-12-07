@@ -415,6 +415,13 @@ async def _by_external_id(w: _World, visibility: RecordVisibility) -> set[str]:
     return found
 
 
+async def _by_connector_external_ids(w: _World, visibility: RecordVisibility) -> set[str]:
+    found = await w.graph.get_records_by_connector_external_ids(
+        w.connector_id, [w.ext("live"), w.ext("trashed"), w.ext("live")], visibility=visibility,
+    )
+    return {record.id for record in found.values()}
+
+
 async def _by_status(w: _World, visibility: RecordVisibility) -> set[str]:
     return _ids(await w.graph.get_records_by_status(
         w.org_id, w.connector_id, [ProgressStatus.FAILED.value], visibility=visibility,
@@ -459,6 +466,7 @@ async def _by_revision(w: _World, visibility: RecordVisibility) -> set[str]:
 
 PARAM_PROBES = {
     "get_record_by_external_id": (_by_external_id, {"live"}, {"trashed"}),
+    "get_records_by_connector_external_ids": (_by_connector_external_ids, {"live"}, {"trashed"}),
     "get_records_by_status": (_by_status, {"live_failed"}, {"trashed_failed"}),
     "get_records_by_parent": (
         _by_parent,
