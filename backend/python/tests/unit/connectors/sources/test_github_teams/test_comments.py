@@ -208,7 +208,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             yield b"chunk-1"
             yield b"chunk-2"
 
@@ -223,7 +223,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def failing_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):
+        async def failing_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover - marks this an async generator
 
@@ -250,7 +250,7 @@ class TestFetchAttachmentContent:
         helper = CommentsHelper(c)
         fetched: list[str] = []
 
-        async def fake_stream(url: str, max_bytes: int | None = None, with_token: bool = False):
+        async def fake_stream(url: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             fetched.append(url)
             yield b"x"
 
@@ -750,7 +750,7 @@ class TestFetchAttachmentContentSizeLimit:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def too_big(weburl: str, max_bytes: int | None = None, with_token: bool = False):
+        async def too_big(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover
 
@@ -771,7 +771,7 @@ class TestFetchAttachmentContentSizeLimit:
         request = httpx.Request("GET", "https://github.com/user-attachments/files/1/x.pdf")
         response = httpx.Response(HttpStatusCode.FORBIDDEN.value, request=request)
 
-        async def boom(weburl: str, max_bytes: int | None = None, with_token: bool = False):
+        async def boom(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             raise httpx.HTTPStatusError("forbidden", request=request, response=response)
             yield b""  # pragma: no cover
 
@@ -1400,7 +1400,7 @@ class TestTokenOnlyForNonPublicRepos:
         _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="private")))
         seen: list[bool] = []
 
-        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
             seen.append(with_token)
             yield b"x"
 

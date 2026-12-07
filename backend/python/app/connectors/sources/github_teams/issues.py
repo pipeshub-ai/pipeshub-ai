@@ -29,7 +29,10 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.error.stream_errors import not_found_at_source, raise_for_stream_fetch
+from app.connectors.core.base.error.stream_errors import (
+    not_found_at_source,
+    raise_for_stream_fetch,
+)
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
@@ -828,7 +831,7 @@ class IssuesSync:
         blocks_container = BlocksContainer(blocks=[], block_groups=block_groups)
         return blocks_container.model_dump_json(indent=2).encode(GitHubLiterals.UTF_8.value)
 
-    async def _moved_out(self, repo_id: int, issue: Any, number: int) -> bool:
+    async def _moved_out(self, repo_id: int, issue: Any, number: int) -> bool:  # noqa: ANN401
         """True when the issue now lives in another repository, so its content is not this record's.
 
         A repository renamed since its lookup was cached redirects too, so a mismatch
@@ -837,7 +840,7 @@ class IssuesSync:
         """
         c = self.c
 
-        def moved(res: Any) -> bool:
+        def moved(res: Any) -> bool:  # noqa: ANN401
             return not res.success or res.data is None or issue_moved(
                 issue, res.data.owner.login, res.data.name, number,
             )

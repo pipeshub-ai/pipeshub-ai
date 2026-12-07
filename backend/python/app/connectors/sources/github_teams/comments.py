@@ -231,7 +231,7 @@ def _is_github_attachment_url(url: str, *, image_only: bool = False) -> bool:
         return False
 
 
-def _is_public_repo(repo: Any) -> bool:
+def _is_public_repo(repo: Any) -> bool:  # noqa: ANN401
     visibility = (getattr(repo, "visibility", None) or "").lower()
     if not visibility:
         # Older payloads expose only the `private` boolean.
