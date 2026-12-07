@@ -27,7 +27,10 @@ import {
   Event,
   EventType,
 } from '../configuration_manager/services/kafka_events.service';
-import type { AIModelsConfig } from '../configuration_manager/types/ai-models.types';
+import type {
+  AIModelConfiguration,
+  AIModelsConfig,
+} from '../configuration_manager/types/ai-models.types';
 import { healthCheckModel } from '../configuration_manager/utils/ai-model-health';
 import {
   aiModelsRepository,
@@ -48,6 +51,7 @@ import {
 import {
   CARD_REASONS,
   applyRepoints,
+  bucketOf,
   computeDiff,
   currentMode,
   defaultEntry,
@@ -55,6 +59,7 @@ import {
   entryIsLocal,
   hasNonLocalSelection,
   modelBlockers,
+  roleEntries,
   storedAiMode,
   unreadableStoredMode,
   type AiModeDiff,
@@ -362,13 +367,11 @@ export const previewAiMode =
       ).readWithDigest();
       await refuseUnlessAllowed(body, doc, currentOrg(), env);
       const { diff } = plan(doc, body, env);
-      res
-        .status(200)
-        .json({
-          diff,
-          diffHash: diffHash(diff, digest, body),
-          docDigest: digest,
-        });
+      res.status(200).json({
+        diff,
+        diffHash: diffHash(diff, digest, body),
+        docDigest: digest,
+      });
     } catch (error) {
       next(error);
     }
@@ -435,12 +438,8 @@ const entryOf = (
   doc: AIModelsConfig | null,
   modelType: string,
   modelKey: string,
-) =>
-  (
-    (doc as Record<string, unknown> | null)?.[
-      modelType
-    ] as AIModelsConfig['llm']
-  )?.find((m) => m?.modelKey === modelKey);
+): AIModelConfiguration | undefined =>
+  bucketOf(doc, modelType).find((m) => m.modelKey === modelKey);
 
 /**
  * The models a change must find answering, once each, with the type they are checked as: what the diff moves
@@ -471,13 +470,13 @@ function checkTargets(
       add(modelType, current.modelKey);
   }
   const movedRoles = new Set(diff.roles.map((r) => r.role));
-  for (const [role, assigned] of Object.entries(doc?.modelRoles ?? {})) {
+  for (const [role, { modelType, modelKey }] of roleEntries(doc)) {
     if (
       !movedRoles.has(role) &&
-      kept.includes(assigned?.modelType) &&
-      entryOf(doc, assigned.modelType, assigned.modelKey)
+      kept.includes(modelType) &&
+      entryOf(doc, modelType, modelKey)
     )
-      add(assigned.modelType, assigned.modelKey);
+      add(modelType, modelKey);
   }
   return out;
 }
