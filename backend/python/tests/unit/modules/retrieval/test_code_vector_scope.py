@@ -249,3 +249,49 @@ async def test_the_deeper_read_of_the_source_diversity_search_is_narrowed_by_the
     assert sorted({r.limit for r in by_ids}) == [6, 20], [r.limit for r in store.requests]      # the page's search and the deeper read
     assert all(_narrowed(r) for r in store.requests)
     assert not any(i["metadata"]["point_id"].startswith(f"{READABLE_CODE}#unit") for i in response["searchResults"])
+
+
+def _held_to(request: HybridSearchRequest, vrids: list[str]) -> bool:
+    held = [set(c.values or ()) for c in request.filter.must if c.key == "metadata.virtualRecordId"]
+    return bool(held) and all(ids and ids <= set(vrids) for ids in held)
+
+
+@pytest.mark.asyncio
+async def test_the_record_id_fallback_search_keeps_the_searchs_own_narrowing() -> None:
+    """A narrowing (``extra_vector_narrowing``) holds the search to its records. When the container search is cut short and the page is
+    searched again by record ids, that search is held to it too: no request runs without it, and no other readable record is returned."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    store = _Store()
+    service = _service(store, _graph(ACCESS))
+    narrowing = VectorNarrowing(key="virtualRecordId", values=[TEXT])
+    with patch.object(mod.RetrievalService, "_narrow_shortfall", staticmethod(lambda **_: True)), \
+            patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)):
+        response = await service.search_with_filters(["q"], "alice", ORG, limit=40, filter_groups={"projectApps": list(APPS)})
+    by_ids = [r for r in store.requests if _by_record_ids(r)]
+    assert by_ids, "the fallback search by record ids did not run"
+    assert all(_held_to(r, [TEXT]) for r in by_ids)
+    returned = {hit["metadata"]["virtualRecordId"] for hit in response["searchResults"]}
+    assert returned == {TEXT}
+
+
+@pytest.mark.asyncio
+async def test_the_deeper_read_by_record_ids_keeps_the_searchs_own_narrowing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The source diversity search's deeper read goes by record ids after the fallback: it is held to the narrowing as the page is."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    for name, value in ((SOURCE_DIVERSITY_ENV_VAR, "true"), (WINDOW_ENV_VAR, "6"), (PER_SOURCE_ENV_VAR, "3"), (POOL_ENV_VAR, "20")):
+        monkeypatch.setenv(name, value)
+    store = _Store()
+    service = _service(store, _graph(ACCESS))
+    narrowing = VectorNarrowing(key="virtualRecordId", values=[TEXT, TABLE])
+    with patch.object(mod, "describe_search_records", AsyncMock()), \
+            patch.object(mod.RetrievalService, "_narrow_shortfall", staticmethod(lambda **_: True)), \
+            patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)):
+        response = await service.search_with_filters(
+            ["q"], "alice", ORG, limit=6, knowledge_search=True, filter_groups={"projectApps": list(APPS)},
+        )
+    by_ids = [r for r in store.requests if _by_record_ids(r)]
+    assert 20 in {r.limit for r in by_ids}, [r.limit for r in store.requests]     # the deeper read ran by record ids
+    assert all(_held_to(r, [TEXT, TABLE]) for r in by_ids)
+    assert {hit["metadata"]["virtualRecordId"] for hit in response["searchResults"]} <= {TEXT, TABLE}

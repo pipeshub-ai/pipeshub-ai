@@ -1378,6 +1378,7 @@ class RetrievalService:
                         replacement = await self._search_by_record_ids(
                             queries, limit, org_id, user_id, user_key, filters, time_range,
                             virtual_record_ids_from_tool, selection, scopes, plan, code_vector_scope,
+                            narrowing=narrowing,
                         )
                     except Exception as exc:
                         if not search_results:
@@ -1485,6 +1486,7 @@ class RetrievalService:
                     return await self._search_by_record_ids(
                         queries, depth, org_id, user_id, user_key, filters, time_range,
                         virtual_record_ids_from_tool, selection, scopes, candidate_plan, code_vector_scope,
+                        narrowing=narrowing,
                     )
 
                 candidates, candidate_map = await self._diversity_candidates(
@@ -2540,12 +2542,15 @@ class RetrievalService:
         scopes: Sequence[SelectionScope],
         plan: "_QueryPlan",
         code_vector_scope: str | None = None,
+        *,
+        narrowing: VectorNarrowing | None = None,
     ) -> "_RecordIdSearch":
         """The record-id path for a search the container filter could not serve.
 
         The same steps the record-id path takes: enumerate, filter the vector
-        query by the ids, keep the hits the access check admits. Raises when any
-        step fails; the caller decides what stands instead.
+        query by the ids, keep the hits the access check admits. ``narrowing``:
+        the search's own, held here as there. Raises when any step fails; the
+        caller decides what stands instead.
         """
         plan.scope_filter = None      # the enumerated ids are this path's filter
         enumerated = await self._get_accessible_virtual_ids_task(
@@ -2554,7 +2559,8 @@ class RetrievalService:
         if not enumerated:
             return _RecordIdSearch(empty_scope=True)
         permission_filter = await self._permission_filter(
-            org_id, None, enumerated, virtual_record_ids_from_tool, selection, code_vector_scope=code_vector_scope,
+            org_id, None, enumerated, virtual_record_ids_from_tool, selection, narrowing,
+            code_vector_scope=code_vector_scope,
         )
         if permission_filter is None:
             return _RecordIdSearch(empty_scope=True)
@@ -2565,9 +2571,10 @@ class RetrievalService:
         )
         admission = SearchAdmission(
             org_id=org_id, user_id=user_id, user_key=user_key, filters=dict(filters),
-            time_range=dict(time_range) if time_range else None, scopes=tuple(scopes),
+            time_range=dict(time_range) if time_range else None, scopes=(*scopes, *_narrowing_scopes(narrowing)),
             connector_ids=requested_scope_ids(filters),
             caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
+            narrowed_vrids=_narrowed_vrids(narrowing),
             _service=self,
         ).on_record_ids(enumerated)
         accessible = (await admission.admit(_hit_vrids(results))).records
