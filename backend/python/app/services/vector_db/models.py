@@ -1,9 +1,10 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from numpy.typing import NDArray
+if TYPE_CHECKING:  # numpy is imported by the stores that build arrays, not by every process that reads these types
+    import numpy as np
+    from numpy.typing import NDArray
 
 FilterValue = str | int | float | bool | list[str | int | float | bool]
 
@@ -249,7 +250,7 @@ class WireCosts:
 class VectorPoint:
     id: str
     # A row of float32 is as good as a list: every store adapter encodes either, and the list is what a provider returns.
-    dense_vector: list[float] | NDArray[np.float32] | None = None
+    dense_vector: "list[float] | NDArray[np.float32] | None" = None
     sparse_vector: SparseVector | None = None
     payload: dict[str, Any] = field(default_factory=dict)
 

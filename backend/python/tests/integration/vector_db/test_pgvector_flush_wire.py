@@ -5,8 +5,8 @@ on every call when its statement cache is off, as behind a pooler. Here the real
 database through a byte-counting TCP proxy with ``statement_cache_size=0``; the size function the unit bound test uses must match
 what the client sent, and the take must cover it for one-point flushes and larger ones.
 
-Needs PostgreSQL with pgvector, migrated. Either the kernel fixtures (``KERNEL_TEST_PG_BINS``, as the
-pgvector provider workflow sets it) or one server started by hand: ``PGVECTOR_WIRE_ADMIN_URL=postgresql://postgres@127.0.0.1:<port>/postgres``
+Needs PostgreSQL with pgvector, migrated. Either the kernel fixtures (``KERNEL_TEST_PG_BINS`` and ``KERNEL_TEST_PGBOUNCER``, as the
+pgvector provider workflow sets them) or one server started by hand: ``PGVECTOR_WIRE_ADMIN_URL=postgresql://postgres@127.0.0.1:<port>/postgres``
 (trust auth; a pgvector PostgreSQL 17 container) with ``KERNEL_TEST_MIGRATE_PYTHON`` set to an interpreter that has ``backend/db``'s
 requirements.
 """
@@ -18,6 +18,7 @@ import os
 import random
 import secrets
 import uuid
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import asyncpg
@@ -27,26 +28,20 @@ from app.modules.transformers import vector_budget as vb
 from app.services.vector_db.pgvector import writes
 from app.services.vector_db.pgvector.config import PgVectorConfig
 from app.services.vector_db.pgvector.pgvector import PgVectorService
-from tests.integration.db.conftest import _py, cluster, env  # noqa: F401  (fixtures)
+from tests.integration.db.conftest import Env, _py, cluster, env  # noqa: F401  (fixtures)
 from tests.support import wire_points as wp
 from tests.support import wire_serialisers as ws
-from tests.support.require_service import missing
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 ORG = "a" * 24
 DIMS = 128
 
 
-@pytest.fixture
-def target(request, tmp_path):  # noqa: ANN001, ANN201
-    """A migrated database: the kernel fixtures when they are configured, else the server named by ``PGVECTOR_WIRE_ADMIN_URL``."""
-    if os.environ.get("KERNEL_TEST_PG_BINS"):
-        e = request.getfixturevalue("env")
-        yield SimpleNamespace(port=e.cluster.port, db=e.db, dsn=lambda svc, port: e.dsn(svc, port), admin=e.admin)
-        return
+def _server_target() -> Iterator[SimpleNamespace]:
+    """A migrated database on the server named by ``PGVECTOR_WIRE_ADMIN_URL``."""
     admin_url = os.environ.get("PGVECTOR_WIRE_ADMIN_URL")
     if not admin_url:
-        missing("neither the kernel fixtures nor PGVECTOR_WIRE_ADMIN_URL is set")
+        pytest.skip("set KERNEL_TEST_PG_BINS and KERNEL_TEST_PGBOUNCER, or PGVECTOR_WIRE_ADMIN_URL")
     base, _, _ = admin_url.rpartition("/")
     port = int(base.rsplit(":", 1)[1])
     db = f"pgwire_{uuid.uuid4().hex[:10]}"
@@ -72,7 +67,22 @@ def target(request, tmp_path):  # noqa: ANN001, ANN201
     asyncio.run(run(f"DROP DATABASE IF EXISTS {db} WITH (FORCE)"))
 
 
-async def test_the_take_covers_what_asyncpg_sends_for_both_statements_with_the_cache_off(target) -> None:  # noqa: ANN001
+if os.environ.get("KERNEL_TEST_PG_BINS") and os.environ.get("KERNEL_TEST_PGBOUNCER"):
+    # The kernel fixtures (the pgvector provider workflow): a migrated database of the ``cluster`` server. No pooler is in the
+    # measured path; ``env`` needs the pooler binary for its other users.
+
+    @pytest.fixture
+    def target(env: Env) -> SimpleNamespace:
+        return SimpleNamespace(port=env.cluster.port, db=env.db, dsn=env.dsn, admin=env.admin)
+
+else:
+
+    @pytest.fixture
+    def target() -> Iterator[SimpleNamespace]:
+        yield from _server_target()
+
+
+async def test_the_take_covers_what_asyncpg_sends_for_both_statements_with_the_cache_off(target) -> None:
     sent = 0
 
     async def pipe(r: asyncio.StreamReader, w: asyncio.StreamWriter, count: bool) -> None:

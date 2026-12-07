@@ -13,6 +13,7 @@ import os
 import random
 import socket
 import subprocess
+from collections.abc import Iterator
 
 import asyncpg
 import pytest
@@ -20,7 +21,6 @@ import pytest
 from app.services.vector_db.pgvector import writes
 from tests.support import wire_points as wp
 from tests.support import wire_serialisers as ws
-from tests.support.require_service import missing
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -30,10 +30,10 @@ SQL = """SELECT count(*) FROM (SELECT $1::text, $2::int, $3::int) a,
 
 
 @pytest.fixture
-def pg_port(tmp_path):
+def pg_port(tmp_path) -> Iterator[int]:
     bins = [b for b in os.environ.get("KERNEL_TEST_PG_BINS", "").split(",") if b]
     if not bins:
-        missing("KERNEL_TEST_PG_BINS is not set")
+        pytest.skip("KERNEL_TEST_PG_BINS is not set")
     b = bins[0]
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
