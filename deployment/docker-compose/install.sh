@@ -80,7 +80,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
-              LOCAL_LLM_THREADS; do
+              LOCAL_LLM_THREADS LOCAL_LLM_GID; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -269,9 +269,12 @@ Options:
                        cpu also starts a local chat model (llama.cpp, profile local-ai) and downloads its weights
                        (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
                        Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
-                       local. gpu_small and gpu_large expect your own GPU model server on this network
+                       local. gpu_small and gpu_large expect your own GPU model server on this network. Later
+                       runs (--reconfigure, --upgrade) keep the mode and its settings; only --ai-mode changes them.
+                       Run without sudo, the key's group must be one only you are in (or set LOCAL_LLM_GID)
       --model-url URL  With --ai-mode: the model server on another machine of this private network
-                       (deployment/model-server), e.g. http://10.0.0.5:8080/v1. A public address or name is refused.
+                       (deployment/model-server), e.g. http://10.0.0.5:8080/v1. A public address or name is refused,
+                       and so are user info and numbers not written as four plain decimals. Needs python3
                        No local model server is started on this host
       --model-key-file PATH
                        With --model-url: the file holding that server's key (written by install-model-server.sh;
@@ -749,24 +752,42 @@ optional_env_line() {
   fi
 }
 
-# Whether an address may serve a Private AI mode's model from another machine: RFC 1918, carrier-grade NAT (100.64/10)
-# or IPv6 unique-local. Loopback is the app container itself, and anything public would leave the network.
-is_private_model_address() {
-  local ip="$1" a b c d
-  if [[ "$ip" == *:* ]]; then
-    case "$(printf '%s' "$ip" | tr 'A-F' 'a-f')" in fc*:*|fd*:*) return 0 ;; *) return 1 ;; esac
-  fi
-  IFS=. read -r a b c d <<<"$ip"
-  for _o in "${a:-x}" "${b:-x}" "${c:-x}" "${d:-x}"; do
-    [[ "$_o" =~ ^[0-9]{1,3}$ ]] && (( 10#$_o <= 255 )) || return 1
-  done
-  [[ "$ip" == "$a.$b.$c.$d" ]] || return 1
-  a=$((10#$a)) b=$((10#$b))
-  (( a == 10 )) && return 0
-  (( a == 172 && b >= 16 && b <= 31 )) && return 0
-  (( a == 192 && b == 168 )) && return 0
-  (( a == 100 && b >= 64 && b <= 127 )) && return 0
-  return 1
+# Whether an address may serve a Private AI mode's model to another machine: RFC 1918, carrier-grade NAT (100.64/10)
+# or IPv6 unique-local (fc00::/7), written plainly (IPv4 as four decimal numbers without leading zeros, no IPv6 zone).
+# Loopback and link-local cannot be reached from another machine, a cloud metadata address never serves a model, and
+# anything public would leave the network. install.sh and model-server/install-model-server.sh hold the same copy.
+private_model_address() {
+  python3 -I -c '
+import ipaddress, re, sys
+text = sys.argv[1]
+try:
+    ip = ipaddress.ip_address(text)
+except ValueError:
+    sys.exit(1)
+if ip.version == 4 and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", text):
+    sys.exit(1)
+if ip.version == 6:
+    if getattr(ip, "scope_id", None):
+        sys.exit(1)
+    ip = ip.ipv4_mapped or ip
+private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
+metadata = {ipaddress.ip_address(a) for a in ("100.100.100.200", "fd00:ec2::254")}
+sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for n in private) else 1)
+' "$1" 2>/dev/null
+}
+
+# Whether group $1 may read the model server's key: this user is in it, no other account is (as a member or by its
+# primary group), and it is no common group. A group that cannot be looked up counts as shared.
+# shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
+group_is_only_mine() {
+  local gid="$1" me line m
+  me="$(id -un)" || return 1
+  [[ " $(id -G) " == *" ${gid} "* ]] || return 1
+  line="$(getent group "$gid" 2>/dev/null)" || return 1
+  case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
+  for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
+  getent passwd 2>/dev/null | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  return 0
 }
 
 # Every address a host name resolves to here, one per line (nothing when it does not resolve).
@@ -779,22 +800,49 @@ except OSError: pass' "$1"
   fi
 }
 
-# Why the model server URL is refused (printed), or nothing (status 0). The app checks the address again whenever
-# it connects; this catches a wrong URL before anything is written.
+# Why the model server URL is refused (printed), or nothing (status 0). URL parsers disagree on user info, backslashes,
+# percent-encoding and numbers not written as four plain decimals, so those are refused; the host is then read with
+# python3's urllib.parse. A name is resolved here, and every address it has must be private. The app checks the address
+# again whenever it connects; this catches a wrong URL before anything is written.
 model_url_refusal() {
-  local url="$1" rest host addrs a
-  case "$url" in http://*|https://*) ;; *) echo "it must start with http:// or https://"; return 1 ;; esac
-  rest="${url#*://}"; rest="${rest%%/*}"; rest="${rest##*@}"
-  if [[ "$rest" == \[* ]]; then host="${rest#[}"; host="${host%%]*}"; else host="${rest%%:*}"; fi
-  [[ -n "$host" ]] || { echo "it names no host"; return 1; }
-  if [[ "$host" =~ ^[0-9.]+$ || "$host" == *:* ]]; then
+  local url="$1" host addrs a
+  host="$(python3 -I -c '
+import re, sys
+from urllib.parse import urlsplit
+def refuse(why):
+    print(why)
+    sys.exit(1)
+url = sys.argv[1]
+if not re.fullmatch(r"[\x21-\x7e]+", url) or "\\" in url or "@" in url:
+    refuse("it may hold only printable ASCII, with no space, backslash or @ (no user name or password)")
+authority = re.match(r"(?i)https?://([^/?#]*)", url)
+if authority is None:
+    refuse("it must start with http:// or https://")
+if not authority.group(1) or "%" in authority.group(1):
+    refuse("its host must be written out, with no percent-encoding or zone")
+try:
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    parts.port
+except ValueError:
+    refuse("its host or port does not parse")
+host = host[:-1] if host.endswith(".") else host
+if ":" not in host:
+    if re.fullmatch(r"0x[0-9a-f]*|[0-9]+", host.split(".")[-1]) \
+            and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", host):
+        refuse("write its address as four decimal numbers without leading zeros")
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host):
+        refuse("it names no valid host")
+print(host)
+' "$url" 2>/dev/null)" || { echo "${host:-it could not be checked: python3 is needed on this host}"; return 1; }
+  if [[ "$host" == *:* || "$host" =~ ^[0-9.]+$ ]]; then
     addrs="$host"
   else
     addrs="$(resolve_model_host "$host")"
     [[ -n "$addrs" ]] || { echo "${host} does not resolve on this host, so its address cannot be checked; use its private IP"; return 1; }
   fi
   for a in $addrs; do
-    is_private_model_address "$a" || { echo "${host} is not on a private network (${a}); the model server must be reached on a private address"; return 1; }
+    private_model_address "$a" || { echo "${host} is not on a private network (${a}); the model server must be reached on a private address"; return 1; }
   done
   return 0
 }
@@ -852,35 +900,53 @@ fi
 LOCAL_LLM_SERVER_UID=10001
 
 apply_ai_mode() {
-  [[ -n "$CLI_AI_MODE" ]] || return 0
+  local mode="$CLI_AI_MODE" url="$CLI_MODEL_URL" key threads cpus key_file gid
+  if [[ -z "$mode" ]]; then
+    # No --ai-mode: the mode this install was given is applied again, with the model server it was given.
+    mode="$(ai_mode_floor)"
+    [[ -n "$mode" ]] || return 0
+    url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+    [[ "$url" == "http://local-llm:8080/v1" ]] && url=""
+  fi
+  # The bundled server reads its key with this group: checked before anything is written.
+  if [[ "$mode" == cpu && -z "$url" ]]; then
+    if [[ "$(id -u)" == 0 ]]; then
+      gid="$LOCAL_LLM_SERVER_UID"
+    else
+      gid="${LOCAL_LLM_GID:-$(id -g)}"
+      group_is_only_mine "$gid" || die "The local model's key would be readable by group ${gid}, which other accounts share, \
+which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
+user, 0600), or set LOCAL_LLM_GID to a group only you are in."
+    fi
+  fi
   PIPESHUB_AI_MODE="$(ai_mode_floor)"
   export PIPESHUB_AI_MODE
   persist_env_var PIPESHUB_AI_MODE "$PIPESHUB_AI_MODE"
-  if [[ "$CLI_AI_MODE" == cloud ]]; then
+  if [[ "$mode" == cloud ]]; then
     persist_env_var PIPESHUB_LOCAL_LLM_URL ""
     success "AI mode: cloud (the admin chooses the models)"
     return 0
   fi
-  persist_env_var PIPESHUB_PRIVATE_AI_MODES true
-  if [[ -n "$CLI_MODEL_URL" ]]; then
-    # The app sends this key to that URL alone; .env is 0600.
-    persist_env_var PIPESHUB_LOCAL_LLM_URL "$CLI_MODEL_URL"
-    persist_env_var LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
-    local root="${CLI_MODEL_URL%/}"; root="${root%/v1}"
+  # Turned on by --ai-mode; applying the saved mode again keeps whatever the admin set since.
+  [[ -n "$CLI_AI_MODE" ]] && persist_env_var PIPESHUB_PRIVATE_AI_MODES true
+  if [[ -n "$url" ]]; then
+    # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
+    persist_env_var PIPESHUB_LOCAL_LLM_URL "$url"
+    [[ -n "$CLI_MODEL_KEY_FILE" ]] && persist_env_var LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+    local root="${url%/}"; root="${root%/v1}"
     if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
-      success "The model server at ${CLI_MODEL_URL} answers its health check"
+      success "The model server at ${url} answers its health check"
     else
-      warn "The model server at ${CLI_MODEL_URL} does not answer yet (firewall, or still loading); the app retries."
+      warn "The model server at ${url} does not answer yet (firewall, or still loading); the app retries."
     fi
-    success "AI mode: ${CLI_AI_MODE}, with the model server at ${CLI_MODEL_URL} (add it in Workspace -> AI Models as an OpenAI-compatible model at that URL, declared local)"
+    success "AI mode: ${mode}, with the model server at ${url} (add it in Workspace -> AI Models as an OpenAI-compatible model at that URL, declared local)"
     return 0
   fi
-  if [[ "$CLI_AI_MODE" != cpu ]]; then
+  if [[ "$mode" != cpu ]]; then
     persist_env_var PIPESHUB_LOCAL_LLM_URL ""
-    success "AI mode: ${CLI_AI_MODE}. Add your GPU model server in Workspace -> AI Models, declared local."
+    success "AI mode: ${mode}. Add your GPU model server in Workspace -> AI Models, declared local."
     return 0
   fi
-  local key threads cpus key_file gid
   # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
   # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
   key_file="${SCRIPT_DIR}/local-ai/api-key"
@@ -891,14 +957,13 @@ apply_ai_mode() {
   mkdir -p "${SCRIPT_DIR}/local-ai"
   (umask 077 && printf '%s\n' "$key" > "$key_file")
   # The server runs as its own user (LOCAL_LLM_SERVER_UID), never a login user, whose shell could signal it. As root
-  # the key file goes to that user, 0600; otherwise (no chown) it stays the installer's, 0640, and the server runs
-  # with the installer's group to read it.
+  # the key file goes to that user, 0600; otherwise it stays the installer's, 0640, readable by a group only the
+  # installer is in (checked above), which the server runs with.
   if [[ "$(id -u)" == 0 ]]; then
-    gid="$LOCAL_LLM_SERVER_UID"
     chown "${LOCAL_LLM_SERVER_UID}:${gid}" "$key_file"
     chmod 600 "$key_file"
   else
-    gid="$(id -g)"
+    chgrp "$gid" "$key_file" || die "Cannot give the local model's key file to group ${gid}."
     chmod 640 "$key_file"
   fi
   persist_env_var LOCAL_LLM_GID "$gid"
@@ -3565,6 +3630,19 @@ if ! ${SKIP_WIZARD:-false}; then
   # model endpoints reach internal addresses again without anyone noticing.
   PIPESHUB_BLOCK_PRIVATE_ADDRESSES="$(get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES "${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}")"
 
+  # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, and the model
+  # server's URL, key, key file, group and size. Saved values only, so that changing the mode takes --ai-mode;
+  # apply_ai_mode applies it again.
+  AI_MODE_ENV_LINES=""
+  for _k in PIPESHUB_AI_MODE PIPESHUB_PRIVATE_AI_MODES PIPESHUB_LOCAL_LLM_URL LOCAL_LLM_API_KEY LOCAL_LLM_API_KEY_FILE \
+            LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
+            LOCAL_LLM_MEMORY_LIMIT; do
+    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+      AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
+    fi
+  done
+  [[ -n "$AI_MODE_ENV_LINES" ]] && AI_MODE_ENV_LINES="# ── Private AI mode (install.sh --ai-mode) ──"$'\n'"${AI_MODE_ENV_LINES}"
+
   # App container memory. An explicit APP_MEMORY_LIMIT always wins -- from the
   # environment for scripted installs, or from an existing .env so
   # --reconfigure never silently resizes a tuned deployment. Only a fresh
@@ -3788,6 +3866,8 @@ $(optional_env_line APP_MEMSWAP_LIMIT "$APP_MEMSWAP_LIMIT" "16G")
 # Set to true when organisations that don't trust each other share this deployment:
 # AI model endpoints on private or internal addresses are then refused.
 $(optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES "$PIPESHUB_BLOCK_PRIVATE_ADDRESSES" "true")
+
+${AI_MODE_ENV_LINES}
 
 # ── Qdrant ───────────────────────────────────────────────────────────────────
 QDRANT_API_KEY=${QDRANT_API_KEY}

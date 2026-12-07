@@ -36,32 +36,48 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-# 0-255, as a number.
-octet() { [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 <= 255 )); }
+# Whether an address may serve a Private AI mode's model to another machine: RFC 1918, carrier-grade NAT (100.64/10)
+# or IPv6 unique-local (fc00::/7), written plainly (IPv4 as four decimal numbers without leading zeros, no IPv6 zone).
+# Loopback and link-local cannot be reached from another machine, a cloud metadata address never serves a model, and
+# anything public would leave the network. install.sh and model-server/install-model-server.sh hold the same copy.
+private_model_address() {
+  python3 -I -c '
+import ipaddress, re, sys
+text = sys.argv[1]
+try:
+    ip = ipaddress.ip_address(text)
+except ValueError:
+    sys.exit(1)
+if ip.version == 4 and not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", text):
+    sys.exit(1)
+if ip.version == 6:
+    if getattr(ip, "scope_id", None):
+        sys.exit(1)
+    ip = ip.ipv4_mapped or ip
+private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
+metadata = {ipaddress.ip_address(a) for a in ("100.100.100.200", "fd00:ec2::254")}
+sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for n in private) else 1)
+' "$1" 2>/dev/null
+}
 
-# Whether an address PipesHub may call on another host: RFC 1918, carrier-grade NAT (100.64/10) or IPv6 unique-local.
-# Loopback, link-local, wildcard and public addresses are not: another machine cannot reach the first three, and the
-# last would put the model on the internet.
-is_private_address() {
-  local ip="$1" a b c d
-  if [[ "$ip" == *:* ]]; then
-    case "$(printf '%s' "$ip" | tr 'A-F' 'a-f')" in fc*:*|fd*:*) return 0 ;; *) return 1 ;; esac
-  fi
-  IFS=. read -r a b c d <<<"$ip"
-  octet "${a:-x}" && octet "${b:-x}" && octet "${c:-x}" && octet "${d:-x}" || return 1
-  [[ "$ip" == "$a.$b.$c.$d" ]] || return 1
-  a=$((10#$a)) b=$((10#$b))
-  (( a == 10 )) && return 0
-  (( a == 172 && b >= 16 && b <= 31 )) && return 0
-  (( a == 192 && b == 168 )) && return 0
-  (( a == 100 && b >= 64 && b <= 127 )) && return 0
-  return 1
+# Whether group $1 may read the model server's key: this user is in it, no other account is (as a member or by its
+# primary group), and it is no common group. A group that cannot be looked up counts as shared.
+# shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
+group_is_only_mine() {
+  local gid="$1" me line m
+  me="$(id -un)" || return 1
+  [[ " $(id -G) " == *" ${gid} "* ]] || return 1
+  line="$(getent group "$gid" 2>/dev/null)" || return 1
+  case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
+  for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
+  getent passwd 2>/dev/null | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  return 0
 }
 
 first_private_ipv4() {
   local ip
   for ip in $(hostname -I 2>/dev/null || true); do
-    if is_private_address "$ip"; then printf '%s' "$ip"; return 0; fi
+    if private_model_address "$ip"; then printf '%s' "$ip"; return 0; fi
   done
   return 1
 }
@@ -74,15 +90,28 @@ case "$mode" in
   *) die "--mode must be cpu, gpu_small or gpu_large, not '${mode}'" ;;
 esac
 
+command -v python3 >/dev/null 2>&1 || die "python3 is needed to check the bind address; install it and run this again"
 if [[ -z "$bind" ]]; then
   bind="$(first_private_ipv4)" || die "no private address found on this machine; pass --bind with the address PipesHub reaches it on"
 fi
-is_private_address "$bind" \
+private_model_address "$bind" \
   || die "refusing to bind to ${bind}: the model server listens only on a private-network address (10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7)"
 [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || die "--port must be a number from 1 to 65535"
 
 threads="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 16)"
 models_dir="${models_dir:-./models}"
+
+# The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
+# goes to that user, 0600. Otherwise it stays the installer's, 0640, and the server runs with a group that may read it:
+# MODEL_SERVER_GID, else the installer's own, and only if no one else is in that group.
+if [[ "$(id -u)" == 0 ]]; then
+  server_gid=10001
+else
+  server_gid="${MODEL_SERVER_GID:-$(id -g)}"
+  group_is_only_mine "$server_gid" || die "the key would be readable by group ${server_gid}, which other accounts share, \
+which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the server's own user, \
+0600), or set MODEL_SERVER_GID to a group only you are in."
+fi
 
 umask 077
 mkdir -p "${here}/secrets"
@@ -91,14 +120,11 @@ if [[ ! -s "$KEY_FILE" ]]; then
   printf '%s\n' "$key" > "$KEY_FILE"
   unset key
 fi
-# The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
-# goes to that user, 0600; otherwise it stays the installer's, 0640, and the server runs with the installer's group.
 if [[ "$(id -u)" == 0 ]]; then
-  server_gid=10001
   chown "10001:${server_gid}" "$KEY_FILE"
   chmod 600 "$KEY_FILE"
 else
-  server_gid="$(id -g)"
+  chgrp "$server_gid" "$KEY_FILE" || die "cannot give the key file to group ${server_gid}"
   chmod 640 "$KEY_FILE"
 fi
 

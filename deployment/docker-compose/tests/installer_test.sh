@@ -2471,6 +2471,22 @@ echo "== The Qdrant walk runs after image verification and before anything start
     || fail "the walk runs before MongoDB's fixes in each launch path (walks $walks, mongo $mongos)"
 )
 
+# A getent stand-in for the key-group check, in DIR/bin: group GID is NAME with MEMBERS (comma separated), and the
+# accounts are this user (primary group: the installer's) plus OTHERS (passwd lines). Anything else goes to getent.
+group_shim() { # dir name members [others]
+  local real; real="$(command -v getent 2>/dev/null || echo /usr/bin/getent)"
+  mkdir -p "$1/bin"
+  cat >"$1/bin/getent" <<EOF
+#!/bin/sh
+case "\$1" in
+  group) echo "$2:x:\$2:$3" ;;
+  passwd) echo "$(id -un):x:$(id -u):$(id -g)::/home/me:/bin/sh"; [ -z "${4:-}" ] || echo "${4:-}" ;;
+  *) exec "$real" "\$@" ;;
+esac
+EOF
+  chmod +x "$1/bin/getent"
+}
+
 # --ai-mode cpu: the install is held to cpu, starts the bundled local model server (profile local-ai) with a key of
 # its own, and the server's command keeps the flags that keep conversations' cached prompts apart. Another --ai-mode
 # run keeps the key; cloud takes the floor off and the server's profile with it.
@@ -2480,6 +2496,8 @@ echo "== The Qdrant walk runs after image verification and before anything start
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho "model script ran $1" >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
   chmod +x "$work/scripts/local-ai-model.sh"
+  # The installer's group is its own here (as on most Linux hosts), so the key may be group-readable.
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
   printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' >"$work/.env"
   (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
     && pass "--ai-mode cpu exits 0" || fail "--ai-mode cpu exits 0"
@@ -2551,18 +2569,58 @@ echo "== The Qdrant walk runs after image verification and before anything start
 # The model server on another machine (--model-url): only a private address is accepted, before anything is
 # written; the key comes from its file and is never printed; this host then starts no model server of its own.
 (
-  fns="$(extract_fn is_private_model_address "$INNER_INSTALLER"; extract_fn model_url_refusal "$INNER_INSTALLER")"
+  fns="$(extract_fn private_model_address "$INNER_INSTALLER"; extract_fn model_url_refusal "$INNER_INSTALLER")"
   eval "$fns"
   resolve_model_host() { case "$1" in model.internal) echo 10.2.3.4 ;; mixed.example) printf '10.2.3.4\n34.1.2.3\n' ;; public.example) echo 34.1.2.3 ;; esac; }
   for url in http://10.1.2.3:8080/v1 http://172.20.0.9:8080/v1 http://192.168.7.7/v1 https://100.70.0.1:8443/v1 \
-             "http://[fd12::9]:8080/v1" http://model.internal:8080/v1; do
+             "http://[fd12::9]:8080/v1" "http://[fc00::1]/v1" "http://[fdff:ffff::1]/v1" "http://[::ffff:10.0.0.1]/v1" \
+             http://model.internal:8080/v1 HTTP://10.0.0.1/v1 http://10.0.0.1./v1; do
     model_url_refusal "$url" >/dev/null && pass "--model-url $url is accepted" || fail "--model-url $url is accepted"
   done
+  # The text a URL parser reads differently (user info, fragment, backslash), octal or leading-zero numbers, and
+  # IPv6 outside fc00::/7 that merely starts with fc or fd.
   for url in http://8.8.8.8:8080/v1 https://public.example/v1 http://mixed.example:8080/v1 http://unresolved.example/v1 \
              http://127.0.0.1:8080/v1 http://localhost:8080/v1 http://169.254.169.254/v1 "http://[2001:db8::1]/v1" \
-             ftp://10.1.2.3/v1 http://user@8.8.8.8/v1; do
+             ftp://10.1.2.3/v1 http://user@8.8.8.8/v1 "http://8.8.8.8#@10.0.0.1/v1" "http://8.8.8.8?@10.0.0.1/v1" \
+             'http://8.8.8.8\@10.0.0.1/v1' http://10.0.0.1@8.8.8.8/v1 http://10.0.0.1:80@evil.example/v1 \
+             http://10.0.0.1%2f@8.8.8.8/ http://010.0.0.1:8080/v1 http://0172.016.0.1/v1 http://10.0.0.01/v1 \
+             "http://[fc::1]:8080/v1" "http://[fd::]:8080/v1" "http://[fc0::1]/v1" "http://[fe80::1]/v1" \
+             "http://[::1]/v1" "http://[::a00:1]/v1" "http://[::ffff:8.8.8.8]/v1" "http://[fd00:ec2::254]/v1" \
+             http://100.100.100.200/v1 "http://[fd12::1%25eth0]/v1" http://10.0.0.1:99999/v1 "http://10.0.0.1 /v1"; do
     model_url_refusal "$url" >/dev/null && fail "--model-url $url is refused" || pass "--model-url $url is refused"
   done
+)
+# Against every row of the app's locality cases: the installer never accepts a URL the app would not call local.
+# It accepts every one the app does, except those it is stricter on by design: loopback (the app container itself,
+# not another machine), numbers not written as four plain decimals, user info, and a URL without its scheme.
+# Names are resolved here (the app reads the text only): the stand-in resolves them as the real world would.
+(
+  eval "$(extract_fn private_model_address "$INNER_INSTALLER"; extract_fn model_url_refusal "$INNER_INSTALLER")"
+  resolve_model_host() {
+    case "$1" in
+      localhost|*.localhost) echo 127.0.0.1 ;;
+      *metadata*|*instance-data*) echo 169.254.169.254 ;;
+      *.com) echo 8.8.8.8 ;;
+      *) echo 10.0.0.5 ;;
+    esac
+  }
+  stricter=$'localhost:11434\nhttp://localhost:11434\nhttp://LOCALHOST.\nhttp://127.0.0.1:8080/v1\nhttp://127.0.0.1.\nhttp://127.1\nhttp://2130706433\nhttp://0x7f000001\nhttp://0x7f.1\nhttp://0177.0.0.1\nhttp://012.01.02.03/v1\nhttp://0144.0100.00.01/v1\nhttp://0300.0250.01.01\nhttp://0254.037.0377.0377\nHTTP://0177.0.0.1:65535\nhttp://user@0177.00.00.01:8080/\nhttp://[::1]:8000\nhttp://[::ffff:127.0.0.1]\nhttp://10.1.1\nhttp://app.localhost\nhttp://user@10.0.0.1'
+  rows="$(python3 -I -c 'import json,sys
+for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if r["local"] else "0") + "\t" + r["input"])' \
+    "$REPO_ROOT/contracts/ai-mode/locality-cases.json")"
+  n=0 bad=""
+  while IFS=$'\t' read -r local input; do
+    n=$((n + 1))
+    if model_url_refusal "$input" >/dev/null 2>&1; then got=1; else got=0; fi
+    want="$local"
+    if printf '%s\n' "$stricter" | grep -qxF -- "$input"; then
+      [[ "$local" == 1 ]] || bad="${bad} [listed as stricter but the app refuses it too: ${input}]"
+      want=0
+    fi
+    [[ "$got" == "$want" ]] || bad="${bad} [${input}: installer $got, expected $want]"
+  done <<<"$rows"
+  (( n > 100 )) && pass "the locality cases are read ($n rows)" || fail "the locality cases are read ($n rows)"
+  [[ -z "$bad" ]] && pass "--model-url agrees with the app's locality cases" || fail "--model-url agrees with the app's locality cases:$bad"
 )
 (
   work="$TMP_ROOT/model-url"; mkdir -p "$work/scripts"
@@ -2592,6 +2650,95 @@ echo "== The Qdrant walk runs after image verification and before anything start
   check "--model-url needs a key file" "$out" "--model-url needs --model-key-file"
   out="$(cd "$work" && bash ./install.sh --model-url http://10.1.2.3:8080/v1 --model-key-file model.key --yes --print-env-only 2>&1)"
   check "--model-url needs a Private --ai-mode" "$out" "--model-url needs --ai-mode cpu, gpu_small or gpu_large"
+)
+
+# A re-run without --ai-mode keeps every Private AI mode setting, --reconfigure included (it rewrites .env): the mode,
+# the switch, the server's URL, key, key file and group, its tuned size, and the local-ai profile. The saved mode is applied again: a lost key file is
+# written again with the same key.
+ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOCAL_LLM_[A-Z_]+)='
+(
+  work="$TMP_ROOT/ai-mode-keep"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "a new --ai-mode cpu install exits 0" || fail "a new --ai-mode cpu install exits 0"
+  # The admin's own edits: a bigger server and the key file's place.
+  sed -i.orig 's/^LOCAL_LLM_SLOTS=.*/LOCAL_LLM_SLOTS=3/' "$work/.env" && rm -f "$work/.env.orig"
+  printf 'LOCAL_LLM_API_KEY_FILE=./local-ai/api-key\n' >>"$work/.env"
+  before="$(grep -E "$ai_keys" "$work/.env" | sort)"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | cut -d= -f2-)"
+  for run in --reconfigure "" --reconfigure; do
+    label="a re-run${run:+ with $run}"
+    rm -f "$work/local-ai/api-key"
+    out="$(cd "$work" && bash ./install.sh $run --yes --print-env-only </dev/null 2>&1)" \
+      && pass "$label exits 0" || fail "$label exits 0"
+    check_exact "$label keeps every Private AI mode setting" "$(grep -E "$ai_keys" "$work/.env" | sort)" "$before"
+    check "$label keeps the local-ai profile" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," ",local-ai,"
+    [[ "$out" != *"$key"* ]] && pass "$label never prints the key" || fail "$label never prints the key"
+  done
+  check_exact "a re-run writes a lost key file again, with the same key" "$(cat "$work/local-ai/api-key" 2>/dev/null)" "$key"
+)
+(
+  work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  secret="remote-key-$(printf '%s' "$RANDOM$RANDOM")"
+  printf '%s\n' "$secret" >"$work/model.key"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key \
+    --yes --print-env-only </dev/null >/dev/null 2>&1) && pass "a new remote-server install exits 0" || fail "a new remote-server install exits 0"
+  before="$(grep -E "$ai_keys" "$work/.env" | sort)"
+  check "the remote-server install has its URL" "$before" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
+  out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" \
+    && pass "--reconfigure of a remote-server install exits 0" || fail "--reconfigure of a remote-server install exits 0"
+  check_exact "--reconfigure keeps the remote server's URL, key and mode" "$(grep -E "$ai_keys" "$work/.env" | sort)" "$before"
+  [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
+    && pass "--reconfigure of a remote-server install starts no local one" || fail "--reconfigure of a remote-server install starts no local one"
+  [[ ! -e "$work/local-ai/api-key" && ! -f "$work/model.log" ]] \
+    && pass "--reconfigure of a remote-server install writes no local key and downloads no model" \
+    || fail "--reconfigure of a remote-server install writes no local key and downloads no model"
+  [[ "$out" != *"$secret"* ]] && pass "--reconfigure never prints the remote key" || fail "--reconfigure never prints the remote key"
+)
+
+# Not as root, the key file is readable by the server's group (the installer's). Only a group no one else is in may
+# read it: a shared or common group, one this user is not in, or one that cannot be checked is refused, before the
+# key is written, with the two ways out (sudo, or LOCAL_LLM_GID).
+(
+  work="$TMP_ROOT/ai-mode-group"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
+  chmod +x "$work/scripts/local-ai-model.sh"
+  base_env='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  refused() { # desc name members others [env]
+    rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
+    group_shim "$work" "$2" "$3" "${4:-}"
+    out="$(cd "$work" && env PATH="$work/bin:$PATH" ${5:-} bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+      && fail "$1 is refused" || check "$1 is refused" "$out" "Re-run with sudo"
+    check "$1: the refusal names LOCAL_LLM_GID" "$out" "LOCAL_LLM_GID"
+    [[ ! -e "$work/local-ai/api-key" && "$(cat "$work/.env")" != *"LOCAL_LLM_API_KEY="* ]] \
+      && pass "$1: no key is written" || fail "$1: no key is written"
+  }
+  refused "a primary group with other members" devs "$(id -un),alice"
+  refused "a primary group another account also has" devs "" "carol:x:4242:$(id -g)::/home/carol:/bin/sh"
+  refused "a common primary group (users)" users ""
+  refused "a common primary group (staff)" staff ""
+  refused "a LOCAL_LLM_GID this user is not in" "$(id -un)" "" "" "LOCAL_LLM_GID=4242"
+  rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
+  mkdir -p "$work/bin"; printf '#!/bin/sh\nexit 2\n' >"$work/bin/getent"; chmod +x "$work/bin/getent"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a group that cannot be checked is refused" || check "a group that cannot be checked is refused" "$out" "Re-run with sudo"
+  rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
+  group_shim "$work" "$(id -un)" "$(id -un)"
+  (cd "$work" && PATH="$work/bin:$PATH" LOCAL_LLM_GID="$(id -g)" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "a group only this user is in is accepted" || fail "a group only this user is in is accepted"
+  key_mode="$(stat -c %a "$work/local-ai/api-key" 2>/dev/null || stat -f %Lp "$work/local-ai/api-key")"
+  check_exact "a group only this user is in may read the key (0640)" "$key_mode" "640"
+  check "the server runs with that group" "$(cat "$work/.env")" "LOCAL_LLM_GID=$(id -g)"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

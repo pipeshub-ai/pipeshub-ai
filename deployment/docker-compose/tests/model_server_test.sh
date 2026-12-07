@@ -41,6 +41,25 @@ copy() {
   echo "$work/model-server"
 }
 
+# A getent stand-in for the key-group check, in DIR: group GID is NAME with MEMBERS, and the accounts are this user
+# (primary group: the installer's) plus OTHERS (a passwd line).
+group_shim() { # dir name members [others]
+  local real; real="$(command -v getent 2>/dev/null || echo /usr/bin/getent)"
+  mkdir -p "$1"
+  cat >"$1/getent" <<EOF
+#!/bin/sh
+case "\$1" in
+  group) echo "$2:x:\$2:$3" ;;
+  passwd) echo "$(id -un):x:$(id -u):$(id -g)::/home/me:/bin/sh"; [ -z "${4:-}" ] || echo "${4:-}" ;;
+  *) exec "$real" "\$@" ;;
+esac
+EOF
+  chmod +x "$1/getent"
+}
+# The installer's group is its own in the runs below (as on most Linux hosts), so the key may be group-readable.
+group_shim "$TMP_ROOT/own-group" "$(id -un)" ""
+PATH="$TMP_ROOT/own-group:$PATH"
+
 # --mode cpu on a private address: settings, key, output.
 (
   dir="$(copy cpu)"
@@ -114,6 +133,53 @@ copy() {
   check "an unknown mode is refused" "$out" "--mode must be cpu, gpu_small or gpu_large"
   out="$(bash "$dir/install-model-server.sh" --bind 10.0.0.5 --print-env-only 2>&1)"
   check "the mode is required" "$out" "--mode is required"
+)
+
+# Octal or leading-zero numbers, IPv6 that merely starts with fc or fd, mapped, compatible, link-local, zoned and
+# metadata addresses are refused; any address in fc00::/7 is accepted.
+(
+  dir="$(copy bind-strict)"
+  for addr in 010.0.0.1 0172.016.0.1 10.0.0.01 10.1.1 0x0a000001 fc::1 fd:: fc0::1 fe80::1 fe80::1%eth0 ::1 ::a00:1 \
+              ::ffff:8.8.8.8 fd00:ec2::254 100.100.100.200 "10.0.0.1 " " 10.0.0.1"; do
+    out="$(bash "$dir/install-model-server.sh" --mode cpu --bind "$addr" --print-env-only 2>&1)" \
+      && fail "--bind '$addr' is refused" || check "--bind '$addr' is refused" "$out" "refusing to bind to"
+  done
+  for addr in fc00::1 fdff:ffff::1 fd12:3456::1; do
+    bash "$dir/install-model-server.sh" --mode cpu --bind "$addr" --print-env-only >/dev/null 2>&1 \
+      && pass "--bind $addr is accepted" || fail "--bind $addr is accepted"
+  done
+)
+
+# Not as root, the key file is readable by the server's group. Only a group no one else is in may read it: a shared
+# or common group, or one this user is not in, is refused before the key is written, with the two ways out.
+(
+  for c in "a primary group with other members|devs|$(id -un),alice|" \
+           "a primary group another account also has|devs||carol:x:4242:$(id -g)::/home/carol:/bin/sh" \
+           "a common primary group (users)|users||" "a common primary group (staff)|staff||"; do
+    IFS='|' read -r desc name members others <<<"$c"
+    dir="$(copy "group-$RANDOM")"
+    group_shim "$dir/bin" "$name" "$members" "$others"
+    out="$(PATH="$dir/bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
+      && fail "$desc is refused" || check "$desc is refused" "$out" "Re-run with sudo"
+    check "$desc: the refusal names MODEL_SERVER_GID" "$out" "MODEL_SERVER_GID"
+    [[ ! -e "$dir/secrets/api-key" && ! -e "$dir/.env" ]] && pass "$desc: nothing is written" || fail "$desc: nothing is written"
+  done
+  dir="$(copy group-not-mine)"
+  out="$(MODEL_SERVER_GID=4242 bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
+    && fail "a MODEL_SERVER_GID this user is not in is refused" || check "a MODEL_SERVER_GID this user is not in is refused" "$out" "MODEL_SERVER_GID"
+  dir="$(copy group-mine)"
+  MODEL_SERVER_GID="$(id -g)" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only >/dev/null 2>&1 \
+    && pass "a MODEL_SERVER_GID only this user is in is accepted" || fail "a MODEL_SERVER_GID only this user is in is accepted"
+  check "the server runs with that group" "$(cat "$dir/.env" 2>/dev/null)" "MODEL_SERVER_GID=$(id -g)"
+)
+
+# The two installers share the private-address rule and the key-group rule word for word.
+(
+  extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
+  for fn in private_model_address group_is_only_mine; do
+    a="$(extract_fn "$fn" "$SERVER_DIR/install-model-server.sh")"; b="$(extract_fn "$fn" "$COMPOSE_DIR/install.sh")"
+    [[ -n "$a" && "$a" == "$b" ]] && pass "$fn is the same in both installers" || fail "$fn is the same in both installers"
+  done
 )
 
 # The Compose file.

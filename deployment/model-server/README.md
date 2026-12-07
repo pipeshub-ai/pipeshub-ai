@@ -25,7 +25,7 @@ the image and the model are downloaded.
 
 ## Install
 
-On the model machine, from a checkout of this repository (the package uses `deployment/docker-compose/scripts/local-ai-model.sh` to download and check the model):
+On the model machine (it needs Docker, `curl` and `python3`), from a checkout of this repository (the package uses `deployment/docker-compose/scripts/local-ai-model.sh` to download and check the model):
 
 ```bash
 cd deployment/model-server
@@ -42,7 +42,10 @@ The script:
 - refuses a `--bind` address that is not private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7): a public,
   wildcard (`0.0.0.0`), loopback or link-local address is refused. Without `--bind` it takes the machine's first
   private IPv4 address;
-- generates the API key once into `secrets/api-key` (0600) and keeps it on later runs;
+- generates the API key once into `secrets/api-key` and keeps it on later runs. Run as root, the file belongs to the
+  server's own user (10001), 0600. Otherwise it is yours, 0640, readable by your primary group or by
+  `MODEL_SERVER_GID`; the script refuses a group that anyone else is in (or `users`, `staff` and the like), so re-run
+  it with sudo or set `MODEL_SERVER_GID` to a group only you are in;
 - writes `.env` (0600) with the mode's settings, downloads the model and checks its pinned SHA-256, starts the server
   and waits for its health check;
 - prints the URL and the key file's path, never the key.
@@ -54,8 +57,9 @@ cd deployment/docker-compose
 ./install.sh --ai-mode cpu --model-url http://<private ip>:8080/v1 --model-key-file /path/to/api-key
 ```
 
-`install.sh` refuses a URL whose host is not private (an address, or a name that resolves to one) before it writes
-anything, and puts the key in `.env` (0600) as `LOCAL_LLM_API_KEY`. The app sends that key to that URL only. It
+`install.sh` (with `python3` on the PipesHub host) refuses a URL whose host is not private (an address, or a name that
+resolves to one) before it writes anything. It also refuses a URL with a user name or password, a backslash or
+percent-encoding in it, and an IPv4 address not written as four decimal numbers without leading zeros. It puts the key in `.env` (0600) as `LOCAL_LLM_API_KEY`. The app sends that key to that URL only. It
 checks the address again on every connection: a name that later resolves to a public address is refused when it is
 dialled. Then add the model in Workspace → AI Models as an OpenAI-compatible model at the same URL, declared local (any
 key works in the form: the app sends the real one).
