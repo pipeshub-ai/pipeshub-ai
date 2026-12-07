@@ -70,13 +70,23 @@ const NO_LOCAL_MODEL = 'no_local_model';
 /** Opaque name of the stored document: sha256 of its ciphertext, of "" when nothing is stored. */
 export const docDigest = aiModelsDocDigest;
 
-/** Opaque name of a diff against one stored document under one contract version. */
+/**
+ * Opaque name of a diff against one stored document under one contract version, for one requested mode and
+ * overrides: two requests with the same diff but other overrides (one set to its mode's default) store different
+ * settings, so they confirm with different hashes.
+ */
 export function diffHash(
   diff: AiModeDiff,
   digest: string,
+  target: { mode: AiMode; overrides: Overrides },
   contractVersion: number = CONTRACT_VERSION,
 ): string {
-  return canonicalDigest({ contractVersion, diff, docDigest: digest });
+  return canonicalDigest({
+    contractVersion,
+    diff,
+    docDigest: digest,
+    target: { mode: target.mode, overrides: target.overrides },
+  });
 }
 
 /** The mode stored in the document, or null when none (or one this version cannot read) is stored. */

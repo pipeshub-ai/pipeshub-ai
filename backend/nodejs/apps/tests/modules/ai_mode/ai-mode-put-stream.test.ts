@@ -181,6 +181,16 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
   })
 
+  it('refuses a hash previewed for other overrides, even when the diff is the same, and saves nothing', async () => {
+    // 24 is cpu's own rerankTopN: the diff is the same as with no override, but the stored settings would not be.
+    const p = await preview('cpu')
+    const before = kv.values.get(configPaths.aiModels)
+    const r = await put('cpu', p.diffHash, { rerankTopN: 24 })
+    expect(r.status, r.text).to.equal(409)
+    expect(r.json.error.code).to.equal('AI_MODE_DIFF_CHANGED')
+    expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+  })
+
   it('a replay of a confirmed preview after it was applied is refused as changed, not applied twice', async () => {
     const p = await preview('cpu')
     await put('cpu', p.diffHash)
@@ -537,7 +547,7 @@ describe('PUT /ai-mode: keep-alive while the job runs', () => {
     const save = sinon.stub().callsFake(async (_by, expected, encrypted) => kv.compareAndSet(configPaths.aiModels, expected, encrypted))
     const events = { start: sinon.stub().resolves(), publishEvent: sinon.stub().resolves(), stop: sinon.stub().resolves() }
     const handler = updateAiMode(kv as never, save, events as never, buildConfig('http://127.0.0.1:1') as never)
-    const req: any = { user: { userId: ADMIN, orgId: 'o' }, headers: {}, body: { mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: diffHash(diff, digest) } }
+    const req: any = { user: { userId: ADMIN, orgId: 'o' }, headers: {}, body: { mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: diffHash(diff, digest, { mode: 'cpu', overrides: {} }) } }
     // The org comes from the context the auth middleware binds, never from the request user.
     const done = runWithOrgContext(makeOrgContext({ orgId: 'o', userId: ADMIN, kind: 'user', source: 'jwt' }), () =>
       handler(req, res, sinon.stub() as never),

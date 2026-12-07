@@ -149,6 +149,7 @@ describe('AI mode contract (Node half)', () => {
       ciphertext: string | null;
       contractVersion: number;
       diff: unknown;
+      target: { mode: never; overrides: Record<string, boolean | number | string> };
       docDigest: string;
       canonicalDiff: string;
       diffHash: string;
@@ -158,7 +159,7 @@ describe('AI mode contract (Node half)', () => {
       it(c.name, () => {
         expect(docDigest(c.ciphertext)).to.equal(c.docDigest);
         expect(canonicalJson(c.diff)).to.equal(c.canonicalDiff);
-        expect(diffHash(c.diff as never, c.docDigest, c.contractVersion)).to.equal(c.diffHash);
+        expect(diffHash(c.diff as never, c.docDigest, c.target, c.contractVersion)).to.equal(c.diffHash);
       });
     }
   });

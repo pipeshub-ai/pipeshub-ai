@@ -2348,7 +2348,11 @@ components:
             mode: { type: string, enum: [cloud] }
             overrides: { $ref: '#/components/schemas/AiModeCloudOverrides' }
             contractVersion: { type: integer }
-            confirmDiffHash: { type: string, minLength: 1, maxLength: 128 }
+            confirmDiffHash:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: The `diffHash` of the preview being applied, made with this same `mode` and `overrides`.
         - type: object
           additionalProperties: false
           required: [mode, contractVersion, confirmDiffHash]
@@ -2356,7 +2360,11 @@ components:
             mode: { type: string, enum: [cpu, gpu_small, gpu_large] }
             overrides: { $ref: '#/components/schemas/AiModePrivateOverrides' }
             contractVersion: { type: integer }
-            confirmDiffHash: { type: string, minLength: 1, maxLength: 128 }
+            confirmDiffHash:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: The `diffHash` of the preview being applied, made with this same `mode` and `overrides`.
     AiModeDiff:
       type: object
       additionalProperties: false
@@ -83591,7 +83599,8 @@ paths:
       summary: Change the AI mode
       description: |
         Applies the change a preview (`POST /configurationManager/ai-mode/preview`) showed, confirmed by
-        its `diffHash`. Refusals are answered as JSON before anything happens. Every `200` is a
+        its `diffHash`, which binds the previewed diff, settings, mode and overrides: a request with other
+        overrides is refused with `AI_MODE_DIFF_CHANGED`, even when its diff is the same. Refusals are answered as JSON before anything happens. Every `200` is a
         `text/event-stream` (see `AiModeJobEvent`): a request for the mode and overrides already stored,
         with nothing left to re-point, tells the services to reload their models again and is one `done`
         event with `changed: false`, whatever the hash.
@@ -83689,8 +83698,10 @@ paths:
         listed in `blocked`.
         Choosing `cloud` re-points nothing.
 
-        `diffHash` names this diff against the stored settings; pass it as `confirmDiffHash` to
-        `PUT /configurationManager/ai-mode`. `diffHash` and `docDigest` are opaque: do not parse them.
+        `diffHash` names this diff against the stored settings for the requested mode and overrides; pass
+        it as `confirmDiffHash` to `PUT /configurationManager/ai-mode` with the same mode and overrides.
+        Overrides that give the same diff (one set to its mode's default, or left unset) still give
+        different hashes, since they store different settings. `diffHash` and `docDigest` are opaque: do not parse them.
 
         Session only: OAuth access tokens and personal access tokens are refused.
       operationId: previewAiMode

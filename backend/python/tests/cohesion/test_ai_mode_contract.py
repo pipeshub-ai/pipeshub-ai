@@ -186,6 +186,8 @@ def test_digest_cases(case: dict[str, Any]) -> None:
     assert doc_digest == case["docDigest"]
     assert canonical_json(case["diff"]).decode() == case["canonicalDiff"]
     assert (
-        canonical_digest({"contractVersion": case["contractVersion"], "diff": case["diff"], "docDigest": doc_digest})
+        canonical_digest(
+            {"contractVersion": case["contractVersion"], "diff": case["diff"], "docDigest": doc_digest, "target": case["target"]}
+        )
         == case["diffHash"]
     )

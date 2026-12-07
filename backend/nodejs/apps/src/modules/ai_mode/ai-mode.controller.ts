@@ -364,7 +364,11 @@ export const previewAiMode =
       const { diff } = plan(doc, body, env);
       res
         .status(200)
-        .json({ diff, diffHash: diffHash(diff, digest), docDigest: digest });
+        .json({
+          diff,
+          diffHash: diffHash(diff, digest, body),
+          docDigest: digest,
+        });
     } catch (error) {
       next(error);
     }
@@ -536,7 +540,7 @@ export const updateAiMode =
         });
         return;
       }
-      if (diffHash(diff, digest) !== body.confirmDiffHash) {
+      if (diffHash(diff, digest, body) !== body.confirmDiffHash) {
         throw new AiModeError(
           AI_MODE_ERROR_CODES.diffChanged,
           'The AI model settings changed since this preview. Preview the change again.',
@@ -654,7 +658,7 @@ export const updateAiMode =
         ).mutateIfDigest(digest, (fresh) => {
           // The digest pins the document, so this is the diff that was confirmed and checked.
           const again = plan(fresh, body, env).diff;
-          if (diffHash(again, digest) !== body.confirmDiffHash)
+          if (diffHash(again, digest, body) !== body.confirmDiffHash)
             throw new AiModelsDocumentChanged();
           applyRepoints(fresh, again);
           (fresh as Record<string, unknown>).aiMode = {
