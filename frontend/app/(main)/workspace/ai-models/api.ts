@@ -188,7 +188,8 @@ export const AIModelsApi = {
       isReasoning?: boolean;
       isDefault?: boolean;
       contextLength?: number | null;
-      locality?: 'local';
+      /** Omitted keeps the stored mark; null removes it. */
+      locality?: 'local' | null;
     }
   ) => {
     const { data } = await apiClient.put(

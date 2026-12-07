@@ -658,7 +658,8 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: editModel.isDefault ?? false,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
-          ...(local ? { locality: 'local' as const } : {}),
+          // Leaving `locality` out keeps the stored mark, so clearing the box sends null.
+          ...(local ? { locality: 'local' as const } : editModel.locality === 'local' ? { locality: null } : {}),
         });
         if (updated?.details?.forwardingCredentialsCleared) {
           toast.warning(t('workspace.aiModels.configForwardingCredentialsCleared'));
