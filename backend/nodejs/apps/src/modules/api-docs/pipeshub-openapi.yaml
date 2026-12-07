@@ -36211,7 +36211,9 @@ paths:
             empty or over-long `name`, `scopes` not a non-empty list, `expiryDays`
             other than 7, 30, 90 or 365, a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that is not a UUID, or no id at all or more than 50 once duplicates are dropped), or a requested scope the caller
             may not grant a PAT (see above; refused by the service, code
-            `OAUTH_INVALID_SCOPE`).
+            `OAUTH_INVALID_SCOPE`). A request without `scopes` is refused the
+            same way ("No scopes this personal access token may carry") when
+            none of the `MCP_SCOPES` defaults is allowed for the caller's role.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -74906,8 +74908,6 @@ paths:
       operationId: updateMcpInstance
       security:
         - bearerAuth: []
-        - oauth2:
-            - mcp:write
       parameters:
         - $ref: '#/components/parameters/McpInstanceId'
       requestBody:
@@ -74954,7 +74954,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `mcp:write` scope
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance, or a custom `stdio` server was requested and the deployment does not allow them (`MCP_ALLOW_CUSTOM_STDIO`)
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
@@ -76133,8 +76132,6 @@ paths:
       operationId: updateMcpOAuthConfig
       security:
         - bearerAuth: []
-        - oauth2:
-            - mcp:write
       parameters:
         - $ref: '#/components/parameters/McpInstanceId'
       requestBody:
@@ -76192,7 +76189,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `mcp:write` scope
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
