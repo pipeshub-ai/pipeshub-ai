@@ -92,6 +92,7 @@
         "deployment/docker-compose/integration/docker-compose.integration.servicenow-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.zammad-sim.yml",
+        "deployment/docker-compose/integration/docker-compose.integration.zoom-sim.yml",
         "deployment/docker-compose/integration/docker-compose.integration.zendesk-sim.yml"
       ],
       "localDigest": null,
