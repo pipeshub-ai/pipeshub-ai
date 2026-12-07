@@ -10,8 +10,11 @@ same org, one after another.
 Each scenario records wall time, GitHub calls per endpoint, GraphQL queries, peak RSS
 over the run, time per connector phase, graph calls and time, the longest single data
 source call (the connector gives each one 300 s), and WARNING/ERROR lines. Each checks
-that every record is present and nothing stale, and that every PipesHub user's access
-to every record equals GitHub's.
+that every record is present and nothing stale, and compares PipesHub's access with
+GitHub's: every user against every record on a first or full sync while users x records
+stays within ``S1_FULL_MATRIX_CELLS``; otherwise, and on incremental rounds, a spread
+sample of users against every record and every user against a sample of records (see
+``check``). After the changes round, the edited issues and PRs must carry their new titles.
 
 Stress only (``-m stress`` or ``RUN_STRESS_TESTS=1``): it takes minutes to tens of
 minutes per size. Results go to ``$S1_OUT`` (JSON lines) when set.
@@ -107,7 +110,7 @@ def _new_member(gh: Any, org: Any, i: int) -> Any:  # noqa: ANN401
 def _teams(gh: Any, org: Any, people: list[Any], repos: list[Any]) -> list[Any]:  # noqa: ANN401
     """About one team per 10 members, in trees of root -> 2 children -> 2 grandchildren (three deep). Every
     other root grants each repository (read, then write); members are dealt round robin to 90% of them."""
-    count = max(7, len(people) // 10)
+    count = max(9, len(people) // 10)  # at least 9: the changes round moves a member into teams[8], the second tree
     teams: list[Any] = []
     roots: list[Any] = []
     for t in range(count):
@@ -455,17 +458,21 @@ async def test_org_scale(world: World, backend: str, size: int, base: str) -> No
         row["check"] = await check(world, people, [repo], full=label[0] in "ad")
         emit(row)
         c = row["check"]
-        if row["errors"] or c["records_missing"] or c["records_stale"] or c["over_granted"] or c["under_granted"]:
+        if (row["errors"] or c["records_missing"] or c["records_stale"] or c["over_granted"] or c["under_granted"]
+                or not c["creator_diff_clean"]):
             failures.append(f"{label}: errors={row['errors']} check={c}")
 
     await step("a_first_sync")
     await step("b_incremental_nothing_changed")
 
     # (c) 50 issues and 20 PRs updated, 10 members added, 10 removed, one team membership changed.
+    edited = []
     for issue in list(repo.issues.values())[:50]:
         gh.edit_issue(issue, title=issue.title + " (edited)")
+        edited.append(f"{repo.id}/issues/{issue.number}")
     for pr in list(repo.pulls.values())[:20]:
         gh.edit_pull(pr, title=pr.title + " (edited)")
+        edited.append(f"{repo.id}/pull/{pr.number}")
     added = [_new_member(gh, org, 3 + i) for i in range(10)]  # tier 3: verified-domain email
     for i, u in enumerate(added):
         o["teams"][i % len(o["teams"])].members.add(u.id)
@@ -483,6 +490,10 @@ async def test_org_scale(world: World, backend: str, size: int, base: str) -> No
     people.update(new)
     await add_pipeshub_users(world, list(new))
     await step("c_incremental_after_changes")
+    docs = await world.live_docs()  # presence and staleness say nothing about an edit the incremental sync missed
+    unedited = [k for k in edited if not str(docs.get(k, {}).get("recordName", "")).endswith("(edited)")]
+    if unedited:
+        failures.append(f"c_incremental_after_changes: {len(unedited)} edited records keep their old title: {unedited[:5]}")
     await step("d_full_sync", full=True)
     assert not failures, "\n".join(failures)
 
@@ -518,17 +529,21 @@ async def test_ten_connectors_on_one_org(world: World, backend: str, monkeypatch
         row.update(tag)
         if label.endswith("first"):  # one access pass (after the incremental round): ~10,000 access queries each
             emit(row)
+            if row["errors"]:
+                failures.append(f"{label}: errors={row['errors']}")
             continue
         checks = [await check(w, people, [r], full=False) for w, r in zip(siblings, repos)]
         row["check"] = {k: sum(c[k] for c in checks) for k in
                         ("records_missing", "records_stale", "over_granted", "under_granted", "under_granted_no_email")}
+        row["check"]["creator_diff_clean"] = all(c["creator_diff_clean"] for c in checks)
         row["check"]["over_sample"] = [s for c in checks for s in c["over_sample"]][:5]
         row["check"]["under_sample"] = [s for c in checks for s in c["under_sample"]][:5]
         row["per_connector_user_listing"] = {
             "GET /orgs/{org}/members": row["by_endpoint"].get("GET /orgs/{org}/members", 0) / 10}
         emit(row)
         c = row["check"]
-        if row["errors"] or c["records_missing"] or c["records_stale"] or c["over_granted"] or c["under_granted"]:
+        if (row["errors"] or c["records_missing"] or c["records_stale"] or c["over_granted"] or c["under_granted"]
+                or not c["creator_diff_clean"]):
             failures.append(f"{label}: errors={row['errors']} check={c}")
     for w in siblings[1:]:
         await _destroy_sibling(w)
@@ -591,6 +606,7 @@ async def test_user_sync_beyond_a_thousand(world: World, backend: str, size: int
         row["check"] = await check(world, people, [repo], full=False)
         emit(row)
         c = row["check"]
-        if row["errors"] or c["over_granted"] or c["under_granted"] or c["records_missing"]:
+        if (row["errors"] or c["over_granted"] or c["under_granted"] or c["records_missing"] or c["records_stale"]
+                or not c["creator_diff_clean"]):
             failures.append(f"{label}: errors={row['errors']} check={c}")
     assert not failures, "\n".join(failures)

@@ -7,7 +7,6 @@ delete) off and on.
 import logging
 import os
 from collections.abc import AsyncIterator, Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -75,9 +74,13 @@ async def org(world: World) -> dict[str, Any]:
     return people
 
 
-def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
-    """The scale run takes tens of minutes. backend-matrix fails on any skip, so it is left
-    uncollected, not skipped, unless asked for (``-m stress`` or ``RUN_STRESS_TESTS=1``)."""
-    if collection_path.name != "test_95_scale.py":
-        return None
-    return not (os.environ.get("RUN_STRESS_TESTS") == "1" or "stress" in (config.getoption("-m") or ""))
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """The scale run takes tens of minutes. backend-matrix fails on any skip, so it is deselected, not
+    skipped, unless asked for (``-m stress`` or ``RUN_STRESS_TESTS=1``). Deselected rather than left
+    uncollected: the graph shards name the file explicitly, and pytest collects an explicit file anyway."""
+    if os.environ.get("RUN_STRESS_TESTS") == "1" or "stress" in (config.getoption("-m") or ""):
+        return
+    scale = [i for i in items if i.path.name == "test_95_scale.py"]
+    if scale:
+        config.hook.pytest_deselected(items=scale)
+        items[:] = [i for i in items if i.path.name != "test_95_scale.py"]
