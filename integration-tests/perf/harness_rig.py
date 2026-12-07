@@ -14,6 +14,7 @@ another (a FLUSHALL on the host's shared Redis wiped another stack's config: red
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -43,7 +44,11 @@ stack = _fault_stack()
 
 ORG = stack.ORG
 AGENT = stack.AGENT
-USER_PREFIX = "66f6a6a6a6a6a6a6a6a6"
+USER_PREFIX = "66f6a6a6a6a6"
+# A run's own six hex digits, then a counter: no two users of a run share an id (four random digits did, about once in 500
+# runs of 16 sessions), and another run's users are not this one's.
+_RUN_USERS = f"{USER_PREFIX}{uuid.uuid4().hex[:6]}"
+_USER_COUNT = itertools.count()
 
 
 @dataclass
@@ -65,7 +70,10 @@ class Infra:
 
 def new_user() -> str:
     """A user id of the rig's org; a new one per sample keeps the admission quota and history out of the numbers."""
-    return USER_PREFIX + uuid.uuid4().hex[:4]
+    n = next(_USER_COUNT)
+    if n > 0xFFFFFF:
+        raise RuntimeError("a rig run drew more users than a 24-digit id holds")
+    return f"{_RUN_USERS}{n:06x}"
 
 
 def load1() -> float:

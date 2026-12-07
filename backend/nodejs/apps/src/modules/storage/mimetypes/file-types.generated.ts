@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 4;
+export const REGISTRY_VERSION = 5;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -93,6 +93,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   log: 'text/x-log',
   lz: 'application/lzip',
   m4a: 'audio/x-m4a',
+  markdown: 'text/markdown',
   md: 'text/markdown',
   mdb: 'application/x-msaccess',
   mdx: 'text/mdx',
@@ -206,6 +207,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'kt',
   'kts',
   'log',
+  'markdown',
   'md',
   'mdx',
   'mjs',
@@ -237,5 +239,32 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'yml',
 ];
 
+// Chat attachments: the types a chat message takes through this registry (`chat_max_bytes`).
+export const CHAT_ATTACHMENT_MIME_TO_CANONICAL: Readonly<
+  Record<string, string>
+> = {
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation+xml':
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-powerpoint': 'application/vnd.ms-powerpoint',
+  'application/x-mspowerpoint': 'application/vnd.ms-powerpoint',
+  'application/powerpoint': 'application/vnd.ms-powerpoint',
+  'application/x-ppt': 'application/vnd.ms-powerpoint',
+  'zz-application/zz-winassoc-ppt': 'application/vnd.ms-powerpoint',
+};
+
+export const CHAT_ATTACHMENT_EXTENSION_TO_MIME: Readonly<
+  Record<string, string>
+> = {
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+};
+
+export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 26214400,
+  'application/vnd.ms-powerpoint': 26214400,
+};
+
 export const CONTENT_SHA256 =
-  '5d46a4fb688efcac075a7d8f6d3db19b7d90a50babbf0c9be209ca77025aae2a';
+  'c4194215c379e4b3d07fc02b4042332d6b867d58acf1b4999f1f6755fcd0dfc8';

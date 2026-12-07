@@ -24,7 +24,7 @@ LISTED: tuple[Any, Any, Any] = (["tool"], None, None)
 
 def _server(auth_mode: str = "oauth") -> SimpleNamespace:
     return SimpleNamespace(instance_id="inst-1", name="oa", owner_id="u-1", instance={"authMode": auth_mode},
-                           auth={"oauthTokens": {"access_token": "old"}})
+                           auth={"oauthTokens": {"access_token": "old"}}, replaced_auth=[])
 
 
 def _manager() -> MCPSessionManager:

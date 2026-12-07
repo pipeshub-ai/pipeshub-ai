@@ -34,6 +34,7 @@ from app.modules.retrieval.selection_scope import (
     SelectionScope,
     allowed_filters,
     has_selection,
+    limits_rows,
     resolve_request_scopes,
     resolve_user_key,
     selection_app_ids,
@@ -206,6 +207,18 @@ _WHOLE_WORD_NOTE = (
     "cut-off stem), or only in a record's title or metadata, can be missed there."
 )
 
+# A source that hit the exact-text time limit is a limit of this run, not the
+# user's access: without this the model tells the user their collection is
+# "unavailable" and asks them to restore access. Only for time limits: a source
+# that failed for another reason (an access check that could not run) gets no
+# such promise.
+PATTERN_MATCH_NOT_ACCESS_NOTE = (
+    "A source that hit the time limit is a limit of this search run, not an access problem: "
+    "the semantic search results are not affected. Do not tell the user that such a source "
+    "is unavailable or ask them to restore access; at most say the exact-text check did not finish there."
+)
+
+
 def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") -> str:
     """One paragraph for the tool result when exact-text matching was cut
     short or fell back to scanning files; empty when it looked everything up
@@ -226,7 +239,9 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
     if coverage.timed_out:
         parts.append(f"{len(coverage.timed_out)} source(s) hit the time limit")
     if coverage.failed - coverage.timed_out:
-        parts.append(f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched")
+        parts.append(
+            f"{len(coverage.failed - coverage.timed_out)} source(s) could not be searched this time"
+        )
     if coverage.capped:
         parts.append(f"{len(coverage.capped)} source(s) matched more than could be listed")
     if coverage.index_unverified:
@@ -250,6 +265,8 @@ def render_pattern_match_coverage_note(coverage: "PatternMatchCoverage | None") 
         "Records it did not reach may still contain the exact words, so a record "
         "missing from the keyword matches is not evidence that the text is absent."
     )
+    if coverage.timed_out:
+        note += " " + PATTERN_MATCH_NOT_ACCESS_NOTE
     return f"{note} {scan_note}" if scan_note else note
 
 
@@ -2295,10 +2312,12 @@ async def merge_pattern_match_results(
 
     try:
         scopes: list[SelectionScope] = []
-        if has_selection(filters) or allowed_filters(filters):
-            user_key = await resolve_user_key(graph_provider, user_id, org_id)
-            if not user_key:
-                return []
+        limited = limits_rows(filters) or allowed_filters(filters)
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
+        if limited and not user_key:
+            return []
+        if user_key:
+            # Also for a request with no selection or bound: a scope an edition adds (``extra_request_scopes``) bounds the keyword hits as it bounds a search.
             selection, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filters)
             if selection is not None:
                 scope = tuple(selection.connector_ids)
@@ -2384,7 +2403,7 @@ async def merge_pattern_match_results(
         accessible_records = accessible_records[:max_records]
 
     matches = _best_match_by_vrid(raw_records)
-    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, logger_instance)
+    viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
     results: list[dict] = []
     for rec in accessible_records:
@@ -2424,9 +2443,10 @@ async def _viewer_email_for(
     graph_records: Iterable[dict],
     graph_provider: IGraphDBProvider,
     user_id: str,
+    org_id: str,
     logger_instance: logging.Logger,
 ) -> str | None:
-    """The searcher's email, read only when a record's link waits on it.
+    """The searcher's email (their user node in ``org_id``), read only when a record's link waits on it.
 
     These records come from the graph, not from search, so a shared Gmail
     link still holds the placeholder search fills in for the viewer.
@@ -2434,7 +2454,7 @@ async def _viewer_email_for(
     if not any(USER_EMAIL_PLACEHOLDER in (r.get("webUrl") or "") for r in graph_records):
         return None
     try:
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
+        user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception:
         logger_instance.warning("Pattern match: user unreadable; mail links keep the placeholder", exc_info=True)
         return None

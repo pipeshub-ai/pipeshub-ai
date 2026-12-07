@@ -95,6 +95,7 @@ ENRICHMENT_STOPPED_CONNECTOR_REMOVED = (
     "finished adding extra details such as its topics and categories."
 )
 FOLDER_NOTHING_TO_INDEX = "Folders have no content of their own to index."
+FIELDS_ONLY_NOTHING_TO_INDEX = "Releases and iterations are found by their fields; they have no content of their own to index."
 ENRICHMENT_FAILED = (
     "This file is searchable, but PipesHub couldn't add extra details such as its "
     "topics and categories. Try Reindex to add them."
@@ -230,6 +231,27 @@ PDF_PAGE_LIMIT_NOTE = (
 # The record field for a note on how a record was indexed (shown on a COMPLETED record), kept apart
 # from `reason`, which says why a record or one of its stages was not done.
 INDEXING_NOTE_FIELD = "indexingNote"
+
+
+_UNREADABLE_PAGES_SUFFIX = "could not be fully read and may be missing from search and chat."
+
+
+def unreadable_pages_note(pages: list[int]) -> str:
+    """The note on a record whose OCR read some pages only in part or not at all, naming them as ranges (``1, 3–5``)."""
+    numbers = sorted(set(pages))
+    runs: list[list[int]] = []
+    for number in numbers:
+        if runs and number == runs[-1][-1] + 1:
+            runs[-1].append(number)
+        else:
+            runs.append([number])
+    named = ", ".join(str(run[0]) if len(run) == 1 else f"{run[0]}–{run[-1]}" for run in runs)
+    label = "page" if len(numbers) == 1 else "pages"
+    return f"Text on {label} {named} {_UNREADABLE_PAGES_SUFFIX}"
+
+
+def is_unreadable_pages_note(value: object) -> bool:
+    return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
 
 def partly_indexed_text() -> str:

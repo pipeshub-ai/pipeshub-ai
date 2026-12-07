@@ -5,6 +5,7 @@ import { Box, Flex, Text, Badge, Button } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import {
   WorkspaceRightPanel,
@@ -65,12 +66,9 @@ export function TeamDetailSidebar({
           }),
           duration: 3000,
         }),
-      deleteFailed: () =>
-        addToast({
-          variant: 'error',
-          title: i18n.t('workspace.teams.edit.deleteError', 'Failed to delete team'),
-          duration: 5000,
-        }),
+      deleteFailed: (error: unknown) => {
+        toastApiFailure(error, i18n.t('workspace.teams.edit.deleteError', 'Failed to delete team'));
+      },
     }),
     [addToast, i18n]
   );
@@ -277,6 +275,8 @@ export function TeamDetailSidebar({
               );
               const isCurrentMemberUser = isSameAsCurrentUser(member);
               const canEditRole = isEditMode && !isCurrentMemberUser && !isPendingRemove;
+              const memberName =
+                member.userName?.trim() || member.userEmail?.trim() || member.userId || 'Unknown';
               return (
                 <Flex
                   align="center"
@@ -289,12 +289,7 @@ export function TeamDetailSidebar({
                 >
                   <Box style={{ flex: 1, minWidth: 0 }}>
                     <AvatarCell
-                      name={
-                        member.userName?.trim() ||
-                        member.userEmail?.trim() ||
-                        member.userId ||
-                        'Unknown'
-                      }
+                      name={memberName}
                       email={member.userEmail}
                       avatarSize={28}
                       isSelf={isCurrentMemberUser}
@@ -320,22 +315,28 @@ export function TeamDetailSidebar({
                       </Badge>
                     )}
                     {isEditMode && !isCurrentMemberUser && (
-                      <Text
+                      <Button
+                        variant="ghost"
                         size="1"
+                        color={isPendingRemove ? undefined : 'red'}
                         onClick={() => handleRemoveUser(member.userId)}
-                        style={{
-                          color: isPendingRemove
-                            ? 'var(--accent-11)'
-                            : 'var(--red-11)',
-                          cursor: 'pointer',
-                          fontWeight: 500,
-                          paddingLeft: 4,
-                        }}
+                        aria-label={
+                          isPendingRemove
+                            ? t('workspace.teams.edit.undoRemoveAria', {
+                                name: memberName,
+                                defaultValue: 'Undo removing {{name}}',
+                              })
+                            : t('workspace.teams.edit.removeAria', {
+                                name: memberName,
+                                defaultValue: 'Remove {{name}}',
+                              })
+                        }
+                        style={{ fontWeight: 500, cursor: 'pointer' }}
                       >
                         {isPendingRemove
                           ? t('workspace.teams.edit.undo', 'Undo')
                           : t('workspace.teams.edit.remove', 'Remove')}
-                      </Text>
+                      </Button>
                     )}
                   </Flex>
                 </Flex>

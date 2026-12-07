@@ -26,8 +26,11 @@ from app.services.llm_gateway.embedding_gateway import (
 )
 from app.services.llm_gateway.wire import refused_by_allowance
 from app.utils.aimodels import CredentialsRequiredError
+from app.utils.error_class import failure_reason
 
 _CONCURRENCY_LIMIT = 10
+# Titan's per-image failure message is the model's own text, and there is no exception to classify.
+_TITAN_FAILURE = "the model reported a failure for this image"
 
 
 class BedrockKeysRequiredError(EmbeddingError, CredentialsRequiredError):
@@ -149,9 +152,9 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
                     if failure:
                         if self.logger:
                             self.logger.warning(
-                                f"Bedrock embed failed for index {i}: {failure}"
+                                f"Bedrock embed failed for index {i}: {_TITAN_FAILURE}"
                             )
-                        return ImageEmbeddingResult(index=i, error=str(failure))
+                        return ImageEmbeddingResult(index=i, error=_TITAN_FAILURE)
                     embedding = body.get("embedding")
                     if not embedding:
                         return ImageEmbeddingResult(
@@ -159,9 +162,10 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
                         )
                     return ImageEmbeddingResult(index=i, embedding=list(embedding))
                 except (NoCredentialsError, ClientError) as e:
+                    reason = failure_reason(e)
                     if self.logger:
-                        self.logger.warning(f"Bedrock embed failed for index {i}: {e}")
-                    return ImageEmbeddingResult(index=i, error=str(e))
+                        self.logger.warning(f"Bedrock embed failed for index {i}: {reason}")
+                    return ImageEmbeddingResult(index=i, error=reason)
 
         async def guarded(i: int, image_ref: str) -> ImageEmbeddingResult:
             # One image's unexpected failure must not abort the batch (every other image still gets a result), but a provider's
@@ -173,8 +177,9 @@ class BedrockMultimodalProvider(IMultimodalEmbeddingProvider):
             except Exception as exc:
                 if refused_by_allowance(exc):
                     raise  # the job's send allowance is spent: not one image's failure
+                reason = failure_reason(exc)
                 if self.logger:
-                    self.logger.warning(f"Bedrock embed failed for index {i}: {exc}")
-                return ImageEmbeddingResult(index=i, error=str(exc))
+                    self.logger.warning(f"Bedrock embed failed for index {i}: {reason}")
+                return ImageEmbeddingResult(index=i, error=reason)
 
         return await gather_or_cancel([guarded(i, ref) for i, ref in enumerate(image_base64s)])
