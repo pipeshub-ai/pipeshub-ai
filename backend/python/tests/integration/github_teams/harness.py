@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -474,12 +475,24 @@ class World:
             await self.graph.delete_sync_points_by_connector_id(connector_id=self.connector_id)
             processor, seen = sync_runner._begin_full_sync_run(self.connector, self.connector_id)
         try:
-            await self.connector.run_sync()
+            incomplete: IncompleteSyncError | None = None
+            try:
+                await self.connector.run_sync()
+            except IncompleteSyncError as exc:
+                incomplete = exc  # ran to the end: the runner still settles the full sync, then fails the run
             if seen is not None:
-                assert await sync_runner._unlink_what_full_sync_missed(
+                settled = await sync_runner._unlink_what_full_sync_missed(
                     self.connector, self.connector_id, self.graph, self.logger, seen
-                ), "the unlink after the full sync failed"
+                )
+                if incomplete is None:
+                    assert settled, "the unlink after the full sync failed"
+                elif not settled:
+                    self.pending_full_sync = True  # the one retry an incomplete full sync owes
+            if incomplete is not None:
+                raise incomplete
         except Exception as exc:
+            if full and not isinstance(exc, IncompleteSyncError):
+                self.pending_full_sync = True  # cut short: the runner owes the next sync in full
             await self._drain()
             if index:
                 await self.index()
@@ -580,6 +593,8 @@ class World:
                 issue = repo.issues.get(int(tail))
                 return repo, issue if issue and not issue.deleted and issue.transferred_to is None else None
             if kind == "pull":
+                if not repo.has_pull_requests:  # GitHub hides every pull request (404) while they are off
+                    return repo, None
                 return repo, repo.pulls.get(int(tail))
             tree = self.tree(repo)
             if kind == "blob":
@@ -596,7 +611,7 @@ class World:
                 continue
             items: list[Any] = [i for i in repo.issues.values()
                                 if repo.has_issues and not i.deleted and i.transferred_to is None]
-            items += list(repo.pulls.values())
+            items += list(repo.pulls.values()) if repo.has_pull_requests else []
             for item in items:
                 texts = [item.body or "", *(c.body for c in item.comments)]
                 texts += [c.body for c in getattr(item, "review_comments", [])]
@@ -637,7 +652,7 @@ class World:
                 for issue in (repo.issues.values() if repo.has_issues else ()):
                     if not issue.deleted and issue.transferred_to is None and f"{rid}/issues/{issue.number}" not in docs:
                         out.missing.append(f"issue {repo.name}#{issue.number}")
-                for pr in repo.pulls.values():
+                for pr in (repo.pulls.values() if repo.has_pull_requests else ()):
                     if f"{rid}/pull/{pr.number}" not in docs:
                         out.missing.append(f"pr {repo.name}#{pr.number}")
                 for path in self.tree(repo):
@@ -704,6 +719,7 @@ class World:
     # ------------------------------------------------------------------ teardown
 
     async def destroy(self) -> None:
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(self.connector_id)
         if self.connector is not None:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()

@@ -81,7 +81,7 @@ def repo_obj(r: Repo, component: str = "full-repository") -> dict[str, Any]:
     return spec.make(component, id=r.id, name=r.name, full_name=r.full_name, owner=owner_obj(r.owner),
                      private=r.visibility != "public", visibility=r.visibility,
                      html_url=f"https://github.com/{r.full_name}", default_branch=r.default_branch,
-                     archived=r.archived, has_issues=r.has_issues, fork=False, disabled=False, size=r.size_kb)
+                     archived=r.archived, has_issues=r.has_issues, has_pull_requests=r.has_pull_requests, fork=False, disabled=False, size=r.size_kb)
 
 
 def label_obj(name: str) -> dict[str, Any]:
@@ -649,12 +649,14 @@ def list_blocking(s, viewer, p, q) -> Response:
 @route("GET", "/repos/{owner}/{repo}/pulls")
 def list_pulls(s, viewer, p, q) -> Response:
     repo = _repo(s, viewer, p)
+    if not repo.has_pull_requests:  # live: 404 while pull requests are turned off
+        raise not_found()
     rows = list(repo.pulls.values())
     state = q.get("state", "open")
     if state != "all":
         rows = [r for r in rows if r.state == state]
     sort = q.get("sort", "created")
-    key = (lambda r: (r.updated_at, r.id)) if sort == "updated" else (lambda r: (r.created_at, r.id))
+    key = (lambda r: (r.list_updated_at, r.id)) if sort == "updated" else (lambda r: (r.created_at, r.id))
     default_dir = "desc" if sort in ("created", "updated") and "direction" not in q else q.get("direction", "desc")
     rows.sort(key=key, reverse=default_dir == "desc")
     page, links = paginate([pr_obj(r, "pull-request-simple") for r in rows], q, f"/repos/{p['owner']}/{p['repo']}/pulls")
@@ -663,6 +665,8 @@ def list_pulls(s, viewer, p, q) -> Response:
 
 def _pull(s: ApiServer, viewer, p) -> PullRequest:
     repo = _repo(s, viewer, p)
+    if not repo.has_pull_requests:
+        raise not_found()
     pr = repo.pulls.get(int(p["pull_number"]))
     if pr is None:
         raise not_found()
@@ -868,6 +872,8 @@ def list_commits(s, viewer, p, q) -> Response:
     ws = s.ws
     repo = _repo(s, viewer, p)
     start = ws.resolve(repo, q.get("sha"))
+    if start is None and not repo.branches:  # live: a repository with no commit answers 409
+        raise Reply(409, {"message": "Git Repository is empty.", "status": "409"})
     if start is None:  # live, 2026-10-26: an unknown ``sha`` is a plain 404
         raise not_found()
     history = ws.path_history(repo, q["path"], start) if q.get("path") else [repo.commits[c] for c in ws.ancestors(repo, start)]
