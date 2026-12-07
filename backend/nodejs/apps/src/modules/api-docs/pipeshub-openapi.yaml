@@ -31257,7 +31257,7 @@ components:
               - $ref: '#/components/schemas/RateLimitErrorResponse'
               - $ref: '#/components/schemas/ErrorResponse'
     LicenseProcurementUnreachable:
-      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable (a price that is not well formed, or a checkout address that is not https on `checkout.stripe.com`). A key can still be got on its website and installed with `POST /license`. A checkout also answers 502, with no `reasonCode`, when another purchase was being saved at the same moment; trying again works."
+      description: "`reasonCode` `unreachable`: the procurement site could not be reached, failed, or answered something unusable (a price that is not well formed, a trial code request with no usable `requestId`, or a checkout address that is not https on `checkout.stripe.com`). A key can still be got on its website and installed with `POST /license`. A checkout also answers 502, with no `reasonCode`, when another purchase was being saved at the same moment; trying again works."
       content:
         application/json:
           schema:
@@ -43330,6 +43330,9 @@ paths:
                 properties:
                   requestId:
                     type: string
+                    minLength: 1
+                    maxLength: 255
+                    pattern: '^[\w.:-]+$'
                     description: Pass to `POST /license/trial/verify` with the code.
                   expiresAt:
                     type: string
@@ -43386,7 +43389,9 @@ paths:
               properties:
                 requestId:
                   type: string
+                  minLength: 1
                   maxLength: 255
+                  pattern: '^[\w.:-]+$'
                 code:
                   type: string
                   pattern: '^\d{6}$'
@@ -43492,8 +43497,9 @@ paths:
       summary: Start buying a licence
       description: |
         Opens a Stripe checkout on the procurement site for one year. The claim token it answers with is kept in
-        this install's configuration store (the last five, so starting another purchase never loses one already
-        paid), never sent to the browser; the browser gets only `checkoutUrl`, an https address on
+        this install's configuration store (the last five: a sixth purchase started drops the oldest, whose key, if
+        it was paid and not yet claimed, then arrives only by email to be installed by hand), never sent to the
+        browser; the browser gets only `checkoutUrl`, an https address on
         `checkout.stripe.com`.
         Stripe returns to `/workspace/license?checkout=done&session_id=…` (or `?checkout=cancelled`).
 
@@ -43586,7 +43592,9 @@ paths:
               properties:
                 sessionId:
                   type: string
+                  minLength: 1
                   maxLength: 255
+                  pattern: '^[\w.:-]+$'
                   description: The `session_id` Stripe put on the return address.
       responses:
         '200':
@@ -43621,7 +43629,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '404':
-          description: "`reasonCode` `no_checkout`: no purchase was started from this install; or the procurement site found no purchase for this session and token."
+          description: "`reasonCode` `no_checkout`: no purchase was started from this install, and the procurement site was not asked. Otherwise the procurement site found no purchase for this session and any token kept here, and its own `reasonCode` (such as `not_found`) is passed on."
           content:
             application/json:
               schema:

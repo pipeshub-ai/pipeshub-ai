@@ -6613,7 +6613,7 @@
         "cancel": "Cancel",
         "trialInstalled": "Trial key installed",
         "buyTitle": "Buy a license",
-        "buyDescription": "One year, paid by card or invoice. The key is installed here as soon as the payment is confirmed.",
+        "buyDescription": "One year, paid by card or invoice. The key is installed here when you come back from paying. If the payment is still being confirmed then, select Check again later. The key is also sent by email.",
         "buy": "Buy",
         "seatsLabel": "Number of users",
         "getQuote": "See price",

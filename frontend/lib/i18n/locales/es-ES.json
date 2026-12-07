@@ -6605,7 +6605,7 @@
         "cancel": "Cancelar",
         "trialInstalled": "Clave de prueba instalada",
         "buyTitle": "Comprar una licencia",
-        "buyDescription": "Un año, con pago por tarjeta o factura. La clave se instala aquí en cuanto se confirma el pago.",
+        "buyDescription": "Un año, con pago por tarjeta o factura. La clave se instala aquí cuando vuelves tras pagar. Si el pago aún se está confirmando, selecciona Comprobar de nuevo más tarde. La clave también llega por correo.",
         "buy": "Comprar",
         "seatsLabel": "Número de usuarios",
         "getQuote": "Ver precio",

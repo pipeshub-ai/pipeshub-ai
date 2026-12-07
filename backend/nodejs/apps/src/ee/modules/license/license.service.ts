@@ -350,9 +350,14 @@ export function installLicense(
   store: LicenseStore,
   input: unknown,
   now: Date = new Date(),
+  /** Runs first, inside the same one-at-a-time step, so no other install lands between its check and the write. */
+  precondition?: () => Promise<void>,
 ): Promise<InstallResult> {
   // One install at a time in this process: each reads the stored files and writes them back with its own added.
-  const run = installing.then(() => installOne(store, input, now));
+  const run = installing.then(async () => {
+    await precondition?.();
+    return installOne(store, input, now);
+  });
   installing = run.catch(() => undefined);
   return run;
 }

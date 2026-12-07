@@ -6799,7 +6799,7 @@
         "cancel": "Zrušit",
         "trialInstalled": "Zkušební klíč nainstalován",
         "buyTitle": "Koupit licenci",
-        "buyDescription": "Jeden rok, platba kartou nebo na fakturu. Klíč se zde nainstaluje, jakmile bude platba potvrzena.",
+        "buyDescription": "Jeden rok, platba kartou nebo na fakturu. Klíč se zde nainstaluje, až se po zaplacení vrátíte. Pokud se platba ještě potvrzuje, vyberte později Zkontrolovat znovu. Klíč přijde také e-mailem.",
         "buy": "Koupit",
         "seatsLabel": "Počet uživatelů",
         "getQuote": "Zobrazit cenu",

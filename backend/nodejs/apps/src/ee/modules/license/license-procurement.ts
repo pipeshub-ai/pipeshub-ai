@@ -3,6 +3,7 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
+import axios from 'axios';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import {
@@ -51,30 +52,38 @@ const PASSED_ON = new Set([400, 404, 409, 422, 429]);
 
 const reasonPattern = /^[a-z][a-z0-9_]{1,63}$/;
 
-/** POSTs to `/api/install/v1/<path>`; a refusal keeps procurement's reason and plain-language message. */
+/**
+ * POSTs to `/api/install/v1/<path>`; a refusal keeps procurement's reason and plain-language message.
+ * Through the default axios instance, so each call writes its `upstream.call.end`; it never resends a POST.
+ */
 async function call(path: string, body: unknown): Promise<unknown> {
   const configured = process.env[PROCUREMENT_API_URL_ENV]?.trim() ?? '';
   const base = (
     configured === '' ? DEFAULT_PROCUREMENT_API_URL : configured
   ).replace(/\/+$/, '');
-  let response: Response;
+  let response: { status: number };
   let answer: unknown;
   try {
-    response = await fetch(`${base}/api/install/v1/${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      redirect: 'error',
-    });
-    answer = await response.json().catch(() => null);
+    const reply = await axios.post<unknown>(
+      `${base}/api/install/v1/${path}`,
+      body,
+      {
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        // A redirect is answered as its 3xx, which is not passed on: never followed.
+        maxRedirects: 0,
+        validateStatus: () => true,
+      },
+    );
+    response = reply;
+    answer = reply.data ?? null;
   } catch {
     throw new BadGatewayError(
       'The license site could not be reached from this server. Get a key on the website instead and paste it here.',
       { reasonCode: UNREACHABLE },
     );
   }
-  if (response.ok && answer !== null && typeof answer === 'object') {
+  const ok = response.status >= 200 && response.status < 300;
+  if (ok && answer !== null && typeof answer === 'object') {
     return answer;
   }
   const { reason, message } = (answer ?? {}) as {
@@ -152,23 +161,38 @@ export function metricsConfigReader(
 }
 
 /**
+ * Changes one stored value only if nobody changed it since it was read,
+ * trying again a few times; false when it kept moving.
+ */
+export type StoreUpdate = (
+  key: string,
+  change: (current: unknown) => unknown,
+) => Promise<boolean>;
+
+/**
  * This install's identifier, kept once made so it never changes: the
  * install's existing one (from usage metrics) if it has one, else a new UUID.
  * A failed read fails the request rather than making an id that would never
- * match the existing one.
- * shortcut: read then write, so two first calls at the same moment can each
- * send a different id once; both are admin button presses.
+ * match the existing one. Kept only if none is stored yet, and read back, so
+ * two first calls at the same moment send the same id.
  */
 export async function installId(
   store: LicenseStore,
   metricsConfig: MetricsConfigReader,
+  update: StoreUpdate,
 ): Promise<string> {
   const stored = await store.read(INSTALL_ID_KEY);
   if (isId(stored)) return stored;
   const metrics = (await metricsConfig()) as { installId?: unknown } | null;
-  const id = isId(metrics?.installId) ? metrics.installId : randomUUID();
-  await store.write(INSTALL_ID_KEY, id);
-  return id;
+  const made = isId(metrics?.installId) ? metrics.installId : randomUUID();
+  await update(INSTALL_ID_KEY, (current) => (isId(current) ? current : made));
+  const kept = await store.read(INSTALL_ID_KEY);
+  if (!isId(kept)) {
+    throw new BadGatewayError(
+      "This installation's ID could not be saved. Try again.",
+    );
+  }
+  return kept;
 }
 
 /** When the upgrade grace ends, for a quote's launch offer; left out when none runs. */
@@ -208,6 +232,11 @@ const trialVerifyBody = z.object({
 const quoteBody = z.object({ seats });
 const checkoutBody = z.object({ email, seats });
 const claimBody = z.object({ sessionId: opaqueId });
+const trialStartAnswer = z.object({
+  requestId: opaqueId,
+  expiresAt: z.string(),
+});
+export type TrialStarted = z.infer<typeof trialStartAnswer>;
 
 /** What procurement answers with a key: the key file as JSON text or as the parsed object. */
 const keyOf = (answer: unknown): unknown => {
@@ -221,7 +250,9 @@ const keyOf = (answer: unknown): unknown => {
 };
 
 /** A trial is for an install that never had a key: refused once any key file is stored. */
-async function refuseTrialOnceLicensed(store: LicenseStore): Promise<void> {
+export async function refuseTrialOnceLicensed(
+  store: LicenseStore,
+): Promise<void> {
   const files = (await store.read(LICENSE_FILES_KEY)) as {
     licenses?: unknown;
   } | null;
@@ -237,20 +268,26 @@ async function refuseTrialOnceLicensed(store: LicenseStore): Promise<void> {
 export async function startTrial(
   store: LicenseStore,
   metricsConfig: MetricsConfigReader,
+  update: StoreUpdate,
   body: unknown,
-): Promise<{ requestId: unknown; expiresAt: unknown }> {
+): Promise<TrialStarted> {
   const { email: address } = parse(trialStartBody, body);
   await refuseTrialOnceLicensed(store);
-  const answer = (await call('trial/start', {
-    email: address,
-    installUrl: installUrl(),
-    installId: await installId(store, metricsConfig),
-  })) as { requestId?: unknown; expiresAt?: unknown };
-  return { requestId: answer.requestId, expiresAt: answer.expiresAt };
+  // Checked here: a request id the code form could not send back is no start at all.
+  const answer = trialStartAnswer.safeParse(
+    await call('trial/start', {
+      email: address,
+      installUrl: installUrl(),
+      installId: await installId(store, metricsConfig, update),
+    }),
+  );
+  if (!answer.success) throw unusable();
+  return answer.data;
 }
 
 /**
- * Checks the code; the answer's key is for the caller to install. Refused,
+ * Checks the code; the answer's key is for the caller to install, with
+ * `refuseTrialOnceLicensed` checked again in the same install step. Refused,
  * before the site is asked, when a key arrived since the code was sent (a
  * purchase or a paste): issued later, the trial would take over from it.
  */
@@ -314,7 +351,7 @@ function isStripeCheckout(value: unknown): value is string {
 
 /**
  * The checkouts started here and not yet claimed, newest first, so starting
- * another purchase never loses one already paid.
+ * another purchase does not lose one already paid.
  * shortcut: only the last MAX_CHECKOUTS are kept; paying an older one leaves its key to the email.
  */
 const MAX_CHECKOUTS = 5;
@@ -333,15 +370,6 @@ const checkoutsIn = (stored: unknown): StartedCheckout[] => {
 const startedCheckouts = async (
   store: LicenseStore,
 ): Promise<StartedCheckout[]> => checkoutsIn(await store.read(CHECKOUT_KEY));
-
-/**
- * Changes one stored value only if nobody changed it since it was read,
- * trying again a few times; false when it kept moving.
- */
-export type StoreUpdate = (
-  key: string,
-  change: (current: unknown) => unknown,
-) => Promise<boolean>;
 
 /** Adds or removes checkouts without losing one stored by a request running at the same moment. */
 async function changeCheckouts(
@@ -371,7 +399,7 @@ export async function startCheckout(
     email: address,
     seats: count,
     installUrl: url,
-    installId: await installId(store, metricsConfig),
+    installId: await installId(store, metricsConfig, update),
     returnUrl: `${url}/workspace/license`,
     ...(await graceEndsAt(store)),
   })) as { checkoutUrl?: unknown; claimToken?: unknown };

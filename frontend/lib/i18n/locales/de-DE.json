@@ -6523,7 +6523,7 @@
         "cancel": "Abbrechen",
         "trialInstalled": "Testschlüssel installiert",
         "buyTitle": "Lizenz kaufen",
-        "buyDescription": "Ein Jahr, bezahlt per Karte oder Rechnung. Der Schlüssel wird hier installiert, sobald die Zahlung bestätigt ist.",
+        "buyDescription": "Ein Jahr, bezahlt per Karte oder Rechnung. Der Schlüssel wird hier installiert, wenn Sie nach der Zahlung zurückkehren. Wird die Zahlung dann noch bestätigt, wählen Sie später „Erneut prüfen“. Der Schlüssel kommt auch per E-Mail.",
         "buy": "Kaufen",
         "seatsLabel": "Anzahl der Benutzer",
         "getQuote": "Preis anzeigen",

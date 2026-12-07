@@ -86,13 +86,19 @@ export function TrialFlow({ onInstalled }: { onInstalled: Installed }) {
               aria-label={t('workspace.license.procurement.emailLabel')}
               placeholder={t('workspace.license.procurement.emailLabel')}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              // Locked while the code is sent, so the code screen names the address it went to.
+              disabled={busy}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setError(null);
+              }}
             />
             <Flex gap="2">
               <Button onClick={() => void sendCode()} disabled={!EMAIL.test(email.trim()) || busy} loading={busy}>
                 {t('workspace.license.procurement.sendCode')}
               </Button>
-              <Button variant="soft" color="gray" onClick={() => setStep('idle')}>
+              {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
+              <Button variant="soft" color="gray" onClick={() => setStep('idle')} disabled={busy}>
                 {t('workspace.license.procurement.cancel')}
               </Button>
             </Flex>
@@ -108,13 +114,16 @@ export function TrialFlow({ onInstalled }: { onInstalled: Installed }) {
               aria-label={t('workspace.license.procurement.codeLabel')}
               placeholder="000000"
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              onChange={(e) => {
+                setCode(e.target.value.replace(/\D/g, ''));
+                setError(null);
+              }}
             />
             <Flex gap="2">
               <Button onClick={() => void verify()} disabled={code.length !== 6 || busy} loading={busy}>
                 {t('workspace.license.procurement.verify')}
               </Button>
-              <Button variant="soft" color="gray" onClick={() => setStep('email')}>
+              <Button variant="soft" color="gray" onClick={() => setStep('email')} disabled={busy}>
                 {t('workspace.license.procurement.cancel')}
               </Button>
             </Flex>
@@ -197,6 +206,7 @@ export function BuyFlow() {
                   edits.current += 1;
                   setSeats(e.target.value);
                   setPriced(null);
+                  setError(null);
                 }}
               />
               <Button onClick={() => void getQuote()} disabled={!validSeats || busy} loading={busy && !quote}>
@@ -228,7 +238,10 @@ export function BuyFlow() {
                   aria-label={t('workspace.license.procurement.billingEmailLabel')}
                   placeholder={t('workspace.license.procurement.billingEmailLabel')}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setError(null);
+                  }}
                 />
                 <Flex>
                   <Button onClick={() => void pay()} disabled={!EMAIL.test(email.trim()) || busy} loading={busy}>

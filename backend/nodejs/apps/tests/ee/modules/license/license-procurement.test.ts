@@ -4,6 +4,7 @@
 // a PipesHub licence key.
 
 import 'reflect-metadata';
+import axios from 'axios';
 import { expect } from 'chai';
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'crypto';
 import express from 'express';
@@ -135,10 +136,11 @@ const fakeKv = (value: () => string | null, down: () => boolean) => ({
   },
 });
 
-/** What the fake procurement site answers next, per path; the default is a 500. */
+/** What the fake procurement site answers next, per path; the default is a 500. A function may take its time. */
+type Answer = { status: number; body: unknown; location?: string };
 type Reply =
-  | { status: number; body: unknown }
-  | ((body: Record<string, unknown>) => { status: number; body: unknown });
+  | Answer
+  | ((body: Record<string, unknown>) => Answer | Promise<Answer>);
 
 // Four parameters, or Express does not treat it as the error handler.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -249,14 +251,15 @@ describe('licence: trial and purchase through the procurement site', () => {
     ]);
     const site = express();
     site.use(express.json());
-    site.post(/^\/api\/install\/v1\/.+/, (req, res) => {
+    site.post(/^\/api\/install\/v1\/.+/, async (req, res) => {
       const path = req.path.replace('/api/install/v1/', '');
       calls.push({ path, body: req.body as Record<string, unknown> });
       const entry = replies[path] ?? { status: 500, body: {} };
       const reply =
         typeof entry === 'function'
-          ? entry(req.body as Record<string, unknown>)
+          ? await entry(req.body as Record<string, unknown>)
           : entry;
+      if (reply.location) res.location(reply.location);
       res.status(reply.status).json(reply.body);
     });
     procurement = site.listen(0);
@@ -349,6 +352,69 @@ describe('licence: trial and purchase through the procurement site', () => {
       };
       await route('trial/start', { email: 'admin@example.com' });
       expect(calls[0]?.body.installId).to.match(UUID);
+    });
+
+    it('sends one id from two first calls made at the same moment', async () => {
+      replies['trial/start'] = {
+        status: 200,
+        body: { requestId: 'req_1', expiresAt: 'x' },
+      };
+      // Both read "no id yet" before either keeps one.
+      store.hold(INSTALL_ID_KEY, 2);
+      const answers = await Promise.all([
+        route('trial/start', { email: 'admin@example.com' }),
+        route('trial/start', { email: 'admin@example.com' }),
+      ]);
+      expect(answers.map((a) => a.status)).to.deep.equal([200, 200]);
+      const kept = await store.read(INSTALL_ID_KEY);
+      expect(kept).to.match(UUID);
+      expect(calls.map((c) => c.body.installId)).to.deep.equal([kept, kept]);
+    });
+
+    for (const [name, body] of [
+      ['no request id', { expiresAt: 'x' }],
+      ['an empty body', {}],
+      ['a request id the code form cannot send back', { requestId: 'a b', expiresAt: 'x' }],
+      ['no expiry', { requestId: 'req_1' }],
+    ] as const) {
+      it(`answers 502 unreachable for a code sent with ${name}`, async () => {
+        replies['trial/start'] = { status: 200, body };
+        const answer = await route('trial/start', {
+          email: 'admin@example.com',
+        });
+        expect(answer.status).to.equal(502);
+        expect(answer.json.reasonCode).to.equal('unreachable');
+      });
+    }
+
+    it('calls the site through the default axios instance, which logs each call, and never follows a redirect', async () => {
+      const seen: string[] = [];
+      const hook = axios.interceptors.request.use((config) => {
+        seen.push(config.url ?? '');
+        return config;
+      });
+      try {
+        replies['trial/start'] = {
+          status: 302,
+          body: {},
+          location: '/api/install/v1/followed',
+        };
+        replies.followed = {
+          status: 200,
+          body: { requestId: 'req_1', expiresAt: 'x' },
+        };
+        const answer = await route('trial/start', {
+          email: 'admin@example.com',
+        });
+        expect(answer.status).to.equal(502);
+        expect(answer.json.reasonCode).to.equal('unreachable');
+        expect(calls.map((c) => c.path)).to.deep.equal(['trial/start']);
+        expect(seen).to.deep.equal([
+          `${procurementUrl}api/install/v1/trial/start`,
+        ]);
+      } finally {
+        axios.interceptors.request.eject(hook);
+      }
     });
 
     it('fails, and keeps no id, when the metrics config cannot be read', async () => {
@@ -474,10 +540,11 @@ describe('licence: trial and purchase through the procurement site', () => {
 
   describe('trial/verify', () => {
     it('installs the trial key the code unlocks, given as JSON text', async () => {
+      const key = signed();
       replies['trial/verify'] = {
         status: 200,
         body: {
-          licenseKey: JSON.stringify(signed()),
+          licenseKey: JSON.stringify(key),
           expiresAt: 'x',
         },
       };
@@ -493,7 +560,7 @@ describe('licence: trial and purchase through the procurement site', () => {
       expect(answer.json).to.include({ installed: true });
       expect(answer.json.status).to.include({ status: 'active' });
       expect(answer.json.status.license).to.include({ type: 'trial' });
-      expect(answer.text).to.not.include(signed().signature);
+      expect(answer.text).to.not.include(key.signature);
     });
 
     it('installs a key given as the parsed file too', async () => {
@@ -562,6 +629,40 @@ describe('licence: trial and purchase through the procurement site', () => {
         license: { licenseId: string; type: string };
       };
       expect(status.license).to.include({ licenseId: 'lic_paid', type: 'pro' });
+    });
+
+    it('refuses the trial key, and keeps the paid one in force, when a key was installed while the site answered', async () => {
+      const paid = signed({
+        licenseId: 'lic_paid',
+        type: 'pro',
+        seats: 25,
+        url: ADDRESS,
+      });
+      replies['trial/verify'] = async () => {
+        // A purchase (or a paste) lands after the code was checked here, before the trial key is issued.
+        expect(
+          (await serve((url) => post(url, { license: paid }))).status,
+        ).to.equal(200);
+        return {
+          status: 200,
+          body: {
+            licenseKey: signed({ licenseId: 'lic_trial' }),
+            expiresAt: 'x',
+          },
+        };
+      };
+      const answer = await route('trial/verify', {
+        requestId: 'req_1',
+        code: '123456',
+      });
+      expect(answer.status).to.equal(409);
+      expect(answer.json.reasonCode).to.equal('install_licensed');
+      const files = (await store.read(LICENSE_FILES_KEY)) as {
+        licenses: SignedLicense[];
+      };
+      expect(files.licenses.map((f) => f.license.licenseId)).to.deep.equal([
+        'lic_paid',
+      ]);
     });
 
     it('refuses a code that is not six digits without calling the site', async () => {

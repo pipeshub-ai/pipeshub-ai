@@ -64,6 +64,7 @@ import {
   forgetCheckout,
   metricsConfigReader,
   quote,
+  refuseTrialOnceLicensed,
   startCheckout,
   startTrial,
   verifyTrial,
@@ -461,8 +462,14 @@ export function createLicenseRouter(
   const install = async (
     license: unknown,
     from: string,
+    precondition?: () => Promise<void>,
   ): Promise<InstallResult> => {
-    const result = await installLicense(licenseStore, license);
+    const result = await installLicense(
+      licenseStore,
+      license,
+      new Date(),
+      precondition,
+    );
     if (result.installed) {
       logger.info('License installed', {
         from,
@@ -500,13 +507,18 @@ export function createLicenseRouter(
   router.post(
     '/trial/start',
     ...admin,
-    respond((body) => startTrial(licenseStore, metricsConfig, body)),
+    respond((body) =>
+      startTrial(licenseStore, metricsConfig, updateStored, body),
+    ),
   );
   router.post(
     '/trial/verify',
     ...admin,
+    // Checked again as the key is written: a key installed while the site answered keeps the trial out.
     respond(async (body) =>
-      install(await verifyTrial(licenseStore, body), 'trial'),
+      install(await verifyTrial(licenseStore, body), 'trial', () =>
+        refuseTrialOnceLicensed(licenseStore),
+      ),
     ),
   );
   router.post(

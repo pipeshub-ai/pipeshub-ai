@@ -81,12 +81,19 @@ export default function LicensePage() {
     if (isProfileInitialized && isAdmin === false) router.replace('/workspace/general');
   }, [isProfileInitialized, isAdmin, router]);
 
+  // Bumped by every status read and install, so only the newest answer is shown.
+  const shown = useRef(0);
+  // Installs answered on this page: two can answer out of order.
+  const installs = useRef(0);
   const load = useCallback(async () => {
+    const asked = ++shown.current;
     try {
-      setView(await LicenseApi.getStatus());
+      const status = await LicenseApi.getStatus();
+      if (asked !== shown.current) return;
+      setView(status);
       setLoadFailed(false);
     } catch {
-      setLoadFailed(true);
+      if (asked === shown.current) setLoadFailed(true);
     }
   }, []);
 
@@ -95,9 +102,12 @@ export default function LicensePage() {
   }, [isProfileInitialized, isAdmin, load]);
 
   const installed = (result: InstallResult, title: string) => {
+    shown.current += 1;
     setView(result.status);
     // A key is in: a first load that failed no longer applies.
     setLoadFailed(false);
+    // From the second install on, an earlier one may have answered last: ask the server what is in force now.
+    if (++installs.current > 1) void load();
     // The banners and connector notices change with the key.
     revalidateSwrNamespace(SWR_NS.licenseNotice);
     addToast({ variant: 'success', title });

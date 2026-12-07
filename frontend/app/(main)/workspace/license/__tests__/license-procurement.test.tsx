@@ -181,6 +181,65 @@ describe('License page: the 14-day trial', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(words);
   });
 
+  it('locks the email and Cancel while the code is sent, so the code screen names the address it went to', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    api.startTrial.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
+    type('Work email', 'first@example.com');
+    click('Send code');
+    await waitFor(() => expect(api.startTrial).toHaveBeenCalledWith('first@example.com'));
+    expect((screen.getByLabelText('Work email') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+    answer({ requestId: 'req_1', expiresAt: iso(0) });
+    expect(await screen.findByText(/We sent a 6-digit code to first@example.com/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('clears a refusal once the field it was about is changed', async () => {
+    api.startTrial.mockRejectedValueOnce(refusal('disposable_email'));
+    api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
+    api.verifyTrial.mockRejectedValue(refusal('wrong_code'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
+    type('Work email', 'someone@mailinator.com');
+    click('Send code');
+    await screen.findByRole('alert');
+    type('Work email', 'admin@example.com');
+    expect(screen.queryByRole('alert')).toBeNull();
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '000000');
+    click('Verify and install');
+    await screen.findByRole('alert');
+    type('6-digit code', '123456');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows what the server has in force when two installs answer out of order', async () => {
+    api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
+    let answerTrial: (value: InstallResult) => void = () => undefined;
+    api.verifyTrial.mockReturnValue(new Promise((resolve) => (answerTrial = resolve)));
+    api.install.mockResolvedValue(installed('pro'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
+    type('Work email', 'admin@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '123456');
+    click('Verify and install');
+    await waitFor(() => expect(api.verifyTrial).toHaveBeenCalled());
+    // A paid key is pasted and answered while the trial's answer is still on its way.
+    type('License key', JSON.stringify({ license: { licenseId: 'lic-paid' }, signature: 'sig' }));
+    click('Install key');
+    expect(await screen.findByText('Pro')).toBeTruthy();
+    api.getStatus.mockResolvedValue(installed('pro').status);
+    answerTrial(installed('trial'));
+    await waitFor(() => expect(api.getStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Pro')).toBeTruthy();
+    expect(screen.queryByText('Trial')).toBeNull();
+  });
+
   it('words a key that fails verification like a pasted one', async () => {
     api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
     api.verifyTrial.mockRejectedValue(refusal(undefined, 'server words', 'HTTP_LICENSE_BAD_SIGNATURE'));
@@ -214,6 +273,8 @@ describe('License page: buying', () => {
     });
     api.checkout.mockResolvedValue({ checkoutUrl: 'https://checkout.stripe.test/c/pay/cs_1' });
     renderPage();
+    // The key is installed on the return, or by Check again while payment is still being confirmed.
+    expect(await screen.findByText(/select Check again later/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
     type('Number of users', '5');
     click('See price');
