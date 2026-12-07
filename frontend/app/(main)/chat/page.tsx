@@ -229,6 +229,8 @@ function ChatFooterLinks() {
 const CHAT_PANEL_LS_KEY = 'chat-split-panel-width-px';
 const CHAT_PANEL_MIN_PX = CHAT_MIN_WIDTH_PX;
 const CHAT_PANEL_DEFAULT_PX = 420;
+/** What the job panel reads in the embed, whose frame URL is not the chat's. */
+const NO_URL_PARAMS = new URLSearchParams();
 
 function ChatContent() {
   const searchParams = useSearchParams();
@@ -1176,7 +1178,8 @@ function ChatContent() {
   // Unknown reads as shown, as before the switch existed.
   const demoHidden = useDemoDataStatus()?.include === false;
   const greetingName = useMemo(() => {
-    if (!profile) return viewerName?.trim() ?? '';
+    const fallback = viewerName?.trim() ?? '';
+    if (!profile) return fallback;
     const full = profile.fullName?.trim();
     if (full) return full;
     const first = profile.firstName?.trim();
@@ -1186,7 +1189,7 @@ function ChatContent() {
       const local = email.split('@')[0];
       if (local) return local;
     }
-    return '';
+    return fallback;
   }, [profile, viewerName]);
 
   // Share state
@@ -1391,23 +1394,26 @@ function ChatContent() {
   // ── Auto-close preview when the active conversation changes ──────────────
   // Tracks the previous conversationId so we only clear on actual changes,
   // not on the initial mount.
+  // Embedded, the URL names no conversation: the active slot (it keeps its id once its chat is saved) stands in.
+  const openChatKey = embedded ? activeSlotId : conversationId;
   const prevConversationIdRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (prevConversationIdRef.current === undefined) {
       // First render — just record the current value, no action
-      prevConversationIdRef.current = conversationId;
+      prevConversationIdRef.current = openChatKey;
       return;
     }
-    if (prevConversationIdRef.current !== conversationId) {
-      prevConversationIdRef.current = conversationId;
+    if (prevConversationIdRef.current !== openChatKey) {
+      prevConversationIdRef.current = openChatKey;
       clearPreview();
       // The drawer shows one answer's run; another conversation opens with it closed (CTL-3).
       useActivityPanelStore.setState({ open: false, sheetOpen: false, run: null });
     }
-  }, [conversationId, clearPreview]);
+  }, [openChatKey, clearPreview]);
 
   // CJ-3: the job details panel follows the URL (`&job=…[&section=…]`, `&ask=…`); after the close above on purpose.
-  useJobPanelUrl(searchParams, { conversationId, agentId, isMobile });
+  // Embedded, the frame's URL is not the chat's: no `job` or `ask` is read from it or written back.
+  useJobPanelUrl(embedded ? NO_URL_PARAMS : searchParams, { conversationId, agentId, isMobile });
 
   // ── Collapse nav sidebar when split-pane preview opens, restore on close ──
   const didAutoCollapseNavRef = useRef(false);
