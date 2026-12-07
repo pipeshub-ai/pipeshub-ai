@@ -41,6 +41,8 @@ async def test_a_model_not_marked_local_is_refused_in_settings_words(_cpu_floor:
     assert response is not None and response.status_code == 400
     body = json.loads(response.body)
     assert body["code"] == "AI_MODE_MODEL_NOT_LOCAL"
+    # What Node relays as `error.reasonCode` (`cm_controller.ts` `throwUnlessHealthy`).
+    assert body["details"]["error_code"] == "AI_MODE_MODEL_NOT_LOCAL"
     assert "wasn't processed" not in body["error"] and "reindex" not in body["error"]
     assert body["error"].startswith("This model can't be used here")
     assert "local" in body["error"]

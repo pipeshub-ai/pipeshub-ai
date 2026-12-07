@@ -525,6 +525,11 @@ async def _stream_run(
                     agent_cancelled=result.cancelled,
                     # Only on an answer a limit cut short (BUDGETEND), so every other completion is called as before.
                     **({"truncated_by": cut} if (cut := getattr(result, "truncated_by", None)) in CUT_SHORT_REASONS else {}),
+                    # Only on a failed run: what its model call's failure is answered from (`model_failure_answer`).
+                    **({} if result.success else {
+                        "agent_error_code": getattr(result, "error_code", None),
+                        "cut_off_answer": streamer.cut_off_answer,
+                    }),
                 )
                 run_timer.stop("finish")
                 await report_run_end(result, parked=parked, answer=str((completion or {}).get("answer") or ""))

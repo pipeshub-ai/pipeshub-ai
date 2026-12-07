@@ -58,7 +58,16 @@ _TIMINGS_MARK: Final = b'"timings"'
 # deadline the first send set here and share it instead of each starting a new one.
 SDK_RETRY_HEADER: Final = "x-stainless-retry-count"
 _call_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("ai_mode_call_deadline", default=None)
+# Whether the call's time ran out waiting for a slot; its retries then fail the same way, not as a plain timeout.
+_call_found_slots_busy: contextvars.ContextVar[bool] = contextvars.ContextVar("ai_mode_slots_busy", default=False)
 _MAX_BUFFERED_BODY: Final = 2 * 1024 * 1024
+
+
+class ModelSlotsBusy(httpx.PoolTimeout):
+    """Every slot of the local model stayed busy with other calls past this call's time limit. ``code`` is what
+    ``error_class.provider_code`` reads through the SDK's own timeout error, so the chat can say the model was busy."""
+
+    code: Final = "model_busy"
 
 
 @dataclass(frozen=True)
@@ -285,7 +294,11 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             if first is not None:
                 deadline = first if deadline is None else min(deadline, first)
             if deadline is not None and deadline <= started:
+                if _call_found_slots_busy.get():
+                    raise ModelSlotsBusy("no model slot freed in time")
                 raise httpx.ReadTimeout("the model call ran past its time limit")
+        else:
+            _call_found_slots_busy.set(False)
         _call_deadline.set(deadline)
         lease_pool = None
         lease = None
@@ -298,7 +311,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                     timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()),
                 )
             except TimeoutError as exc:
-                raise httpx.PoolTimeout("no model slot freed in time") from exc
+                _call_found_slots_busy.set(True)
+                raise ModelSlotsBusy("no model slot freed in time") from exc
             body["id_slot"] = lease.slot
             body["cache_prompt"] = True
         elif llama:

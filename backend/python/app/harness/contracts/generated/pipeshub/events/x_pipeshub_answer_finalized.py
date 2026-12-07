@@ -115,12 +115,12 @@ class Limits(BaseModel):
 
 
 class AnswerErrorCode(
-    RootModel[Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient']]
+    RootModel[Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient', 'model_timeout', 'model_timeout_cpu', 'answer_cut_off', 'answer_cut_off_cpu', 'model_busy', 'model_busy_cpu', 'model_unreachable']]
 ):
     root: Annotated[
-        Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient'],
+        Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient', 'model_timeout', 'model_timeout_cpu', 'answer_cut_off', 'answer_cut_off_cpu', 'model_busy', 'model_busy_cpu', 'model_unreachable'],
         Field(
-            description="The errorCode of an error answer (answerMatchType Error) the web app words in the reader's language (ERR-UX): the worker's model-failure classes and run budget stops (error_classification._USER_MESSAGES) and Node's own error answers (deadline_exceeded, approval_expired). The answer's English text is a fallback for older clients only."
+            description="The errorCode of an error answer (answerMatchType Error) the web app words in the reader's language (ERR-UX): the worker's model-failure classes and run budget stops (error_classification._USER_MESSAGES) and Node's own error answers (deadline_exceeded, approval_expired). A model call that ran out of time or never reached the model (error_classification.model_failure_answer): model_timeout (it did not start answering in time), answer_cut_off (it stopped mid-answer; the answer is the text it had shown), model_busy (every slot of the local model stayed busy), model_unreachable (the connection to its server never opened); a _cpu form is the same failure in the Private CPU mode, whose words point at a GPU deployment. The answer's English text is a fallback for older clients only."
         ),
     ]
 

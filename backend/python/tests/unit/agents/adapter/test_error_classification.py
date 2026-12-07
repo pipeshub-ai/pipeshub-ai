@@ -303,6 +303,18 @@ def test_classify_exception_keeps_a_missing_model_message() -> None:
     assert classify_exception(exc) == ("llm_not_configured", str(exc))
 
 
+def test_classify_exception_keeps_a_private_mode_placement_refusal_code() -> None:
+    """A Private AI mode's refusal of a model that is not local keeps its own code on the RUN_ERROR, so an API or MCP
+    client can tell it from a missing model; any other placement refusal without an answer code still reads as one."""
+    from app.agents.agent_loop.error_classification import classify_exception
+    from app.ai_mode.funnel import NOT_LOCAL_REASON, ModelNotLocalError
+    from app.utils.llm import ModelNotAllowedError
+
+    refused = ModelNotLocalError.because(NOT_LOCAL_REASON.format(what="AI model"), "AI model")
+    assert classify_exception(refused) == ("AI_MODE_PLACEMENT_REFUSED", str(refused))
+    assert classify_exception(ModelNotAllowedError("not here"))[0] == "llm_not_configured"
+
+
 def test_classify_exception_classifies_other_exceptions_by_text() -> None:
     from app.agents.agent_loop.error_classification import classify_exception
 

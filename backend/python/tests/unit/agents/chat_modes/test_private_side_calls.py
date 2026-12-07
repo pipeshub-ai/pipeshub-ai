@@ -100,9 +100,11 @@ class TestBuiltAgents:
 
         with pytest.raises(HTTPException) as refused:
             refuse_agents_off_by_mode(_profile("cpu"), "agent-key-1")
-        assert refused.value.status_code == 403
+        # The shape Node relays as the refusal's code (`ai-stream.ts` `refusalFrom`): a 400 with `detail.code`.
+        assert refused.value.status_code == 400
         detail: Any = refused.value.detail
-        assert detail["reasonCode"] == "AI_MODE_AGENTS_OFF"
+        assert detail["code"] == "AI_MODE_AGENTS_OFF"
+        assert detail["message"].startswith("Agents are turned off")
 
     @pytest.mark.parametrize("profile", [CLOUD_PROFILE, _profile("gpu_small"), _profile("gpu_large")])
     def test_other_modes_run_agents(self, profile: ChatProfile) -> None:

@@ -3218,10 +3218,12 @@ async def _resolve_mcp_server_configs(
 
 
 def refuse_agents_off_by_mode(profile: ChatProfile, agent_id: str) -> None:
-    """403 ``AI_MODE_AGENTS_OFF`` for a built agent's turn in an AI mode that turns agents off. The assistant
-    (``agentIdPlaceholder``) is not refused: `assistant_as_quick_search` serves it."""
+    """400 ``AI_MODE_AGENTS_OFF`` for a built agent's turn in an AI mode that turns agents off. The assistant
+    (``agentIdPlaceholder``) is not refused: `assistant_as_quick_search` serves it. A 400 whose ``detail.code`` names
+    the refusal is what Node relays to the web app, the REST API and MCP clients as that code (``ai-stream.ts``
+    ``refusalFrom``); a 403 reached them as ``internal_error``."""
     if agent_id != UNIVERSAL_AGENT_ID and not profile.built_agents:
-        raise HTTPException(status_code=403, detail={"reasonCode": AGENTS_OFF_CODE, "message": AGENTS_OFF_MESSAGE})
+        raise HTTPException(status_code=400, detail={"code": AGENTS_OFF_CODE, "message": AGENTS_OFF_MESSAGE})
 
 
 def assistant_as_quick_search(

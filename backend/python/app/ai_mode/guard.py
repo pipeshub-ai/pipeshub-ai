@@ -333,8 +333,8 @@ async def refuse_unguarded(config_service: Any, model: Any, *, org_id: str | Non
     """Refuse, in a Private mode, a model whose requests no hook can see."""
     if not is_unguarded(model):
         return
-    from app.utils.llm import ModelNotAllowedError
+    from app.ai_mode.funnel import ModelNotLocalError
 
     resolved = await runtime.resolve_for_call(config_service, org_id)
     if resolved.private:
-        raise ModelNotAllowedError(NOT_LOCAL)
+        raise ModelNotLocalError(NOT_LOCAL)

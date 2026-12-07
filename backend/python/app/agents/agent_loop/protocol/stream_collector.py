@@ -43,6 +43,8 @@ _ERROR_CODE_STATUS: dict[str, int] = {
     "auth_error": 424,
     "model_not_found": 424,
     "llm_not_configured": 424,
+    # A Private AI mode refused the model (`funnel.ModelNotLocalError`): an admin's fix, as a missing model is.
+    "AI_MODE_PLACEMENT_REFUSED": 424,
     "llm_initialization_failed": 424,
     "toolset_config_missing": 424,
     "mcp_server_config_missing": 424,

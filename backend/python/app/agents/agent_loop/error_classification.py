@@ -163,6 +163,34 @@ _USER_MESSAGES: dict[str, str] = {
         "A tool action may have completed before its result was recorded. "
         "An administrator must reconcile the action before this run can continue."
     ),
+    # A model call that ran out of time or could not reach the model's server (`model_failure_answer`). The `_cpu`
+    # forms are for the Private CPU mode, which is sized for trying PipesHub out: they point at a GPU deployment.
+    "model_timeout": (
+        "The AI model took too long to start answering. Try again, or ask a shorter question."
+    ),
+    "model_timeout_cpu": (
+        "The local AI model took too long to start answering. Try again or ask a shorter question. If this keeps "
+        "happening, ask your admin about a GPU deployment."
+    ),
+    "answer_cut_off": (
+        "The AI model stopped responding partway through, so this answer is cut off. Try again, or ask a shorter "
+        "question."
+    ),
+    "answer_cut_off_cpu": (
+        "The local AI model stopped responding partway through, so this answer is cut off. Try again or ask a "
+        "shorter question. If this keeps happening, ask your admin about a GPU deployment."
+    ),
+    "model_busy": (
+        "The AI model is busy answering other questions and couldn't take this one in time. Try again in a minute."
+    ),
+    "model_busy_cpu": (
+        "The local AI model is busy answering other questions and couldn't take this one in time. Try again in a "
+        "minute. If this happens often, ask your admin about a GPU deployment."
+    ),
+    "model_unreachable": (
+        "PipesHub couldn't connect to the AI model. Try again in a minute; if it keeps happening, ask your admin "
+        "to check that the model's server is running."
+    ),
     # The run's own budget stopped it (P6.5, LC2FIX): the model call was never made, so no provider failed.
     "budget_exhausted": "This reply stopped because it reached its spending limit.",
     "budget_insufficient": (
@@ -340,6 +368,7 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     from starlette.exceptions import HTTPException
 
     from app.agents.mcp.service import MCPInstancesUnavailable
+    from app.ai_mode.funnel import ModelNotLocalError
     from app.utils.llm import (  # heavy module; avoid import at load
         LLMNotConfiguredError,
         ModelNotAllowedError,
@@ -348,6 +377,9 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, ModelNotAllowedError) and exc.answer_code is not None:
         # The rule that refused the model names its own answer; its message says so and what to do.
         return exc.answer_code, str(exc)
+    if isinstance(exc, ModelNotLocalError):
+        # A Private AI mode refused the model: its own code, so an API or MCP client can tell it from a missing model.
+        return exc.code, str(exc)
     if isinstance(exc, LLMNotConfiguredError):
         return "llm_not_configured", str(exc)
     if isinstance(exc, MCPInstancesUnavailable):
@@ -371,6 +403,51 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     if refusal is not None and refusal.kind is not GatewayPolicyKind.RATE_LIMIT:
         return refusal.error_code, refusal.user_message()
     return classify_error(str(exc), strict_gateway_body=True)
+
+
+# What a failed model call's text says when the connection to the model's server never opened (as opposed to a
+# server that answered with an error): the SDK's connection error, httpx's ConnectError, a refused or unknown host.
+_UNREACHABLE_HINTS = (
+    "apiconnectionerror",
+    "connecterror",
+    "connection refused",
+    "connection error",
+    "all connection attempts failed",
+    "name or service not known",
+    "nodename nor servname",
+)
+_MODEL_BUSY = "model_busy"
+
+
+def model_failure_answer(
+    error_text: str, *, error_code: str | None, cut_off_text: str, cpu: bool,
+) -> tuple[str, str] | None:
+    """The error answer for a model call that ran out of time or never reached the model, or None for any other
+    failure (``classify_error`` words those).
+
+    ``error_text`` is the run's raw error, ``error_code`` its machine code (``AgentResult.error_code``; the local
+    model's wire names a wait for a slot ``model_busy``), ``cut_off_text`` what the failed call had already shown
+    (``TerminalAnswerStreamer.cut_off_answer``), ``cpu`` whether the turn ran in the Private CPU mode.
+
+    - ``model_busy``: every slot of the local model stayed busy past the call's time limit;
+    - ``answer_cut_off``: the model stopped mid-answer; the answer keeps what was shown;
+    - ``model_timeout``: it did not start answering in time;
+    - ``model_unreachable``: the connection to its server never opened.
+
+    The first three get a ``_cpu`` form in the CPU mode, whose words point at a GPU deployment.
+    """
+    code, _ = classify_error(error_text, strict_gateway_body=True)
+    if error_code == _MODEL_BUSY:
+        kind = _MODEL_BUSY
+    elif code == "timeout":
+        kind = "answer_cut_off" if cut_off_text.strip() else "model_timeout"
+    elif code == "server_error" and any(hint in error_text.lower() for hint in _UNREACHABLE_HINTS):
+        return "model_unreachable", _USER_MESSAGES["model_unreachable"]
+    else:
+        return None
+    if cpu:
+        kind = f"{kind}_cpu"
+    return kind, _USER_MESSAGES[kind]
 
 
 def model_call_failure_message(code: str) -> str:
@@ -470,6 +547,7 @@ __all__ = [
     "classify_exception",
     "classify_model_exception",
     "model_call_failure_message",
+    "model_failure_answer",
     "register_error_classifier",
     "run_error_text",
 ]

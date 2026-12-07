@@ -394,7 +394,7 @@ class TestAgentRoute:
         model = _Model()
         with pytest.raises(HTTPException) as refused:
             await _agent_turn("agent-key-1", {"query": KIT_Q1, "chatMode": "quick"}, model)
-        assert refused.value.status_code == 403 and refused.value.detail["reasonCode"] == "AI_MODE_AGENTS_OFF"
+        assert refused.value.status_code == 400 and refused.value.detail["code"] == "AI_MODE_AGENTS_OFF"
         assert model.calls == []
 
 

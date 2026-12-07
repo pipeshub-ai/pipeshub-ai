@@ -69,7 +69,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
-from app.agents.agent_loop.error_classification import classify_error
+from app.agents.agent_loop.error_classification import classify_error, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
 from app.agents.agent_loop.hooks.flow_guard import request_label
@@ -174,6 +174,8 @@ class AnswerFinalizer:
         event_sink: EventSink,
         agent_output: Any = None,
         streamed_answer: str = "",
+        agent_error_code: str | None = None,
+        cut_off_answer: str = "",
         reasoning_turns: list[dict[str, Any]] | None = None,
         agent_confidence: str | None = None,
         agent_cancelled: bool = False,
@@ -190,6 +192,10 @@ class AnswerFinalizer:
         `AgentResult.success`/`.error`/`.output` — an agent-loop run failure
         (e.g. hit `max_turns`, transport error) maps to the same
         error-response shape `respond_node` produces for `state.get("error")`.
+        `agent_error_code` is `AgentResult.error_code` and `cut_off_answer`
+        `TerminalAnswerStreamer.cut_off_answer`: a run that failed because
+        its model call timed out keeps the text that call had shown
+        (`model_failure_answer`).
         `streamed_answer` is `TerminalAnswerStreamer.streamed_answer` — what,
         if anything, was already shown to the client live during the run.
         `reasoning_turns` is `TerminalAnswerStreamer.reasoning_turns` — see
@@ -233,7 +239,9 @@ class AnswerFinalizer:
                 self._context.conversation_id, self._context.run_id,
                 redact_error_for_log(error_msg),
             )
-            return await self._emit_error_response(error_msg, event_sink=event_sink)
+            return await self._emit_error_response(
+                error_msg, event_sink=event_sink, error_code=agent_error_code, cut_off_text=cut_off_answer,
+            )
 
         with maybe_start_named_span(
             enabled=is_opik_configured(),
@@ -652,17 +660,29 @@ class AnswerFinalizer:
                 await event_sink.write(evt)
             state["ask_user_question_emitted"] = True
 
-    async def _emit_error_response(self, error_msg: str, *, event_sink: EventSink) -> dict[str, Any]:
-        error_code, user_message = classify_error(error_msg)
+    async def _emit_error_response(
+        self, error_msg: str, *, event_sink: EventSink, error_code: str | None = None, cut_off_text: str = "",
+    ) -> dict[str, Any]:
+        from app.agents.agent_loop.private_turn import turn_profile
+
+        profile = turn_profile(self._context)
+        cpu = profile.private and profile.resolved is not None and profile.resolved.mode == "cpu"
+        timed_out = model_failure_answer(error_msg, error_code=error_code, cut_off_text=cut_off_text, cpu=cpu)
+        error_code, user_message = timed_out or classify_error(error_msg)
+        answer, citations = user_message, []
+        if error_code.startswith("answer_cut_off"):
+            # The answer keeps what the model had shown before it stopped; the web app words the cut-off notice from
+            # the code, so the saved answer and a reload show the same thing.
+            answer, citations = self._cut_off_answer(cut_off_text)
         error_response = {
-            "answer": user_message,
-            "citations": [],
+            "answer": answer,
+            "citations": citations,
             "confidence": "Low",
             "answerMatchType": "Error",
             "errorCode": error_code,
         }
         error_response.update(_tool_names_from_state(self._context.tool_state))
-        self._attach_parts(error_response, final_text=user_message)
+        self._attach_parts(error_response, final_text=answer)
         # Never streamed as answer text: the reason is the asker's (A2-22), and the chat's other readers follow every
         # streamed frame live. It goes whole in the final frame, and the row saved from it is projected per reader.
         await self._emit_ask_user_question_fallback(self._context.tool_state, event_sink)
@@ -673,9 +693,21 @@ class AnswerFinalizer:
         # `agent.py::_toolset_config_error_stream`).
         for evt in self._context.formatter.answer_final(self._context, completion_data=error_response):
             await event_sink.write(evt)
-        self._context.tool_state["response"] = user_message
+        self._context.tool_state["response"] = answer
         self._context.tool_state["completion_data"] = error_response
         return error_response
+
+    def _cut_off_answer(self, text: str) -> tuple[str, list[dict[str, Any]]]:
+        """The text a failed model call had shown, with its citations numbered as a stopped answer's are."""
+        ref_mapper = self._collector.citation_ref_mapper
+        clean, _ = parse_confidence_from_answer(text)
+        return normalize_citations_and_chunks(
+            _keep_turn_citations(clean, ref_mapper, self._context), self._collector.final_results,
+            self._collector.tool_records,
+            ref_to_url=ref_mapper.ref_to_url if ref_mapper is not None else None,
+            virtual_record_id_to_result=self._collector.virtual_records,
+            web_records=self._collector.web_records,
+        )
 
 
 __all__ = ["AnswerFinalizer"]

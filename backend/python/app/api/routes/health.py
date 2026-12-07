@@ -849,7 +849,12 @@ def _settings_wording(refused: Exception) -> str:
 def _ai_mode_refusal(status: int, message: str, code: str) -> JSONResponse:
     return JSONResponse(
         status_code=status,
-        content={"status": "not healthy", "error": message, "code": code, "timestamp": get_epoch_timestamp_in_ms()},
+        # `details.error_code` is the field Node relays to the settings dialog and API clients as `error.reasonCode`
+        # (`cm_controller.ts` `throwUnlessHealthy`); the top-level `code` is kept for callers that read it.
+        content={
+            "status": "not healthy", "error": message, "code": code, "details": {"error_code": code},
+            "timestamp": get_epoch_timestamp_in_ms(),
+        },
     )
 
 
