@@ -645,7 +645,7 @@ async def test_a_review_that_never_ends_holds_the_search_until_its_deadline_and_
 
     async def forever() -> None:
         try:
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()  # ends only when cancelled
         except asyncio.CancelledError:
             cancelled.set()
             raise
@@ -663,7 +663,7 @@ async def test_a_review_is_ended_at_its_deadline_while_the_search_is_still_at_wo
 
     async def forever() -> None:
         try:
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()  # ends only when cancelled
         except asyncio.CancelledError:
             cancelled.set()
             raise
@@ -758,7 +758,7 @@ async def test_cancelling_the_search_cancels_its_review(service: Any) -> None:  
     async def hang() -> None:
         started.set()
         try:
-            await asyncio.sleep(60)
+            await asyncio.Event().wait()  # ends only when cancelled
         finally:
             ended.set()
 

@@ -242,3 +242,24 @@ def test_text_typed_after_a_card_is_read_as_of_the_runs_admission_not_its_claim(
     assert _admitted(after, "the second handbook").open_card_reply is False
     # A tapped reply is not text typed at the card.
     assert _admitted(before, TEXT).open_card_reply is False
+
+
+def test_a_reply_to_a_card_of_records_is_read_as_the_server_checked_it() -> None:
+    """A durable run's history never holds a card's record options (it holds only that a card was shown), so the reply's
+    ids cannot be checked again here and are not kept. The run reads the request the server wrote from the ids it
+    checked against the stored card: the question and the option's place, never a record's id or words."""
+    from app.agents.agent_loop.pre_run_questions import RECORD_CHOICE_QUESTION
+
+    as_run_history = (
+        {"role": "user_query", "content": "find the plan"},
+        {"role": "bot_response", "content": "", "tool_results": [{
+            "tool_name": "internaltools__ask_user_question", "status": "success",
+            "result": {"withheld": "A question card was shown."},
+        }]},
+    )
+    checked_by_server = f'User selections:\n1. "{RECORD_CHOICE_QUESTION}" → Option 2'
+    run = _run(_ids("q-records", "rec-b"), query=checked_by_server, previous=as_run_history)
+    assert run.card_answers == ()
+    assert run.query == card_reply_text(run) == checked_by_server
+    assert [(r.question, r.answer) for r in card_replies(run)] == [(RECORD_CHOICE_QUESTION, "Option 2")]
+    assert "rec-b" not in run.query
