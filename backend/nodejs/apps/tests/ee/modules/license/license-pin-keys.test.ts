@@ -20,6 +20,11 @@ const TRUST = readFileSync(
   join(APP, 'src/ee/modules/license/license-trust.ts'),
   'utf8',
 );
+const POLICY = readFileSync(
+  join(APP, 'src/ee/modules/license/license-policy.ts'),
+  'utf8',
+);
+const ENFORCED_OFF = 'export const LICENSE_ENFORCED: boolean = false;';
 
 const pem = (type: 'ed25519' | 'rsa' = 'ed25519'): string =>
   (type === 'rsa'
@@ -35,7 +40,17 @@ describe('pinning the licence public keys into an image build', () => {
     dir = mkdtempSync(join(tmpdir(), 'pin-license-keys-'));
     file = join(dir, 'license-trust.ts');
     writeFileSync(file, TRUST);
+    writeFileSync(join(dir, 'license-policy.ts'), POLICY);
   });
+
+  const setEnforced = (on: boolean) =>
+    writeFileSync(
+      join(dir, 'license-policy.ts'),
+      POLICY.replace(
+        ENFORCED_OFF,
+        `export const LICENSE_ENFORCED: boolean = ${String(on)};`,
+      ),
+    );
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -84,11 +99,48 @@ describe('pinning the licence public keys into an image build', () => {
     }
   });
 
-  it('fails a release build without a key, and leaves the file alone', () => {
+  it('fails a release build without a key once the licence is enforced, and leaves the file alone', () => {
+    setEnforced(true);
     const result = run({ PIPESHUB_LICENSE_KEYS_REQUIRED: 'true' });
     expect(result.status).to.equal(1);
     expect(result.stderr).to.include('PIPESHUB_LICENSE_PUBLIC_KEYS');
     expect(readFileSync(file, 'utf8')).to.equal(TRUST);
+  });
+
+  it('builds a release without a key while the licence is not enforced, with a warning', () => {
+    expect(POLICY).to.include(ENFORCED_OFF);
+    setEnforced(false);
+    const result = run({ PIPESHUB_LICENSE_KEYS_REQUIRED: 'true' });
+    expect(result.status, result.stderr).to.equal(0);
+    expect(result.stderr).to.include(
+      'WARNING: release built without licence public keys',
+    );
+    expect(readFileSync(file, 'utf8')).to.equal(TRUST);
+    expect(pinned()).to.deep.equal({ keys: [], fromEnv: true });
+  });
+
+  it('pins a key given to a release whether or not the licence is enforced', () => {
+    for (const on of [false, true]) {
+      setEnforced(on);
+      writeFileSync(file, TRUST);
+      const result = run({
+        PIPESHUB_LICENSE_PUBLIC_KEYS: pem(),
+        PIPESHUB_LICENSE_KEYS_REQUIRED: 'true',
+      });
+      expect(result.status, result.stderr).to.equal(0);
+      expect(pinned().keys).to.have.length(1);
+      expect(pinned().fromEnv).to.equal(false);
+    }
+  });
+
+  it('fails a release without a key when license-policy.ts no longer holds the enforcement line', () => {
+    writeFileSync(
+      join(dir, 'license-policy.ts'),
+      POLICY.replace(ENFORCED_OFF, ''),
+    );
+    const result = run({ PIPESHUB_LICENSE_KEYS_REQUIRED: 'true' });
+    expect(result.status).to.equal(1);
+    expect(result.stderr).to.include('LICENSE_ENFORCED line');
   });
 
   it("keeps today's behaviour for a development or CI build without a key", () => {
