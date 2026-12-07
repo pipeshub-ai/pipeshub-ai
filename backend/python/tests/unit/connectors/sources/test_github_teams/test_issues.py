@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
+from app.connectors.sources.github_teams.constants import REINDEX_SKIP
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.models.entities import TicketRecord
 from app.models.work_state import StateCategory
@@ -1087,7 +1088,7 @@ class TestReindexCheck:
             external_record_id="42/issues/7", external_record_group_id="42-work-items",
             external_revision_id="stale-rev",
         )
-        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is None
+        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is REINDEX_SKIP
 
     async def test_a_failed_confirming_lookup_skips_the_reindex_without_raising(self) -> None:
         c = make_mock_connector()
@@ -1107,7 +1108,7 @@ class TestReindexCheck:
             external_record_id="42/issues/7", external_record_group_id="42-work-items",
             external_revision_id="stale-rev",
         )
-        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is None
+        assert await IssuesSync(c).check_and_fetch_updated_ticket_for_reindex(record) is REINDEX_SKIP
 
     async def test_issue_lookup_failure_returns_none(self) -> None:
         c = make_mock_connector()
@@ -1293,6 +1294,46 @@ class TestBuildTicketBlocks:
 
         assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
         c.runtime.forget_repo_lookup.assert_awaited_once_with(42)
+
+    async def test_a_rename_between_the_issue_fetch_and_the_lookup_is_not_a_transfer(self) -> None:
+        """Cached as old-name, the issue answers under widgets, then the repository is renamed
+        to newest before the confirming lookup: the issue is fetched again under newest."""
+        c = make_mock_connector()
+        under_widgets = _issue(number=7, title="Crash")
+        under_newest = _issue(number=7, title="Crash")
+        under_newest.html_url = "https://github.com/acme/newest/issues/7"
+        lookups = iter([make_repo(repo_id=42, name="old-name"), make_repo(repo_id=42, name="newest")])
+        issues = iter([under_widgets, under_newest])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(next(lookups))
+            return ok_response(next(issues))
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+        c.comments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
+        c.comments.build_issue_comment_blocks = AsyncMock(return_value=([], []))
+
+        assert b"Crash" in await IssuesSync(c).build_ticket_blocks(self._record())
+
+    async def test_a_failed_refetch_after_the_lookup_is_a_source_error_not_a_move(self) -> None:
+        c = make_mock_connector()
+        moved = _issue(number=7, title="Crash")
+        moved.html_url = "https://github.com/acme/renamed/issues/7"
+        issues = iter([ok_response(moved), failed_response("slow down", status_code=429)])
+
+        def _call(method: object, *args: object, **kwargs: object) -> object:
+            if method is c.data_source.get_repo_by_id:
+                return ok_response(make_repo(repo_id=42))
+            return next(issues)
+
+        c.runtime.ds_call.side_effect = _call
+        c.comments.embed_images_as_base64 = AsyncMock(return_value="body")
+
+        with pytest.raises(HTTPException) as exc:
+            await IssuesSync(c).build_ticket_blocks(self._record())
+        assert exc.value.status_code == 429
 
     async def test_an_issue_under_the_looked_up_repository_needs_no_second_lookup(self) -> None:
         c = make_mock_connector()

@@ -14,6 +14,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -58,6 +59,8 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
@@ -71,7 +74,7 @@ from .common.utils import (
     resume_point,
     sync_window_start,
 )
-from .constants import ISSUE_PAGE_SIZE
+from .constants import ISSUE_PAGE_SIZE, REINDEX_SKIP, ReindexSkip
 from .issue_reconciler import issue_moved
 from .models import GitHubLiterals, RecordUpdate
 
@@ -839,6 +842,9 @@ class IssuesSync:
         so a mismatch is checked again against a fresh lookup before it counts. A failed
         fresh lookup raises the source error (rate limit, 5xx) instead of reading as moved,
         so the caller retries rather than reports the issue gone.
+        The issue is fetched again under the fresh lookup, so both sides of the final
+        comparison come from after it: a rename between the first fetch and the lookup
+        does not read as a move.
         """
         if not issue_moved(issue, owner, name, number):
             return False
@@ -854,7 +860,18 @@ class IssuesSync:
                 retry_after=res.retry_after_seconds,
                 message=res.error,
             )
-        return issue_moved(issue, res.data.owner.login, res.data.name, number)
+        fresh_owner, fresh_name = res.data.owner.login, res.data.name
+        again = await c.runtime.ds_call(c.data_source.get_issue, fresh_owner, fresh_name, number)
+        if not again.success or again.data is None:
+            raise_for_stream_fetch(
+                success=again.success,
+                has_payload=again.data is not None,
+                connector=c.display_name,
+                status=again.status_code,
+                retry_after=again.retry_after_seconds,
+                message=again.error,
+            )
+        return issue_moved(again.data, fresh_owner, fresh_name, number)
 
     # ------------------------------------------------------------------
     # Reindex helpers
@@ -872,8 +889,13 @@ class IssuesSync:
         except (ValueError, IndexError):
             return None
 
-    async def check_and_fetch_updated_ticket_for_reindex(self, record: Record) -> tuple[Record, list[Any]] | None:
-        """Fetch a TICKET from GitHub; return updated data if source revision changed."""
+    async def check_and_fetch_updated_ticket_for_reindex(
+        self, record: Record
+    ) -> tuple[Record, list[Any]] | ReindexSkip | None:
+        """Fetch a TICKET from GitHub; return updated data if source revision changed.
+
+        ``REINDEX_SKIP`` when the record must not be re-queued this round (its issue moved
+        to another repository, or that could not be confirmed); ``None`` when unchanged."""
         c = self.c
         parsed = self.parse_repo_id_and_number_from_record(record)
         if not parsed:
@@ -893,11 +915,14 @@ class IssuesSync:
         try:
             moved = await self._moved_out(repo_id, issue, number, repo.owner.login, repo.name)
         except Exception as e:  # a failed lookup: skip this round, the next check retries
-            self.logger.warning("Could not confirm the repository of record %s for reindex: %s", record.id, type(e).__name__)
-            return None
+            error_class.log_failure(
+                self.logger, "github_teams.reindex.repo_confirm_failed", e,
+                level=logging.WARNING, include_error_text=False, record_id=record.id,
+            )
+            return REINDEX_SKIP
         if moved:
-            self.logger.info("GitHub issue of record %s moved to another repository; not reindexing it", record.id)
-            return None
+            log_event(self.logger, "github_teams.reindex.issue_moved", record_id=record.id)
+            return REINDEX_SKIP
         new_rev = str(epoch_ms_or_now(issue.updated_at))
         if getattr(record, "external_revision_id", None) == new_rev:
             return None
