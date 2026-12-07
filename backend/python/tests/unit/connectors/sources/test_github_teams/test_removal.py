@@ -292,6 +292,26 @@ class TestIssuePaging:
         c, _ = await self._incremental([_gh_issue(5, 1000)], since=1000, stored_total=5, source_total=4)
         c.issue_reconciler.reconcile.assert_awaited_once()
 
+    async def test_a_listing_of_more_than_one_page_sweeps_though_the_totals_match(self) -> None:
+        """Page 1 is 100 PR stubs (#102-#201); new issue #101 moved onto it while it was read, and
+        #3 was deleted. Page 2 is empty, so 5 + 0 created == 5 matched and #3 stayed."""
+        stubs = []
+        for n in range(102, 202):
+            stub = _gh_issue(n, 3000)
+            stub.html_url = f"https://github.com/acme/widgets/pull/{n}"
+            stubs.append(stub)
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock(side_effect=[ok_response(stubs), ok_response([])])
+        c.comments.clean_github_content = AsyncMock(return_value=("", []))
+        c.indexing_filters = None
+        c.issue_reconciler.source_total = AsyncMock(return_value=5)
+        sync = IssuesSync(c)
+        sync._read_checkpoint = AsyncMock(
+            return_value={"last_sync_time": 1000 * 1000, "issue_total": 5, "issue_top_number": 100})
+        sync._write_checkpoint = AsyncMock()
+        assert await sync.fetch_issues_batched(make_repo()) is True
+        c.issue_reconciler.reconcile.assert_awaited_once()
+
     async def test_a_removal_hidden_by_a_new_issue_still_sweeps(self) -> None:
         """One issue made, one deleted: the total is unchanged but the created count is 1."""
         c, _ = await self._incremental(

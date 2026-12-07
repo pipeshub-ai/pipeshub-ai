@@ -430,10 +430,10 @@ class IssuesSync:
         # The count shortcut needs every issue created since the last total listed, so
         # it holds only when the listing started at the checkpoint. A window start past
         # it (a relative window moves on its own) hides some: check by number instead.
-        # A resumed listing cannot count by number either: an issue made after the stop
-        # sorts onto a page read before it, so a deletion would hide it. Sweep instead.
+        # Nor can a listing of more than one page, resumed or not: an issue changed while it
+        # was read sorts onto a page already read, so a deletion would hide it. Sweep instead.
         previous_total = (checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value)
-                          if since_dt == checkpoint_dt and resume is None else None)
+                          if since_dt == checkpoint_dt and resume is None and page == 1 else None)
         ok, total, swept_top = await self._reconcile_removed_issues(
             repo, group_id, previous_total, created_before + len(created), datetime_to_epoch_ms(window_dt),
         )
