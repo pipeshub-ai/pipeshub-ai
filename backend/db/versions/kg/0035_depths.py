@@ -1,16 +1,18 @@
 """kg: the stored hierarchy depth of a row (kg.records.hdepth), whether a connector's depths may be read (kg.projection_state.depth_ready), the trigger that marks them
 stale in the writer's transaction, their vetted writers and the index a depth-bounded listing reads by name"""
+from pathlib import Path
+
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.run_sql import run_sql
-from db.lib.vetted import run_vetted
+from db.lib.vetted import load, run_vetted
 
 revision = "kg_0035"
 down_revision = "kg_0034"
 branch_labels = None
 depends_on = None
-older_code_compatible = ("adds nullable columns, an index, writers no release calls and a trigger on kg.records and kg.links that only clears depth_ready, a column "
-                         "no release reads; older code writes the rows as before and the trigger keeps every depth it could change marked stale")
+older_code_compatible = ("adds nullable columns, an index, writers no release calls and triggers on kg.records and kg.links that only set hdepth and clear "
+                         "depth_ready, columns no release reads; older code writes the rows as before and the triggers keep every depth it could change right or stale")
 
 WRITERS = ("w_depth_set", "w_depth_pending", "w_depth_ready")
 # nullable, no default: db.migrate adds it before the upgrade's transaction, so that the index below is built online too
@@ -39,20 +41,11 @@ def downgrade():
     op.execute("DELETE FROM kernel.trigger_exemptions WHERE proc = 'kg.depth_stale()'::regprocedure")
     op.execute("DROP FUNCTION kg.depth_stale()")
     op.execute("DROP FUNCTION kg.depth_restored()")
-    names = ", ".join(f"'{n}'" for n in WRITERS)
-    op.execute(f"""
-DO $$
-DECLARE
-  mine oid[];
-  f oid;
-BEGIN
-  SELECT coalesce(array_agg(oid), '{{}}') INTO mine FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname IN ({names});
-  DELETE FROM kernel.vetted_write_pins WHERE proc::oid = ANY(mine);
-  DELETE FROM kernel.function_registry WHERE proc::oid = ANY(mine);
-  FOREACH f IN ARRAY mine LOOP
-    EXECUTE format('DROP FUNCTION %s RESTRICT', f::regprocedure);
-  END LOOP;
-END $$""")
+    # each writer by its exact signature, from this revision's manifest: never another function of the same name
+    for fn in [f for f in load(Path(__file__).parent / "vetted" / "manifest.yaml") if f.name in WRITERS]:
+        op.execute(f"DELETE FROM kernel.vetted_write_pins WHERE proc = to_regprocedure('{fn.signature}')")
+        op.execute(f"DELETE FROM kernel.function_registry WHERE proc = to_regprocedure('{fn.signature}')")
+        op.execute(f"DROP FUNCTION IF EXISTS {fn.signature}")
     op.execute("SELECT kernel._sync_vetted_privs('kg.records'::regclass)")
     op.execute("SELECT kernel._sync_vetted_privs('kg.projection_state'::regclass)")
     for ix in ONLINE_INDEXES:

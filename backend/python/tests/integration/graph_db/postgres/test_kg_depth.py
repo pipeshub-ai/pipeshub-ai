@@ -90,8 +90,8 @@ def _scopes(monkeypatch) -> list[int]:
     return used
 
 
-async def _pages(p, org: str, d: int) -> tuple[list[str], int]:
-    ids, _, first = await walk(p, org, 4, granted_ids=EVERY, max_depth=d)
+async def _pages(p, org: str, d: int, granted: list[str] = EVERY) -> tuple[list[str], int]:
+    ids, _, first = await walk(p, org, 4, granted_ids=granted, max_depth=d)
     return ids, first["total"]
 
 
@@ -150,19 +150,19 @@ async def test_a_move_during_a_recompute_leaves_the_connector_not_ready_until_it
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
     monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
-    real = depth._write
+    real = depth._Run.write
     moved: list[bool] = []
 
-    async def move_first(db, *a) -> None:
-        if not moved:
+    async def move_first(self, rows, *, renew=False) -> None:
+        if rows and not moved:
             moved.append(True)
-            await _change(p, db, org, drop=[("f1", "records", "r2")], add=[("g1", "recordGroups", "r2")])
-        await real(db, *a)
-    monkeypatch.setattr(depth, "_write", move_first)
+            await _change(p, pg_db, org, drop=[("f1", "records", "r2")], add=[("g1", "recordGroups", "r2")])
+        await real(self, rows, renew=renew)
+    monkeypatch.setattr(depth._Run, "write", move_first)
     assert await _recompute(pg_db, org) == "changed"
     assert await _ready(pg_db, org) is None
     assert "r2" in (await _pages(p, org, 2))[0]
-    monkeypatch.setattr(depth, "_write", real)
+    monkeypatch.setattr(depth._Run, "write", real)
     assert await _recompute(pg_db, org) == "ready"
     assert (await _stored(pg_db, org))["r2"] == 2
     assert "r2" in (await _pages(p, org, 2))[0]
@@ -172,19 +172,20 @@ async def test_a_move_after_the_last_write_and_before_the_end_leaves_it_not_read
     """One write unit (every depth at once), then the move commits, then the end: it finds its pending token cleared and the connector stays not ready."""
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
-    real = depth._write
+    real = depth._Run.write
 
-    async def write_then_move(db, *a) -> None:
-        await real(db, *a)
-        await _change(p, db, org, drop=[("f1", "records", "r2")], add=[("g1", "recordGroups", "r2")])
-    monkeypatch.setattr(depth, "_write", write_then_move)
+    async def write_then_move(self, rows, *, renew=False) -> None:
+        await real(self, rows, renew=renew)
+        if rows:
+            await _change(p, pg_db, org, drop=[("f1", "records", "r2")], add=[("g1", "recordGroups", "r2")])
+    monkeypatch.setattr(depth._Run, "write", write_then_move)
     assert await _recompute(pg_db, org) == "changed"
     assert await _ready(pg_db, org) is None
 
 
 async def test_a_crash_or_a_stop_in_the_middle_of_a_recompute_never_sets_ready(pg_db, monkeypatch) -> None:
     """Writes of three depths a unit: the second unit fails, and in another run the worker stops between two reads of the walk. Neither leaves the connector ready (a
-    pending token stays, which the next run replaces), the listing walks each row, and the next run makes it ready."""
+    pending token stays, which a later run replaces once it is older than LEASE_S), the listing walks each row, and the next run makes it ready."""
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
     monkeypatch.setattr(depth, "BATCH", 3)
@@ -201,6 +202,8 @@ async def test_a_crash_or_a_stop_in_the_middle_of_a_recompute_never_sets_ready(p
     with pytest.raises(RuntimeError):
         await _recompute(pg_db, org)
     assert (await _ready(pg_db, org)) < 0
+    assert await _recompute(pg_db, org) == "busy"                       # the stopped run's token looks renewed until LEASE_S passes
+    monkeypatch.setattr(depth, "LEASE_S", 0.0)
     monkeypatch.setattr(KgWriter, "depth_set", real)
     monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
     used = _scopes(monkeypatch)
@@ -235,15 +238,41 @@ async def test_a_walk_that_meets_another_connectors_row_leaves_the_connector_on_
     assert used == []
 
 
-async def test_the_worker_recomputes_a_connector_once_the_orgs_writes_are_quiet(pg_db, monkeypatch) -> None:
+async def test_the_worker_recomputes_a_connector_that_has_not_been_ready_for_its_wait(pg_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
-    monkeypatch.setattr(depth, "QUIET_S", 0.0)
     state = depth.DueState()
-    assert await depth.run_due(pg_db, org, state) == 0                   # the first pass only notes the org's write epoch
+    monkeypatch.setattr(depth, "QUIET_S", 3600.0)
+    assert await depth.run_due(pg_db, org, state) == 0                   # seen not ready only now
+    monkeypatch.setattr(depth, "QUIET_S", 0.0)
     assert await depth.run_due(pg_db, org, state) >= 1
     assert await _ready(pg_db, org) > 0
     assert await depth.run_due(pg_db, org, state) == 0                   # nothing due
+
+
+async def test_a_sync_that_adds_and_renames_rows_keeps_the_connector_ready_with_the_walks_depths(pg_db, monkeypatch) -> None:
+    """New records under f2 (three hops down) and under the connector's group, and a renamed record, written through the provider and projected: the connector stays
+    ready, the new rows hold the depths the walk gives them, and a bounded page lists them as the walk of each row does."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    assert await _recompute(pg_db, org) == "ready"
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for k in ("n1", "n2")]
+                                   + [{"_key": "r1", "recordName": "r1 renamed", "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"}], "records")
+        await p.batch_create_edges([edge("f2", "records", "n1", "records", relationshipType="PARENT_CHILD"),
+                                    edge("g1", "recordGroups", "n2", "records", relationshipType="PARENT_CHILD")], "nodeRelations")
+        await p.batch_create_edges([edge("u1", "users", k, "records", type="USER", role="READER") for k in ("n1", "n2")], "permission")
+    await drain_org(pg_db, org)
+    assert await _ready(pg_db, org) > 0
+    stored = await _stored(pg_db, org)
+    assert (stored["n1"], stored["n2"]) == (4, 2), stored
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)
+    used = _scopes(monkeypatch)
+    granted = [*EVERY, "n1", "n2"]
+    ids = (await _pages(p, org, 2, granted))[0]
+    assert used and "n2" in ids and "n1" not in ids
+    await _admin_ready(org, None)
+    assert (await _pages(p, org, 2, granted))[0] == ids                            # the walk of each row lists the same
 
 
 async def test_a_bounded_listing_by_stored_depth_reads_no_row_deeper_than_its_bound(pg_db, monkeypatch) -> None:
@@ -275,3 +304,27 @@ async def test_a_bounded_listing_by_stored_depth_reads_no_row_deeper_than_its_bo
         stored = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY + deep), limit=50, max_depth=2)
     assert [r["id"] for r in stored["rows"]] == [r["id"] for r in walked["rows"]] and stored["total"] == walked["total"]
     assert sum(read) <= 36 < by_walk, (sum(read), by_walk)               # g1 and the 35 rows two hops down
+
+
+async def test_a_walk_in_pages_of_two_children_stores_the_same_depths(pg_db, monkeypatch) -> None:
+    """One parent (g1) with 33 children read two at a time, one parent a read: the same depths as the walk in whole reads."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    monkeypatch.setattr(depth, "PAGE", 2)
+    monkeypatch.setattr(depth, "PARENTS", 1)
+    assert await _recompute(pg_db, org) == "ready"
+    stored = await _stored(pg_db, org)
+    assert {k: stored[k] for k in DEPTHS} == DEPTHS, stored
+
+
+async def test_a_second_process_does_not_take_a_connector_whose_run_renewed_its_token(pg_db, monkeypatch) -> None:
+    """A pending token renewed within LEASE_S is another process's run in flight: a recompute leaves it (``busy``). One older than LEASE_S is a run that stopped:
+    a recompute takes the connector over and makes it ready."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    fresh = depth._pending()
+    await _admin_ready(org, fresh)
+    assert await _recompute(pg_db, org) == "busy"
+    assert await _ready(pg_db, org) == fresh
+    await _admin_ready(org, -((int(__import__("time").time() * 1000) - int(depth.LEASE_S * 1000) - 1000) * 1000))
+    assert await _recompute(pg_db, org) == "ready"

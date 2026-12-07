@@ -188,13 +188,19 @@ class KgWorker:
         while not self._stop.is_set():
             made = 0
             try:
-                for org in await self._orgs():
-                    if self._stop.is_set():
-                        break
-                    made += await depth.run_due(self._db, org, self._depth_state, self._stop)
+                orgs = await self._orgs()
             except Exception:
                 LOOP_FAILED.inc("depth")
                 logger.exception("kg depth iteration failed; continuing")
+                orgs = []
+            for org in orgs:
+                if self._stop.is_set():
+                    break
+                try:                                       # as in run_once: one org's failure holds up no other org
+                    made += await depth.run_due(self._db, org, self._depth_state, self._stop)
+                except Exception:
+                    LOOP_FAILED.inc("depth")
+                    logger.exception("kg depth recompute failed for an org; retrying")
             if not made:
                 await self._pause(self._poll)
 

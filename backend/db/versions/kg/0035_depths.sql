@@ -6,10 +6,16 @@
 ALTER TABLE kg.records ADD COLUMN IF NOT EXISTS hdepth smallint;       -- added online by db.migrate (ONLINE_COLUMNS) on an existing install
 ALTER TABLE kg.projection_state ADD COLUMN depth_ready bigint;
 
--- The connectors whose depths a statement may change: the two ends of each hierarchy edge it adds, removes or changes. A row's edges are its own (its primary parent)
--- and those of the rows that name it as their primary parent or hierarchy link (they were dangling before an insert, they dangle after a delete); an update moves a
--- row's edges when its parent, kind or connector changes. A link is an edge of its own (hierarchy links only). Returns at once, before any read of kg.records, when no
--- connector of the statement's orgs has depths current or being computed: a sync of an org whose depths nobody computed costs one probe of kg.projection_state.
+-- A row a statement adds to a connector whose depths are ready gets its depth in the same statement, as the walk from the connector would give it through its primary
+-- parent: 1 under the connector itself, one more than its parent's, and 0 (not reached) when it has no parent, its parent is not reached, or its parent is not there
+-- yet. One set-based update per level, so a parent the same statement adds gives its depth to its children in the next pass. A row with a hierarchy link already
+-- naming it as the child, or under a parent of another connector or of no stored depth, gets none. Then the connectors whose stored depths the statement makes wrong
+-- lose ready: an insert's rows that got no depth (and their parents' connectors, when another, and the parents of the hierarchy links naming them), and the connector
+-- of each row that already names an added row as its primary parent or by a hierarchy link (dangling until now) unless that row's depth is still the fewest hops (the
+-- added row is not reached, or the row is already as close). A delete: the connector of each row that names a deleted row as its parent or by a link (it dangles now);
+-- a row with no such child changes no other row's depth. An update that changes a row's parent, kind or connector: both ends of its edges, its old and new parent's
+-- and its children's connectors; any other update changes no depth. A hierarchy link added, removed or changed: both ends. Returns at once, before any read of
+-- kg.records, when no connector of the statement's orgs has depths ready or being computed: a sync of an org whose depths nobody computed costs one probe.
 CREATE FUNCTION kg.depth_stale() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, kg, pg_temp AS $fn$
 BEGIN
   IF current_user = 'pipeshub_restore' THEN
@@ -24,17 +30,33 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME = 'records' THEN
     IF TG_OP = 'INSERT' THEN
+      IF EXISTS (SELECT 1 FROM kg.projection_state s WHERE s.org_id IN (SELECT t.org_id FROM newtab t) AND s.depth_ready > 0) THEN
+        LOOP
+          UPDATE kg.records x SET hdepth = d.depth FROM (
+            SELECT t.org_id, t.sk, CASE WHEN t.parent_sk IS NULL THEN 0 WHEN t.parent_sk = t.app_sk THEN 1 WHEN p.sk IS NULL THEN 0
+                WHEN p.app_sk = t.app_sk AND p.kind IN (2, 3) AND p.hdepth = 0 THEN 0
+                WHEN p.app_sk = t.app_sk AND p.kind IN (2, 3) AND p.hdepth < 32767 THEN p.hdepth + 1 END AS depth
+            FROM newtab t JOIN kg.projection_state s ON s.org_id = t.org_id AND s.app_sk = t.app_sk AND s.depth_ready > 0
+            JOIN kg.records c ON c.org_id = t.org_id AND c.sk = t.sk AND c.hdepth IS NULL
+            LEFT JOIN kg.records p ON p.org_id = t.org_id AND p.sk = t.parent_sk
+            WHERE t.kind IN (2, 3) AND NOT EXISTS (SELECT 1 FROM kg.links l WHERE l.org_id = t.org_id AND l.child_sk = t.sk AND l.kind = 1)) d
+          WHERE x.org_id = d.org_id AND x.sk = d.sk AND d.depth IS NOT NULL;
+          EXIT WHEN NOT FOUND;
+        END LOOP;
+      END IF;
       UPDATE kg.projection_state s SET depth_ready = NULL WHERE s.depth_ready IS NOT NULL AND (s.org_id, s.app_sk) IN (
-        SELECT t.org_id, t.app_sk FROM newtab t
-        UNION SELECT t.org_id, p.app_sk FROM newtab t JOIN kg.records p ON p.org_id = t.org_id AND p.sk = t.parent_sk
-        UNION SELECT t.org_id, c.app_sk FROM newtab t JOIN kg.records c ON c.org_id = t.org_id AND c.parent_sk = t.sk
-        UNION SELECT t.org_id, c.app_sk FROM newtab t JOIN kg.links l ON l.org_id = t.org_id AND l.parent_sk = t.sk AND l.kind = 1
-          JOIN kg.records c ON c.org_id = l.org_id AND c.sk = l.child_sk);
+        SELECT t.org_id, t.app_sk FROM newtab t JOIN kg.records x ON x.org_id = t.org_id AND x.sk = t.sk WHERE x.hdepth IS NULL AND t.kind IN (2, 3)
+        UNION SELECT t.org_id, p.app_sk FROM newtab t JOIN kg.records x ON x.org_id = t.org_id AND x.sk = t.sk JOIN kg.records p ON p.org_id = t.org_id AND p.sk = t.parent_sk
+          WHERE x.hdepth IS NULL AND p.app_sk IS DISTINCT FROM t.app_sk
+        UNION SELECT t.org_id, p.app_sk FROM newtab t JOIN kg.links l ON l.org_id = t.org_id AND l.child_sk = t.sk AND l.kind = 1
+          JOIN kg.records p ON p.org_id = l.org_id AND p.sk = l.parent_sk
+        UNION SELECT t.org_id, c.app_sk FROM newtab t JOIN kg.records x ON x.org_id = t.org_id AND x.sk = t.sk JOIN kg.records c ON c.org_id = t.org_id AND c.parent_sk = t.sk
+          WHERE x.hdepth IS DISTINCT FROM 0 AND NOT coalesce(c.hdepth BETWEEN 1 AND x.hdepth + 1, false)
+        UNION SELECT t.org_id, c.app_sk FROM newtab t JOIN kg.records x ON x.org_id = t.org_id AND x.sk = t.sk JOIN kg.links l ON l.org_id = t.org_id AND l.parent_sk = t.sk AND l.kind = 1
+          JOIN kg.records c ON c.org_id = l.org_id AND c.sk = l.child_sk WHERE x.hdepth IS DISTINCT FROM 0 AND NOT coalesce(c.hdepth BETWEEN 1 AND x.hdepth + 1, false));
     ELSIF TG_OP = 'DELETE' THEN
       UPDATE kg.projection_state s SET depth_ready = NULL WHERE s.depth_ready IS NOT NULL AND (s.org_id, s.app_sk) IN (
-        SELECT t.org_id, t.app_sk FROM oldtab t
-        UNION SELECT t.org_id, p.app_sk FROM oldtab t JOIN kg.records p ON p.org_id = t.org_id AND p.sk = t.parent_sk
-        UNION SELECT t.org_id, c.app_sk FROM oldtab t JOIN kg.records c ON c.org_id = t.org_id AND c.parent_sk = t.sk
+        SELECT t.org_id, c.app_sk FROM oldtab t JOIN kg.records c ON c.org_id = t.org_id AND c.parent_sk = t.sk
         UNION SELECT t.org_id, c.app_sk FROM oldtab t JOIN kg.links l ON l.org_id = t.org_id AND l.parent_sk = t.sk AND l.kind = 1
           JOIN kg.records c ON c.org_id = l.org_id AND c.sk = l.child_sk);
     ELSE
@@ -62,7 +84,7 @@ BEGIN
   RETURN NULL;
 END $fn$;
 
-SELECT kernel.exempt_trigger('kg.depth_stale()', 'sets kg.projection_state.depth_ready to NULL for the connectors whose hierarchy a statement on kg.records or kg.links changed, as the writer of those tables (the vetted role, whose pins give it the update), in its transaction', 'security-review');
+SELECT kernel.exempt_trigger('kg.depth_stale()', 'sets the stored depth of the rows a statement adds to kg.records from their parents'' rows, and kg.projection_state.depth_ready to NULL for the connectors whose depths a statement on kg.records or kg.links makes wrong, as the writer of those tables (the vetted role, whose pins give it both updates), in its transaction', 'security-review');
 
 -- PostgreSQL refuses transition tables on a trigger of several events, so: one function, three triggers a table (as kg_0034).
 CREATE TRIGGER kg_records_depth_insert AFTER INSERT ON kg.records REFERENCING NEW TABLE AS newtab FOR EACH STATEMENT EXECUTE FUNCTION kg.depth_stale();

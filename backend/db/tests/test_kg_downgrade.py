@@ -871,7 +871,8 @@ def test_the_depths_revision_adds_its_columns_trigger_writers_and_index_and_its_
         cols = c.execute("SELECT count(*) FROM pg_attribute WHERE NOT attisdropped AND ((attrelid = 'kg.records'::regclass AND attname = 'hdepth') "
                          "OR (attrelid = 'kg.projection_state'::regclass AND attname = 'depth_ready'))").fetchone()[0]
         procs = c.execute("SELECT count(*) FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname = ANY(%s)", ([*names, "depth_stale", "depth_restored"],)).fetchone()[0]
-        triggers = c.execute("SELECT count(*) FROM pg_trigger WHERE (tgfoid = to_regprocedure('kg.depth_stale()') OR tgname = 'kg_projection_depth_restore') AND NOT tgisinternal").fetchone()[0]
+        triggers = c.execute("SELECT count(*) FROM pg_trigger WHERE (tgfoid = to_regprocedure('kg.depth_stale()') OR tgname = 'kg_projection_depth_restore') "
+                             "AND NOT tgisinternal").fetchone()[0]
         exempt = c.execute("SELECT count(*) FROM kernel.trigger_exemptions WHERE proc::text = 'kg.depth_stale()'").fetchone()[0]
         index = c.execute("SELECT to_regclass('kg.records_depth_name') IS NOT NULL").fetchone()[0]
         return cols, procs, triggers, exempt, index, c.execute("SELECT count(DISTINCT proc) FROM kernel.vetted_write_pins WHERE rel::text LIKE 'kg.%'").fetchone()[0]

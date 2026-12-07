@@ -860,7 +860,50 @@ def test_a_hierarchy_change_clears_the_depths_of_both_ends_in_the_writers_transa
         call(c, "kg.w_links_delete", a, ([60], [1], [50]))
         assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, None, 7], _depths(c)
         _ready(c, a, 5, 6)
-        call(c, "kg.w_records_delete", a, ([80],))                                 # 8's row goes: its child of 5 dangles
-        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, 7, None], _depths(c)
+        call(c, "kg.w_records_delete", a, ([80],))                                 # 8's row goes: its child of 5 dangles (8 loses no depth: no other row went through it)
+        assert [_depths(c)[(a, x)] for x in (5, 6, 8)] == [None, 7, 7], _depths(c)
         assert all(_depths(c)[(b, x)] == 7 for x in (5, 6, 8))
+        clean(c)
+
+
+def _hd(c, org: str, sk: int):
+    return c.execute("SELECT hdepth FROM kg.records WHERE org_id = %s AND sk = %s", (org, sk)).fetchone()[0]
+
+
+def test_a_sync_keeps_a_ready_connector_ready_with_the_depths_the_walk_would_give(pdb):
+    """kg.depth_stale(): a row added under a row of a ready connector gets one more than its parent's depth, under the connector itself 1, with no parent or under a
+    parent not there yet 0, and ready stays; a metadata update and a leaf's delete keep it. A parent that arrives after its child (the child at 0, the parent reached)
+    and a parent of no stored depth clear it."""
+    a = ORG_A
+    with conn(pdb) as c:
+        clean(c)
+        call(c, "kg.w_projection_set", a, (5, 1, "shadow", None, None, None))
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 5, "f1"))                    # a folder under the connector
+        call(c, "kg.w_depth_set", a, ([50], [3], ["f1"], [3], [1]))
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 50, "r1"))
+        call(c, "kg.w_records_upsert", a, _rec(52, 5, 5, "r2"))
+        call(c, "kg.w_records_upsert", a, _rec(53, 5, None, "r3"))
+        call(c, "kg.w_records_upsert", a, _rec(54, 5, 99, "r4"))                   # its parent comes later
+        assert [_hd(c, a, s) for s in (51, 52, 53, 54)] == [2, 1, 0, 0] and _depths(c)[(a, 5)] == 7
+        call(c, "kg.w_records_upsert", a, _rec(51, 5, 50, "r1-renamed"))          # same parent: no depth changes
+        call(c, "kg.w_records_delete", a, ([52],))                                 # a leaf: no row went through it
+        assert _depths(c)[(a, 5)] == 7 and _hd(c, a, 51) == 2
+        call(c, "kg.w_records_upsert", a, _rec(99, 5, 50, "f2"))                   # 54's parent arrives: 54 is two hops down now
+        assert _hd(c, a, 99) == 2 and _depths(c)[(a, 5)] is None
+        _ready(c, a, 5)
+        call(c, "kg.w_records_upsert", a, _rec(60, 5, 99, "r6"))
+        assert _hd(c, a, 60) == 3 and _depths(c)[(a, 5)] == 7
+        call(c, "kg.w_depth_set", a, ([99], [3], ["f2"], [3], [0]))               # a parent the walk does not reach: its child is not reached either
+        call(c, "kg.w_records_upsert", a, _rec(61, 5, 99, "r7"))
+        assert _hd(c, a, 61) == 0 and _depths(c)[(a, 5)] == 7
+        c.execute("UPDATE kg.records SET hdepth = NULL WHERE org_id = %s AND sk = 99", (a,))
+        call(c, "kg.w_records_upsert", a, _rec(62, 5, 99, "r8"))                   # a parent of no stored depth: none derived
+        assert _hd(c, a, 62) is None and _depths(c)[(a, 5)] is None
+        call(c, "kg.w_projection_set", a, (6, 1, "shadow", None, None, None))
+        call(c, "kg.w_records_upsert", a, _rec(80, 6, 6, "p6"))
+        call(c, "kg.w_links_set", a, ([80], [1], [70]))                            # a hierarchy link of 6's row to a row not there yet
+        _ready(c, a, 5, 6)
+        call(c, "kg.w_records_upsert", a, _rec(70, 5, 50, "r9"))                   # the link's child arrives: its depth is the link's too, and 6 reaches a row of 5
+        assert _hd(c, a, 70) is None and _depths(c)[(a, 5)] is None and _depths(c)[(a, 6)] is None
         clean(c)
