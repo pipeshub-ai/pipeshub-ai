@@ -323,7 +323,10 @@ def _install(service: Any, world: World, req: Req, seen: list[Any]) -> None:  # 
         service._review_hits.append([h["metadata"]["virtualRecordId"] for h in hits])
 
     async def by_place(_graph: Any, _org: str, scopes: Any, rids: Any) -> set[str]:  # noqa: ANN401
-        return {rid for rid in rids for r in world.records if r.rid == rid and all(s.group in r.groups for s in scopes)}
+        return {
+            rid for rid in rids for r in world.records
+            if r.rid == rid and all(s.admits({"id": rid, "connectorId": r.app, "groupIds": sorted(r.groups)}) for s in scopes)
+        }
 
     places = patch("app.harness.knowledge.scope_overlay.within_scopes_by_place", by_place)
     places.start()
@@ -339,7 +342,7 @@ def _install(service: Any, world: World, req: Req, seen: list[Any]) -> None:  # 
         service._patches.append(budget)
 
 
-async def _search(service: Any, req: Req, vrids: list[str] | None = None) -> set[str]:  # noqa: ANN401
+async def _search(service: Any, req: Req, vrids: list[str] | None = None, sink: list[Any] | None = None) -> set[str]:  # noqa: ANN401
     groups = _filters(req)
     if req.group:
         groups["recordGroups"] = [req.group]
@@ -350,6 +353,7 @@ async def _search(service: Any, req: Req, vrids: list[str] | None = None) -> set
         queries=["q"], user_id="u", org_id=ORG, filter_groups=groups or None, limit=20,
         virtual_record_ids_from_tool=list(narrowing) if narrowing is not None else None,
         time_range=req.time_range, caller_user_id="c" if req.delegated else None,
+        **({"admission_sink": sink} if sink is not None else {}),
     )
     return {r["metadata"]["virtualRecordId"] for r in result.get("searchResults", [])}
 
@@ -812,6 +816,45 @@ async def test_a_vector_narrowing_to_records_bounds_what_the_admission_admits(se
             patcher.stop()
 
 
+def _split_by_connector(world: World, req: Req, expected: set[str]) -> str | None:
+    """A connector in the request's reach that some admitted record has a copy in and some has none in, if there is one."""
+    reach = set(world.user_apps["u"]) & set(req.apps if req.apps is not None else APPS)
+    apps_of = [{r.app for r in world.records if r.vrid == v} & reach for v in expected]
+    return next((a for a in APPS if any(a in s for s in apps_of) and any(a not in s for s in apps_of)), None)
+
+
+def _connector_narrowable(seed: int) -> bool:
+    world, req = _world(seed)
+    return bool(req.group) and not req.leaky and _split_by_connector(world, req, reference(world, req)) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _connector_narrowable(s)][:20])
+async def test_a_vector_narrowing_to_connectors_bounds_what_the_admission_admits(service: Any, seed: int) -> None:  # noqa: ANN401
+    """A narrowing of the vector query to a connector: a record with no copy there can never be a hit, so the admission
+    never admits it, and what it does admit it cites by a copy in that connector."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    world, req = _world(seed)
+    seen: list[Any] = []
+    _install(service, world, req, seen)
+    try:
+        expected = reference(world, req)
+        kept = _split_by_connector(world, req, expected)
+        narrowing = VectorNarrowing(key="connectorIds", values=[kept])
+        sink: list[Any] = []
+        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)):
+            await _search(service, req, sink=sink)
+        assert len(sink) == 1, f"seed={seed}"
+        admitted = (await sink[0].admit(VRIDS)).records
+        assert set(admitted) <= expected, f"seed={seed}"
+        app_of = {r.rid: r.app for r in world.records}
+        assert {app_of[rid] for rid in admitted.values()} <= {kept}, f"seed={seed} admitted={admitted}"
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
+
+
 @pytest.mark.parametrize(
     ("narrowing", "expected"),
     [
@@ -829,7 +872,7 @@ async def test_a_vector_narrowing_to_records_bounds_what_the_admission_admits(se
             {"key": "virtualRecordId", "values": ["v1"], "chunks": [["v1"], ["v2", "v3"]]},
             frozenset({"v1", "v2", "v3"}),
         ),
-        # Another field's ids are the scope's to apply, as it already does for every hit.
+        # Another field's ids are not record ids: the access check holds each cited copy to them (``_narrowing_scopes``).
         ({"key": "connectorIds", "values": ["c1"]}, None),
     ],
 )
@@ -841,6 +884,41 @@ def test_the_admission_reads_a_vector_narrowing_as_the_query_applies_it(
     from app.modules.retrieval.selection_scope import VectorNarrowing
 
     assert _narrowed_vrids(None if narrowing is None else VectorNarrowing(**narrowing)) == expected
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "row", "admitted"),
+    [
+        ({"key": "connectorIds", "values": ["c1"]}, {"connectorId": "c1"}, True),
+        ({"key": "connectorIds", "values": ["c1"]}, {"connectorId": "c2"}, False),
+        ({"key": "recordGroupIds", "values": ["g1"]}, {"groupIds": ["g1"]}, True),
+        ({"key": "rootRecordGroupIds", "values": ["g0"]}, {"groupIds": ["g1"], "ancestorIds": ["g0"]}, True),
+        ({"key": "rootRecordGroupIds", "values": ["g0"]}, {"groupIds": ["g1"]}, False),
+        # A field the access check's rows do not carry admits nothing.
+        ({"key": "departments", "values": ["hr"]}, {"connectorId": "c1", "departments": ["hr"]}, False),
+        ({"key": "connectorIds", "values": ["c1"], "incomplete": True}, {"connectorId": "c2"}, False),
+    ],
+)
+def test_a_narrowing_on_another_field_holds_each_cited_copy_to_it(
+    narrowing: dict[str, Any], row: dict[str, Any], admitted: bool
+) -> None:
+    from app.modules.retrieval.retrieval_service import _narrowing_scopes
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    (scope,) = _narrowing_scopes(VectorNarrowing(**narrowing))
+    assert scope.admits(row) is admitted
+
+
+@pytest.mark.parametrize(
+    "narrowing",
+    [None, {"key": "", "values": [], "incomplete": True}, {"key": "virtualRecordId", "values": ["v1"]},
+     {"key": "connectorIds", "values": []}, {"key": "orgId", "values": ["o1"]}],
+)
+def test_a_narrowing_the_record_ids_already_bound_adds_no_scope(narrowing: dict[str, Any] | None) -> None:
+    from app.modules.retrieval.retrieval_service import _narrowing_scopes
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    assert _narrowing_scopes(None if narrowing is None else VectorNarrowing(**narrowing)) == ()
 
 
 @pytest.mark.asyncio

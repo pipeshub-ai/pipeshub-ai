@@ -90,6 +90,7 @@ from app.modules.retrieval.selection_scope import (
     SELECTION_EMPTY_MESSAGE,
     SELECTION_NOT_READY_MESSAGE,
     SELECTION_TOO_LARGE_MESSAGE,
+    NarrowingScope,
     SelectionNotReadyError,
     SelectionScope,
     SelectionTooLargeError,
@@ -585,7 +586,7 @@ _ORG_KEYS = frozenset({"orgId", "metadata.orgId"})
 def _narrowed_vrids(narrowing: VectorNarrowing | None) -> frozenset[str] | None:
     """What the vector narrowing leaves the admission, read as ``_with_narrowing`` applies it to the query: None when
     it does not narrow by record id, the empty set when the query can match nothing, else every record id it holds the
-    query to across its chunks. Another field's ids are the scope's to apply, as it does for every hit."""
+    query to across its chunks. Another field's ids are held to each cited copy by ``_narrowing_scopes``."""
     if narrowing is None or (narrowing.incomplete and not (narrowing.key and narrowing.values)):
         return None
     if not narrowing.key or narrowing.key in _ORG_KEYS or not narrowing.values:
@@ -593,6 +594,14 @@ def _narrowed_vrids(narrowing: VectorNarrowing | None) -> frozenset[str] | None:
     if narrowing.key != "virtualRecordId":
         return None
     return frozenset(v for chunk in (narrowing.chunks or [narrowing.values]) for v in chunk)
+
+
+def _narrowing_scopes(narrowing: VectorNarrowing | None) -> tuple[NarrowingScope, ...]:
+    """The admission's share of a narrowing on another field: its ids cannot be read as record ids, so each cited copy is
+    held to them by the access check. Empty when ``_narrowed_vrids`` already bounds the admission, or nothing narrows."""
+    if _narrowed_vrids(narrowing) is not None or narrowing is None or not (narrowing.key and narrowing.values):
+        return ()
+    return (NarrowingScope(narrowing.key, frozenset(narrowing.values)),)
 
 
 def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> dict[str, Any] | None:
@@ -1288,7 +1297,7 @@ class RetrievalService:
                     )
             admission = SearchAdmission(
                 org_id=org_id, user_id=user_id, user_key=user_key, filters=dict(filters),
-                time_range=dict(time_range) if time_range else None, scopes=tuple(scopes),
+                time_range=dict(time_range) if time_range else None, scopes=(*scopes, *_narrowing_scopes(narrowing)),
                 connector_ids=requested_scope_ids(filters),
                 caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
                 narrowed_vrids=_narrowed_vrids(narrowing),
