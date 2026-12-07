@@ -7,6 +7,7 @@ stored string. The scenario tests then run on the Python model; the real script 
 
 from __future__ import annotations
 
+import os
 import random
 import statistics
 
@@ -40,9 +41,9 @@ async def _same_store(redis, state: ops.BucketState) -> None:
     assert stored == state.members
 
 
-@pytest.mark.parametrize("shard", range(20))
+@pytest.mark.parametrize("shard", range(20 if os.environ.get("RATE_BUCKET_FULL") == "1" else 6))
 async def test_lua_matches_reference(shard) -> None:
-    """2,000 seeded random sequences (100 per shard) of every op, invalid arguments and clock jumps, each with a
+    """2,000 seeded random sequences (100 per shard; 600 unless RATE_BUCKET_FULL=1) of every op, invalid arguments and clock jumps, each with a
     burst segment (200 ADMITs inside 1 s from 8 members, then SETTLEs out of order); replies and stored strings identical."""
     script = clocked_script()
     for seed in range(shard * 100, shard * 100 + 100):
@@ -347,6 +348,7 @@ def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> 
     return len(last) / (240 * rate), (len(last) + len(done_q)) / (240 * rate)
 
 
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("dim", ["rpm", "tpm"])
 def test_minimum_indexing_share(dim) -> None:
     """with queries at 100% of the target, indexing keeps >= 0.9 x m x target and the mean offered load stays <=
@@ -699,7 +701,10 @@ def simulate_fleet(step_fn, seed: int, *, procs: int, workers: int, big: bool, s
     return out, calls
 
 
-FLEET_SEEDS = (48211, 90733, 70853, 19447)
+# The per-PR unit shard runs under coverage on two cores, where the full set costs about ten minutes: it runs two seeds and 600
+# sequences. The real-Redis job sets RATE_BUCKET_FULL=1 for all four seeds and 2,000 sequences.
+FULL = os.environ.get("RATE_BUCKET_FULL") == "1"
+FLEET_SEEDS = (48211, 90733, 70853, 19447) if FULL else (48211, 90733)
 
 
 def check_large_requests(step_fn) -> list[str]:
@@ -720,6 +725,7 @@ def test_large_request_admitted_under_saturation() -> None:
         assert waits and max(waits) <= 30, (seed, max(waits, default=None))
 
 
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("seed", FLEET_SEEDS)
 def test_large_request_fleet_wait(seed: int) -> None:
     """40 processes x 8 saturating small senders, no think time, over 1,800 simulated seconds: the large probe's wait p50 <=
