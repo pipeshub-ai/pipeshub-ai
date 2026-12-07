@@ -138,7 +138,12 @@ class Mark:
         self.name = later.name or self.name
         self.moved = self.moved or later.moved
         self.regroup = self.regroup or later.regroup
-        self.revocations = self.revocations + [r for r in later.revocations if r not in self.revocations]
+        # A later live accept by a user ends the removal still owed for them: retried, it would take access Box now
+        # gives. An invite is not access until accepted, a replayed accept is not ordered against a live removal, and a
+        # mark does not say whether a later group event granted or named only, so those keep it (fails closed).
+        regranted = later.shared_with if later.event_type == 'COLLABORATION_ACCEPT' and not later.replay else []
+        kept = [r for r in self.revocations if not (r[0] == 'USER' and r[1] in regranted)]
+        self.revocations = kept + [r for r in later.revocations if r not in kept]
         # A newer event is read again however often the older one failed.
         self.attempts = 0
 
@@ -486,6 +491,10 @@ class EventReconciler:
         c = self.c
         processor = c.data_entities_processor
         kind = revocation.principal_type
+        if await c._copies_no_source_access():
+            # Unlicensed: no grant is removed now. The removal stays on its mark for a licensed run, since a full sync
+            # that Box refuses a collaborator read on keeps the stored grant.
+            return UNSURE
         try:
             if kind == 'GROUP':
                 group = await processor.get_user_group_by_external_id(
@@ -603,6 +612,9 @@ class EventReconciler:
             else:
                 settled = await self._settles(self._apply_item(mark))
             if settled:
+                if mark.revocations and await self.c._copies_no_source_access():
+                    # Unlicensed: the read wrote no grants, so the removal is still owed.
+                    continue
                 self.marks.pop(mark.key, None)
                 continue
             if mark.key in self._failed_this_run:
@@ -638,8 +650,10 @@ class EventReconciler:
 
     async def _apply_group(self, mark: Mark) -> None:
         """Read the group's members again and store them; a group Box answers 404 for is deleted with its members'
-        links."""
+        links. Unlicensed, no member is read: the stored members stay as they are."""
         c = self.c
+        if await c._copies_no_source_access():
+            return
         processor = c.data_entities_processor
         memberships: list[dict] = []
         offset, limit = 0, 1000
