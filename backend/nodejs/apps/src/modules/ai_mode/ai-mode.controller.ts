@@ -78,6 +78,7 @@ export const AI_MODE_ERROR_CODES = {
   cardBlocked: 'AI_MODE_CARD_BLOCKED',
   settingsLocked: 'AI_MODE_SETTINGS_LOCKED',
   diffChanged: 'AI_MODE_DIFF_CHANGED',
+  publishFailed: 'AI_MODE_PUBLISH_FAILED',
   healthCheckFailed: 'HEALTH_CHECK_FAILED',
 } as const;
 
@@ -380,10 +381,11 @@ function startStream(res: Response): void {
   res.flushHeaders();
 }
 
+/** Tells the LLM consumers to reload; false, logged, when the broker did not take the event. */
 async function publishLlmConfigured(
   eventService: AiConfigEventProducer,
   appConfig: AppConfig,
-): Promise<void> {
+): Promise<boolean> {
   // The embedder is never moved by a mode, so only the LLM consumers reload.
   const event: Event = {
     eventType: EventType.LLMConfiguredEvent,
@@ -396,12 +398,33 @@ async function publishLlmConfigured(
     await eventService.start();
     await eventService.publishEvent(event);
     await eventService.stop();
+    return true;
   } catch (error) {
     logger.error('broker.event.publish_failed', {
       event_type: event.eventType,
       error,
     });
+    return false;
   }
+}
+
+/**
+ * The job's last event. A saved mode reaches the query rewriter's cached LLM only through the reload event, so a
+ * failed publish is reported, not answered as done; sending the same request again publishes it again.
+ */
+async function finish(
+  res: Response,
+  eventService: AiConfigEventProducer,
+  appConfig: AppConfig,
+  done: Record<string, unknown>,
+): Promise<void> {
+  if (await publishLlmConfigured(eventService, appConfig)) {
+    writeSse(res, 'done', done);
+  } else {
+    markRequestError(res, 'unavailable');
+    writeSse(res, 'error', { code: AI_MODE_ERROR_CODES.publishFailed });
+  }
+  res.end();
 }
 
 const entryOf = (
@@ -505,12 +528,12 @@ export const updateAiMode =
         diff.defaults.length === 0
       ) {
         startStream(res);
-        writeSse(res, 'done', {
+        // Nothing to save, but an earlier change's reload event may never have been delivered.
+        await finish(res, eventService, appConfig, {
           changed: false,
           mode: body.mode,
           docDigest: digest,
         });
-        res.end();
         return;
       }
       if (diffHash(diff, digest) !== body.confirmDiffHash) {
@@ -705,15 +728,13 @@ export const updateAiMode =
       }
 
       writeSse(res, 'progress', { step: 'publishing' });
-      await publishLlmConfigured(eventService, appConfig);
-      writeSse(res, 'done', {
+      await finish(res, eventService, appConfig, {
         changed: true,
         mode: body.mode,
         // The digest of this job's own write, never of a reread: a later writer's document may be stored by now.
         docDigest: tried.digest ?? aiModelsDocDigest(null),
         ...(reconciled ? { reconciled: true, ...reconciled } : {}),
       });
-      res.end();
     } catch (error) {
       if (!streaming) {
         next(error);

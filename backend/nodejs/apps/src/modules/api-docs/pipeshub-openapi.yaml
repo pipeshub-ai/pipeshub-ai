@@ -2477,7 +2477,9 @@ components:
         - `error` — `{ code }`, and `modelKey` for `HEALTH_CHECK_FAILED`. Codes: `HEALTH_CHECK_FAILED`
           (nothing saved), `AI_MODE_DIFF_CHANGED` (the settings changed during the job; nothing saved,
           preview again), `AI_MODE_SAVE_FAILED`, or the conflict code of a save that kept losing to other
-          writers. `AI_MODE_SAVE_FAILED` does not prove that nothing changed: the save may have landed
+          writers. `AI_MODE_PUBLISH_FAILED`: the change is saved, but the services could not be told to
+          reload their models; send the same request again, which tells them without changing anything.
+          `AI_MODE_SAVE_FAILED` does not prove that nothing changed: the save may have landed
           while the read after it failed. Read the settings (`GET /configurationManager/ai-mode`) before
           treating the change as not made. More codes may be added. When the AI service answers 503 before a model's check runs (it
           could not confirm the caller), the job ends with `{ code: HTTP_SERVICE_UNAVAILABLE, status: 503,
@@ -83591,7 +83593,8 @@ paths:
         Applies the change a preview (`POST /configurationManager/ai-mode/preview`) showed, confirmed by
         its `diffHash`. Refusals are answered as JSON before anything happens. Every `200` is a
         `text/event-stream` (see `AiModeJobEvent`): a request for the mode and overrides already stored,
-        with nothing left to re-point, is one `done` event with `changed: false`, whatever the hash.
+        with nothing left to re-point, tells the services to reload their models again and is one `done`
+        event with `changed: false`, whatever the hash.
 
         Otherwise the job health-checks each local model the change points a default or role to, and,
         for a Private mode, each language model it keeps as the default or a role

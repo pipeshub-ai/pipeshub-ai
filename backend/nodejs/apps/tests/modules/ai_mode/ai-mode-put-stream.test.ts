@@ -163,6 +163,24 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(backend.calls).to.have.length(0)
   })
 
+  it('a reload event the broker refused ends the job with AI_MODE_PUBLISH_FAILED, and the same request sends it again', async () => {
+    const p = await preview('cpu')
+    s.aiEvents.publishEvent.rejects(new Error('broker down'))
+    const r = await put('cpu', p.diffHash)
+    expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'AI_MODE_PUBLISH_FAILED' } })
+    expect(r.text).to.not.contain('broker down')
+    // The mode is saved: only the services' reload is missing.
+    expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+    const before = kv.values.get(configPaths.aiModels)
+    s.aiEvents.publishEvent.resetBehavior()
+    s.aiEvents.publishEvent.resolves()
+    s.aiEvents.publishEvent.resetHistory()
+    const again = await put('cpu', p.diffHash)
+    expect(sseEvents(again.text)).to.deep.equal([{ event: 'done', data: { changed: false, mode: 'cpu', docDigest: docDigest(before) } }])
+    expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+    expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+  })
+
   it('a replay of a confirmed preview after it was applied is refused as changed, not applied twice', async () => {
     const p = await preview('cpu')
     await put('cpu', p.diffHash)
