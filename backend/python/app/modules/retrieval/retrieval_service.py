@@ -629,12 +629,14 @@ _SELECTION_REQUEST_KEYS = frozenset(
 
 @dataclass
 class _ReviewRun:
-    """The review a search started beside its own work: its task, the admission it reviews and the deadline it
-    answers by (on ``review_clock``)."""
+    """The review a search started beside its own work: its task, the admission it reviews, the deadline it
+    answers by (on ``review_clock``) and ``watch``, started with it, which ends it at that deadline whatever the
+    search is doing then and gives what it answered in time (``stamped_answer``)."""
 
     task: "asyncio.Future[Any]"
     admission: SearchAdmission
     deadline: float
+    watch: "asyncio.Future[Any]"
 
 
 def _hit_vrids(search_results: list[Any]) -> list[str]:
@@ -3185,12 +3187,12 @@ class RetrievalService:
             self.logger.warning("search.review_unavailable reason=%s", deadline.failure)
         if deadline.at is None:
             return None
+        task = spawn_in_request(
+            self._offer_review(admission, copy.deepcopy(hits), call_id, deadline.at), name="search.review",
+        )
         return _ReviewRun(
-            spawn_in_request(
-                self._offer_review(admission, copy.deepcopy(hits), call_id, deadline.at), name="search.review",
-            ),
-            admission,
-            deadline.at,
+            task, admission, deadline.at,
+            spawn_in_request(stamped_answer(task, deadline.at), name="search.review.deadline"),
         )
 
     async def _offer_review(
@@ -3208,10 +3210,14 @@ class RetrievalService:
         if review is None:
             return
         if isinstance(sys.exc_info()[1], asyncio.CancelledError):
+            # Both: a watch cancelled before it first ran never reaches its own cancellation of the review.
+            review.watch.cancel()
             review.task.cancel()
+            # A watch that already ended keeps what it raised: read it, so it is not reported as never retrieved.
+            review.watch.add_done_callback(lambda watch: watch.cancelled() or watch.exception())
             return
         try:
-            answer = await stamped_answer(review.task, review.deadline)
+            answer = await review.watch
         except ReviewUnusedError as unused:
             self.logger.warning("search.review_unused reason=%s", unused.reason)
             return

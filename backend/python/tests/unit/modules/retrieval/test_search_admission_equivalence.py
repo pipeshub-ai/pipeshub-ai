@@ -622,6 +622,26 @@ async def test_a_review_that_never_ends_holds_the_search_until_its_deadline_and_
 
 
 @pytest.mark.asyncio
+async def test_a_review_is_ended_at_its_deadline_while_the_search_is_still_at_work(service: Any) -> None:  # noqa: ANN401
+    import time
+
+    ran_for: list[float] = []
+
+    async def forever() -> None:
+        begun = time.monotonic()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            ran_for.append(time.monotonic() - begun)
+            raise
+
+    hits, expected, took = await settle(_with_review(service, WITH_HITS[0], forever, records_take=1.0, budget=0.1))
+    assert hits == expected and took >= 0.99, took
+    # Ended at its deadline, not when the record fetch let the search look at it again.
+    assert ran_for and ran_for[0] < 0.5, ran_for
+
+
+@pytest.mark.asyncio
 async def test_a_review_that_ignores_its_cancellation_cannot_hold_the_search(service: Any) -> None:  # noqa: ANN401
     finished = asyncio.Event()
 
