@@ -291,9 +291,9 @@ Other editions are built on this repository. They plug in only through the files
 working default here. Keep that default working, and do not add edition-specific logic anywhere else. The
 signatures are a public API: change one only in a pull request that updates the default and its tests with it.
 
-One exception: three paid features may live in this repository, permission sync's readers, the licence check and SAML
-single sign-on. Their code goes in named `ee/` directories and files (listed under the edition guard below), and shared
-code may import from those and no other `ee/` path.
+One exception: two paid features may live in this repository, permission sync's readers and the licence check.
+Their code goes in named `ee/` directories (listed under the edition guard below), and shared code may import from
+those directories and no other `ee/` directory.
 
 | Tier | File | What it holds | Default here |
 | --- | --- | --- | --- |
@@ -327,18 +327,11 @@ Docs cover this repository's code only, and only as reference: design, decisions
 tracking (status boards, work logs, evidence captures, work-package records, research and review notes) is kept
 outside this repository, as is an edition's own design notes; nothing adds marked rows here for a test to skip.
 
-Those three paid features, each in its own named `ee/` paths, are turned on by a licence key:
-permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
-`backend/python/tests/unit/ee/permission_sync/`), the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
-tests in `backend/nodejs/apps/tests/ee/modules/license/`) and SAML single sign-on, which works only while the key
-covers the feature `sso`. SAML shares its directories with other editions' code, so the guard admits its files one by
-one: `saml.controller.ts`, `saml.routes.ts`, `samlDesktopHandoff.service.ts` and `passport.adapter.ts` under
-`backend/nodejs/apps/src/ee/modules/auth/`, their tests under `backend/nodejs/apps/ee/tests/modules/auth/`, and
-`frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx`; it admits two SAML-only
-frontend directories whole, `frontend/ee/lib/auth/` and `frontend/ee/app/(public)/auth/sign-in/samlSso/`. The guard
-admits only these directories and files and imports that resolve into them (`OPEN_EE_ROOTS`; a script import names a
-file without its extension), plus the `LICENSE` file at the top of each `ee/` directory that holds them. Every other
-`ee/` path fails as before, and so does every other import of an `ee/` directory, whether absolute or relative.
+Those two paid features, each in its own named `ee/` directory, are turned on by a licence key: permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
+`backend/python/tests/unit/ee/permission_sync/`) and the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
+tests in `backend/nodejs/apps/tests/ee/modules/license/`). The guard admits only these directories and imports that
+resolve into them (`OPEN_EE_ROOTS`), plus the `LICENSE` file at the top of each of those `ee/` directories. Every
+other `ee/` path fails as before, and so does every other import of an `ee/` directory, whether absolute or relative.
 
 Code in these `ee/` directories is under the PipesHub Enterprise License (the `LICENSE` file in each), not Apache 2.0:
 it is free to develop, test, evaluate and prototype with, and production use needs a licence key. Each file there
