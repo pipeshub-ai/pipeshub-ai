@@ -33,6 +33,7 @@ import type { Group } from './types';
 import { CreateGroupSidebar } from './components/create-group-sidebar';
 import { GroupDetailSidebar } from './components/group-detail-sidebar';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { resolveOpener } from '@/lib/hooks/use-focus-return';
 
 // ========================================
 // Constants
@@ -51,6 +52,8 @@ function GroupsPageContent() {
   const addToast = useToastStore((s) => s.addToast);
   const [groupPendingDelete, setGroupPendingDelete] = useState<Group | null>(null);
   const [isDeletingGroup, setIsDeletingGroup] = useState(false);
+  // The row menu has closed by the time the dialog opens, so its ⋯ button is captured on click.
+  const deleteOpenerRef = useRef<HTMLElement | null>(null);
   const router = useRouter();
   const searchParams = useSearchParams();
   const isAdmin = useUserStore(selectIsAdmin);
@@ -389,7 +392,10 @@ function GroupsPageContent() {
           tooltip: systemGroup
             ? t('workspace.groups.actions.deleteSystemTooltip', 'Only custom groups can be deleted')
             : undefined,
-          onClick: () => setGroupPendingDelete(group),
+          onClick: () => {
+            deleteOpenerRef.current = resolveOpener(document.activeElement);
+            setGroupPendingDelete(group);
+          },
         },
       ];
       return <EntityRowActionMenu actions={actions} />;
@@ -538,6 +544,8 @@ function GroupsPageContent() {
 
       <ConfirmationDialog
         open={!!groupPendingDelete}
+        returnFocus
+        returnFocusFallback={() => deleteOpenerRef.current}
         onOpenChange={(open) => {
           if (!open && !isDeletingGroup) setGroupPendingDelete(null);
         }}

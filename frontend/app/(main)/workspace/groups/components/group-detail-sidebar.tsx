@@ -533,6 +533,7 @@ export function GroupDetailSidebar({
 
       <ConfirmationDialog
         open={isDeleteConfirmOpen}
+        returnFocus
         onOpenChange={(open) => {
           if (!open && !isDeleting) setIsDeleteConfirmOpen(false);
         }}

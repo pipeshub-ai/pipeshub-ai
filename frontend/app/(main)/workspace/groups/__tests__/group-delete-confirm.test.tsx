@@ -88,6 +88,7 @@ describe('Groups page — deleting a group from the row menu', () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   it('asks first and deletes nothing until confirmed', async () => {
@@ -109,5 +110,21 @@ describe('Groups page — deleting a group from the row menu', () => {
 
     await waitFor(() => expect(screen.queryByText(actions.deleteConfirmTitle)).toBeNull());
     expect(deleteGroup).not.toHaveBeenCalled();
+  });
+
+  it('puts keyboard focus back on the row menu button after cancel', async () => {
+    // jsdom lays nothing out; the focus-return hook only refocuses rendered elements.
+    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+    const menuButton = await screen.findByRole('button', { name: en.common.moreOptions });
+    fireEvent.click(menuButton);
+    // A keyboard user has the menu item focused when they choose it.
+    const item = (await screen.findByText(actions.delete)).closest<HTMLElement>('[role="menuitem"]')!;
+    item.focus();
+    fireEvent.click(item);
+    await screen.findByText(actions.deleteConfirmTitle);
+
+    fireEvent.click(screen.getByRole('button', { name: en.common.cancel }));
+
+    await waitFor(() => expect(document.activeElement).toBe(menuButton));
   });
 });
