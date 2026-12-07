@@ -135,6 +135,37 @@ of as many jobs as the CPUs allow for most collections; the record index was
 already created with 1) until the storage reconcile below changes it, when
 needed.
 
+**Segment size cap.** Every new Qdrant collection is created with
+`optimizers_config.max_segment_size = 300000` (KB of vector data, about 50k
+points at 3072-dim float16, about 200k at 768-dim). Left unset, Qdrant picks
+about 256 MB per CPU. A merge reads every vector of the segments it joins, at
+random, while it builds the new segment's graph, so the page cache has to hold
+the merge's vectors. Under a 4 GiB limit, with about 2.4 GiB taken by the
+pinned quantized copy, the keyword payload indexes and the process itself, only
+about 1.6 GiB of cache was left, and merges into 0.6-0.85 GiB segments evicted
+what they were about to read: the same write load (6 rounds of 30k deletes and
+30k upserts on a 1.05M-point copy of a live collection, 4 CPU / 4 GiB) read
+15-23 GiB back from disk and hit the memory limit 46-64k times on the defaults,
+against 0.1 GiB and 782 times with the cap, and finished in 534 s instead of
+1,443-1,978 s. A 600000 cap helped only partly (3.4 GiB, 15k). Top-10 search
+results against the defaults: 92 of 100 queries identical, 98.8% of the score
+slots equal. The cost is more, smaller segments (10 became 14-17 on that copy),
+which each query searches; idle search latency stayed within noise.
+`QDRANT_MAX_SEGMENT_SIZE_KB` sets another cap, and `0` leaves it to Qdrant; a
+large collection on a Qdrant with plenty of memory may want a larger cap and
+fewer segments. An existing collection gets the cap from the storage reconcile
+below; Qdrant applies it in seconds without a rebuild, and existing larger
+segments are not split, they stop growing.
+
+**Keyword payload indexes on disk.** A keyword payload index created without a
+tier (`VECTOR_MEMORY_PAYLOAD_INDEXES` unset) is created with `on_disk: true`:
+memory-mapped, so the parts filters read stay in the page cache and the rest is
+reclaimable, instead of the whole index in process memory. On the copy above, 11
+keyword indexes held about 0.6 GiB of process memory; on disk, peak process
+memory fell from 2.33 to 1.79 GiB with the same search results. An existing index
+keeps its placement: moving it means dropping and recreating it, which reconcile
+does not do.
+
 **How Qdrant gets them.** A structure with a tier is sent its `memory` field
 and the legacy flag beside it: `on_disk: false` only for `pinned`, so `cached`
 stays memory-mapped on a server that ignores `memory`. A structure without a

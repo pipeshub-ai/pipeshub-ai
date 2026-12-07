@@ -1277,6 +1277,9 @@ vectorDb:
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
   # existing ones keep their size.
   qdrantWalCapacityMb: ""
+  # QDRANT_MAX_SEGMENT_SIZE_KB: largest segment Qdrant's optimizer may build in each collection PipesHub creates, in KB
+  # of vector data (code default 300000; 0 leaves it to Qdrant). The storage reconcile moves existing collections to it.
+  qdrantMaxSegmentSizeKb: ""
   # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
   # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
   qdrantDenseDatatype: ""
