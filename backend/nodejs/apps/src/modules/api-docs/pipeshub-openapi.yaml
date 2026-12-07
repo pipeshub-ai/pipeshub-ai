@@ -1003,6 +1003,86 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    LicenseView:
+      type: object
+      nullable: true
+      description: A licence as shown to an admin. Null where no licence fills the place.
+      additionalProperties: false
+      required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
+      properties:
+        licenseId: { type: string }
+        licensee: { type: string }
+        type: { type: string, enum: [trial, pro, development] }
+        seats:
+          oneOf:
+            - type: integer
+            - type: string
+              enum: [unlimited]
+        features:
+          type: array
+          items: { type: string }
+          description: What the licence turns on; a licence issued without the field shows `permissionSync`.
+        url: { type: string, nullable: true }
+        notForProduction:
+          type: boolean
+          description: A development licence; every page says the installation is not for production use.
+        startDate: { type: string, format: date-time }
+        endDate: { type: string, format: date-time }
+        graceEndsAt: { type: string, format: date-time }
+    LicenseStatus:
+      type: object
+      additionalProperties: false
+      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace, seatLimit]
+      properties:
+        status:
+          type: string
+          enum: [none, pending, active, expiring, grace, expired]
+        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
+        license:
+          $ref: '#/components/schemas/LicenseView'
+        upcoming:
+          $ref: '#/components/schemas/LicenseView'
+        permissionSync:
+          type: object
+          nullable: true
+          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          additionalProperties: false
+          required: [allowed, until, status]
+          properties:
+            allowed: { type: boolean }
+            until: { type: string, format: date-time, nullable: true }
+            status: { type: string }
+        ignored:
+          type: integer
+          description: Installed files that do not count here (signature, trusted key or web address).
+        upgradeGrace:
+          type: object
+          nullable: true
+          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          additionalProperties: false
+          required: [endsAt, affected]
+          properties:
+            endsAt: { type: string, format: date-time, nullable: true }
+            affected: { type: boolean, nullable: true }
+        seatLimit:
+          type: object
+          nullable: true
+          description: |
+            Null when nothing limits seats: no licence in force, or unlimited seats. Seats are held by every
+            account that is not removed, invited ones included; service accounts hold none. Once the count goes
+            above the seats, admins are warned for 14 days; after that new users are refused (those already here
+            keep working) until the count is back within the licence, which clears `overSince`.
+          additionalProperties: false
+          required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
+          properties:
+            seats: { type: integer, description: The seats of the licence in force. }
+            used: { type: integer, description: Accounts holding a seat now. }
+            over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
+            overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused, 14 days after `overSince`.' }
+            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
+            refusing: { type: boolean, description: New users are refused now. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -36674,7 +36754,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The account cannot sign in (a disabled or service account).
+          description: |
+            The account cannot sign in. Possible causes:
+            - A disabled or service account
+            - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
+              more users than its licence covers for 14 days (`Your organization's licence has no free seats. Ask your
+              administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
               schema:
@@ -38383,6 +38468,10 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
+            The installation has had more users than its licence covers for 14 days, so new users are
+            refused until the count is back within it (`Your licence covers N users. Remove users or add
+            seats to invite more.`). Nothing is created.
+
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
             application/json:
@@ -39460,6 +39549,11 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
+        New and restored accounts each take a licence seat. Once the installation has had more users
+        than its licence covers for 14 days, they are refused, whole and in the order given, beyond
+        the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
+        out. If nothing else was done, the request is refused with `403` and that reason.
+
         Optional `groupIds` adds new/restored users to the specified groups via `$addToSet`.
 
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
@@ -39550,7 +39644,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
                 properties:
                   message:
                     type: string
@@ -39575,6 +39669,13 @@ paths:
                     type: integer
                     minimum: 0
                     description: Addresses skipped because they already belong to an active account
+                  refused:
+                    type: array
+                    items: { type: string }
+                    description: Addresses not added or restored because the licence has no seat left
+                  refusedReason:
+                    type: string
+                    description: Present when `refused` is not empty, such as `Your licence covers 10 users. Remove users or add seats to invite more.`
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -39609,6 +39710,9 @@ paths:
           description: |
             A member (not an org admin) asked to invite as `admin` (`Members can only invite users as member`)
             or to assign `groupIds` (`Members cannot assign groups when inviting`).
+
+            Every new or restored address was refused because the licence has no seat left, and nothing
+            else was done (`Your licence covers N users. Remove users or add seats to invite more.`).
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
@@ -39763,7 +39867,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
+        not added because the licence has no seat left, with the reason).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -42913,6 +43018,235 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /license:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence status
+      description: |
+        The licence key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a licence's signature.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The licence status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseStatus'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Organizations
+      summary: Install or replace the licence key
+      description: |
+        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
+        on permission sync is updated at once.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: installLicense
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license]
+              properties:
+                license:
+                  type: object
+                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+      responses:
+        '200':
+          description: Installed, or already installed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installed, alreadyInstalled, status]
+                properties:
+                  installed:
+                    type: boolean
+                  alreadyInstalled:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/LicenseStatus'
+        '400':
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED or WRONG_ADDRESS."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A different file with the same licence ID is already installed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /license/notice:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence notices
+      description: |
+        What the in-app licence notices need, for any signed-in user: whether the upgrade grace runs and when it
+        ends, whether permission sync is allowed, whether a development key (not for production) is in force, and
+        how many company-wide connectors are limited or restoring access. Admins also get each such connector's
+        name and sync status; a member gets only counts, of the connectors someone else created. Never includes
+        the licence file, its signature or the licensee.
+
+        **Requirements:** a signed-in user (a session, or an OAuth access token with `org:read`).
+      operationId: getLicenseNotice
+      security:
+        - bearerAuth: []
+        - oauth2: [org:read]
+      responses:
+        '200':
+          description: The licence notices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                properties:
+                  seatLimit:
+                    description: |
+                      Admins only, for the seat banner: the same seat state as `GET /license` returns. Null for a member,
+                      when nothing limits seats, or when it could not be worked out (the other notices still answer).
+                    allOf:
+                      - $ref: '#/components/schemas/LicenseStatus/properties/seatLimit'
+                  upgradeGrace:
+                    type: object
+                    nullable: true
+                    description: Set while no key is in force and the upgrade grace runs.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                      key:
+                        type: string
+                        enum: [missing, startsLater, ended]
+                        description: No key installed, a key dated ahead, or a key that ended inside the grace.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        nullable: true
+                        description: When the key starts (startsLater) or ended (ended); null when missing.
+                      keyIncludesSync:
+                        type: boolean
+                        description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  permissionSync:
+                    type: boolean
+                  notForProduction:
+                    type: boolean
+                  connectors:
+                    type: object
+                    required: [limited, restoring, items]
+                    properties:
+                      limited:
+                        type: integer
+                      restoring:
+                        type: integer
+                      items:
+                        type: array
+                        nullable: true
+                        description: Admins only; null for a member.
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            type:
+                              type: string
+                            state:
+                              type: string
+                              enum: [affected, limited, restoring]
+                            status:
+                              type: string
+                              nullable: true
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /license/grace:
+    get:
+      tags:
+        - Organizations
+      summary: Read when the upgrade grace ends
+      description: |
+        When this install's upgrade grace ends, while it runs with no licence key in force. `graceEndsAt` is null
+        otherwise: a key is in force, the grace has not started (or the install does not need one), or it has ended.
+        Nothing else is returned: no licence details, no organization name, no counts.
+
+        **Note:** This endpoint requires no authentication and is publicly accessible, so a site can check it
+        server to server. It is rate limited per address, like the other public routes.
+      operationId: getLicenseGrace
+      security: []
+      responses:
+        '200':
+          description: When the upgrade grace ends, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [graceEndsAt]
+                additionalProperties: false
+                properties:
+                  graceEndsAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: The end of the upgrade grace (ISO 8601, UTC), or null when it is not running.
+              examples:
+                inGrace:
+                  value:
+                    graceEndsAt: '2026-12-14T09:30:00.000Z'
+                notInGrace:
+                  value:
+                    graceEndsAt: null
+        '429':
+          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /org:
     post:
       tags:
