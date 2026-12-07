@@ -250,6 +250,7 @@ async def test_a_connector_distrusted_while_another_ones_trust_is_read_takes_all
     assert {"L1", "A1"} <= seen(got) and got == await as_before(p, all_records(p, org, "u1")), got
 
 
+@pytest.mark.pg_table_lock           # vacuums and analyses the shared tables
 async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(pg_db, monkeypatch) -> None:
     """The viewer holds 500, then 5,000 grants in another connector. The grant statements All Records runs (the read by id of every grant, kg's read of the grants, the check's
     reads per node): read by id, every grant costs its edge and its graph node (about 3 blocks a grant, once); read as kg keys, a range of members per principal, many to a block
@@ -271,6 +272,9 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
             await p.batch_upsert_nodes([{**kgg._rec(f"B{i:05d}", "app2"), "orgId": org} for i in range(n)], "records")
             await p.batch_create_edges([kgg._perm("u1", "users", f"B{i:05d}") for i in range(n)], "permission")
         await drain_org(pg_db, org)
+        # the blocks a read touches depend on which pages autovacuum has marked all-visible and what it has analysed by now, which follows the
+        # tests that ran before this one: judge the reads on tables vacuumed and analysed here, as the seek gate of test_kg_read.py does
+        await _admin("VACUUM (ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links")
         monkeypatch.setattr(uow.Tx, "fetch", fetch)
         blocks.clear()
         with ctx(org):
