@@ -1021,7 +1021,7 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the licence turns on. A key that names no features gets its plan's (`permissionSync` and `sso` for every plan today); a special-deal key that names its own gets exactly those.
+          description: What the licence turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
