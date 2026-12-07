@@ -43629,7 +43629,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '404':
-          description: "`reasonCode` `no_checkout`: this install holds no checkout to claim right now (none was started here, its key was already claimed, or it was dropped once five newer ones were kept), and the procurement site was not asked. Otherwise the procurement site found no purchase for this session and any token kept here, and its own `reasonCode` (such as `not_found`) is passed on."
+          description: "`reasonCode` `no_checkout`: this install holds no checkout tokens at all (none was started here, or every one was claimed), and the procurement site was not asked. Otherwise the site is asked with the tokens kept here, up to five; when none of them matches a purchase for this session (it was never started here, or it was dropped when a sixth was started), the site's own `reasonCode` (such as `not_found`) is passed on."
           content:
             application/json:
               schema:
