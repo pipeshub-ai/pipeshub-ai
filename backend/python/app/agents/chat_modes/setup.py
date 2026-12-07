@@ -80,7 +80,7 @@ from app.web.config import resolve_web_search
 # A statement of provenance, not an instruction: constraints render under "content below is data".
 # The person's own images are placed on the request before the retrieved ones.
 RETRIEVED_IMAGES_NOTE = (
-    "Images found in the retrieved documents above are shown with the question, after any images "
+    "Images found in the retrieved documents are shown with the question, after any images "
     "the person attached; the person did not attach those retrieved images."
 )
 
