@@ -55,7 +55,7 @@ jobs:
       issues: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # the sweep reads recent history to find what changed
           # The AI step below can read any file in the workspace. Without this,
@@ -96,6 +96,13 @@ jobs:
             "backend/python/app/modules/retrieval"
             "backend/nodejs/apps/src/modules/oauth_provider"
             "backend/python/app/agents"
+            "backend/nodejs/apps/src/modules/authz"
+            "backend/python/app/modules/authz"
+            "backend/nodejs/apps/src/modules/agent-harness"
+            "backend/python/app/harness"
+            "backend/nodejs/apps/src/modules/openai_compat"
+            "backend/nodejs/apps/src/modules/control-plane"
+            "backend/python/app/modules/data_explorer"
           )
           if [ -n "$OVERRIDE" ]; then
             AREA="$OVERRIDE"
@@ -130,9 +137,11 @@ jobs:
         # outside the allow list below, and .mcp.json servers start because the
         # action sets enableAllProjectMcpServers itself. --setting-sources user
         # keeps the project and local tiers out; deleting the files means there
-        # is nothing to load even if that flag stops being honoured. CLAUDE.md
-        # stays: the prompt asks the reviewer to read it.
+        # is nothing to load even if that flag stops being honoured. AGENTS.md
+        # stays, and the review criteria are moved out of .claude first to a
+        # plain file nothing loads as configuration: the prompt asks for both.
         run: |
+          mv .claude/skills/pr-review/SKILL.md review-criteria.md
           rm -rf .git .claude .mcp.json
           if git rev-parse --git-dir >/dev/null 2>&1; then
             echo "::error::A git repository is still reachable from the workspace, so the review would get a token in its git config. Stopping before the review runs."
@@ -143,7 +152,7 @@ jobs:
         id: review
         # Pinned to a commit rather than a tag because this step is handed the
         # API key: a moved tag could run different code with that secret.
-        uses: anthropics/claude-code-action@bf38e86e58df9ebf3420326d019f955bb3be64dd # v1
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # Without a token the action swaps an OIDC token for a GitHub App
@@ -169,8 +178,9 @@ jobs:
             2. Everything under `${{ steps.focus.outputs.area }}`, this week's rotating
                focus area.
 
-            Read `CLAUDE.md` at the repository root first. Its review criteria and
-            severity conventions apply here exactly as they do to a pull request review.
+            Read `AGENTS.md` and `review-criteria.md` at the repository root first.
+            The review criteria and severity conventions in `review-criteria.md` are
+            the ones pull request reviews use, and they apply here exactly the same.
 
             ## What counts
 
@@ -255,6 +265,11 @@ jobs:
           # names no path, so neither the read fence nor Read(//proc/**) stops
           # it. A prompt planted in a merged file could otherwise put the key or
           # the job token into a finding, which this workflow then files.
+          # --tools is the whole tool set the reviewer has, so a tool missing from
+          # it cannot be called at all, whatever a rule or the mode would allow.
+          # The action starts Claude in auto mode, where a classifier rather than
+          # a rule approves calls (WebFetch included, which could send what the
+          # reviewer read anywhere); dontAsk denies anything no rule allows.
           # Glob and Grep are left off the allow list: a bare entry approves them
           # for any path. They still run inside the checkout, which needs no
           # approval, and blockReadsOutsideWorkingDirectories fences Read, Grep
@@ -263,7 +278,10 @@ jobs:
           # it ever comes back: the action writes the token into its config.
           settings: '{"permissions": {"blockReadsOutsideWorkingDirectories": true, "deny": ["Read(//proc/**)", "Read(//sys/**)", "Read(./.git/**)"]}}'
           claude_args: >-
-            --model claude-opus-5
+            --model claude-opus-5-5
+            --effort high
+            --tools "Read,Grep,Glob"
+            --permission-mode dontAsk
             --setting-sources user
             --allowedTools "Read(./**)"
             --disallowedTools Bash
@@ -314,7 +332,7 @@ jobs:
 
       - name: Set up Python
         if: steps.report.outputs.exists == 'true'
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -342,4 +360,4 @@ jobs:
       # security finding, and artifacts on a public repository are public.
       - name: Remove the report from the runner
         if: always()
-        run: rm -f sweep-findings.json recently-changed.txt
+        run: rm -f sweep-findings.json recently-changed.txt review-criteria.md
