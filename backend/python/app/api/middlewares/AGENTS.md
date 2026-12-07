@@ -14,8 +14,8 @@ flowchart LR
   Route -->|"HTTPException"| Hand["hand_over handler<br/>marks the failure"]
 ```
 
-- `install_request_logging(app)` adds `RequestLogMiddleware`, then `RequestContextMiddleware` outside it, the `HTTPException` hand-over handler and the uvicorn filter. `query_main` and `connectors_main` call it after adding their auth middleware, so the line sees every refusal; `indexing_main` has no auth middleware and calls it too. Those three run uvicorn with its access log off.
-- The auth middleware is not in this folder. `query_main` wraps `authMiddleware` in a raw ASGI class (`AuthenticateRequests`); `connectors_main` uses `@app.middleware("http")`, a `BaseHTTPMiddleware`. Both mark a refusal with `mark_request_failure` and answer it themselves.
+- `install_request_logging(app)` adds `RequestLogMiddleware`, then `RequestContextMiddleware` outside it, the `HTTPException` hand-over handler and the uvicorn filter. `query_main` and `connectors_main` call it after adding their auth middleware, so the line sees every HTTP refusal (a refused websocket connection writes no request line); `indexing_main` has no auth middleware and calls it too. Those three run uvicorn with its access log off.
+- The HTTP auth middleware is not in this folder. `query_main` wraps `authMiddleware` in a raw ASGI class (`AuthenticateRequests`); `connectors_main` uses `@app.middleware("http")`, a `BaseHTTPMiddleware`. Both mark a refusal with `mark_request_failure` and answer it themselves. Neither sees a websocket connection, so both apps also add `AuthenticateWebSockets` (`websocket_auth.py`) with their own `authMiddleware` and open-path rule; it closes a refused connection before accepting it (the client gets HTTP 403).
 - `docling_main`, `embedding_main` and `parsing_main` add `RequestContextMiddleware` without `install_request_logging`, so they write no `http.request.end`.
 
 ## Files
@@ -24,11 +24,12 @@ flowchart LR
 | --- | --- |
 | `request_log.py` | `install_request_logging`, `RequestLogMiddleware`, `mark_request_failure`, `bind_request_log_fields`, `add_request_log_fields`, `path_log_fields` |
 | `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
-| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES` |
+| `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator" |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
 | `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
 | `body_limit.py` | `BodyLimitMiddleware`: 413 for an oversized POST, PUT or PATCH body on an exact path |
+| `websocket_auth.py` | `AuthenticateWebSockets`: the service's credential check on a websocket connection, closed with 1008 when refused |
 | `../../utils/route_template.py` | `route_template`: the route the line logs, shared with `MetricsMiddleware` |
 | `../../utils/logging_fields.py` | `bind_log_fields`, `LOG_FIELD_NAMES`: the ids that may be bound |
 
@@ -110,8 +111,10 @@ pytest tests/unit/test_query_main.py tests/unit/test_connectors_main.py tests/un
 | `test_auth.py`, `test_auth_real_tokens.py`, `test_token_policy.py` | Token classes and scopes |
 | `test_caller_role.py` | Node lookup, fail-closed, cache, forwarded headers |
 | `test_auth_single_credential_header.py` | A repeated credential header is refused before any check reads it |
+| `test_admin_checks_outage.py` | Admin checks after sign-in (API actions, demo data, MCP, skills, agent binding) answer the sign-in 503 when Node gives no answer; a refusal stays the site's own |
 | `test_org_context_binding.py` | The org comes from the token; the pre-org allowlist |
 | `test_body_limit.py` | 413 by declared length and by streamed size |
+| `test_websocket_auth.py` | A websocket connection gets the same credential check as HTTP; a refusal closes it before it is accepted |
 | `tests/unit/api/test_route_auth_policy.py` | Every route's token policy; which routes take a service token |
 
 ## Keeping this file true

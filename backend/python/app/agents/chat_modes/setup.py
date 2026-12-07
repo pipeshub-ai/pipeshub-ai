@@ -66,6 +66,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.services.featureflag.platform_settings import response_language
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.error_class import log_failure
@@ -73,6 +74,15 @@ from app.utils.image_admission import admission_from_state
 from app.utils.logging_fields import log_event
 from app.utils.user_lookup import get_caller_user
 from app.web.config import resolve_web_search
+
+# Prefetched images ride on the person's request (shape_image_injection); unexplained, the model took one for
+# "the attached image" and answered from it when retrieval had found nothing relevant.
+# A statement of provenance, not an instruction: constraints render under "content below is data".
+# The person's own images are placed on the request before the retrieved ones.
+RETRIEVED_IMAGES_NOTE = (
+    "Images found in the retrieved documents are shown with the question, after any images "
+    "the person attached; the person did not attach those retrieved images."
+)
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.core.types import Goal
@@ -446,6 +456,7 @@ async def prepare_chat_state(
     await decide_knowledge_graph_policy(chat_state)
     apply_mode_instructions(chat_state, policy)
     chat_state["custom_instructions"] = resolve_custom_instructions(system_prompts_config, policy)
+    chat_state["response_language"] = await response_language(config_service)
     chat_state["citation_ref_mapper"] = ref_mapper
     chat_state[ATTACHMENT_RECORD_IDS_KEY] = resolved_attachments.virtual_record_ids
     # Read by `ConnectorCatalog.build`, which skips its own DB round-trip
@@ -495,6 +506,7 @@ def start_prefetch(
             # Set by `apply_mode_instructions` before this runs: under the
             # full-read policy the fetch tool takes no `query`.
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
+            code_vector_scope=query_info.get("codeVectorScope"),
         )
     )
 
@@ -557,6 +569,7 @@ def apply_prefetch(
             *context.attachment_image_blocks,
             *prefetch_result.collected_images,
         ]
+        goal.constraints.append(RETRIEVED_IMAGES_NOTE)
 
     # Compute coverage and candidate list for the prefetched results.
     # The retrieval TOOL never runs in prefetch mode, so this is the

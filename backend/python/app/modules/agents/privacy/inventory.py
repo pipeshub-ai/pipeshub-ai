@@ -151,6 +151,7 @@ PROMPT_SECTIONS: Final[dict[str, str]] = {
     ),
     "custom_instructions": "the org's own instructions: fixed text",
     "operating_rules": "fixed text",
+    "response_language": "the org's own Labs setting: fixed text",
     "response_format": "fixed text",
     "base_system_prompt": "fixed text",
     "citation_rules": "fixed text",

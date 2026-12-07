@@ -1273,8 +1273,9 @@ vectorDb:
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
-  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32). It replaces
-  # qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections; existing ones keep their size.
+  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
+  # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
+  # existing ones keep their size.
   qdrantWalCapacityMb: ""
   # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
   # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
@@ -1496,10 +1497,13 @@ neo4j:
       - ALL
   nodeSelector: {}
   tolerations: []
-  # The heap (half of resources.limits.memory, starting at an eighth) and page
-  # cache (a quarter) are derived from the limit: 4g heap and 2g page cache at
-  # 8Gi. Set NEO4J_server_memory_heap_max__size, ..._heap_initial__size or
-  # ..._pagecache_size here to choose one yourself.
+  # The heap, page cache, direct memory and transaction memory are derived from
+  # resources.limits.memory when the pod starts (files/neo4j-memory-entrypoint.sh):
+  # the limit is required, at least 3977Mi, and a pod without one is refused. Set
+  # NEO4J_server_memory_heap_max__size, ..._heap_initial__size, ..._pagecache_size
+  # or a -XX:MaxDirectMemorySize in NEO4J_server_jvm_additional here to choose one
+  # yourself (JAVA_OPTS is refused: it replaces every JVM option, the derived heap
+  # included); what you leave out is derived from what remains.
   env:
     NEO4J_PLUGINS: '["apoc"]'
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"

@@ -1016,6 +1016,52 @@ def test_the_lexical_search_goes_over_every_point_exactly_when_the_best_ones_may
     assert [r[0] for r in search(cluster, name, ORG_A, (5,), leg=points)] == sks                      # whole org: best first, in one pass
 
 
+def test_choosing_the_path_reads_a_wide_arms_groups_only_until_it_admits_too_many_points(rdb):
+    """A reader whose arm holds 100,000 groups of one point each among 2,000,000 membership rows, the other arms empty as the service sends
+    them: choosing the path counts the arm's points only up to the most the direct path takes (100,000 / 20 terms = 5,000). Under one
+    UNION ALL of the arms the count read every key of the arm (a bitmap) before its limit applied. The answer is the reference's."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    with cluster.admin(name) as c:
+        c.execute("INSERT INTO retrieval.points (org_id, collection_id, space_id, point_id, group_key, embedding, embedding_dim, lex_terms) "
+                  "SELECT %s, 1, 1, md5('wide' || i)::uuid, 'w' || i, %s::ext.halfvec, 4, '{}' FROM generate_series(1, 100000) i", (ORG_A, VEC))
+        c.execute("INSERT INTO retrieval.postings (org_id, collection_id, space_id, term, point_sk, w) "
+                  "SELECT org_id, 1, 1, 1 + point_sk %% 20, point_sk, 0.5 + (point_sk %% 13) * 0.1 FROM retrieval.points "
+                  "WHERE org_id = %s AND point_sk %% 3 = 0", (ORG_A,))
+        c.execute("INSERT INTO retrieval.group_members SELECT %s, 1, CASE WHEN i %% 20 = 0 THEN 'w' || i / 20 ELSE 'o' || i END, 1, "
+                  "CASE WHEN i %% 20 = 0 THEN 'wide' ELSE 'm' || (i %% 3) END FROM generate_series(1, 2000000) i", (ORG_A,))
+        delta(c, ORG_A, 100000)
+        c.execute("ANALYZE retrieval.points, retrieval.postings, retrieval.group_members")      # not vacuumed: as after a load
+    terms = tuple(range(1, 21))
+    with connect_as(cluster, name, "pipeshub_query_login") as c, uow(c, "pipeshub_query", ORG_A):
+        got = c.execute("SELECT point_sk, score FROM retrieval.search_sparse(1::smallint, %s::bigint[], %s::real[], '{wide}', '{}', '{}', '{}', "
+                        "NULL, 10)", (list(terms), [1.0] * 20)).fetchall()
+        read = c.execute("SELECT sum(pg_stat_get_xact_tuples_returned(c.oid))::int FROM pg_class c WHERE c.relkind = 'i' "
+                         "AND c.relnamespace = 'retrieval'::regnamespace AND c.relname LIKE 'group_members%%'").fetchone()[0]     # keys read by index
+    want = bm25_reference(cluster, name, ORG_A, terms, [1.0] * 20, {f"w{i}" for i in range(1, 100001)}, 10)
+    assert [r[0] for r in got] == [r[0] for r in want]
+    assert [r[1] for r in got] == pytest.approx([r[1] for r in want], rel=1e-5, abs=1e-6)
+    assert read < 10_000                                    # 5,001 keys to count, a probe per candidate after; the whole arm is 100,000
+
+
+def test_downgrading_the_arm_by_arm_count_restores_the_previous_search_and_an_upgrade_brings_it_back(rdb):
+    cluster, name = rdb
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def arm_by_arm() -> tuple:
+        with cluster.admin(name) as a:
+            return (a.execute(f"SELECT prosrc LIKE '%%FOR v_i IN 1..3 LOOP%%' FROM pg_proc WHERE oid = '{SPARSE}'::regprocedure").fetchone()[0],
+                    a.execute(f"SELECT count(*) FROM kernel.function_registry WHERE proc = '{SPARSE}'::regprocedure").fetchone()[0])
+
+    assert arm_by_arm() == (True, 1)
+    r = run_migrate(url, "downgrade", "retrieval_0010", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    assert arm_by_arm() == (False, 1)
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert arm_by_arm() == (True, 1)
+
+
 SPARSE = "retrieval.search_sparse(smallint, bigint[], real[], text[], text[], text[], text[], text[], int)"
 
 

@@ -1,7 +1,9 @@
 """Comprehensive unit tests for app.indexing_main module."""
 
 import asyncio
+import contextlib
 import os
+import threading
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -2174,6 +2176,27 @@ class TestIndexingHealthCheck:
         assert body["status"] == "healthy"
         assert body["timestamp"] == 1234567890
 
+    async def test_health_check_reports_graph_call_aggregates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``graph_calls``: per statement count, percentiles and the server/pool/client split."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils import graph_call_metrics
+
+        monkeypatch.setenv("GRAPH_CALL_METRICS", "on")      # whatever the developer's environment says
+        graph_call_metrics.reset()
+        with graph_call_metrics.graph_call("neo4j", "probe", name="health_probe") as call:
+            call.note_server(3.0, 1.0)
+        try:
+            with patch("app.indexing_main.get_epoch_timestamp_in_ms", return_value=1234567890):
+                result = await health_check(_make_health_request())
+        finally:
+            graph_call_metrics.reset()
+
+        (row,) = json.loads(result.body)["graph_calls"]["statements"]
+        assert row["statement"].endswith("#health_probe") and row["server_ms"] == 3.0 and row["pool_ms"] == 1.0
+        assert {"p50_ms", "p95_ms", "p99_ms", "client_ms", "count"} <= set(row)
+
     async def test_health_check_includes_governor_stats(self):
         """When a governor is present on app.state, its stats are surfaced
         (see Phase 1/6 of the adaptive-concurrency plan)."""
@@ -2294,6 +2317,7 @@ class TestIndexingHealthCheck:
         assert all(isinstance(v, (int, float)) for v in body.pop("indexing_llm").values())
         assert set(body.pop("llm_gateway")) == {"limit", "in_use", "waiting", "providers"}
         assert set(body.pop("llm_wire_hooks")) == {"unhooked", "warning"}
+        assert set(body.pop("graph_calls")) >= {"enabled", "calls", "statements", "background"}
         assert "SENTINEL" not in json.dumps(body.pop("spool"))
         assert body == {
             "status": "healthy",
@@ -2376,6 +2400,147 @@ class TestIndexingHealthCheck:
             "timestamp": 9999999,
         }
         mock_container.logger.return_value.exception.assert_called_once_with("Health check failed")
+
+
+# ---------------------------------------------------------------------------
+# lag monitor on the main loop; /health reports both loops
+# ---------------------------------------------------------------------------
+class TestMainLoopLagMonitor:
+    """The governor, /health, broker I/O and (off Neo4j) the background loops run on the main loop, so it is watched
+    like the worker loop, and /health reports both."""
+
+    @staticmethod
+    def _lifespan_patches(mock_container: MagicMock) -> "contextlib.ExitStack":
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch("app.indexing_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container))
+        stack.enter_context(patch("app.indexing_main.recover_in_progress_records", new_callable=AsyncMock))
+        stack.enter_context(patch("app.indexing_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]))
+        stack.enter_context(patch("app.indexing_main.stop_kafka_consumers", new_callable=AsyncMock))
+        return stack
+
+    @pytest.mark.parametrize("exit_with", [None, RuntimeError("serving failed"), asyncio.CancelledError()])
+    async def test_the_lifespan_watches_the_main_loop_while_serving_and_always_stops(
+        self, exit_with: BaseException | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Registered for the running loop (so a vector call it held is excused), stopped however the lifespan exits."""
+        from app.indexing_main import lifespan
+        from app.modules.parsers import parse_pool
+        from app.utils import loop_lag_monitor
+
+        monkeypatch.delenv("INDEXING_LOOP_LAG_WARN_SECONDS", raising=False)
+        # An exceptional exit skips the lifespan's shutdown, which is what clears the parse pool's governor.
+        monkeypatch.setattr(parse_pool._State, "governor", parse_pool._State.governor)
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider()
+        mock_app = MagicMock()
+        mock_app.state = SimpleNamespace()
+        seen: list[loop_lag_monitor.LoopLagMonitor] = []
+
+        with self._lifespan_patches(mock_container), contextlib.suppress(RuntimeError, asyncio.CancelledError):
+            async with lifespan(mock_app):
+                monitor = loop_lag_monitor._monitors.get(threading.get_ident())
+                assert isinstance(monitor, loop_lag_monitor.LoopLagMonitor)
+                assert monitor.name == "indexing-main"
+                assert monitor._loop is asyncio.get_running_loop()
+                assert mock_app.state.main_loop_lag_monitor is monitor
+                seen.append(monitor)
+                task = monitor._task
+                assert task is not None and not task.done()
+                if exit_with is not None:
+                    raise exit_with
+
+        assert seen, "the lifespan never served"
+        assert threading.get_ident() not in loop_lag_monitor._monitors
+        assert seen[0]._stop.is_set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert task.done()
+
+    async def test_no_main_loop_monitor_when_the_lag_monitor_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guard: INDEXING_LOOP_LAG_WARN_SECONDS=0 turns off both loops' monitors, and /health has no key for it."""
+        import json
+
+        from app.indexing_main import health_check, lifespan
+        from app.utils import loop_lag_monitor
+
+        monkeypatch.setenv("INDEXING_LOOP_LAG_WARN_SECONDS", "0")
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider()
+        mock_app = MagicMock()
+        mock_app.state = SimpleNamespace()
+
+        with self._lifespan_patches(mock_container):
+            async with lifespan(mock_app):
+                assert threading.get_ident() not in loop_lag_monitor._monitors
+                assert getattr(mock_app.state, "main_loop_lag_monitor", None) is None
+                request = _make_health_request()
+                request.app.state.main_loop_lag_monitor = getattr(mock_app.state, "main_loop_lag_monitor", None)
+                with patch("app.indexing_main.container") as health_container:
+                    health_container.kafka_consumers = []
+                    body = json.loads((await health_check(request)).body)
+
+        assert "main_loop_lag" not in body
+        assert "worker_loop_lag" not in body
+
+    async def test_health_reports_the_main_loop_lag(self) -> None:
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils.loop_lag_monitor import LoopLagMonitor
+
+        monitor = LoopLagMonitor(MagicMock(), "indexing-main", clock=lambda: 100.0)
+        monitor.observe(1.5)
+        monitor.observe(0.2)
+        request = _make_health_request()
+        request.app.state.main_loop_lag_monitor = monitor
+        with patch("app.indexing_main.container") as mock_container:
+            mock_container.kafka_consumers = []
+            body = json.loads((await health_check(request)).body)
+
+        assert body["main_loop_lag"] == monitor.stats()
+        assert body["main_loop_lag"]["max_lag_s"] == 1.5
+        assert body["main_loop_lag"]["late_wakeups"] == 1
+
+    async def test_health_reports_the_worker_loop_lag_on_the_postgres_broker(self) -> None:
+        """PgMessagingConsumer exposes no monitor of its own; the shared worker loop has one, reported as the other
+        brokers report it."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.services.messaging.postgres.consumer import PgMessagingConsumer
+        from app.utils.loop_lag_monitor import LoopLagMonitor
+
+        worker = WorkerLoop(MagicMock())
+        worker.lag_monitor = LoopLagMonitor(MagicMock(), "indexing-worker", clock=lambda: 100.0)
+        worker.lag_monitor.observe(2.0)
+        consumer = MagicMock(spec=PgMessagingConsumer)
+        assert not hasattr(consumer, "loop_lag_monitor")
+        with patch("app.indexing_main.container") as mock_container:
+            mock_container.kafka_consumers = [("record", consumer, None)]
+            mock_container.worker_loop = worker
+            body = json.loads((await health_check(_make_health_request())).body)
+
+        assert body["worker_loop_lag"] == {"record": worker.lag_monitor.stats()}
+        assert body["worker_loop_lag"]["record"]["max_lag_s"] == 2.0
+
+    async def test_a_consumers_own_monitor_is_reported_under_its_name(self) -> None:
+        """Guard: Kafka and Redis Streams consumers expose the loop's monitor themselves; the shape is unchanged."""
+        import json
+
+        from app.indexing_main import health_check
+        from app.utils.loop_lag_monitor import LoopLagMonitor
+
+        own = LoopLagMonitor(MagicMock(), "indexing-worker", clock=lambda: 100.0)
+        own.observe(3.0)
+        consumer = SimpleNamespace(loop_lag_monitor=own)
+        worker = WorkerLoop(MagicMock())
+        worker.lag_monitor = LoopLagMonitor(MagicMock(), "other", clock=lambda: 100.0)
+        with patch("app.indexing_main.container") as mock_container:
+            mock_container.kafka_consumers = [("record", consumer, None)]
+            mock_container.worker_loop = worker
+            body = json.loads((await health_check(_make_health_request())).body)
+
+        assert body["worker_loop_lag"] == {"record": own.stats()}
 
 
 # ---------------------------------------------------------------------------

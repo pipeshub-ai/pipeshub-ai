@@ -167,13 +167,14 @@ from app.services.resource_governor.yield_signal import YieldSignal
 from app.telemetry.modules.record_storage_metrics import record_recovery_org_pass
 from app.telemetry.ops_exporter import exporter_from_env
 from app.telemetry.setup import setup_telemetry
+from app.utils import graph_call_metrics
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.indexing_workers import indexing_worker_count
 from app.utils.llm import is_local_cpu_embedding_configured
 from app.utils.logger import install_log_redaction
-from app.utils.loop_lag_monitor import LoopLagMonitor
+from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.request_context import set_service_suffix
@@ -3641,7 +3642,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # about half a second, and a burst of records triggers several.
     _ = freeze_startup_heap(HarnessLog(logger))
 
-    yield
+    # The governor, /health, the broker reads and acks and, off Neo4j, the background loops share this loop. A stall
+    # warns and logs its stack as on the worker loop (the INDEXING_LOOP_* settings), and the vector store's slow-call
+    # signal takes it off a call's time.
+    main_loop_lag_monitor = loop_lag_monitor_from_env(logger, "indexing-main")
+    app.state.main_loop_lag_monitor = main_loop_lag_monitor
+    if main_loop_lag_monitor is not None:
+        main_loop_lag_monitor.start()
+    try:
+        yield
+    finally:
+        # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
+        if main_loop_lag_monitor is not None:
+            main_loop_lag_monitor.stop()
     # Shutdown
     logger.info("🔄 Shutting down application")
     if telemetry.pusher is not None:
@@ -3991,12 +4004,22 @@ async def health_check(request: Request) -> JSONResponse:
         except Exception as circuits_error:
             container.logger().warning("Open circuit listing failed: %s", circuits_error)
             content["openCircuits"] = {"error": "unavailable"}
+        worker = getattr(container, "worker_loop", None)
+        worker_lag = getattr(worker, "lag_monitor", None) if isinstance(worker, WorkerLoop) else None
+        if not loop_lag and isinstance(worker_lag, LoopLagMonitor):
+            # The PostgreSQL broker's consumers do not expose the shared loop's monitor; it is the same loop.
+            loop_lag["record"] = worker_lag.stats()
         if loop_lag:
             content["worker_loop_lag"] = loop_lag
+        main_loop_lag = getattr(request.app.state, "main_loop_lag_monitor", None)
+        if isinstance(main_loop_lag, LoopLagMonitor):
+            content["main_loop_lag"] = main_loop_lag.stats()
         from app.modules.indexing.replay_set import eviction_policy_warning
 
         if (eviction_warning := eviction_policy_warning()) is not None:
             content["redis"] = {"evictionPolicyWarning": eviction_warning}
+        # Where graph time goes in this process: per statement, server vs pool vs client.
+        content["graph_calls"] = graph_call_metrics.snapshot()
         # The gateway's cap: its use, wait and hold time, rate-limit retries.
         content["indexing_llm"] = indexing_llm_stats()
         # Which connector is on which Redis Streams lane, from the last lane
@@ -4017,7 +4040,6 @@ async def health_check(request: Request) -> JSONResponse:
         except Exception as stats_error:
             container.logger().warning("LLM gateway stats failed: %s", stats_error)
             content["llm_gateway"] = {"error": "unavailable"}
-        worker = getattr(container, "worker_loop", None)
         failure = worker.failure if isinstance(worker, WorkerLoop) else None
         if failure is not None:
             # Its consumers stopped themselves; nothing on this node indexes until the process

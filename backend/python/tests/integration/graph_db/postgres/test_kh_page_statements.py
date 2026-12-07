@@ -45,3 +45,28 @@ async def test_the_access_check_between_windows_reads_with_the_units_own_setting
     got, _, _ = await walk(p, org, 2, granted=3)
     assert got == [f"r{i:04d}" for i in range(3)]
     assert settings and set(settings) == {("on", "on", "on")}, settings
+
+
+async def test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_boundary_not_the_whole_window(pg_db, monkeypatch) -> None:
+    """300 records, 3 readable, windows of 50: each window the classes admit in the statement returns the rows they open and its last row (where the next window starts),
+    not its 50 rows, each decoded on the event loop. The page lists what the default windows list, and the windows count every row they read toward the scan budget."""
+    import app.core.db.uow as uow
+
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 300, readable=3)
+    expected, _, _ = await walk(p, org, 2, granted=3)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    windows: list[tuple[int, int, int]] = []      # rows returned, rows the classes opened, rows the window read
+    real = uow.Tx._run
+
+    async def spy(self, op, sql, *args, internal=False) -> object:
+        got = await real(self, op, sql, *args, internal=internal)
+        if "pipeshub:kg.listing_page_admitted" in sql[:80]:
+            windows.append((len(got), sum(1 for r in got if r["ok"]), got[0]["window_rows"] if got and "window_rows" in got[0] else len(got)))
+        return got
+    monkeypatch.setattr(uow.Tx, "_run", spy)
+    got, _, _ = await walk(p, org, 2, granted=3)
+    assert got == expected
+    assert len(windows) >= 6, windows
+    assert all(n <= ok + 1 for n, ok, _ in windows), windows
+    assert sum(read for _, _, read in windows) >= 300, windows

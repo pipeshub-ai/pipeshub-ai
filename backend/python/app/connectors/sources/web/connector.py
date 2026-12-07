@@ -141,6 +141,10 @@ async def _bytes_async_gen(data: bytes) -> AsyncGenerator[bytes, None]:
     yield data
 
 
+class _ConfigUnreadable(ValueError):
+    """The settings store did not answer, as opposed to a connector with no settings saved."""
+
+
 @dataclass
 class RecordUpdate:
     """Track updates to a record"""
@@ -732,6 +736,12 @@ class WebConnector(BaseConnector):
             self._script_check_pending = not self.use_headless_browser and not await self._apply_stored_render_verdict()
 
             return True
+        except ConnectorInitError:
+            raise
+        except _ConfigUnreadable:
+            # An outage, not a missing URL or bad settings. Raised as is (the store error is its cause), so the
+            # toggle answers 503; a bare ConnectionError would read as the website being unreachable.
+            raise
         except Exception as e:
             self.logger.error(f"❌ Failed to initialize web connector: {e}", exc_info=True)
             return False
@@ -756,25 +766,27 @@ class WebConnector(BaseConnector):
             ValueError: If config is invalid or missing required fields
         """
         try:
-            config = await self.config_service.get_config(
-                f"/services/connectors/{self.connector_id}/config",
-                use_cache=use_cache
-            )
+            try:
+                config = await self.config_service.get_config(
+                    f"/services/connectors/{self.connector_id}/config",
+                    use_cache=use_cache,
+                    raise_on_error=True,
+                )
+            except Exception as e:
+                raise _ConfigUnreadable("The web connector's settings could not be read") from e
 
-            if not config or not isinstance(config, dict):
+            # No saved config at all is a connector nobody has given a URL yet.
+            if config is not None and not isinstance(config, dict):
                 self.logger.error("❌ WebPage config not found")
                 raise ValueError("Web connector configuration not found")
 
-            sync_config = config.get("sync", {})
-
-            if not sync_config:
-                self.logger.error("❌ WebPage sync config not found")
-                raise ValueError("WebPage sync config not found")
-
+            sync_config = (config or {}).get("sync") or {}
             url = sync_config.get("url")
             if not url:
                 self.logger.error("❌ WebPage url not found")
-                raise ValueError("WebPage url not found")
+                raise ConnectorInitError(
+                    "This web connector has no URL configured. Add a Start URL in its settings, then turn it on."
+                )
 
             crawl_type = sync_config.get("type", "single")
             max_depth = int(sync_config.get("depth") or 3)

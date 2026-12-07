@@ -50,7 +50,10 @@ def test_edge_and_derived_fields_name_no_property() -> None:
 def test_value_fields_list_their_values() -> None:
     assert "RESOLVED" in field("status").values and "HIGHEST" in field("priority").values
     assert field("deal_outcome").values == ("WON", "LOST", "OPEN")
-    assert all(f.values for f in FIELDS.values() if f.kind is FieldKind.VALUE and f.store is not Store.RECORD)
+    # Free value fields hold the source's own names (types, labels, releases), which describe lists.
+    free = {"item_type", "labels", "component", "release", "iteration", "milestone", "health"}
+    assert {n for n, f in FIELDS.items() if f.kind is FieldKind.VALUE and f.store is not Store.RECORD
+            and not f.values} == free
 
 
 def test_every_role_maps_to_real_edge_types_and_no_role_means_all() -> None:
@@ -117,3 +120,13 @@ def test_the_direction_tables_hold_the_edges_each_direction_has_always_held() ->
     }
     assert len(PERSON_EDGES_TO_USER) == len(to_user) and set(PERSON_EDGES_TO_USER) == {r.value for r in to_user}
     assert PERSON_EDGES_FROM_USER == (EntityRelations.MENTIONED_IN.value, EntityRelations.INVOLVED_IN.value)
+
+
+@pytest.mark.parametrize("name", ["project_status", "health", "progress", "start_date", "target_date", "completed"])
+def test_project_fields_apply_to_releases_and_iterations(name: str) -> None:
+    applies_to = field(name).record_types
+    assert {"PROJECT", "RELEASE", "ITERATION"} <= applies_to
+
+
+def test_state_category_applies_to_releases_and_iterations() -> None:
+    assert {"RELEASE", "ITERATION"} <= field("state_category").record_types

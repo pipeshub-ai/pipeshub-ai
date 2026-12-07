@@ -52,6 +52,8 @@ export interface Connector {
   actionItems?: ConnectorActionItem[];
   createdBy?: string;
   updatedBy?: string;
+  /** Set when only some people may open this connector (CREATOR or ORG); a member never gets one they cannot open. */
+  accessLimit?: string | null;
   authType?: string;
   connectorInfo?: string | Record<string, unknown> | null;
   /**
@@ -829,4 +831,14 @@ export interface UserAccessLinkInfo {
   connected: boolean;
   signInAvailable: boolean;
   expiresAt: number;
+}
+
+/** GET /connectors/:id/deletion: how far a removal has got. 404 once the connector is gone. */
+export interface ConnectorDeletionStatus {
+  connectorId: string;
+  /** DELETING while it is being removed; anything else means the removal failed and it was put back. */
+  status: string | null;
+  startedAt: number | null;
+  recordsLeft: number | null;
+  retry: { attempts: number; nextAttemptAt: number | null } | null;
 }
