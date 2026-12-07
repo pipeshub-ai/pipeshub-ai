@@ -1,4 +1,5 @@
 import { chatExtension } from '@/config';
+import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot } from '@/app/(main)/chat/types';
 import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '@/app/(main)/chat/runtime';
@@ -46,6 +47,12 @@ export function queueMayGo(slot: ChatSlot | undefined): boolean {
  */
 export function sendNextQueued(slotId: string): boolean {
   if (leaving || !queueMayGo(useChatStore.getState().slots[slotId])) return false;
+  // As with a typed send, an unchosen compare turn is settled first; the question stays queued until it is.
+  const settling = settleBeforeSend(slotId);
+  if (settling) {
+    void settling.then(() => sendNextQueued(slotId));
+    return false;
+  }
   const queued = takeFirst(slotId);
   if (!queued) return false;
   const apiQuery = queued.query || (queued.attachments?.length ? ATTACHMENT_ONLY_STREAM_QUERY : '');

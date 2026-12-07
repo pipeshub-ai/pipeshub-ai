@@ -49,6 +49,11 @@
   font-display: swap;
 }
 
+/* A page that embeds the chat sets this to cap the composer's panels; zero specificity, so any value of its own wins. */
+:where(:root) {
+  --chat-input-panel-max-height: none;
+}
+
 /* ========================
    Custom Accent Color Scale
    Base color: #047857 (Emerald)

@@ -7959,6 +7959,9 @@ async def handle_oauth_callback(
 
     settings_base_path = await _get_settings_base_path(graph_provider)
     authorized_connector_id = None  # set once the caller passed the checks: only their sign-in may be marked failed
+    # handle_callback checks the stored state before anything else, so a failure before it is called proves
+    # nothing about this connector's sign-in (a forged or stale callback) and must not mark it signed out.
+    exchange_started = False
     base_url = await resolve_oauth_base_url(
         resolve_config_service(container, request.state.user.get("orgId")), base_url
     )
@@ -8109,6 +8112,15 @@ async def handle_oauth_callback(
                 "redirect_url": f"{base_url}/connectors/oauth/callback?oauth_error=oauth_config_fetch_error"
             }
 
+        # A connector set up without an OAuth app (e.g. with a token) has nothing to exchange the code with.
+        if not oauth_flow_config.get(AuthFieldKeys.CLIENT_ID) or AuthFieldKeys.CLIENT_SECRET not in oauth_flow_config:
+            mark_request_failure(request, None, error_class="misconfigured", reason="oauth_config_fetch_error")
+            return {
+                "success": False,
+                "error": "oauth_config_fetch_error",
+                "redirect_url": f"{base_url}/connectors/oauth/callback?oauth_error=oauth_config_fetch_error"
+            }
+
         logger.info(f"Callback redirect URI: {oauth_flow_config.get(AuthFieldKeys.REDIRECT_URI, '')}")
 
         # ============================================================
@@ -8121,6 +8133,7 @@ async def handle_oauth_callback(
             credentials_path=config_path
         )
 
+        exchange_started = True
         try:
             token = await oauth_provider.handle_callback(code, original_state)
         finally:
@@ -8206,7 +8219,11 @@ async def handle_oauth_callback(
         mark_request_failure(request, e, error_class=token_endpoint_error_class(e), reason=reason, include_error_text=False)
 
         # A refused caller, a callback for another sign-in, or our own store failing leaves the connector as it was.
-        if authorized_connector_id and not isinstance(e, (OAuthStateError, OAuthStoreUnavailableError)):
+        if (
+            authorized_connector_id
+            and exchange_started
+            and not isinstance(e, (OAuthStateError, OAuthStoreUnavailableError))
+        ):
             try:
                 updates = {
                     "isAuthenticated": False,

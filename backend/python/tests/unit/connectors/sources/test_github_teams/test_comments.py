@@ -59,6 +59,12 @@ class TestIsGithubAttachmentUrl:
     def test_wrong_host_rejected(self) -> None:
         assert _is_github_attachment_url("https://evil.com/user-attachments/files/1/x.pdf") is False
 
+    def test_look_alike_host_rejected(self) -> None:
+        assert _is_github_attachment_url("https://github.com.evil.example/user-attachments/assets/x") is False
+
+    def test_plain_http_rejected(self) -> None:
+        assert _is_github_attachment_url("http://github.com/user-attachments/assets/x") is False
+
 
 class TestCleanGithubContent:
     async def test_extracts_image_and_leaves_regular_links(self) -> None:
