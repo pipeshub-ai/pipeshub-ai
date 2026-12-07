@@ -151,8 +151,10 @@ class MetricsPusher:
                 raise
             except Exception as e:
                 quiet = not log_once(f"telemetry.pusher:failed:{type(e).__name__}", FAILURE_LOG_REPEAT_S)
+                # No error text: an HTTP client's or the config store's message can quote what the remote sent.
                 error_class.log_failure(
-                    self._logger, "telemetry.push.failed", e, level=logging.DEBUG if quiet else None
+                    self._logger, "telemetry.push.failed", e,
+                    level=logging.DEBUG if quiet else None, include_error_text=False,
                 )
             finally:
                 reset_context(token)

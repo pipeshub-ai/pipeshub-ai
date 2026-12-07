@@ -282,6 +282,23 @@ class TestRunLoop:
         # Two failing ticks: the first is a WARNING, the repeat within the hour is DEBUG.
         assert [r.levelno for r in lines] == [logging.WARNING, logging.DEBUG]
 
+    async def test_failed_tick_logs_no_exception_text(self, caplog) -> None:
+        secret = "collector-said-sk_live_7f3a9c2e1b"  # shaped to pass the redactor's patterns
+        pusher = make_pusher()
+        real_logger(pusher)
+        for exc in (ConnectionError(secret), RuntimeError(secret)):  # WARNING without a stack; ERROR with one
+            pusher._config_service.get_config = AsyncMock(side_effect=exc)
+            with patch("asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+                try:
+                    await pusher._run()
+                except asyncio.CancelledError:
+                    pass
+
+        lines = [r for r in caplog.records if r.getMessage() == "telemetry.push.failed"]
+        assert [r.levelno for r in lines] == [logging.WARNING, logging.ERROR]
+        assert lines[1].exc_text  # the stack is kept, with its messages omitted
+        assert_text_free(caplog.records, secret, "sk_live")
+
 
 class TestStartStop:
     async def test_start_creates_task_and_stop_cancels_it(self):
