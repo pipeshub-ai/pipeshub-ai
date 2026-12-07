@@ -23,8 +23,11 @@ import asyncio
 import time
 
 import pytest
+from app.config.constants.arangodb import AppStatus
 from connectors.linear.sim_instances import small, workspace
 from connectors.linear.sim_world import LinearWorld, succeeded
+
+RUNNING = {AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value}
 
 VARIANTS = [
     {"team_filter_includes_subteams": False},
@@ -87,25 +90,41 @@ class TestLinearSimLifecycle:
         w = linear_world
         assert succeeded(await w.start(small()))
         w.ops({"op": "add_issue", "team": "OPS", "title": "added for two runs", "creator": "bob"})
+        # Slow every GraphQL answer so the first run is still going when the second request arrives.
+        w.faults(core=({"match": {"path_regex": "^/graphql$"}, "effect": {"type": "latency", "ms": 300}},))
         before = w.connector().get("lastSyncFinishedAtTimestamp") or 0
+        operations = w.sim.stats()["total_operations"]
         w.client.resync_connector(w.connector_id, full_sync=False, connector_name="Linear")
+        deadline = time.monotonic() + 60
+        while not (w.connector().get("status") in RUNNING and w.sim.stats()["total_operations"] > operations):
+            assert (w.connector().get("lastSyncFinishedAtTimestamp") or 0) <= before, \
+                "the first run ended before it was seen running: the second request overlapped nothing"
+            assert time.monotonic() < deadline, "the first run never started"
+            await asyncio.sleep(0.2)
         try:
             w.client.resync_connector(w.connector_id, full_sync=False, connector_name="Linear")
         except Exception:  # noqa: BLE001, S110 - the product may refuse the second request
             pass
-        assert succeeded(await w._await_end(before))
+        assert succeeded(await w._await_end(before)), "the run that was going when the second request came failed"
         await w._wait_idle()
+        w.clear_faults()
         await w.assert_matches_source("after two requests")
 
     async def test_tc_lnsim_life_006_reindex(self, linear_world: LinearWorld) -> None:
         w = linear_world
         assert succeeded(await w.start(workspace()))
         record = await w.record_for(w.ident("issues", "eng-1"))
-        queued = (await w.graph.get_document(record["id"], "records")).get("queuedAtTimestamp") or 0
+
+        async def stamps() -> tuple[int, int]:
+            doc = await w.graph.get_document(record["id"], "records")
+            return doc.get("queuedAtTimestamp") or 0, doc.get("lastIndexTimestamp") or 0
+
+        # Indexing may pick the record up before the queued stamp is written, so a newer index stamp counts too.
+        queued, indexed = await stamps()
         assert w.client.reindex_record(record["id"]) is not None
         deadline = time.monotonic() + 120
-        while ((await w.graph.get_document(record["id"], "records")).get("queuedAtTimestamp") or 0) <= queued:
-            assert time.monotonic() < deadline, "the reindexed record was never queued again"
+        while (now := await stamps())[0] <= queued and now[1] <= indexed:
+            assert time.monotonic() < deadline, f"the reindexed record was never queued or indexed again: {now}"
             await asyncio.sleep(1)
         gone = await w.record_for(w.ident("issues", "eng-2"))
         w.ops({"op": "edit_issue", "issue": "eng-1", "title": "Changed before reindex"},

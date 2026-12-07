@@ -2,7 +2,7 @@
 
 The oracle here is a small hand-written one in the shape of the simulator's ``GET /_sim/linear/expected``: a public team
 whose members read it, a private team, an issue in each, a comment-less project over both with a link, a trashed issue, an
-archived issue, and a file linked from the public issue and from the project.
+archived issue, a file linked from the public issue and from the project, and a live and an archived cycle.
 """
 
 from __future__ import annotations
@@ -37,6 +37,9 @@ ORACLE = {
         {"kind": "issue", "key": "p-1", "where": "description", "image": False},
         {"kind": "project", "key": "pr", "where": "content", "image": False},
         {"kind": "issue", "key": "p-1", "where": "description", "image": True}]}],
+    "cycles": [{"id": "c1", "key": "PUB:c1", "team": "PUB", "archived": False, "visible_to_viewer": True,
+                "readers": [A, B, C]},
+               {"id": "c2", "key": "PUB:c2", "team": "PUB", "archived": True, "visible_to_viewer": True, "readers": []}],
 }
 PEOPLE = [A, B, C, "outsider@x.example"]
 FILE_ISSUE = file_record_id(FILE_URL, "id-p-1")
@@ -72,7 +75,8 @@ def synced_team_keys_ids(scope: Scope) -> list[str]:
 def test_what_a_sync_holds() -> None:
     wanted = wanted_records(ORACLE, Scope())
     in_scope = {e for e, w in wanted.items() if w["in_scope"]}
-    assert in_scope == {"id-p-1", "id-s-1", "id-p-arch", "id-at", "id-pr", "id-ln", FILE_ISSUE, FILE_PROJECT}, in_scope
+    assert in_scope == {"id-p-1", "id-s-1", "id-p-arch", "id-at", "id-pr", "id-ln", FILE_ISSUE, FILE_PROJECT,
+                        "linear-cycle-c1"}, in_scope
     assert not wanted["id-p-trash"]["in_scope"], "a trashed issue is in scope"
     assert not wanted["id-p-arch"]["required"], "an archived issue is required"
     assert wanted["id-pr"]["readers"] == {A, B, C}, "a project is read by the readers of every synced team"
@@ -160,3 +164,15 @@ def test_the_created_filter_keeps_out_what_is_older() -> None:
     oracle = copy.deepcopy(ORACLE)
     oracle["issues"][0]["created"] = 3000
     assert wanted_records(oracle, scope)["id-p-1"]["in_scope"]
+
+
+def test_a_cycle_is_an_iteration_of_its_team() -> None:
+    cycle = wanted_records(ORACLE, Scope())["linear-cycle-c1"]
+    assert cycle["kind"] == "ITERATION" and cycle["group"] == PUB and cycle["readers"] == {A, B, C} and cycle["required"]
+    assert not wanted_records(ORACLE, Scope(teams=("in", ["PRIV"])))["linear-cycle-c1"]["in_scope"]
+    assert not wanted_records(ORACLE, Scope(created_after=2000))["linear-cycle-c1"]["required"]
+    stale = [*_records(Scope()), {"id": "r-c2", "externalRecordId": "linear-cycle-c2", "externalGroupId": PUB,
+                                  "recordName": "PUB:c2", "recordType": "ITERATION"}]
+    readable = _faithful(Scope())
+    readable[A].add("r-c2")
+    assert [p["type"] for p in _run(records=stale, readable=readable)] == ["STALE"], "an archived cycle's record is kept"

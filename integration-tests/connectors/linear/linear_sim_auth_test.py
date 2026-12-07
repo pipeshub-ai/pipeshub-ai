@@ -16,7 +16,8 @@ Linear refuses must fail the run, remove nothing, give nobody anything, and reco
   TC-LNSIM-AUTH-005  The key of a suspended person: the connector cannot be turned on [A]
   TC-LNSIM-AUTH-006  The key of a member who is no admin, and of a guest: the sync holds what that account sees, and
                      nobody reads what it did not see [A, E]
-  TC-LNSIM-AUTH-007  OAuth tokens Linear revoked: the run fails and removes nothing; a new sign-in recovers [A, I]
+  TC-LNSIM-AUTH-007  The OAuth authorization Linear revoked (access and refresh token): the run fails and removes nothing;
+                     a new sign-in recovers [A, I]
   TC-LNSIM-AUTH-008  The platform's own refresh of a short-lived access token (Linear replaces the refresh token): the sync
                      that follows uses the new pair and equals the workspace [A]
   TC-LNSIM-AUTH-009  Everything the connector sent went to the simulator through the TLS front: the host names never were the
@@ -115,7 +116,9 @@ class TestLinearSimAuth:
         w = linear_world
         assert succeeded(await w.start(small(), auth="oauth"))
         before = await w.holdings()
-        w.sim.call("POST", "/_sim/linear/tokens/revoke")
+        # The authorization is revoked, not only the access token: Linear then refuses the refresh token too, so the
+        # platform's refresh cannot save the run (https://linear.app/developers/oauth-2-0-authentication).
+        w.sim.call("POST", "/_sim/linear/tokens/revoke", {"refresh": True})
         w.ops({"op": "add_issue", "team": "OPS", "title": "after the token died", "creator": "bob"})
         assert not succeeded(await w.sync()), "a run whose token was refused reported success"
         await w.assert_holdings_kept(before, "after the OAuth tokens were revoked")

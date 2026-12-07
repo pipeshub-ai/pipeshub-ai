@@ -36,7 +36,7 @@ from connectors.linear.sim_world import LinearWorld, succeeded
 # sends). Every one has a transient and a lasting fault case in linear_sim_failure_test.py.
 SYNC_OPERATIONS = {
     "organization", "viewer", "users", "teams", "issues", "issue", "document", "Attachments", "Documents", "Projects",
-    "Project", "TrashedIssues", "projectIds", "issueIds", "attachmentIds", "documentIds",
+    "Project", "TrashedIssues", "projectIds", "issueIds", "attachmentIds", "documentIds", "teamCycles",
 }
 
 

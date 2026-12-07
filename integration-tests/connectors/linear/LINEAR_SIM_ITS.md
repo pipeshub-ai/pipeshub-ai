@@ -14,7 +14,10 @@ The simulator image is built from `connectors-simulator` at the commit CI pins (
 `.github/workflows/integration-tests.yml`):
 
 ```bash
-git -C ../connectors-simulator checkout <CONNSIM_LINEAR_REF>
+[ -d ../connectors-simulator ] || git clone https://github.com/pipeshub-ai/connectors-simulator.git ../connectors-simulator
+CONNSIM_LINEAR_REF=$(grep -oP '^\s*CONNSIM_LINEAR_REF:\s*\K\S+' .github/workflows/integration-tests.yml)
+git -C ../connectors-simulator fetch origin "$CONNSIM_LINEAR_REF"
+git -C ../connectors-simulator checkout --detach "$CONNSIM_LINEAR_REF"
 docker build -t pipeshub/connectors-simulator:linear-it ../connectors-simulator
 export LINEAR_SIM_IMAGE=pipeshub/connectors-simulator:linear-it
 export SIM_TLS_DIR="${SIM_TLS_DIR:-$(mktemp -d)}"
@@ -44,7 +47,7 @@ The suite needs a simulator that has per-operation faults (`PUT /_sim/linear/op-
 ## Sign-in
 
 Most tests use a personal API key (`Authorization: <key>`). AUTH-001/002 go through the app's authorize and callback routes
-(authorization code, `Authorization: Bearer`); AUTH-007 revokes the tokens and signs in again; AUTH-008 lets the platform's
+(authorization code, `Authorization: Bearer`); AUTH-007 revokes the authorization (access and refresh tokens, so no refresh can save the run) and signs in again; AUTH-008 lets the platform's
 own refresh run (a 60 s access token: the platform refreshes at once and Linear replaces the refresh token).
 
 ## What a test asserts
@@ -56,7 +59,7 @@ query (`filter_accessible_record_ids`) is compared with it. Types: MISSING, STAL
 SIM_UNMODELED, SIM_SPEC. The pure comparison and its negative controls are in `integration-tests/unit/test_linear_sim_compare.py`.
 
 Scope of a sync: issues of the synced teams that are not trashed (an archived issue is tolerated), projects (also archived)
-of those teams, links, documents, and files linked from issue, comment and project text on the upload host (images are
+of those teams, the teams' cycles that are not archived, links, documents, and files linked from issue, comment and project text on the upload host (images are
 inlined, not records).
 
 Faults name a GraphQL operation (`op_fault("issues", 403, after_n=1)`); the operations a first sync sends are listed in

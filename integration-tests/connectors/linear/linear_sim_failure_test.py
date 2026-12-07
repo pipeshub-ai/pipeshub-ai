@@ -53,6 +53,8 @@ CHANGES = {
     "issueIds": [{"op": "delete_issue", "issue": "web-1"}],
     "attachmentIds": [{"op": "delete_attachment", "attachment": "a2"}],
     "documentIds": [{"op": "delete_document", "document": "pd1"}],
+    "teamCycles": [{"op": "add_cycle", "team": "ENG", "key": "waiting-cycle", "name": "Waiting", "start_day": -1,
+                    "end_day": 13}],
 }
 
 

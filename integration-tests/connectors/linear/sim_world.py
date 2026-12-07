@@ -82,6 +82,10 @@ SETTLE_POLL_SEC = 10
 USER_GRAPH_TIMEOUT_SEC = 120
 # What ``enable`` returns when PipesHub refuses to turn the connector on (its connection test failed): no sync ran.
 REFUSED = "refused"
+
+
+class _Refused(Exception):
+    """PipesHub answered the toggle request itself with a 4xx: it would not turn the connector on."""
 FILE_PARENT_MARK = "#parent="
 LINEAR_HOSTS = ("api.linear.app", "linear.app", "uploads.linear.app")
 
@@ -189,6 +193,14 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, dict[str
             if row["owner"] == key:
                 out[row["id"]] = {"kind": "LINK", "name": row["key"], "in_scope": live, "readers": readers,
                                   "required": True, "owner": project["id"]}
+    # A team's cycles are ITERATION records in the team's group (cycles.py), read by the team's readers; Linear leaves an
+    # archived cycle out of the listing. The oracle has no creation time for a cycle, so a dated scope tolerates one.
+    for cycle in expected.get("cycles", []):
+        out[f"linear-cycle-{cycle['id']}"] = {
+            "kind": "ITERATION", "name": cycle["key"], "readers": lower(cycle["readers"]),
+            "required": not scope.created_after,
+            "in_scope": cycle["team"] in synced and cycle["visible_to_viewer"] and not cycle["archived"],
+            "group": team_ids.get(cycle["team"])}
     for upload in expected["uploads"]:
         for ref in upload["linked_from"]:
             if ref["image"]:
@@ -384,7 +396,10 @@ class LinearWorld:
 
     async def enable(self) -> str | None:
         """Turn the connector on; the outcome of the run that starts, or REFUSED when PipesHub would not turn it on."""
-        outcome = await self._run(lambda: self.client.toggle_sync(self.connector_id, enable=True), refusable=True)
+        # Only the toggle request itself may be refused: reading the connector, or turning it off first, raises.
+        if self.connector().get("isActive"):
+            self.client.toggle_sync(self.connector_id, enable=False)
+        outcome = await self._run(self._toggle_on)
         stats = self.sim.stats()
         assert stats["total_operations"] > 0 or outcome == REFUSED or stats["tokens_refused"] or self._faulted \
             or stats["calls"], f"the connector never called the simulator (outcome {outcome}, stats {stats})"
@@ -401,9 +416,20 @@ class LinearWorld:
             self.scope = scope
         return await self.enable()
 
+    def _toggle_on(self) -> None:
+        """POST the toggle; raise _Refused only for PipesHub's 4xx answer to it (a failed init or connection test),
+        never for its own sign-in (401, already retried once by the client)."""
+        resp = self.client.request("POST", f"/api/v1/connectors/{self.connector_id}/toggle", json={"type": "sync"})
+        if 400 <= resp.status_code < 500 and resp.status_code != 401:
+            raise _Refused(f"HTTP {resp.status_code}: {resp.text[:300]}")
+        resp.raise_for_status()
+
     def delete_connector(self, connector_id: str) -> None:
-        """Turn a connector off and delete it."""
-        self.client.toggle_sync(connector_id, enable=False)
+        """Turn a connector off and delete it; the delete is tried even when turning it off failed."""
+        try:
+            self.client.toggle_sync(connector_id, enable=False)
+        except (PipeshubClientError, requests.RequestException):
+            logger.exception("Could not turn connector %s off before deleting it", connector_id)
         self.client.delete_connector(connector_id)
         self.created.remove(connector_id)
 
@@ -486,15 +512,13 @@ class LinearWorld:
             assert time.monotonic() < deadline, f"connector {self.connector_id} never went idle"
             await asyncio.sleep(SYNC_POLL_SEC)
 
-    async def _run(self, trigger: Callable[[], Any], *, refusable: bool = False) -> str | None:
+    async def _run(self, trigger: Callable[[], Any]) -> str | None:
         """Trigger a run and wait for the product to record its end; return the outcome it recorded."""
         await self._wait_idle()
         before = self.connector().get("lastSyncFinishedAtTimestamp") or 0
         try:
             trigger()
-        except PipeshubClientError as exc:
-            if not refusable or not str(exc).startswith("HTTP 4"):
-                raise
+        except _Refused as exc:
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
             return REFUSED
         return await self._await_end(before)
