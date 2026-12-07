@@ -255,13 +255,15 @@ def _pool(client: Any) -> Any:  # noqa: ANN401
 
 
 def _install_dial_guard(client: Any) -> bool:  # noqa: ANN401
+    from app.utils.model_egress import backend_wraps
+
     pool = _pool(client)
     if isinstance(pool, httpcore.AsyncConnectionPool):
-        if not isinstance(pool._network_backend, _PrivateOnlyAsyncBackend):
+        if not backend_wraps(pool._network_backend, _PrivateOnlyAsyncBackend):
             pool._network_backend = _PrivateOnlyAsyncBackend(pool._network_backend)
         return True
     if isinstance(pool, httpcore.ConnectionPool):
-        if not isinstance(pool._network_backend, _PrivateOnlySyncBackend):
+        if not backend_wraps(pool._network_backend, _PrivateOnlySyncBackend):
             pool._network_backend = _PrivateOnlySyncBackend(pool._network_backend)
         return True
     return False
