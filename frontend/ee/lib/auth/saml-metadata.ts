@@ -53,14 +53,13 @@ export function parseSamlMetadata(xmlText: string): SamlParseResult {
 
   const result: Record<string, string> = {};
 
-  // SSO entry point — prefer HTTP-POST, fall back to HTTP-Redirect
+  // SSO entry point. Sign-in sends its request by HTTP-Redirect (node-saml's
+  // default binding), so that endpoint comes first; HTTP-POST only when it is the only one.
   try {
     const services = byLocalName(doc, 'SingleSignOnService');
     const withBinding = (suffix: string) =>
       services.find((el) => (el.getAttribute('Binding') ?? '').endsWith(suffix));
-    const ssoPost = withBinding('HTTP-POST');
-    const ssoRedirect = withBinding('HTTP-Redirect');
-    const ssoEl = ssoPost ?? ssoRedirect;
+    const ssoEl = withBinding('HTTP-Redirect') ?? withBinding('HTTP-POST');
     if (ssoEl) {
       const location = ssoEl.getAttribute('Location') ?? '';
       if (location && !isValidHttpUrl(location)) {
@@ -72,11 +71,14 @@ export function parseSamlMetadata(xmlText: string): SamlParseResult {
     return { values: null, errorKind: 'malformed' };
   }
 
-  // X.509 certificate (first one found under IDPSSODescriptor)
+  // The IdP's signing certificate: a key marked for signing, or with no use (both
+  // purposes). A key marked only for encryption cannot verify an assertion.
   try {
     const idpDescriptor = byLocalName(doc, 'IDPSSODescriptor')[0];
     if (idpDescriptor) {
-      const certEl = byLocalName(idpDescriptor, 'X509Certificate')[0];
+      const certEl = byLocalName(idpDescriptor, 'KeyDescriptor')
+        .filter((key) => (key.getAttribute('use') ?? 'signing') === 'signing')
+        .flatMap((key) => byLocalName(key, 'X509Certificate'))[0];
       if (certEl) {
         const raw = certEl.textContent?.replace(/\s+/g, '').trim() ?? '';
         if (raw) {

@@ -36,17 +36,41 @@ describe('parseSamlMetadata', () => {
     expect(parseSamlMetadata(defaultNamespace)).toEqual({
       errorKind: null,
       values: {
-        entryPoint: SSO,
+        // The redirect endpoint: sign-in sends its request by HTTP-Redirect.
+        entryPoint: `${SSO}/redirect`,
         certificate: `-----BEGIN CERTIFICATE-----\n${CERT}\n-----END CERTIFICATE-----`,
       },
     });
   });
 
-  it('reads metadata with prefixed elements, falling back to the redirect binding', () => {
+  it('reads metadata with prefixed elements', () => {
     expect(parseSamlMetadata(prefixed).values).toEqual({
       entryPoint: SSO,
       certificate: `-----BEGIN CERTIFICATE-----\n${CERT}\n-----END CERTIFICATE-----`,
     });
+  });
+
+  it('falls back to the POST endpoint when the IdP lists no redirect one', () => {
+    const postOnly = defaultNamespace.replace(/\s*<SingleSignOnService[^>]*HTTP-Redirect[^>]*\/>/, '');
+    expect(parseSamlMetadata(postOnly).values?.entryPoint).toBe(SSO);
+  });
+
+  it('takes the signing certificate, not an encryption one listed before it', () => {
+    const withEncryptionFirst = defaultNamespace.replace(
+      '<KeyDescriptor use="signing">',
+      `<KeyDescriptor use="encryption"><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><X509Data><X509Certificate>ENCRYPTIONKEY</X509Certificate></X509Data></KeyInfo></KeyDescriptor>
+    <KeyDescriptor use="signing">`,
+    );
+    expect(parseSamlMetadata(withEncryptionFirst).values?.certificate).toBe(
+      `-----BEGIN CERTIFICATE-----\n${CERT}\n-----END CERTIFICATE-----`,
+    );
+  });
+
+  it('takes a certificate whose key names no use, since it serves both', () => {
+    const noUse = defaultNamespace.replace('<KeyDescriptor use="signing">', '<KeyDescriptor>');
+    expect(parseSamlMetadata(noUse).values?.certificate).toBe(
+      `-----BEGIN CERTIFICATE-----\n${CERT}\n-----END CERTIFICATE-----`,
+    );
   });
 
   it('says a file is not SAML metadata, or not XML', () => {
@@ -55,6 +79,6 @@ describe('parseSamlMetadata', () => {
   });
 
   it('refuses a sign-on address that is not http(s)', () => {
-    expect(parseSamlMetadata(defaultNamespace.replaceAll(`"${SSO}"`, '"javascript:alert(1)"')).errorKind).toBe('invalid-url');
+    expect(parseSamlMetadata(defaultNamespace.replaceAll(`"${SSO}/redirect"`, '"javascript:alert(1)"')).errorKind).toBe('invalid-url');
   });
 });
