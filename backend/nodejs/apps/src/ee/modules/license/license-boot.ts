@@ -267,14 +267,15 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
   try {
     const answer = await publishPermissionSync(licenseStore);
     if (!warnedAtStart) {
-      warnedAtStart = true;
       const now = new Date();
-      for (const warning of startupWarnings(
+      for (const { message, fields } of startupWarnings(
         await licenseStatus(licenseStore, now),
         now,
       )) {
-        logger.warn(warning);
+        logger.warn(message, fields);
       }
+      // Only once they are logged: a failed status read retries them at the next check.
+      warnedAtStart = true;
     }
     if (answer && answer.allowed !== lastAllowed) {
       if (answer.allowed) {
