@@ -111,12 +111,17 @@ from app.modules.transformers.code_units import (
     group_members,
     residue_pieces,
 )
+from app.modules.transformers import embed_admission
 from app.modules.transformers.transformer import TransformContext, Transformer
+from app.modules.transformers.vector_budget import ids_extra_bytes, membership_id_count, point_charge, sparse_extra_bytes
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
-from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
+from app.services.llm_gateway.embedding_gateway import get_embedding_gateway, retry_after_of
+from app.services.llm_gateway.limiter import ReservationHold
+from app.services.llm_gateway.rate_bucket import RepackNeeded
+from app.services.spend_guard.retry_policy import RetryKind
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -163,6 +168,7 @@ from app.utils.aimodels import (
     _ambient_cloud_credentials_allowed,
     embedding_config_hash,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.embedding_gate import GateFailFast
 from app.utils.embedding_retry import (
@@ -1617,6 +1623,8 @@ class VectorStore(Transformer):
         self._embedding_published_seq = 0
         self._embedding_checked_at = float("-inf")
         self._embedding_entry: dict[str, Any] | None = None
+        # Whether the client in use was classified local (a self-hosted server): a rate limit set or cleared on an unchanged model flips it.
+        self._embedding_is_local: bool | None = None
         listen = getattr(config_service, "add_change_listener", None)
         if callable(listen) and not inspect.iscoroutinefunction(listen):
             listen(self._on_config_change)
@@ -2668,6 +2676,8 @@ class VectorStore(Transformer):
         if key in (config_node_constants.AI_MODELS.value, "__CLEAR_ALL__"):
             self._embedding_change_events += 1
             self._embedding_settings_dirty = True
+            # Limits take effect without waiting for a record: re-read them on the home loop, never rebuilding a client.
+            embed_admission.post_limits_refresh()
 
     async def get_embedding_model_instance(self) -> bool:
         """Initialise dense embeddings.
@@ -2721,12 +2731,15 @@ class VectorStore(Transformer):
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
         config_hash = embedding_config_hash(embedding_configs)
         entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
+        # On every successful read: the key's limits (and its refresher) are set here, whatever the client does next.
+        embed_admission.apply_limits(entry, self.config_service)
+        is_local = embed_admission.is_local_entry(entry)
 
         # The config is read again only on the change event (or the safety net above), so an admin-UI change takes effect from
         # the next record. Rebuilding the client is not free: it opens a fresh
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
-        if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
+        if self.dense_embeddings is not None and self._embedding_config_hash == config_hash and self._embedding_is_local == is_local:
             # A pin saved after the client was built binds it from the next record on (MG-15).
             await require_embeddings_placement(self.config_service, entry)
             self._publish_embedding_check(entry, seq, events_seen)
@@ -2735,7 +2748,7 @@ class VectorStore(Transformer):
         async with self._embedding_model_lock:
             if seq < self._embedding_published_seq and self.dense_embeddings is not None:
                 return self.is_multimodal_embedding  # a newer read published while this one waited for the lock
-            if self.dense_embeddings is not None and self._embedding_config_hash == config_hash:
+            if self.dense_embeddings is not None and self._embedding_config_hash == config_hash and self._embedding_is_local == is_local:
                 multimodal = self.is_multimodal_embedding
             else:
                 multimodal = await self._build_embedding_model(embedding_configs, config_hash)
@@ -2784,7 +2797,7 @@ class VectorStore(Transformer):
 
         try:
             if isinstance(dense_embeddings, EmbeddingServerEmbeddings) or is_local_cpu_embedding_provider(
-                provider, (configuration or {}).get("endpoint")
+                provider, (configuration or {}).get("endpoint"), rate_limit=rate_limit_of(configuration)
             ):
                 # The local embedding server is not paid and keeps its own client retry: it does not pass the gateway.
                 embedding_size = len(await dense_embeddings.aembed_query("test"))
@@ -2835,6 +2848,7 @@ class VectorStore(Transformer):
         )
         self.is_multimodal_embedding = bool(is_multimodal)
         self._embedding_config_hash = config_hash
+        self._embedding_is_local = embed_admission.is_local_entry(config if embedding_configs else None)
         return self.is_multimodal_embedding
 
     # ------------------------------------------------------------------
@@ -3059,7 +3073,11 @@ class VectorStore(Transformer):
             )
             return []
 
-        results = await provider.embed_images(image_base64s)
+        limiter = embed_admission.limiter_for(self.dense_embeddings)
+        if limiter is not None:
+            results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
+        else:
+            results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
     async def _store_image_points(
@@ -3086,7 +3104,8 @@ class VectorStore(Transformer):
 
     def _is_local_cpu_embedding(self) -> bool:
         return is_local_cpu_embedding_provider(
-            self.embedding_provider, self.embedding_endpoint
+            self.embedding_provider, self.embedding_endpoint,
+            rate_limit=rate_limit_of((getattr(self, "_embedding_entry", None) or {}).get("configuration")),
         )
 
     def _batches_by_tokens(self) -> bool:
@@ -3099,6 +3118,16 @@ class VectorStore(Transformer):
         if self.embedding_provider == EmbeddingProvider.OPENAI.value:
             return _is_openai_api(self._effective_openai_endpoint())
         return True
+
+    def _packs_by_tokens_under_limit(self) -> bool:
+        """Under a tokens-per-minute limit, a batch of the OpenAI protocol is cut by tokens, not by a count of 50: the client
+        splits it into requests of its own chunk size anyway, and what the key allows is tokens, so a batch of a few hundred
+        tokens would need dozens of requests in flight for the same rate.
+
+        Wider than ``_batches_by_tokens`` on purpose: that one is for OpenAI's own API, because another OpenAI-protocol server may
+        cap the inputs of a request. A key an operator has given a limit is a metered endpoint they configured for these
+        providers, and the client's own chunk size (1,000 inputs, 2,048 for Azure) still bounds every request it sends."""
+        return self.embedding_provider in _TOKEN_BATCHED_EMBEDDING_PROVIDERS or self._batches_by_tokens()
 
     def _effective_openai_endpoint(self) -> str:
         """Where the OpenAI client actually sends requests. With no endpoint
@@ -3124,8 +3153,23 @@ class VectorStore(Transformer):
             return [None] * len(texts)
         return await embedder.embed_documents(texts)
 
+    @staticmethod
+    async def _close_admitted_attempt(
+        admitted: "embed_admission.Attempt", ok: bool, hold: ReservationHold | None,
+    ) -> None:
+        """Settle the ticket, then give the reservation to ``hold`` (success) or back to the budget (anything else)."""
+        try:
+            await admitted.settle(ok=ok)
+        finally:
+            if ok and hold is not None and admitted.reservation is not None:
+                hold.put(admitted.reservation)
+                admitted.reservation = None
+            else:
+                admitted.release()
+
     async def _embed_documents_with_retry(
         self, texts: list[str], record_id: str, witness_out: list[tuple[str, bool]] | None = None,
+        *, hold: ReservationHold | None = None, extra_bytes: int = 0,
     ) -> List[List[float]]:
         """Dense-embed one batch, retrying transient provider failures.
 
@@ -3152,13 +3196,22 @@ class VectorStore(Transformer):
         # A remote provider is paid per request: whether a failed one is sent again is the gateway's decision.
         # The local embedding server is not paid and keeps its own retry.
         gateway = None if self._is_local_cpu_embedding() else get_embedding_gateway()
+        # With a rate limit on the key every attempt reserves, is admitted by the shared bucket, and only then sends.
+        limiter = None if gateway is None else embed_admission.limiter_for(embedder)
         slept_s = 0.0
 
         for attempt in range(1, _EMBEDDING_BATCH_MAX_ATTEMPTS + 1):
+            admitted: embed_admission.Attempt | None = None
+            if limiter is not None:
+                # Outside the attempt's try and its timeout: its exceptions are the limiter's own hand-backs, not the provider's.
+                admitted = await embed_admission.begin_attempt(
+                    limiter, texts, dims=self.embedding_size or 0, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
+                )
             if progress is not None:
                 progress.call_start()
             # What the attempt puts on the wire is counted: a failed request is a send of the stage job it runs in.
             attempt_wire, attempt_token = wire.open_scope() if gateway is not None else (None, None)
+            attempt_ok = False
             try:
                 # The stall timer is off while the call runs: attempt_timeout, which may be longer
                 # than the stall floor on local CPU, is what bounds a hung batch. The gate is per
@@ -3183,14 +3236,16 @@ class VectorStore(Transformer):
                         if gateway is not None:
                             gateway.note_success()
                         return vectors
-                    vectors = await asyncio.wait_for(
-                        embedder.aembed_documents(texts, single_attempt=True)
-                        if gate is not None
-                        else embedder.aembed_documents(texts),
-                        timeout=attempt_timeout,
-                    )
+                    with admitted.send_scope() if admitted is not None else contextlib.nullcontext():
+                        vectors = await asyncio.wait_for(
+                            embedder.aembed_documents(texts, single_attempt=True)
+                            if gate is not None
+                            else embedder.aembed_documents(texts),
+                            timeout=attempt_timeout,
+                        )
                     if gateway is not None:
                         gateway.note_success()
+                    attempt_ok = True
                     return vectors
             except asyncio.CancelledError:
                 # The stage's deadline: what the attempt sent counts before the cancellation goes on, so the run that commits
@@ -3206,11 +3261,15 @@ class VectorStore(Transformer):
                 if not isinstance(e, GateFailFast):
                     get_default_downstream_feedback().report_timeout(service_name)
             except Exception as e:
-                signal_backpressure_if_rate_limited(
-                    e,
-                    service_name=service_name,
-                    coordinator=get_default_backpressure_coordinator(),
-                )
+                if admitted is None:
+                    signal_backpressure_if_rate_limited(
+                        e,
+                        service_name=service_name,
+                        coordinator=get_default_backpressure_coordinator(),
+                    )
+                elif gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
+                    # The shared bucket owns throttling: the whole fleet pauses, not just this consumer.
+                    await admitted.adapter.bucket.throttled(admitted.ticket, retry_after_of(e))
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
@@ -3222,6 +3281,8 @@ class VectorStore(Transformer):
                     raise
                 last_error = e
             finally:
+                if admitted is not None:
+                    await self._close_admitted_attempt(admitted, attempt_ok, hold)
                 if attempt_token is not None:
                     wire.close_scope(attempt_token)
                 if progress is not None:
@@ -3242,6 +3303,10 @@ class VectorStore(Transformer):
                 # The gateway's full-jitter wait, already capped to the call's sleep allowance: no fixed floor.
                 delay = decision.delay_s
                 slept_s += delay
+            if admitted is not None and gateway is not None and last_error is not None and gateway.retry_kind(last_error) is RetryKind.THROTTLE:
+                # The fleet pause was armed above; the next attempt's admission waits it out. Its length still counts into
+                # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not.
+                delay = 0.0
             # The innermost cause, not the text: the OpenAI SDK reports every transport failure as
             # "Connection error." with the httpx error that says which one as __cause__, and a
             # provider's text is its response body, which can echo the chunks.
@@ -3273,6 +3338,8 @@ class VectorStore(Transformer):
         collection_name: str,
         presence: Optional["_RecordPresence"] = None,
         fence: Fence | None = None,
+        *,
+        sparse: list[SparseVector | None] | None = None,
     ) -> None:
         """Embed a batch of LangChain Documents and upsert to the vector DB.
 
@@ -3300,12 +3367,75 @@ class VectorStore(Transformer):
             fence = await guard.capture(collection_name)
         _note_fence(fence)
 
-        with stage(
-            "embed.dense",
-            detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
-        ):
-            witnessed: list[tuple[str, bool]] = []
-            dense_embeddings = await self._embed_documents_with_retry(texts, record_id, witnessed)
+        # Sparse vectors come first: what they weigh is part of the reservation the dense embed takes.
+        if sparse is None:
+            with stage("embed.sparse", detail=f"batch of {len(texts)} texts"):
+                sparse = await self._compute_sparse_embeddings([
+                    f"{doc.page_content}\n{doc.metadata[_SPARSE_EXTRA]}"
+                    if doc.metadata.get(_SPARSE_EXTRA) else doc.page_content
+                    for doc in documents
+                ])
+        hold = ReservationHold()
+        try:
+            with stage(
+                "embed.dense",
+                detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
+            ):
+                witnessed: list[tuple[str, bool]] = []
+                dense_embeddings = await self._embed_documents_with_retry(
+                    texts, record_id, witnessed, hold=hold,
+                    extra_bytes=sparse_extra_bytes(sparse) + ids_extra_bytes(len(texts), membership_id_count(vector_point_payload({}, ""))),
+                )
+        except RepackNeeded as repack:
+            hold.release()
+            await self._embed_repacked(documents, sparse, repack, record_id, collection_name, presence, fence)
+            return
+        except BaseException:
+            hold.release()
+            raise
+        reservation = hold.take()
+        try:
+            await self._write_embedded_batch(
+                documents, sparse, dense_embeddings, witnessed, reservation, record_id, collection_name, guard, fence,
+            )
+        finally:
+            if reservation is not None:
+                reservation.release()
+
+    async def _embed_repacked(
+        self,
+        documents: List[Document],
+        sparse: list[SparseVector | None],
+        repack: RepackNeeded,
+        record_id: str,
+        collection_name: str,
+        presence: Optional["_RecordPresence"],
+        fence: Fence | None,
+    ) -> None:
+        """A batch costs more than 60 s of the enforced limit: send it in parts that fit, one after the other.
+
+        Nothing is held between parts, so a part never waits on bytes the batch itself holds. Each part has its own attempts,
+        reservation (its own sparse vectors and ids) and admission wait; the parent's sparse vectors are reused."""
+        parts = embed_admission.repack_parts(
+            documents, repack.limit, repack.dimension, tokens_of=lambda d: _token_len(d.page_content),
+        )
+        for start, part in parts:
+            await self._embed_and_upsert_documents(
+                part, record_id, collection_name, presence, fence, sparse=sparse[start:start + len(part)],
+            )
+
+    async def _write_embedded_batch(
+        self,
+        documents: List[Document],
+        sparse_embeddings: list[SparseVector | None],
+        dense_embeddings: List[List[float]],
+        witnessed: list[tuple[str, bool]],
+        reservation: Any,  # noqa: ANN401 - a Reservation or None
+        record_id: str,
+        collection_name: str,
+        guard: Any,  # noqa: ANN401 - the precision guard
+        fence: Fence,
+    ) -> None:
 
         # The precision of this batch is compared with the index's, right before anything is written.
         batch_precision: str | None = None
@@ -3315,14 +3445,6 @@ class VectorStore(Transformer):
                 collection_name, _bound_org(), batch_precision,
                 fallback=batch_fallback, intent=INT8_INTENT, fence=fence,
             )
-
-        # Sparse embeddings (provider-dependent). Code adds its subtokens here only.
-        with stage("embed.sparse", detail=f"batch of {len(texts)} texts"):
-            sparse_embeddings = await self._compute_sparse_embeddings([
-                f"{doc.page_content}\n{doc.metadata[_SPARSE_EXTRA]}"
-                if doc.metadata.get(_SPARSE_EXTRA) else doc.page_content
-                for doc in documents
-            ])
 
         # Added after the id is derived from the metadata, so it never changes an id.
         attempt = current_attempt()
@@ -3343,6 +3465,9 @@ class VectorStore(Transformer):
             )
             for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
         ]
+        if reservation is not None:
+            # The reservation covered the provider's lists in flight; what the points hold is never more (it only shrinks).
+            reservation.resize_down(min(reservation.nbytes, sum(point_charge(p) for p in points)))
         with stage("vector.upsert", detail=f"{len(points)} points"):
             await self.vector_db_service.upsert_points(
                 collection_name=collection_name, points=points
@@ -3399,7 +3524,20 @@ class VectorStore(Transformer):
             )
             return len(batch)
 
-        if not use_local_sequential and self._batches_by_tokens():
+        limiter = None if use_local_sequential else embed_admission.limiter_for(self.dense_embeddings)
+        cap_tokens, cap_documents = embed_admission.batch_caps(limiter) if limiter is not None else (None, None)
+        if cap_tokens is not None:
+            # One request is at most half a second of the key's rate (a text over it is sent alone).
+            batches = await to_thread_in(
+                _RECORD_CPU,
+                _batch_documents_by_tokens,
+                langchain_document_chunks,
+                min(cap_documents or _TOKEN_BATCH_MAX_DOCUMENTS, _TOKEN_BATCH_MAX_DOCUMENTS if self._packs_by_tokens_under_limit() else max_documents),
+                min(cap_tokens, _TOKEN_BATCH_MAX_TOKENS),
+            )
+        elif cap_documents is not None:
+            batches = _batch_documents_by_size(langchain_document_chunks, min(max_documents, cap_documents), max_chars)
+        elif not use_local_sequential and self._batches_by_tokens():
             batches = await to_thread_in(
                 _RECORD_CPU,
                 _batch_documents_by_tokens,
@@ -3427,15 +3565,16 @@ class VectorStore(Transformer):
                         details={"error": str(e), "batch_index": idx},
                     ) from e
         else:
-            semaphore = asyncio.Semaphore(_DEFAULT_CONCURRENCY_LIMIT)
+            # 5 batches at a time per record; under a rate limit the key's window decides (see embed_admission).
+            with embed_admission.RecordSlots(limiter, _DEFAULT_CONCURRENCY_LIMIT) as slots:
 
-            async def limited(start, batch):
-                async with semaphore:
-                    return await process_batch(start, batch)
+                async def limited(start, batch):
+                    async with slots.slot():
+                        return await process_batch(start, batch)
 
-            results = await asyncio.gather(
-                *[limited(s, b) for s, b in batches], return_exceptions=True
-            )
+                results = await asyncio.gather(
+                    *[limited(s, b) for s, b in batches], return_exceptions=True
+                )
             # Only the first failure is raised; the count says how many batches went with it.
             note(failed_batches=sum(isinstance(r, Exception) for r in results) or None)
             for idx, result in enumerate(results):

@@ -197,6 +197,13 @@ SERIES: dict[str, SeriesSpec] = {
     ),
     "pipeshub_load_evaluator_last_tick_timestamp_seconds": _g((), "max", "Last evaluator tick.", fleet=True),
     "pipeshub_load_clock_regressions_total": _c((), "Clock regressions the evaluator re-anchored.", fleet=True),
+    # The embedding rate limit, as the process sees it (the key is never a label).
+    "pipeshub_embed_rate_limit_used_ratio": _g(
+        ("service",), "max", "Share of the key's rate limit the process's embedding batches use, estimated for the fleet."),
+    "pipeshub_embed_rate_bound": _g(
+        ("service", "by"), "max", "1 for what holds embedding below the rate limit: the shared limit, the window, memory, or too few records.",
+        allowed={"by": frozenset({"rate", "window", "bytes", "records"})}),
+    "pipeshub_embed_rate_supply_bound_total": _c(("service",), "Times a process wrote that too few records are in it to use the embedding limit."),
 }
 
 # Closed label sets. A value outside the set drops the sample (a label can never carry free text).
@@ -223,6 +230,7 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "mode": frozenset({"in_place", "requeue"}),
     "from": frozenset({"small", "large", "huge"}),
     "to": frozenset({"small", "large", "huge"}),
+    "by": frozenset({"rate", "window", "bytes", "records"}),
 }
 # The values PIPESHUB_SERVICE takes (contracts section 16) plus the role names the governor reports:
 # the closed set of this container's own services. A name outside it is never a label value.
@@ -278,6 +286,21 @@ def _write_json(path: Path, body: object) -> None:
 Sample = tuple[tuple[str, ...], float]
 
 
+def embed_rate_metrics(service: str) -> dict[str, list[list[Any]]]:
+    """The embedding rate series of this process; absent when it holds no rate-limited key."""
+    from app.services.llm_gateway.embed_window import metrics_snapshot
+
+    snap = metrics_snapshot()
+    if snap is None:
+        return {}
+    out: dict[str, list[list[Any]]] = {
+        "pipeshub_embed_rate_limit_used_ratio": [[[service], snap["used_share"]]],
+        "pipeshub_embed_rate_supply_bound_total": [[[service], snap["supply_bound_total"]]],
+        "pipeshub_embed_rate_bound": [[[service, by], 1.0 if by == snap["bound_by"] else 0.0] for by in ("rate", "window", "bytes", "records")],
+    }
+    return out
+
+
 def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[list[Any]]]:
     """The gauge series one process's signal gives, as ``{name: [[label values, value], ...]}``."""
     out: dict[str, list[list[Any]]] = {}
@@ -307,6 +330,7 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
             put("pipeshub_cgroup_psi_ratio", (service, resource, kind, window), block.get(key))
     put("pipeshub_cgroup_oom_kills_total", (service,), mem.get("oomKillsTotal"))
     put("pipeshub_draining", (service,), signal.get("draining"))
+    out.update(embed_rate_metrics(service))
     return out
 
 

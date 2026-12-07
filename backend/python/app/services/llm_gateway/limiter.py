@@ -82,16 +82,30 @@ class CrossLoopSemaphore:
 
     def release(self) -> None:
         with self._lock:
-            while self._waiters:
-                loop, future = self._waiters.popleft()
-                try:
-                    loop.call_soon_threadsafe(self._grant, future)
-                except RuntimeError:
-                    continue  # that waiter's loop has closed; it will never resume
-                return
             if self._free >= self._limit:
                 raise ValueError("released more permits than were acquired")
             self._free += 1
+            self._wake_locked()
+
+    def _wake_locked(self) -> None:
+        """Hand free permits to waiters, oldest first (the lock is held)."""
+        while self._free > 0 and self._waiters:
+            loop, future = self._waiters.popleft()
+            try:
+                loop.call_soon_threadsafe(self._grant, future)
+            except RuntimeError:
+                continue  # that waiter's loop has closed; it will never resume
+            self._free -= 1
+
+    def set_limit(self, value: int) -> None:
+        """Change the number of permits. Growing wakes waiters at once; shrinking takes effect as permits are returned
+        (a permit in use is never taken back, so ``in_use`` can exceed the new limit until it drains)."""
+        if value < 1:
+            raise ValueError("a semaphore needs at least one permit")
+        with self._lock:
+            self._free += value - self._limit
+            self._limit = value
+            self._wake_locked()
 
     def _grant(self, future: asyncio.Future[None]) -> None:
         if future.cancelled():

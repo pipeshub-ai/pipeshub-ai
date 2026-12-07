@@ -1,0 +1,421 @@
+"""Reserve, admit, send: what one embedding batch does with the byte budget and the shared bucket under a rate limit."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import openai
+import pytest
+
+from app.modules.transformers import embed_admission
+from app.modules.transformers.vector_budget import (
+    batch_bytes,
+    reset_vector_budget_for_tests,
+    text_reserve,
+    vector_budget,
+    wire_slots,
+)
+from app.services.llm_gateway.embed_window import reset_windows_for_tests
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
+from app.services.llm_gateway.limiter import ReservationHold
+from app.services.llm_gateway.rate_bucket import (
+    BucketKey,
+    Cost,
+    RateLimits,
+    RepackNeeded,
+    Ticket,
+)
+from app.services.spend_guard.retry_policy import RetryBudget
+from tests.support.vectorstore_world import make_vectorstore as _make_vectorstore
+
+pytestmark = pytest.mark.usefixtures("bound_org")
+
+DIMS = 4
+
+
+@pytest.fixture(autouse=True)
+def _budget() -> Any:  # noqa: ANN401
+    reset_vector_budget_for_tests(64 * 1024 * 1024)
+    reset_windows_for_tests()
+    yield
+    assert vector_budget().held == 0, "a reservation was left held"
+    assert wire_slots().in_use == 0
+    reset_vector_budget_for_tests()
+
+
+class FakeBucket:
+    """Records the order of budget and bucket calls; admits at once unless told otherwise."""
+
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.admit_error: BaseException | None = None
+        self.admitted: list[Cost] = []
+        self.settled: list[tuple[Cost | None, bool]] = []
+        self.throttles: list[float | None] = []
+        self.held_at_admit: list[int] = []
+
+    async def admit(self, cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        self.events.append("admit")
+        self.held_at_admit.append(vector_budget().held)
+        if self.admit_error is not None:
+            raise self.admit_error
+        self.admitted.append(cost)
+        return Ticket(BucketKey("k"), 1, cost, 0.0)
+
+    async def settle(self, ticket: Ticket, actual: Cost | None, *, ok: bool) -> None:
+        self.events.append("settle")
+        self.settled.append((actual, ok))
+
+    async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> None:
+        self.events.append("throttled")
+        self.throttles.append(hint_s)
+
+
+class FakeAdapter:
+    key = BucketKey("k")
+
+    def __init__(self, bucket: FakeBucket, limits: RateLimits | None = RateLimits(tpm=1_000_000)) -> None:
+        self.bucket = bucket
+        self.limits = limits
+
+    def expected_requests(self, n: int) -> int:
+        return 1
+
+    def cost(self, texts: list[str], exact: int | None = None) -> Cost:
+        return Cost(requests=1, input_tokens=sum(len(t) for t in texts))
+
+
+def _error(status: int, retry_after: str | None = None) -> openai.APIStatusError:
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    response = httpx.Response(status, headers=headers, request=httpx.Request("POST", "http://x/v1/embeddings"))
+    return (openai.RateLimitError if status == 429 else openai.InternalServerError)("failed", response=response, body=None)
+
+
+def _store(events: list[str], *outcomes: object) -> Any:  # noqa: ANN401
+    vs = _make_vectorstore()
+    vs.embedding_provider = "openAI"
+    vs.embedding_size = DIMS
+
+    async def send(texts: list[str], **_kw: Any) -> list[list[float]]:  # noqa: ANN401
+        events.append("send")
+        outcome = outcomes[min(len(sends), len(outcomes) - 1)]
+        sends.append(outcome)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return [[0.1] * DIMS for _ in texts]
+
+    sends: list[object] = []
+    vs.dense_embeddings = AsyncMock()
+    vs.dense_embeddings.aembed_documents = send
+    return vs
+
+
+def _run(vs: Any, adapter: Any, texts: list[str], **kw: Any) -> Any:  # noqa: ANN401
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    patches = (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=adapter),
+        patch("app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock()),
+    )
+
+    async def go() -> Any:  # noqa: ANN401
+        for p in patches:
+            p.start()
+        try:
+            return await vs._embed_documents_with_retry(texts, "rec-1", **kw)
+        finally:
+            for p in patches:
+                p.stop()
+
+    return go()
+
+
+async def test_reserve_then_admit_then_send_and_the_reservation_goes_to_the_hold() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, None)
+    texts = ["héllo wörld", "中文 text", "plain"]
+    hold = ReservationHold()
+    await _run(vs, FakeAdapter(bucket), texts, hold=hold, extra_bytes=1234)
+    assert events == ["admit", "send", "settle"]
+    expected = batch_bytes(len(texts), DIMS, sum(text_reserve(t) for t in texts)) + 1234
+    assert bucket.held_at_admit == [expected]  # reserved before admit, exactly this much
+    reservation = hold.take()
+    assert reservation is not None and reservation.nbytes == expected
+    assert vector_budget().held == expected  # still held for the writer
+    reservation.release()
+
+
+async def test_no_limit_means_no_budget_call_and_no_bucket_call() -> None:
+    events: list[str] = []
+    vs = _store(events, None)
+    with patch.object(vector_budget().__class__, "reserve", side_effect=AssertionError("reserved")):
+        out = await _run(vs, None, ["a", "b"], hold=ReservationHold(), extra_bytes=99)
+    assert len(out) == 2 and events == ["send"]
+
+
+async def test_each_attempt_reserves_admits_and_settles_and_releases_before_the_next() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, _error(503), _error(503), None)
+    hold = ReservationHold()
+    await _run(vs, FakeAdapter(bucket), ["abc"], hold=hold)
+    assert events == ["admit", "send", "settle"] * 3
+    # at each admit nothing else was held: one live reservation per batch, a retry never waits on its own earlier one
+    one = batch_bytes(1, DIMS, text_reserve("abc"))
+    assert bucket.held_at_admit == [one, one, one]
+    assert bucket.settled[0] == (None, False) or bucket.settled[0][1] is False
+    hold.release()
+
+
+async def test_a_429_arms_the_fleet_pause_and_does_not_signal_the_local_coordinator() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, _error(429, retry_after="3"), None)
+    with patch("app.modules.transformers.vectorstore.signal_backpressure_if_rate_limited") as signal:
+        hold = ReservationHold()
+        await _run(vs, FakeAdapter(bucket), ["abc"], hold=hold)
+        hold.release()
+    assert bucket.throttles == [3.0]
+    signal.assert_not_called()
+
+
+async def test_admission_failure_releases_the_reservation_first() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    bucket.admit_error = RepackNeeded(100, "tokens")
+    vs = _store(events, None)
+    with pytest.raises(RepackNeeded):
+        await _run(vs, FakeAdapter(bucket), ["a", "b"], hold=ReservationHold())
+    assert "send" not in events and vector_budget().held == 0
+
+
+async def test_cancellation_while_waiting_for_admission_leaves_nothing_held() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    gate = asyncio.Event()
+
+    async def slow_admit(cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        await gate.wait()
+        raise AssertionError("unreachable")
+
+    bucket.admit = slow_admit  # type: ignore[method-assign]
+    vs = _store(events, None)
+    task = asyncio.create_task(_run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold()))
+    await asyncio.sleep(0.05)
+    assert vector_budget().held > 0
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert vector_budget().held == 0
+
+
+async def test_a_failed_send_with_nothing_on_the_wire_refunds_the_whole_charge() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, ValueError("bad request"))
+    with pytest.raises(ValueError):
+        await _run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold())
+    assert bucket.settled == [(None, False)]
+
+
+def test_no_reservation_contextvar_and_no_top_up_anywhere_in_app() -> None:
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[4] / "app"
+    pattern = re.compile(r"_RESERVATION\w*\s*[:=].*ContextVar|top_up_nowait", re.IGNORECASE)
+    hits = [str(p) for p in root.rglob("*.py") if pattern.search(p.read_text(errors="ignore"))]
+    assert hits == []
+
+
+# -- re-packing and the record path ----------------------------------------------------------------------------------
+
+
+async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_with_its_own_reservation() -> None:
+    from langchain_core.documents import Document
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    state = {"first": True}
+    real_admit = bucket.admit
+
+    async def admit(cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        if state["first"] and cost.input_tokens > 0 and len(bucket.admitted) == 0:
+            state["first"] = False
+            events.append("admit")
+            raise RepackNeeded(2, "requests")  # the whole batch is over the limit: at most 2 texts per part (the bucket reports its enforced size)
+        return await real_admit(cost, allowance=allowance)
+
+    bucket.admit = admit  # type: ignore[method-assign]
+    vs = _store(events, None)
+    sent_batches: list[int] = []
+    held_at_upsert: list[int] = []
+
+    async def upsert_points(collection_name: str, points: list[Any]) -> None:
+        sent_batches.append(len(points))
+        held_at_upsert.append(vector_budget().held)
+
+    vs.vector_db_service.upsert_points = upsert_points
+    docs = [Document(page_content=f"text {i}", metadata={"blockId": f"b{i}"}) for i in range(5)]
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway), \
+            patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)), \
+            patch.object(type(vs), "_precision_guard"), \
+            patch("app.modules.transformers.vectorstore._RecordPresence"):
+        fence = type("F", (), {"token": "t", "point_id": staticmethod(lambda base: base)})()
+        await vs._embed_and_upsert_documents(docs, "rec-1", "col", _Present(), fence)
+    assert sent_batches == [2, 2, 1]
+    assert max(held_at_upsert) <= batch_bytes(2, DIMS, sum(text_reserve(d.page_content) for d in docs[:2])) + 1
+    assert vector_budget().held == 0
+
+
+class _Present:
+    async def check(self) -> bool:
+        return True
+
+
+# -- waits, hand-backs and cancellation -------------------------------------------------------------------------------
+
+
+async def test_a_long_admission_wait_does_not_spend_the_retry_allowance() -> None:
+    from app.services.llm_gateway.embedding_gateway import EmbeddingRateLimited  # noqa: F401
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    real = bucket.admit
+
+    async def admit(cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        ticket = await real(cost, allowance=allowance)
+        allowance.slept_s += 250.0  # queued for 250 s before the admission
+        return ticket
+
+    bucket.admit = admit  # type: ignore[method-assign]
+    vs = _store(events, _error(429, retry_after="30"), None)
+    hold = ReservationHold()
+    out = await _run(vs, FakeAdapter(bucket), ["abc"], hold=hold)
+    hold.release()
+    assert len(out) == 1 and events.count("send") == 2  # one 429, then sent again: no hand-back
+
+
+async def test_repeated_throttle_waits_past_the_allowance_hand_the_batch_back() -> None:
+    from app.services.llm_gateway.embedding_gateway import EmbeddingRateLimited
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, _error(429, retry_after="40"), _error(429, retry_after="40"), None)
+    with pytest.raises(EmbeddingRateLimited) as caught:
+        await _run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold())
+    assert caught.value.retry_after == 40.0 and events.count("send") == 2
+
+
+async def test_an_admission_wait_longer_than_the_attempt_timeout_succeeds_and_the_stall_clock_is_paused() -> None:
+    from unittest.mock import MagicMock
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    real = bucket.admit
+    progress = MagicMock()
+    progress.pause.side_effect = lambda: events.append("pause")
+    progress.resume.side_effect = lambda: events.append("resume")
+
+    async def admit(cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        await asyncio.sleep(0.2)
+        return await real(cost, allowance=allowance)
+
+    bucket.admit = admit  # type: ignore[method-assign]
+    vs = _store(events, None)
+    hold = ReservationHold()
+    with patch("app.modules.transformers.vectorstore._REMOTE_EMBEDDING_BATCH_TIMEOUT_S", 0.05), \
+            patch("app.modules.transformers.vectorstore.current_progress", return_value=progress):
+        await _run(vs, FakeAdapter(bucket), ["abc"], hold=hold)
+    hold.release()
+    assert events.index("pause") < events.index("admit") < events.index("resume") < events.index("send")
+
+
+@pytest.mark.parametrize("raised", ["rate_limited", "unavailable"])
+async def test_hand_backs_from_admission_pass_through_with_nothing_held_and_nothing_sent(raised: str) -> None:
+    from app.services.llm_gateway.embedding_gateway import EmbeddingRateLimited
+    from app.services.llm_gateway.rate_bucket import RateBucketUnavailable
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    bucket.admit_error = (
+        EmbeddingRateLimited("wait", retry_after=60) if raised == "rate_limited" else RateBucketUnavailable()
+    )
+    vs = _store(events, None)
+    with pytest.raises(type(bucket.admit_error)) as caught:
+        await _run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold())
+    assert events == ["admit"] and vector_budget().held == 0
+    if raised == "unavailable":
+        assert caught.value.sent is False and not getattr(caught.value, "rate_limited", False)
+    else:
+        assert caught.value.retry_after == 60.0
+
+
+async def test_cancellation_while_reserving_leaves_nothing_held() -> None:
+    reset_vector_budget_for_tests(1024)  # smaller than one batch's share: the first reservation is granted alone
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    blocker = await vector_budget().reserve(1024)
+    vs = _store(events, None)
+    task = asyncio.create_task(_run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold()))
+    await asyncio.sleep(0.05)
+    assert events == []  # still waiting for bytes, never reached the bucket
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    blocker.release()
+    assert vector_budget().held == 0
+
+
+async def test_cancellation_during_the_send_refunds_the_charge_and_releases() -> None:
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    started = asyncio.Event()
+    vs = _store(events, None)
+
+    async def hang(texts: list[str], **_kw: Any) -> list[list[float]]:  # noqa: ANN401
+        events.append("send")
+        started.set()
+        await asyncio.Event().wait()  # (asyncio.sleep is patched in _run)
+        return []
+
+    vs.dense_embeddings.aembed_documents = hang
+    task = asyncio.create_task(_run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold()))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert bucket.settled == [(None, False)] and vector_budget().held == 0
+
+
+async def test_an_attempt_reads_how_many_processes_admit_once_in_a_while_and_a_failed_read_changes_nothing() -> None:
+    from app.services.llm_gateway.embed_window import window_for
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    asked: list[int] = []
+
+    async def members() -> tuple[int, int]:
+        asked.append(1)
+        return 4, 6
+
+    bucket.members = members  # type: ignore[attr-defined]
+    adapter = FakeAdapter(bucket)
+    vs = _store(events, None, None)
+    for _ in range(2):
+        hold = ReservationHold()
+        await _run(vs, adapter, ["abc"], hold=hold)
+        hold.release()
+    assert asked == [1] and window_for(adapter.key)._live == 4  # noqa: SLF001 - asked once in 30 s
+
+    async def broken() -> tuple[int, int]:
+        raise RuntimeError("store down")
+
+    bucket.members = broken  # type: ignore[attr-defined]
+    window_for(adapter.key)._live_asked_at = float("-inf")  # noqa: SLF001
+    hold = ReservationHold()
+    await _run(vs, adapter, ["abc"], hold=hold)
+    hold.release()
+    assert window_for(adapter.key)._live == 4  # noqa: SLF001

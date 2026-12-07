@@ -149,6 +149,8 @@ class Ticket:
     charged: Cost
     wait_s: float
     wire_requests: int = 0  # requests the wire hooks counted under this ticket
+    wire_tokens: int | None = None  # input tokens the provider reported (usage) for those requests, when it did
+    wire_unreported: int = 0  # successful responses that carried no count
 
 
 @dataclass
@@ -570,6 +572,7 @@ class _Waiter:
     fut: asyncio.Future[Any] | None = None
     cancelled: bool = False
     store_waited_s: float = 0.0
+    paused_s: float = 0.0  # time parked on a provider pause: the part of the wait the call's allowance covers
     ticket: Ticket | None = None
     consumed: bool = False
 
@@ -689,6 +692,8 @@ class Admitter:
             finally:
                 if park.kind == "store":
                     w.store_waited_s += self._clock() - t0
+                elif park.kind == "pause":
+                    w.paused_s += self._clock() - t0
         if w.allowance.reacquire is not None:
             await w.allowance.reacquire()
 
@@ -745,7 +750,9 @@ class Admitter:
                 _deliver(w, value_for(w))
 
     def _allowance_left(self, w: _Waiter) -> float:
-        return w.allowance.limit_s - w.allowance.slept_s - (self._clock() - w.enqueued_at)
+        # What the call may still spend on the provider's pauses (a 429 or Retry-After backoff). Time queued behind other
+        # waiters, which is the bucket's own fair queue and not the provider's, is not spent from it.
+        return w.allowance.limit_s - w.allowance.slept_s - w.paused_s
 
     async def _run(self) -> None:
         try:

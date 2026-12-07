@@ -118,6 +118,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway.fleet_breaker import FleetBreaker, load_install_secret
+from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.fleet_hold import (
     TICK_SECONDS,
     HoldKeeper,
@@ -3016,6 +3017,7 @@ async def start_kafka_consumers(
         await retry_manager.initialize()
         logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
         await _bind_fleet_state(app_container, logger)
+        set_home_loop(asyncio.get_running_loop())  # the embedding rate bucket's admitter and store calls run here
 
         if _distributed_leases_wanted():
             concurrency_manager = MessagingFactory.create_lease_manager(logger, redis_config)

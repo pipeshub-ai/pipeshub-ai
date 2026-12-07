@@ -116,6 +116,8 @@ RAW_CALL_ALLOWANCES = {
         "the per-attempt body of the loop whose retry decision is EmbeddingGateway.decide (asserted below)",
     ("modules/transformers/vectorstore.py", "_process_image_embeddings"):
         "multimodal providers: each paid request inside them goes through EmbeddingGateway.call (asserted below)",
+    ("modules/transformers/embed_admission.py", "embed_images_admitted"):
+        "the same multimodal call as _process_image_embeddings, sent in chunks under an admission from the shared bucket",
     ("modules/parsers/pdf/opencv_layout_analyzer.py", "_rasterize_page"): "a PDF byte stream, not a model",
     ("modules/named_entities/strategies/agent/transport.py", "_stream"):
         "an agent turn streamed under the indexing slot; the agent's retries are off (transports)",
