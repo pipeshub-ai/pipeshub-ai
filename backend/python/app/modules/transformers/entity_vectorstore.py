@@ -54,7 +54,7 @@ import uuid
 import weakref
 from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -230,6 +230,9 @@ _STAMP_FIELD = "indexStamp"
 # stale read would otherwise drop a collection another had just recreated and
 # written to. Long enough for one drop and create; a holder that dies frees it.
 _RECREATE_LOCK_SECONDS = 120
+# Entity writes are batches of at most 64 points, about 1 MB at 3,072 dimensions, yet the WAL of a 32 MB collection
+# took 66.6 MB of a 117.5 MB entities collection (3,350 points). Fixed when the collection is created.
+_WAL_CAPACITY_MB = 8
 # Finding the model a collection was written with pages past points that
 # predate the field, which scroll first on OpenSearch and Redis.
 _MODEL_PROBE_PAGE = 500
@@ -968,8 +971,9 @@ class EntityVectorStore:
         try:
             await self.vector_db_service.create_collection(
                 collection_name=name,
-                config=new_collection_config(
-                    self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors
+                config=replace(
+                    new_collection_config(self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors),
+                    wal_capacity_mb=_WAL_CAPACITY_MB,
                 ),
             )
         except Exception:
