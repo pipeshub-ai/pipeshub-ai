@@ -15,6 +15,7 @@ export function FilePreviewTabs({ tabs, activeTab, onTabChange }: FilePreviewTab
   const labels: Record<FilePreviewTab, string> = {
     preview: t('filePreview.preview'),
     'file-details': t('filePreview.fileDetails'),
+    'record-details': t('filePreview.recordDetails'),
   };
 
   return (

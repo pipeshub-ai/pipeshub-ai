@@ -29,6 +29,8 @@ from app.sources.external.github.github_async import rate_limit_reserve_exempt
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
 
+from .constants import REINDEX_SKIP, ReindexSkip
+
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 
@@ -178,6 +180,8 @@ class StreamingHelper:
             for record in records:
                 try:
                     fresh = await self._check_and_fetch_updated_for_reindex(record)
+                    if fresh is REINDEX_SKIP:
+                        continue
                     if fresh:
                         updated_pairs.append(fresh)
                     else:
@@ -221,7 +225,7 @@ class StreamingHelper:
             self.logger.error("Error during GitHub reindex: %s", e, exc_info=True)
             raise
 
-    async def _check_and_fetch_updated_for_reindex(self, record: Record) -> tuple[Record, list] | None:
+    async def _check_and_fetch_updated_for_reindex(self, record: Record) -> tuple[Record, list] | ReindexSkip | None:
         c = self.c
         if record.record_type == RecordType.TICKET.value:
             return await c.issues.check_and_fetch_updated_ticket_for_reindex(record)

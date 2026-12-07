@@ -369,6 +369,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "Set up email for invites and password resets"
+      },
+      "aiMode": {
+        "title": "AI mode",
+        "description": "Choose the AI mode"
       }
     },
     "systemConfig": "System configuration",
@@ -448,6 +452,10 @@
     "tour": {
       "dismiss": "Dismiss tour",
       "completedDescription": "You're all set now. If you want to know more check out <docs>documentation</docs>."
+    },
+    "stepAiMode": {
+      "title": "Choose an AI mode",
+      "intro": "The default is Cloud models unless this deployment sets a private mode. Choosing a private mode saves it, moves your model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode. You can change this later in Settings → AI Models."
     }
   },
   "nav": {
@@ -3035,7 +3043,9 @@
         "errorCreateTitle": "Failed to create application",
         "errorNameRequired": "App name is required.",
         "errorRedirectRequired": "At least one redirect URI is required.",
-        "errorRedirectInvalid": "Each redirect URI must be a valid http(s) URL.",
+        "errorRedirectInvalid": "Each redirect URI must be a valid URL.",
+        "errorRedirectInsecure": "Redirect URIs must use https, except on localhost or 127.0.0.1.",
+        "errorRedirectFragment": "Redirect URIs cannot contain a fragment (#).",
         "errorGrantRequired": "Select at least one grant type.",
         "errorScopeRequired": "Select at least one permission scope.",
         "errorOptionalUrlInvalid": "Optional URLs must be valid http(s) addresses when provided.",
@@ -3376,7 +3386,204 @@
       "checkingHint": "Each model gets a short test call. This usually takes under a minute.",
       "checkFailedOne": "{{model}} didn't pass the check",
       "checkFailedMany": "{{failed}} of {{total}} models didn't pass the check",
-      "checkFailedHint": "Open the panel to see why and retry."
+      "checkFailedHint": "Open the panel to see why and retry.",
+      "aiMode": {
+        "title": "AI mode",
+        "loading": "Loading the AI mode…",
+        "loadFailed": "Couldn't load the AI mode.",
+        "retry": "Try again",
+        "effective": "Current mode: {{mode}}",
+        "degraded": "The saved AI mode can't be read by this version. Choose a mode to replace it.",
+        "degradedBadge": "Degraded",
+        "clampedFrom": "Saved as {{mode}}; the deployment's setting applies instead.",
+        "floor": "This deployment requires at least {{mode}}.",
+        "custom": "Custom",
+        "advanced": "Advanced",
+        "use": "Use this mode",
+        "propagation": "Applies to new requests within 30 seconds.",
+        "privateGuarantee": "Choosing it saves the mode, moves model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode.",
+        "modes": {
+          "cloud": {
+            "name": "Cloud models",
+            "description": "Use any model you configure, hosted or local."
+          },
+          "cpu": {
+            "name": "Private · CPU",
+            "description": "Sized for servers without a GPU."
+          },
+          "gpu_small": {
+            "name": "Private · small GPU",
+            "description": "Sized for one small GPU."
+          },
+          "gpu_large": {
+            "name": "Private · large GPU",
+            "description": "Sized for one or more large GPUs."
+          },
+          "unrecognised": "Unrecognised mode ({{mode}})"
+        },
+        "states": {
+          "hidden": "Hidden",
+          "unknown": "Not checked yet",
+          "locked": "Read-only",
+          "blocked": "Blocked",
+          "available": "Available",
+          "current": "Current"
+        },
+        "sources": {
+          "stored": "Chosen by an admin",
+          "env": "Set by the deployment",
+          "default": "Default",
+          "lkg": "Last known setting"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "Add an LLM marked as running on this network.",
+          "LLM_HEALTH_UNKNOWN": "The local LLM is health-checked when you apply this mode.",
+          "EMBEDDING_NOT_LOCAL": "Change the embedding model in Embedding settings first; this re-indexes.",
+          "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
+          "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses."
+        },
+        "liveness": {
+          "live": "Live",
+          "live_per_record": "Per new record",
+          "restart": "Restart",
+          "reindex": "Reindex"
+        },
+        "steps": {
+          "validating": "Checking the request…",
+          "health_check": "Checking the local models…",
+          "saving": "Saving…",
+          "publishing": "Telling services about the change…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "Private modes are not turned on for this deployment.",
+          "AI_MODE_CONTRACT_MISMATCH": "The server's mode settings have changed. Reload the page and try again.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This deployment doesn't allow that mode.",
+          "AI_MODE_CARD_BLOCKED": "This mode can't be chosen yet.",
+          "AI_MODE_SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
+          "AI_MODE_DIFF_CHANGED": "The AI model settings changed since this preview. Review the updated changes and confirm again.",
+          "HEALTH_CHECK_FAILED": "A local model didn't pass its health check. Nothing was changed.",
+          "HEALTH_CHECK_FAILED_model": "{{model}} didn't pass its health check. Nothing was changed.",
+          "LOCALITY_NOT_PRIVATE": "A model marked local uses a public address.",
+          "unavailable": "Couldn't change the AI mode. Please try again.",
+          "AI_MODE_SAVE_FAILED": "It isn't known whether the AI mode was saved; it may have been. Check the current mode before you try again.",
+          "AI_MODE_PUBLISH_FAILED": "The AI mode was saved, but the services were not told yet. Apply the same mode again to finish."
+        },
+        "values": {
+          "on": "On",
+          "off": "Off",
+          "none": "None",
+          "default": "Default",
+          "locality": {
+            "any": "Any model",
+            "local_only": "Local models only"
+          },
+          "agentChatMode": {
+            "agent": "Agent",
+            "quick": "Quick answers"
+          },
+          "sideCalls": {
+            "compaction": "Compaction",
+            "concept": "Concepts",
+            "critics": "Critics",
+            "expansion": "Query expansion",
+            "grep": "Text search",
+            "intent": "Intent",
+            "planner": "Planner",
+            "rewrite": "Query rewrite",
+            "verifier": "Verifier"
+          },
+          "promptProfile": {
+            "standard": "Standard",
+            "compact_plus": "Compact plus",
+            "compact": "Compact"
+          },
+          "rerankerClass": {
+            "admin": "Admin's choice",
+            "none": "None",
+            "cpu_small": "Small (CPU)",
+            "gpu_base": "Base (GPU)",
+            "gpu_large": "Large (GPU)"
+          },
+          "ocrClass": {
+            "admin": "Admin's choice",
+            "cpu": "CPU",
+            "gpu_local": "Local GPU"
+          },
+          "reasoning": {
+            "admin": "Admin's choice",
+            "off": "Off",
+            "low": "Low",
+            "on": "On"
+          }
+        },
+        "dialog": {
+          "title": "Switch to {{mode}}",
+          "loading": "Working out what changes…",
+          "roles": "Roles moved to local models",
+          "defaults": "Defaults moved to local models",
+          "blocked": "Models not marked local (the mode does not yet stop their use)",
+          "policy": "Settings that change with the mode",
+          "unresolved": "Roles with no local model (left as they are)",
+          "noChanges": "Nothing else changes.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "Apply",
+          "cancel": "Cancel",
+          "close": "Close",
+          "applying": "Applying…",
+          "done": "{{mode}} is now the AI mode.",
+          "doneUnchanged": "Already in this mode. Nothing changed.",
+          "interrupted": "The result still isn't known: the change may yet finish on the server. Check again in a moment.",
+          "checking": "Connection lost. The result isn't known yet: checking whether the change was saved…",
+          "checkAgain": "Check again",
+          "notSaved": "Your change is not in effect: another save changed the AI model settings first. The current mode is {{mode}}. Review it and try again.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "Advanced mode settings",
+          "intro": "These apply on top of {{mode}}. Changing any of them makes the mode Custom.",
+          "review": "Review changes",
+          "reset": "Use default",
+          "default": "Default",
+          "empty": "No settings can be changed for this mode.",
+          "range": "From {{min}} to {{max}}"
+        },
+        "unavailable": "Unavailable",
+        "settings": {
+          "webSearch": "Web search",
+          "webSearchDefault": "Web search by default",
+          "agentChatMode": "Agent chat",
+          "rerankTopN": "Results to rerank",
+          "keepMax": "Results kept",
+          "promptProfile": "Prompt size",
+          "reasoning": "Reasoning",
+          "locality": "Models allowed",
+          "builtAgents": "Built agents",
+          "sideCalls": "Helper model calls",
+          "rerankerClass": "Reranker",
+          "ocrClass": "Text recognition (OCR)",
+          "indexing": {
+            "classify": "Classify records while indexing",
+            "imageDescription": "Describe images while indexing",
+            "knowledge": "Extract knowledge while indexing",
+            "ner": "Find names and entities while indexing",
+            "relations": "Find relations while indexing",
+            "tableLlm": "Read tables with the model while indexing"
+          },
+          "retrieval": {
+            "rerankTopN": "Results to rerank",
+            "keepMax": "Results kept",
+            "sparseList": "Keyword search lists"
+          }
+        }
+      },
+      "locality": {
+        "label": "Runs on this network (local)",
+        "hint": "Private AI modes move model assignments to models marked local. The endpoint must be a loopback, private or internal address.",
+        "notPrivate": "This endpoint has a public address, so the model can't be marked local. Use a loopback, private or internal host name.",
+        "chip": "Local",
+        "removed": "This model's endpoint is not on a local address, so it is no longer marked local."
+      }
     },
     "common": {
       "loadingUsers": "Loading users...",
@@ -3464,7 +3671,8 @@
         "schedules": "Schedules",
         "memories": "Memories",
         "aiSettings": "AI settings",
-        "agentActivity": "Agent activity"
+        "agentActivity": "Agent activity",
+        "license": "License"
       }
     },
     "actions": {
@@ -4024,11 +4232,16 @@
       "panels": {
         "google": "Configure Google authentication",
         "microsoft": "Configure Microsoft authentication",
+        "samlSso": "Configure SAML SSO",
         "github": "Configure GitHub authentication"
       },
       "jit": {
         "title": "Enable just-in-time (JIT) provisioning",
         "description": "Automatically create user accounts when they sign in with {{providerName}} for the first time"
+      },
+      "xmlUpload": {
+        "parseError": "Could not parse SAML metadata from this file. Check that it is a valid IdP metadata XML.",
+        "readError": "Failed to read the file."
       },
       "riskDialog": {
         "title": "Confirm authentication changes",
@@ -6543,6 +6756,63 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
+    },
+    "license": {
+      "title": "License",
+      "subtitle": "Install the license key for this installation and see what it covers.",
+      "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
+      "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
+      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "statusTitle": "Status",
+      "status": {
+        "active": "Active",
+        "expiring": "Ending soon",
+        "grace": "In grace period",
+        "expired": "Expired",
+        "pending": "Starts later",
+        "none": "No license key"
+      },
+      "type": {
+        "trial": "Trial",
+        "pro": "Pro",
+        "development": "Development"
+      },
+      "notForProduction": "Not for production",
+      "unlimitedSeats": "Unlimited",
+      "fields": {
+        "type": "Type",
+        "licensee": "Licensed to",
+        "seats": "Users",
+        "endDate": "Ends on",
+        "graceEndsAt": "Grace period ends",
+        "upcoming": "Next key starts",
+        "permissionSync": "Permission sync"
+      },
+      "on": "On",
+      "off": "Off",
+      "notEnforced": "This version doesn't require a license key yet, so every feature stays on.",
+      "installTitle": "Install a license key",
+      "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
+      "keyLabel": "License key",
+      "keyPlaceholder": "Paste the license key file here",
+      "upload": "Upload file",
+      "install": "Install key",
+      "getTrial": "Get a trial key",
+      "requestExtension": "Request a 14-day extension",
+      "toasts": {
+        "installed": "License key installed",
+        "alreadyInstalled": "This license key is already installed"
+      },
+      "errors": {
+        "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
+        "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
+        "expired": "This key has already ended. Get a new key and install it.",
+        "malformed": "This isn't a license key file. Paste the whole file, including the opening and closing braces.",
+        "generic": "The license key couldn't be installed. Try again.",
+        "fileRead": "Couldn't read that file. Try again, or paste the key instead."
+      },
+      "startsOn": "This key starts on {{date}}.",
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source."
     }
   },
   "filePreview": {
@@ -6566,6 +6836,7 @@
     "viewCitations": "View citations",
     "preview": "Preview",
     "fileDetails": "File details",
+    "recordDetails": "Record details",
     "openNamedInSource": "Open {{name}} in source"
   },
   "agentBuilder": {
@@ -7399,6 +7670,10 @@
       "emailVerifiedDescription": "Your email address was updated. Sign in with your new email.",
       "emailVerifyFailedTitle": "Email verification failed",
       "emailVerifyFailedDescription": "The link may be invalid or expired.",
+      "samlErrorTitle": "Error in logging in with SAML",
+      "samlSignInFailedTitle": "Sign-in failed",
+      "samlSignInFailedDescription": "SAML SSO could not complete. Please try again.",
+      "samlAccountChangedDescription": "You signed in with a different account than the email you entered. Sign in with the matching account, or go back and enter that account's email.",
       "orgEmailVerifiedTitle": "Organization verified",
       "orgEmailVerifiedDescription": "Your organization is now active. Sign in to continue.",
       "orgEmailVerifyFailedTitle": "Verification failed",
@@ -7527,38 +7802,6 @@
       "intentIn": "Before starting the work, I looked for “{{subject}}” in {{places}}.",
       "questionNearIn": "I looked in {{places}} and couldn't find anything about “{{subject}}”. Did you mean one of these?",
       "questionNoneIn": "I looked in {{places}} and couldn't find anything about “{{subject}}”. How should I go on?"
-    }
-  },
-  "apiError": {
-    "cancelled": "Request was cancelled.",
-    "timedOut": "Request timed out. Please try again.",
-    "network": "Network error. Please check your connection.",
-    "sessionExpired": "Session expired. Please sign in again.",
-    "forbidden": "You do not have permission to perform this action.",
-    "notFound": "The requested resource was not found.",
-    "invalidRequest": "Invalid request. Please check your input.",
-    "uploadTooLarge": "The upload is too large. Try a smaller file or fewer files.",
-    "conflict": "A conflict occurred. Please try again.",
-    "busy": "PipesHub is busy right now. Please try again in a few seconds.",
-    "busyIn_one": "PipesHub is busy right now. Please try again in {{count}} second.",
-    "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
-    "serverError": "Server error. Please try again later.",
-    "unexpected": "An unexpected error occurred.",
-    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
-    "gone": "This is no longer available.",
-    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
-    "unsupportedMediaType": "This type of file or content is not supported.",
-    "notImplemented": "The server does not support this yet.",
-    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
-    "stream": {
-      "sessionExpired": "Your session has expired. Sign in again to continue.",
-      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
-      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
-      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
-      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
-      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
-      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
-      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
     }
   },
   "errorToast": {
@@ -10915,6 +11158,73 @@
     "deniedTitle": "Nothing was linked",
     "deniedLine": "The link is cancelled. You can close this page.",
     "otherOrg": "This link is for another organization. Sign in to the PipesHub account of the organization whose Slack bot sent it."
+  },
+  "licenseNotices": {
+    "dismiss": "Dismiss",
+    "developmentKey": "This installation runs on a development license key. It is not for production use.",
+    "grace_one": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} day, on {{date}}. Nothing is deleted.",
+    "grace_other": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} days, on {{date}}. Nothing is deleted.",
+    "installKey": "Install a license key",
+    "limited_one": "{{count}} company-wide connector is limited to the person who created it, because no license key allows permission sync. Nothing was deleted.",
+    "limited_other": "{{count}} company-wide connectors are limited to the people who created them, because no license key allows permission sync. Nothing was deleted.",
+    "restoring": {
+      "admin_one": "Restoring access: {{count}} connector is running the full sync that brings back its access.",
+      "admin_other": "Restoring access: {{count}} connectors are running the full syncs that bring back their access.",
+      "member": "Access to some company sources is being restored. Your results may be incomplete until that finishes.",
+      "queued": "waiting to sync",
+      "syncing": "syncing",
+      "waiting": "waiting"
+    },
+    "memberLimited": "Some company sources aren't included in your results right now. Ask your administrator if you need them.",
+    "memberRestoring": "Access to some company sources is being restored, so your results may be incomplete for now.",
+    "connector": {
+      "affected": "Will be limited",
+      "affectedTooltip": "This connector copies access from its source, which needs a license key. Without one, from {{date}} only the person who created it can see its content. Nothing is deleted.",
+      "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted.",
+      "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted.",
+      "limited": "Limited",
+      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted.",
+      "restoring": "Restoring access",
+      "restoringTooltip": "A license key is in place. Access comes back when this connector's full sync finishes."
+    },
+    "graceKeyStartsLater": "Your license key starts on {{start}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. If the grace ends first, only the people who created them can see their content until the key starts.",
+    "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
+    "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
+    "openLicensePage": "Open license settings",
+    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. New users can be added until {{date}}.",
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users."
+  },
+  "apiError": {
+    "cancelled": "Request was cancelled.",
+    "timedOut": "Request timed out. Please try again.",
+    "network": "Network error. Please check your connection.",
+    "sessionExpired": "Session expired. Please sign in again.",
+    "forbidden": "You do not have permission to perform this action.",
+    "notFound": "The requested resource was not found.",
+    "invalidRequest": "Invalid request. Please check your input.",
+    "uploadTooLarge": "The upload is too large. Try a smaller file or fewer files.",
+    "conflict": "A conflict occurred. Please try again.",
+    "busy": "PipesHub is busy right now. Please try again in a few seconds.",
+    "busyIn_one": "PipesHub is busy right now. Please try again in {{count}} second.",
+    "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
+    "serverError": "Server error. Please try again later.",
+    "unexpected": "An unexpected error occurred.",
+    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
+    "gone": "This is no longer available.",
+    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
+    "unsupportedMediaType": "This type of file or content is not supported.",
+    "notImplemented": "The server does not support this yet.",
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "stream": {
+      "sessionExpired": "Your session has expired. Sign in again to continue.",
+      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
+      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
+      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
+      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
+      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
+      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
+    }
   },
   "dataExplorer": {
     "title": "Data explorer",
