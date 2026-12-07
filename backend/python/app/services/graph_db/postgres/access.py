@@ -142,7 +142,8 @@ async def _prefetch(tx: Tx, org: str, starts: list[Node], holders: list[str] | N
     return pf
 
 
-# connectorId, deletion and access rule of nodes, every collection in one statement: each node by its primary key (LATERAL ... OFFSET 0, so no plan depends on statistics).
+# connectorId, deletion and access rule of nodes, every collection in one statement: each node by its primary key (LATERAL ... OFFSET 0), read under kg.reader.seeks: on a leaf
+# whose statistics do not know the org, the planner otherwise scans the whole leaf once per node.
 NODE_INFO = """/* pipeshub:graph.access_node_info */ SELECT k.c AS coll, n.id, n.doc->>'connectorId' AS cid, coalesce((n.doc->>'isDeleted')::boolean, false) AS deleted,
     coalesce(n.doc->>'accessRule', 'OPEN') AS rule, n.doc->>'permissionModel' AS model
     FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = k.c AND n.id = k.i OFFSET 0) n"""
@@ -173,13 +174,16 @@ async def _info(tx: Tx, org: str, nodes: list[tuple[str, str]], known: dict[Node
             continue
         if v is not None:
             out[n] = dict(v)
-    for k in range(0, len(left), _CHUNK):
-        part = left[k:k + _CHUNK]
-        for n in part:
-            known[n] = None
-        for r in await tx.fetch(NODE_INFO, org, [c for c, _ in part], [i for _, i in part]):
-            known[(r["coll"], r["id"])] = v = {"coll": r["coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
-            out[(r["coll"], r["id"])] = dict(v)
+    if not left:
+        return out
+    async with seeks(tx):
+        for k in range(0, len(left), _CHUNK):
+            part = left[k:k + _CHUNK]
+            for n in part:
+                known[n] = None
+            for r in await tx.fetch(NODE_INFO, org, [c for c, _ in part], [i for _, i in part]):
+                known[(r["coll"], r["id"])] = v = {"coll": r["coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
+                out[(r["coll"], r["id"])] = dict(v)
     return out
 
 
@@ -274,7 +278,8 @@ def _walk_seed(granted: set[str]) -> Callable[[str, bool, dict[str, Any]], bool]
 
 # ---- the walks up, one statement per level -----------------------------------------------------------------------------
 # The three questions the per-candidate arms ask (reach the app, find the declaring group, find the seed below) are answered by walking up from
-# each candidate, a level at a time, with single-table lookups (edges by the key, nodes by primary key). No plan depends on table statistics.
+# each candidate, a level at a time, with single-table lookups (edges by the key, nodes by primary key). The reads that join a node to each row (``PARENTS``,
+# ``NODE_INFO``) run under kg.reader.seeks, so their plan does not depend on table statistics either.
 Node = tuple[str, str]
 
 
@@ -296,13 +301,15 @@ async def _parents(tx: Tx, org: str, curs: list[Node], only: tuple[str, str] | N
     if pf is not None:
         edges += [{"from_coll": fc, "from_id": fi, "to_coll": tc, "to_id": i} for i in ids if i in pf.parents for fc, fi, tc in pf.parents[i]]
         ids = [i for i in ids if i not in pf.parents]
-    for k in range(0, len(ids), _CHUNK):
-        rows = await tx.fetch(PARENTS, org, ids[k:k + _CHUNK], _HIER_TYPES)
-        edges += rows
-        if known is not None:
-            for r in rows:
-                known.setdefault((r["from_coll"], r["from_id"]), {"coll": r["from_coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"], "model": r["model"]}
-                                 if r["found"] else None)
+    if ids:
+        async with seeks(tx):
+            for k in range(0, len(ids), _CHUNK):
+                rows = await tx.fetch(PARENTS, org, ids[k:k + _CHUNK], _HIER_TYPES)
+                edges += rows
+                if known is not None:
+                    for r in rows:
+                        known.setdefault((r["from_coll"], r["from_id"]), {"coll": r["from_coll"], "cid": r["cid"], "deleted": r["deleted"], "rule": r["rule"],
+                                                                           "model": r["model"]} if r["found"] else None)
     for r in edges:
         child = (r["to_coll"], r["to_id"])
         if child in want and (only is None or (r["from_coll"], r["to_coll"]) == only):
