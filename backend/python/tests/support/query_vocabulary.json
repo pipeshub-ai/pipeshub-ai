@@ -709,6 +709,7 @@
    "sort"
   ],
   "get_knowledge_hub_warm_samples": [
+   "collection_hidden",
    "hidden"
   ],
   "get_message_id_header_by_key": [
