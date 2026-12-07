@@ -41,6 +41,8 @@ def oracle(kind: str, size: int, covered: bool = False) -> int:
         return int(min(max(0.064 * GIB + SLOPE[kind] * size, 0.10 * GIB), 1.75 * GIB))
     if kind == "excel_load":
         return 0 if covered else 1536 * MIB
+    if kind == "docling_docx":
+        return 0 if covered else 3 * GIB  # the converter built before the limit (1 GiB) + the 2 GiB it may grow
     return int(1.25 * GIB)  # inspect, unknown, anything else
 
 
@@ -69,6 +71,7 @@ def _no_explicit_lane_setting(monkeypatch: pytest.MonkeyPatch) -> None:
         (ParseKind.CSV, 5 * MIB),
         (ParseKind.CODE, 5 * MIB),
         (ParseKind.EXCEL_LOAD, 20 * MIB),
+        (ParseKind.DOCLING_DOCX, 10 * MIB),
         (ParseKind.INSPECT, 10 * MIB),
         (ParseKind.UNKNOWN, 10 * MIB),
     ],
@@ -120,7 +123,7 @@ def test_charge_is_never_below_the_floor_or_above_the_bound() -> None:
     for kind in ParseKind:
         for size in (0, 1, 10 * MIB, 3 * GIB):
             value = lane_charge_bytes(kind, size)
-            if kind is ParseKind.EXCEL_LOAD:
+            if kind in (ParseKind.EXCEL_LOAD, ParseKind.DOCLING_DOCX):
                 continue
             assert 64 * MIB <= value <= max(int(1.25 * GIB) + size, 1792 * MIB)
 
@@ -163,6 +166,35 @@ def test_covered_excel_is_still_charged_to_the_window() -> None:
     assert covered == min(1536 * MIB, max(1536 * MIB, 3 * 480 * MIB))
     assert covered > 0, "the other processes must see an in-flight load"
     assert window_charge_bytes(ParseKind.EXCEL_LOAD, 20 * MIB, permit_covered=False) == 1536 * MIB
+
+
+def test_a_docling_worker_is_charged_its_converter_plus_its_growth_limit() -> None:
+    """The chat .docx worker builds the converter before its limit, then may grow by the limit."""
+    from app.services.chat_attachments.documents import CAPS
+
+    charge = lane_charge_bytes(ParseKind.DOCLING_DOCX, 10 * MIB)
+    assert charge == 3 * GIB
+    assert charge == GIB + CAPS.memory_limit_bytes, "the worker's limit and its charge move together"
+    assert lane_charge_bytes(ParseKind.DOCLING_DOCX, 0) == charge, "the converter's size, not the file's"
+    assert window_charge_bytes(ParseKind.DOCLING_DOCX, 10 * MIB) == charge
+
+
+def test_a_docling_charge_follows_the_kind_s_scale() -> None:
+    assert lane_charge_bytes(ParseKind.DOCLING_DOCX, 1, scale=1.5) == int(4.5 * GIB)
+
+
+def test_a_permit_covered_docling_job_is_not_charged_again_to_the_lane() -> None:
+    """Indexing prices a .docx on its heavy permit (``parent_working_set_gb``); a lane job under that permit adds
+    nothing to the member budget, and the permit's figure does not move."""
+    assert lane_charge_bytes(ParseKind.DOCLING_DOCX, 10 * MIB, permit_covered=True) == 0
+    assert parent_working_set_gb(ParseKind.DOCLING_DOCX, 10 * MIB) == 1.5
+    assert permit_excess_bytes(ParseKind.DOCLING_DOCX, 0.25, "measured", 10 * MIB) == int(1.25 * GIB)
+
+
+def test_a_permit_covered_docling_job_is_still_seen_in_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert window_charge_bytes(ParseKind.DOCLING_DOCX, 10 * MIB, permit_covered=True) == int(1.5 * GIB)
+    monkeypatch.setenv("GOVERNOR_DOCLING_WORKING_SET_GB", "2.5")
+    assert window_charge_bytes(ParseKind.DOCLING_DOCX, 10 * MIB, permit_covered=True) == int(2.5 * GIB)
 
 
 def test_excel_limits_follow_the_configuration(monkeypatch: pytest.MonkeyPatch) -> None:

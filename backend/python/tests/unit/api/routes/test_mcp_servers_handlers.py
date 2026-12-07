@@ -942,7 +942,10 @@ class TestDiscoveryHandlers:
         ):
             result = await get_my_mcp_servers(request, include_tools=True)
 
-        assert result["instances"][0]["toolsError"] == "refused"
+        # No administrator is found here, and an org server's own error text is for administrators only.
+        assert result["instances"][0]["toolsError"] == (
+            "The MCP server couldn't be reached. An administrator can see the details."
+        )
 
     @pytest.mark.asyncio
     async def test_get_instance_tools_requires_auth(self) -> None:
