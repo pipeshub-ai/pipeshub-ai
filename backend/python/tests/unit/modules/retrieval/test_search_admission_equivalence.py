@@ -108,7 +108,10 @@ def _world(seed: int) -> tuple[World, Req]:
             req.dept = rng.choice(DEPTS)
         if rng.random() < 0.3:
             lo = rng.randint(0, 60)
-            req.time_range = {"gte": lo, "lte": lo + rng.randint(10, 40)}
+            hi = lo + rng.randint(10, 40)
+            # The graph's own keys, and either bound alone as well as both.
+            bounds = rng.choice(((AFTER, BEFORE), (AFTER,), (BEFORE,)))
+            req.time_range = {key: lo if key == AFTER else hi for key in bounds}
         if rng.random() < 0.3:
             req.group = rng.choice(GROUPS)
         if rng.random() < 0.2:
@@ -137,6 +140,14 @@ def _filters(req: Req) -> dict[str, Any]:
     return out
 
 
+AFTER, BEFORE = "source_created_after_ms", "source_created_before_ms"
+
+
+def _within(time_range: dict[str, int], ts: int) -> bool:
+    """Each bound applied on its own, inclusive, as the graph applies them."""
+    return time_range.get(AFTER, ts) <= ts <= time_range.get(BEFORE, ts)
+
+
 def _enumerate(world: World, who: str, filters: dict[str, Any], time_range: Any, excluded: frozenset[str]) -> dict[str, str]:  # noqa: ANN401
     """The graph's enumerated scope: records in the person's apps and the request's filters (no grant check)."""
     out: dict[str, str] = {}
@@ -147,7 +158,7 @@ def _enumerate(world: World, who: str, filters: dict[str, Any], time_range: Any,
             continue
         if filters.get("departments") and r.dept not in filters["departments"]:
             continue
-        if time_range and not (time_range["gte"] <= r.ts <= time_range["lte"]):
+        if time_range and not _within(time_range, r.ts):
             continue
         out.setdefault(r.vrid, r.rid)
     return out
@@ -594,11 +605,13 @@ async def _with_review(
 async def test_a_review_runs_beside_the_rest_of_the_search_not_after_it(service: Any) -> None:  # noqa: ANN401
     review_started = asyncio.Event()
     records_started = asyncio.Event()
+    review_saw_records = asyncio.Event()
 
     # Each waits for the other to have started: run one after the other, neither would ever end.
     async def review() -> None:
         review_started.set()
         await records_started.wait()
+        review_saw_records.set()
 
     async def records() -> None:
         records_started.set()
@@ -606,6 +619,24 @@ async def test_a_review_runs_beside_the_rest_of_the_search_not_after_it(service:
 
     hits, expected, _ = await settle(_with_review(service, WITH_HITS[0], review, budget=0.3, records_wait=records))
     assert hits == expected
+    # A review run first and ended at its deadline would let the fetch start after it, never seeing it start.
+    assert review_saw_records.is_set()
+
+
+async def _pending_once_its_work_is_done(service: Any, behave: Any, budget: float) -> tuple[set[str], set[str], float]:  # noqa: ANN401
+    """The search, checked once its record fetch is done and every step ready to run has run: it is still waiting,
+    so what holds it is the review's deadline, not how long the rest of the search took."""
+    fetched = asyncio.Event()
+
+    async def records() -> None:
+        fetched.set()
+
+    task = asyncio.ensure_future(_with_review(service, WITH_HITS[0], behave, budget=budget, records_wait=records))
+    await settle(fetched.wait())
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert not task.done(), "the search returned before its review's deadline"
+    return await settle(task)
 
 
 @pytest.mark.asyncio
@@ -619,7 +650,7 @@ async def test_a_review_that_never_ends_holds_the_search_until_its_deadline_and_
             cancelled.set()
             raise
 
-    hits, expected, took = await settle(_with_review(service, WITH_HITS[0], forever, budget=0.2))
+    hits, expected, took = await _pending_once_its_work_is_done(service, forever, budget=0.2)
     assert hits == expected
     assert took >= 0.19, took
     # No longer: the search ended the review at its deadline.
@@ -666,7 +697,7 @@ async def test_a_quick_review_still_holds_the_search_until_its_deadline(service:
     async def quick() -> None:
         return None
 
-    _, _, took = await _with_review(service, WITH_HITS[0], quick, budget=0.3)
+    _, _, took = await _pending_once_its_work_is_done(service, quick, budget=0.3)
     assert took >= 0.29, "how soon the review answered cannot be told from the search"
 
 
