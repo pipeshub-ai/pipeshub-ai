@@ -134,3 +134,13 @@ def test_the_output_limit_is_only_ever_lowered() -> None:
     untouched = {"max_tokens": 10}
     cache_params.lower_output_limit(untouched, None)
     assert untouched == {"max_tokens": 10}
+
+
+def test_every_salt_carries_128_bits() -> None:
+    """A salt short enough to guess or repeat would let one conversation reuse another's cached prompt."""
+    draws = {cache_params.random_salt() for _ in range(10_000)}
+    assert len(draws) == 10_000, "random salts repeated"
+    hex_digits = set("0123456789abcdef")
+    assert all(len(s) == 32 and set(s) <= hex_digits for s in draws)  # 32 hex characters: 128 bits
+    stable = cache_params.stable_salt("org-1", "conv-1", "u1")
+    assert len(stable) == 32 and set(stable) <= hex_digits

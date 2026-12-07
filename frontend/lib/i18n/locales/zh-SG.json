@@ -3408,7 +3408,8 @@
           "EMBEDDING_NOT_LOCAL": "请先在嵌入设置中更换嵌入模型；这会重新建立索引。",
           "CAPS_TOO_LOW": "本地模型服务器对此模式来说太小。",
           "SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
-          "PRIVATE_ENDPOINTS_BLOCKED": "模型端点策略阻止了私有网络地址。"
+          "PRIVATE_ENDPOINTS_BLOCKED": "模型端点策略阻止了私有网络地址。",
+          "BELOW_DEPLOYMENT_FLOOR": "此部署已设为私有模式，因此无法选择此模式。"
         },
         "liveness": {
           "live": "即时",

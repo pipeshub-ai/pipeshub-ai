@@ -218,3 +218,38 @@ async def test_requests_to_the_bundled_server_carry_its_key_and_others_never_do(
     await other.post("http://llm.internal:8080/v1/chat/completions", json={})
     assert sink.requests[0].headers["authorization"] == "Bearer bundled-key"
     assert "authorization" not in sink.requests[1].headers
+
+
+def _unreadable_mode() -> ModeConfig:
+    runtime.reset_for_tests()
+    config = ModeConfig("cpu")
+    config.fail_reads = True
+    runtime.remember_config_service(config)
+    return config
+
+
+async def test_a_cloud_request_is_refused_when_the_mode_cannot_be_read() -> None:
+    config = _unreadable_mode()  # held: the runtime keeps only a weak reference
+    sink = Sink()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(client, "llm", "openAI", CLOUD)
+    with pytest.raises(LocalityRefused, match="could not be read"):
+        await client.post("https://api.openai.com/v1/chat/completions", json={})
+    assert sink.requests == []
+    assert config.reads > 0
+
+
+async def test_a_proxied_route_to_a_local_model_is_refused_when_the_mode_cannot_be_read() -> None:
+    """An unknown mode may be a Private one: a local model is still reached directly, never through a proxy."""
+    config = _unreadable_mode()  # held: the runtime keeps only a weak reference
+    sink = Sink()
+    proxied = httpx.AsyncClient(transport=httpx.MockTransport(sink), mounts={"http://": httpx.MockTransport(sink)})
+    guard_http_client(proxied, "llm", "openAICompatible", LOCAL)
+    with pytest.raises(LocalityRefused, match="proxy"):
+        await proxied.post("http://llm.internal:8080/v1/chat/completions", json={})
+    assert sink.requests == []
+    direct = httpx.AsyncClient(transport=httpx.MockTransport(sink))
+    guard_http_client(direct, "llm", "openAICompatible", LOCAL)
+    await direct.get("http://llm.internal:8080/v1/models")
+    assert len(sink.requests) == 1
+    assert config.reads > 0

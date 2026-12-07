@@ -78,23 +78,43 @@ def caps_from_models(listing: Mapping[str, Any], now: float) -> EndpointCaps:
     )
 
 
+def _probe_client(url: str, entry: Mapping[str, Any] | None) -> httpx.AsyncClient:
+    """A client for probing a local model: never through an ``HTTP(S)_PROXY``, and with the model client's own guard,
+    so a name that resolves outside the network gets no connection (and no key). Refuses an entry that is not local."""
+    import httpx
+
+    from app.ai_mode.guard import (
+        GUARD_MARKER,
+        NOT_LOCAL,
+        LocalityRefused,
+        guard_http_client,
+    )
+    from app.utils.aimodels import require_allowed_endpoint
+    from app.utils.model_egress import guard_httpx_client
+
+    require_allowed_endpoint(url)
+    client = httpx.AsyncClient(timeout=PROBE_TIMEOUT_S, trust_env=False)
+    guard_httpx_client(client, url)
+    provider = entry.get("provider") if entry is not None else None
+    guarded = entry is not None and guard_http_client(client, "llm", str(provider or ""), entry)
+    if not (guarded and getattr(client, GUARD_MARKER, False) is True):
+        raise LocalityRefused(NOT_LOCAL)
+    return client
+
+
 async def probe_endpoint(
-    url: str, api_key: str | None = None, *, client: httpx.AsyncClient | None = None, now: float | None = None
+    url: str, api_key: str | None = None, *, entry: Mapping[str, Any] | None = None,
+    client: httpx.AsyncClient | None = None, now: float | None = None,
 ) -> EndpointCaps | None:
-    """What the server at ``url`` says it can serve; None when it answers neither ``/props`` nor ``/v1/models``.
-    Raises on a transport failure (the server is down: nothing is stored)."""
+    """What the server at ``url`` (the local model ``entry``'s endpoint) says it can serve; None when it answers
+    neither ``/props`` nor ``/v1/models``. Raises on a transport failure (the server is down: nothing is stored)."""
     from app.ai_mode.guard import bundled_server_key
-    from app.utils.model_egress import guarded_async_client
 
     stamp = time.time() if now is None else now
     key = bundled_server_key(url) or api_key
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     owned = client is None
-    if owned:
-        from app.utils.aimodels import require_allowed_endpoint
-
-        require_allowed_endpoint(url)
-    http = client or guarded_async_client(url, timeout=PROBE_TIMEOUT_S)
+    http = client or _probe_client(url, entry)
     try:
         response = await http.get(f"{_root(url)}/props", headers=headers)
         if response.status_code == 200:
@@ -130,7 +150,7 @@ async def probe_and_store(config_service: Any, entry: Mapping[str, Any]) -> Endp
     if target is None:
         return None
     url, api_key = target
-    caps = await probe_endpoint(url, api_key)
+    caps = await probe_endpoint(url, api_key, entry=entry)
     if caps is None:
         return None
     await CapsStore(config_service).put(url, caps)

@@ -89,9 +89,12 @@ async def check_request(client: Any, request: httpx.Request, *, local: bool) -> 
     try:
         resolved = await runtime.resolve_for_call(config_service)
     except AiModeUnavailable as exc:
-        if local:
-            return
-        raise LocalityRefused(MODE_UNKNOWN) from exc
+        if not local:
+            raise LocalityRefused(MODE_UNKNOWN) from exc
+        # The mode may be a Private one: a local model is still reached directly. Its wire adds a random salt, so
+        # the deployment secret is not needed here.
+        _refuse_proxied(client, request)
+        return
     if not resolved.private:
         return
     _refuse_private(client, request, local=local)
@@ -100,11 +103,15 @@ async def check_request(client: Any, request: httpx.Request, *, local: bool) -> 
 def _refuse_private(client: Any, request: httpx.Request, *, local: bool) -> None:  # noqa: ANN401
     if not local:
         raise LocalityRefused(NOT_LOCAL)
+    _refuse_proxied(client, request)
+    if not secret_available():
+        raise LocalityRefused(NO_SECRET)
+
+
+def _refuse_proxied(client: Any, request: httpx.Request) -> None:  # noqa: ANN401
     transport_for_url = getattr(client, "_transport_for_url", None)
     if callable(transport_for_url) and transport_for_url(request.url) is not getattr(client, "_transport", None):
         raise LocalityRefused(PROXIED)
-    if not secret_available():
-        raise LocalityRefused(NO_SECRET)
 
 
 def _floor_is_private() -> bool:

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import httpx
+import pytest
 
 from app.ai_mode import probe as probe_module
 from app.ai_mode.budget import STARTING_BUDGETS
@@ -23,9 +22,6 @@ from app.ai_mode.probe import (
 )
 from tests.support.ai_mode_world import ModeConfig
 from tests.support.fake_llama import FakeLlama
-
-if TYPE_CHECKING:
-    import pytest
 
 LOCAL_ENTRY = {
     "provider": "openAICompatible", "modelKey": "k1", "isDefault": True, "locality": "local",
@@ -132,3 +128,90 @@ async def test_a_remote_model_server_is_probed_with_the_key_the_installer_gave(m
     async with httpx.AsyncClient(transport=server.transport()) as client:
         caps = await probe_endpoint("http://10.1.2.3:8080/v1", None, client=client, now=1.0)
     assert caps is not None and caps.server_kind == "llama_cpp" and caps.total_slots == 2
+
+
+NAMED_LOCAL = {
+    "provider": "openAICompatible", "modelKey": "k2", "isDefault": True, "locality": "local",
+    "configuration": {"endpoint": "http://llm.internal:8080/v1", "model": "gemma", "apiKey": "entry-key"},
+}
+
+
+def _record_dials(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every TCP connection any httpx client opens, by the host it dials; none is opened."""
+    import httpcore
+    from httpcore._backends.auto import AutoBackend
+
+    dialled: list[str] = []
+
+    async def connect_tcp(self: object, host: str, port: int, **_: object) -> object:
+        dialled.append(host)
+        raise httpcore.ConnectError("recorded, not connected")
+
+    monkeypatch.setattr(AutoBackend, "connect_tcp", connect_tcp)
+    return dialled
+
+
+def _resolves_public(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    import anyio
+
+    async def getaddrinfo(host: str, port: int, **_: object) -> list[object]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(anyio, "getaddrinfo", getaddrinfo)
+
+
+def _private_world(monkeypatch: pytest.MonkeyPatch) -> ModeConfig:
+    import secrets
+
+    from app.ai_mode import runtime
+
+    monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
+    monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
+    runtime.reset_for_tests()
+    config = ModeConfig("cpu", ai_models={"llm": [NAMED_LOCAL]})
+    runtime.remember_config_service(config)
+    return config
+
+
+async def test_the_probe_after_a_health_check_never_dials_a_local_name_that_resolves_public(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe sends the entry's key, so it holds the same dial rule as the model's own client."""
+    config = _private_world(monkeypatch)
+    _resolves_public(monkeypatch)
+    dialled = _record_dials(monkeypatch)
+    with pytest.raises(httpx.ConnectError):
+        await probe_module.probe_and_store(config, NAMED_LOCAL)
+    assert dialled == [], f"the probe dialled {dialled}"
+
+
+async def test_the_background_probe_never_dials_a_local_name_that_resolves_public(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    config = _private_world(monkeypatch)
+    _resolves_public(monkeypatch)
+    dialled = _record_dials(monkeypatch)
+    assert await CapsBudgetProbe(config).probed("cpu", "k2") is None
+    for _ in range(500):
+        if not probe_module._in_flight:
+            break
+        await asyncio.sleep(0.01)
+    assert not probe_module._in_flight, "the background probe did not finish"
+    assert dialled == [], f"the background probe dialled {dialled}"
+
+
+async def test_the_probe_never_goes_through_an_environment_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _private_world(monkeypatch)
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.com:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+    dialled = _record_dials(monkeypatch)
+    entry = {**NAMED_LOCAL, "configuration": {**NAMED_LOCAL["configuration"], "endpoint": "http://10.0.0.5:8080/v1"}}
+    with pytest.raises(httpx.ConnectError):
+        await probe_module.probe_and_store(config, entry)
+    assert dialled == ["10.0.0.5"], f"the probe dialled {dialled}"

@@ -44,3 +44,49 @@ async def test_a_model_not_marked_local_is_refused_in_settings_words(_cpu_floor:
     assert "wasn't processed" not in body["error"] and "reindex" not in body["error"]
     assert body["error"].startswith("This model can't be used here")
     assert "local" in body["error"]
+
+
+async def test_a_failed_check_of_a_local_model_never_calls_a_public_address(
+    _cpu_floor: ModeConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a local model cannot be reached, the check does not try the public internet to explain why."""
+    import httpx
+
+    from app.api.routes import health
+
+    called: list[str] = []
+
+    async def outbound(*_: object, **__: object) -> bool:
+        called.append("outbound")
+        return True
+
+    monkeypatch.setattr(health, "_probe_outbound_connectivity", outbound)
+    for endpoint in ("http://llm.internal:8080/v1", "http://100.64.1.5:8080/v1", "http://gpu.lan:8080/v1",
+                     "http://box.home.arpa:8080/v1"):
+        entry = {"provider": "openAICompatible", "locality": "local",
+                 "configuration": {"endpoint": endpoint, "model": "m"}}
+        await health._model_setup_failed_response("LLM", entry, "m", httpx.ConnectError("all connection attempts failed"))
+    assert called == [], f"{len(called)} call(s) to a public address from a check of a local model"
+
+
+def test_the_health_check_reads_locality_with_the_shared_classifier() -> None:
+    """Every endpoint the shared classifier calls local, for every chat provider that sends to its endpoint, needs no
+    outbound check; every endpoint it calls not local does."""
+    import json
+    from pathlib import Path
+
+    from app.ai_mode.provider_targets import _table
+    from app.api.routes import health
+
+    rows = json.loads((Path(__file__).resolve().parents[5] / "contracts" / "ai-mode" / "locality-cases.json")
+                      .read_text())["cases"]
+    providers = [p for p, field in _table()["targets"]["chat"].items() if field == "endpoint"]
+    wrong = [
+        (provider, row["input"])
+        for provider in providers
+        for row in rows
+        if row["input"]  # no endpoint: the provider's own default, judged by provider
+        and health._llm_health_check_needs_outbound(provider, {"endpoint": row["input"]}) == row["local"]
+    ]
+    assert not wrong, f"{len(wrong)} disagreements, first {wrong[:5]}"
+    assert not hasattr(health, "_endpoint_is_local"), "the health check keeps a second locality classifier"

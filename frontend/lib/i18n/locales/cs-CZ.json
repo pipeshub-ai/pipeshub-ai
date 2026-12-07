@@ -3575,7 +3575,8 @@
           "EMBEDDING_NOT_LOCAL": "Nejprve změňte model embeddingů v nastavení embeddingů; tím se znovu indexuje.",
           "CAPS_TOO_LOW": "Místní servery modelů jsou pro tento režim příliš malé.",
           "SETTINGS_LOCKED": "Nastavení modelů AI tohoto pracovního prostoru se spravuje jinde a zde je jen pro čtení.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy."
+          "PRIVATE_ENDPOINTS_BLOCKED": "Zásada pro koncové body modelů blokuje soukromé síťové adresy.",
+          "BELOW_DEPLOYMENT_FLOOR": "Toto nasazení je nastaveno na soukromý režim, proto tento režim nelze zvolit."
         },
         "liveness": {
           "live": "Okamžitě",

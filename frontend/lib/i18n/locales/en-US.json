@@ -3439,7 +3439,8 @@
           "EMBEDDING_NOT_LOCAL": "Change the embedding model in Embedding settings first; this re-indexes.",
           "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
           "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses."
+          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses.",
+          "BELOW_DEPLOYMENT_FLOOR": "This deployment is set to a Private mode, so this mode can't be chosen."
         },
         "liveness": {
           "live": "Live",

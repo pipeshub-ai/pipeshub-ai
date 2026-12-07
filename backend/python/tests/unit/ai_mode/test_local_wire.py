@@ -403,3 +403,22 @@ async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pyte
     hold.set()
     await _warmed()
     assert calls == [False, True]
+
+
+async def test_a_call_is_salted_when_the_mode_cannot_be_read() -> None:
+    """The endpoint is local, so nothing leaves the network, but an unreadable mode may be a Private one: each call
+    carries a fresh salt, so it reuses no other conversation's prompt past the shared prefix."""
+    import re
+
+    runtime.reset_for_tests()
+    server = FakeLlama()
+    config, client = await _world("cpu", server)
+    config.fail_reads = True
+    with bind_call_context(_ctx("u1", "x")):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    assert config.reads > 0
+    assert [b["messages"][0] for b in server.bodies] == [STATIC, STATIC]
+    lines = [b["messages"][1]["content"].split("\n", 1)[0] for b in server.bodies]
+    assert all(re.fullmatch(r"<conversation id=[0-9a-f]{32}/>", line) for line in lines), lines
+    assert lines[0] != lines[1]

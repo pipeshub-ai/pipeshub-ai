@@ -3408,7 +3408,8 @@
           "EMBEDDING_NOT_LOCAL": "먼저 임베딩 설정에서 임베딩 모델을 변경하세요. 이 작업은 다시 색인합니다.",
           "CAPS_TOO_LOW": "로컬 모델 서버가 이 모드에 비해 너무 작습니다.",
           "SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다."
+          "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다.",
+          "BELOW_DEPLOYMENT_FLOOR": "이 배포는 비공개 모드로 설정되어 있어 이 모드를 선택할 수 없습니다."
         },
         "liveness": {
           "live": "즉시",
