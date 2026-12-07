@@ -207,6 +207,21 @@ def accept_turn_citations(
     return _cite_blocks(text, passages, ref_to_url), kept, removed
 
 
+# What removed citations leave: a comma or semicolon in front of other punctuation, two blanks between words.
+_ORPHAN_SEPARATOR_RE: Final = re.compile(r"[ \t]*[,;](?=[ \t]*[.,;:!?)])")
+_DOUBLE_BLANK_RE: Final = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
+
+
+def replayable_answer(text: str) -> str:
+    """An earlier answer as a later turn replays it: every citation removed (a link keeps its words unless they are
+    only a label or a number), so the model sees only this turn's ids and neither copies an old link nor reuses an old
+    id. A pure function of the stored text: the replayed history is the same bytes on every turn, so it stays cached."""
+    from app.utils.chat_helpers import CitationRefMapper
+
+    text = accept_turn_citations(text, CitationRefMapper())[0]
+    return _DOUBLE_BLANK_RE.sub(" ", _ORPHAN_SEPARATOR_RE.sub("", text))
+
+
 # Words of a claim or a block: runs of letters and digits, joined across ".,:/-" inside them ("2026-09-24", "OC-12B",
 # "92,400.00"); digit-group commas dropped so "2,400" meets "2400".
 _WORD_RE: Final = re.compile(r"[^\W_]+(?:[.,:/-][^\W_]+)*")
@@ -337,5 +352,5 @@ def settled_for_stream(text: str) -> str:
 
 __all__ = [
     "ShownPassage", "accept_turn_citations", "block_index_of_url", "evidence_text", "passages_from_units", "render_doc",
-    "settled_for_stream",
+    "replayable_answer", "settled_for_stream",
 ]

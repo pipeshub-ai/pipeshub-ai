@@ -1,6 +1,7 @@
 """Earlier turns of a Private-mode chat, as the model receives them.
 
-Only questions and answers are replayed, exactly as Node's history gives them. Node's per-viewer filter has already
+Only questions and answers are replayed, as Node's history gives them less the answers' citations
+(`evidence.replayable_answer`: an earlier turn's links are no valid citation now, and a model copies their form). Node's per-viewer filter has already
 decided which answers this sender may be given (an answer a reader may not see arrives emptied or left out), and that
 filter is the only source of history: nothing here widens it. Nothing else of an earlier turn is replayed: no
 evidence, tool calls or results, attachment text or notes. Each turn's evidence is retrieved again for the person
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.core.messages import AssistantMessage, Message, UserMessage
+from app.agents.chat_modes.evidence import replayable_answer
 from app.ai_mode.tokens import estimate_tokens
 from app.modules.agents.qna.turn_outcome import UNANSWERED_ANSWER, replayed_answer
 
@@ -52,7 +54,7 @@ def _turns(previous_conversations: Sequence[Mapping[str, Any]]) -> list[_Turn]:
                 turns.append(_Turn(open_question, UNANSWERED_ANSWER))
             open_question = content
         elif role == "bot_response" and open_question is not None:
-            answer = replayed_answer(content, row.get("status"))
+            answer = replayed_answer(replayable_answer(content), row.get("status"))
             turns.append(_Turn(open_question, answer or UNANSWERED_ANSWER))
             open_question = None
         # Every other row (a note, a quote, tool results on a row) is not replayed in a Private mode.

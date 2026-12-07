@@ -200,7 +200,10 @@ class TestTurnThree:
         assert "SECRET-TOOL-OUTPUT" not in sent and "ATTACHED-NAME" not in sent
         humans = _humans(model.calls[0])
         assert humans[:2] == [KIT_Q1, KIT_Q2]
-        assert [_text(m) for m in model.calls[0] if m.type == "ai"] == [history[1]["content"], history[3]["content"]]
+        # Earlier answers come back without the citation links Node stored: none of them is citable in this turn.
+        assert [_text(m) for m in model.calls[0] if m.type == "ai"] == [
+            history[1]["content"].rsplit(" [1](", 1)[0], history[3]["content"].rsplit(" [1](", 1)[0],
+        ]
         assert humans[-1].startswith(f"{KIT_Q3}\n\n<doc id=")
 
     async def test_a_follow_up_searches_with_this_question_then_the_previous_turn(self) -> None:

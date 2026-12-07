@@ -40,7 +40,7 @@ class TestOnlyQuestionsAndAnswers:
             {"role": "room_note", "content": "Quoting the HR file: salary bands ..."},
         ]
         messages = private_history_messages(rows, history_tokens=None, history_low_tokens=None)
-        assert _texts(messages) == [("UserMessage", "Read the HR file"), ("AssistantMessage", f"Done [1]({_LINK}).")]
+        assert _texts(messages) == [("UserMessage", "Read the HR file"), ("AssistantMessage", "Done.")]
         assert "Salary" not in str(_texts(messages)) and "HR bands" not in str(_texts(messages))
 
     def test_an_answer_nodes_filter_emptied_stays_empty_of_content(self) -> None:
@@ -136,3 +136,32 @@ class TestCacheGateShape:
             starts = [kept_from(_turns(rows[: 2 * n]), budget_high, budget_low) for n in range(1, 31)]
             cuts = sum(1 for a, b in zip(starts, starts[1:], strict=False) if a != b)
             assert cuts <= 30 // 3, (words, cuts)
+
+
+class TestCitationsOfEarlierTurns:
+    """An earlier answer is replayed without its citations: Node stores them as numbered links to blocks, and a small
+    model copied that form into the new answer, where no link of an earlier turn is a valid citation, so the answer
+    ended with none. Only this turn's evidence ids are shown."""
+
+    def test_numbered_links_labels_runs_and_old_ids_are_removed_and_other_link_words_stay(self) -> None:
+        answer = (
+            f"It is EUR 145 each [1]({_LINK}). See [the price list]({_LINK}) and the runbook [2]({_LINK}), "
+            f"[3]({_LINK}). Battery [source]({_LINK}) and [ref4] or ref5 too."
+        )
+        [_, replayed] = private_history_messages(_turn("Cost?", answer), history_tokens=None, history_low_tokens=None)
+        assert extract_text(replayed) == (
+            "It is EUR 145 each. See the price list and the runbook. Battery and or too."
+        )
+
+    def test_the_replayed_answer_is_the_same_bytes_on_every_later_turn(self) -> None:
+        rows = [*_turn("Q1?", f"A1 [1]({_LINK})."), *_turn("Q2?", f"A2 [1]({_LINK}), [2]({_LINK}).")]
+        at_turn_2 = private_history_messages(rows[:2], history_tokens=1200, history_low_tokens=400)
+        at_turn_3 = private_history_messages(rows, history_tokens=1200, history_low_tokens=400)
+        assert _texts(at_turn_3[:2]) == _texts(at_turn_2) == [("UserMessage", "Q1?"), ("AssistantMessage", "A1.")]
+        assert extract_text(at_turn_3[3]) == "A2."
+
+    def test_a_failed_turns_marker_follows_the_cleaned_answer(self) -> None:
+        [_, replayed] = private_history_messages(
+            _turn("One?", f"Partial [1]({_LINK})", status="failed"), history_tokens=None, history_low_tokens=None,
+        )
+        assert extract_text(replayed).startswith("Partial\n\n") and _LINK not in extract_text(replayed)
