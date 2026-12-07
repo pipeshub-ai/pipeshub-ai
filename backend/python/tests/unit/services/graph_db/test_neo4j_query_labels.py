@@ -110,7 +110,7 @@ def test_the_scan_sees_the_provider_queries() -> None:
 
 def test_the_listing_state_labels_are_read_from_their_writers() -> None:
     assert _listing_state_labels() == {
-        "KhDeleted", "KhHidesChildren", "KhPlaceholder", "KhFolder", "KhInherits", "KhMultiParent", "KhScopeMeta",
+        "KhDeleted", "KhHidesChildren", "KhPlaceholder", "KhFolder", "KhInherits", "KhMultiParent", "KhScopeMeta", "RecordWaiting",
     }
 
 

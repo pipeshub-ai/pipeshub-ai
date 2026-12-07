@@ -6,7 +6,18 @@ operational knowledge about real-world GitHub REST/Search API limits. Do not
 change them without reading those comments first.
 """
 
+from enum import Enum
+
 from app.config import file_types
+
+
+class ReindexSkip(Enum):
+    """A reindex check's answer for a record that must not be re-queued this round."""
+
+    SKIP = "skip"
+
+
+REINDEX_SKIP = ReindexSkip.SKIP
 
 # ---------------------------------------------------------------------------
 # Rate limiting

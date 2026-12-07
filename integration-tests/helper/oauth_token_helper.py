@@ -128,13 +128,7 @@ async def _write_credentials_to_redis(
         existing_config: dict = {}
         raw = await client.get(redis_key)
         if raw:
-            try:
-                encrypted_str = json.loads(raw.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RuntimeError(
-                    f"Existing Redis KV config for connector {connector_id!r} is not valid JSON. "
-                    "Aborting to prevent data loss."
-                ) from exc
+            encrypted_str = _stored_ciphertext(raw, "Redis", connector_id)
             try:
                 existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
             except Exception as exc:
@@ -166,6 +160,27 @@ async def _write_credentials_to_redis(
         await client.aclose()
 
     logger.info("Wrote OAuth credentials to Redis for connector %s", connector_id)
+
+
+def _stored_ciphertext(raw: bytes, store: str, connector_id: str) -> str:
+    """The encrypted text of a stored config. The app now keeps it as its own text (iv:ciphertext:tag); entries written
+    before that hold it JSON-encoded, with the quotes. Both forms are read, as the app reads them."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(
+            f"Existing {store} KV config for connector {connector_id!r} is not text. Aborting to prevent data loss."
+        ) from exc
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(value, str):
+        return value
+    raise RuntimeError(
+        f"Existing {store} KV config for connector {connector_id!r} is not an encrypted value. "
+        "Aborting to prevent data loss."
+    )
 
 
 def _write_credentials_to_etcd(
@@ -212,13 +227,7 @@ def _write_credentials_to_etcd(
     existing_config: dict = {}
     raw, _ = client.get(path)
     if raw:
-        try:
-            encrypted_str = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise RuntimeError(
-                f"Existing etcd KV config for connector {connector_id!r} is not valid JSON. "
-                "Aborting to prevent data loss."
-            ) from exc
+        encrypted_str = _stored_ciphertext(raw, "etcd", connector_id)
         try:
             existing_config = json.loads(_decrypt(key_bytes, encrypted_str))
         except Exception as exc:
