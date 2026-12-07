@@ -229,7 +229,8 @@ function UsersPageContent() {
       // Restore profile panel when navigating directly to ?panel=profile&userId=xxx
       const pendingId = pendingProfileUserIdRef.current;
       if (pendingId) {
-        const match = result.users.find((u) => u.userId === pendingId);
+        // Not on this page (the list holds 25, or a search left from before narrows it): look the person up.
+        const match = result.users.find((u) => u.userId === pendingId) ?? (await UsersApi.findListedUser(pendingId));
         if (match) openProfilePanel(match);
         // Always clear so subsequent fetches don't re-open
         pendingProfileUserIdRef.current = null;
