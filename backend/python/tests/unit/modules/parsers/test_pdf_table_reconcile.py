@@ -720,16 +720,16 @@ def test_a_not_table_box_drops_only_the_legacy_tables_it_mostly_covers() -> None
 def test_a_not_table_box_never_drops_a_table_another_box_accepted() -> None:
     from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
 
-    # a ruled table reaching past its model box, and a list box beside it that covers 60 % of the table's overhang
+    # a ruled table reaching past its model box, and a list box over most of it (85 % of the table is in the box)
     legacy = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 130, 100), table_grid=[["a", "b"], ["c", "d"]])
     table = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 130, 100), table_grid=[["a", "b"], ["c", "d"]],
                          from_evidence=True)
     ruled = tr.Decision((0, 0, 100, 100), "ruled", [table])
-    a_list = tr.Decision((100, 0, 150, 100), "not_table", not_table="list")
+    a_list = tr.Decision((20, 0, 150, 100), "not_table", not_table="list")
     for decisions in ([ruled, a_list], [a_list, ruled]):
         out, suppressed = tr.apply([legacy], decisions)
         assert out == [table], [d.kind for d in decisions]
-        assert suppressed == [(100, 0, 150, 100)]
+        assert suppressed == [(20, 0, 150, 100)]
 
 
 def test_overlapping_evidence_tables_keep_the_stronger_evidence_whatever_the_order() -> None:
