@@ -372,7 +372,7 @@ def _capped(info: dict, cap_kb: int | None) -> dict:
 
 class TestStoredVectors:
     def test_unvacuumed_vectors_count_for_the_quantized_copy_and_the_graph(self) -> None:
-        fp = collection_footprint("records", SWE_LITE, SWE_LITE_STORED)
+        fp = collection_footprint("records", SWE_LITE, {"dense": SWE_LITE_STORED})
         base = collection_footprint("records", SWE_LITE)
         assert fp.quantized_vectors_bytes == SWE_LITE_STORED * 768
         assert base.quantized_vectors_bytes == 1227659 * 768
@@ -382,23 +382,31 @@ class TestStoredVectors:
         assert fp.payload_index_bytes == base.payload_index_bytes
 
     def test_fewer_stored_than_points_never_lowers_the_estimate(self) -> None:
-        assert collection_footprint("records", SWE_LITE, 10).quantized_vectors_bytes == 1227659 * 768
+        assert collection_footprint("records", SWE_LITE, {"dense": 10}).quantized_vectors_bytes == 1227659 * 768
 
+
+    def test_each_dense_vector_counts_its_own_stored_vectors(self) -> None:
+        info = copy.deepcopy(SWE_LITE)
+        dense = info["config"]["params"]["vectors"]["dense"]
+        info["config"]["params"]["vectors"] = {"a": dense, "b": dense}
+        fp = collection_footprint("records", info, {"a": 1_300_000, "b": 1_250_000})
+        assert fp.quantized_vectors_bytes == (1_300_000 + 1_250_000) * 768
+        assert fp.full_vector_bytes == (1_300_000 + 1_250_000) * 3072 * 2
 
 class TestLargestMerge:
     def test_a_capped_collection_merges_at_most_its_cap(self) -> None:
-        fp = collection_footprint("records", _capped(SWE_LITE, 300_000), SWE_LITE_STORED)
+        fp = collection_footprint("records", _capped(SWE_LITE, 300_000), {"dense": SWE_LITE_STORED})
         assert largest_merge_bytes(fp, cores=4) == 300_000 * 1024
 
     def test_uncapped_follows_the_cpu_count(self) -> None:
-        fp = collection_footprint("records", SWE_LITE, SWE_LITE_STORED)
+        fp = collection_footprint("records", SWE_LITE, {"dense": SWE_LITE_STORED})
         assert largest_merge_bytes(fp, cores=4) == 4 * UNCAPPED_SEGMENT_BYTES_PER_CORE
         assert largest_merge_bytes(fp, cores=None) == UNCAPPED_SEGMENT_BYTES_PER_CORE
 
     def test_a_merge_is_never_larger_than_the_collection(self) -> None:
         small = _capped(SWE_LITE, 300_000)
         small["points_count"] = 1000
-        fp = collection_footprint("records", small, 1000)
+        fp = collection_footprint("records", small, {"dense": 1000})
         assert largest_merge_bytes(fp, cores=4) == 1000 * 3072 * 2
 
 
@@ -406,7 +414,7 @@ class TestWriteVerdict:
     def _report(self, cap_kb: int | None, limit_gib: float) -> VectorDBMemoryReport:
         return assess_memory(
             {"records": _capped(SWE_LITE, cap_kb)}, configured_limit_bytes=int(limit_gib * GIB),
-            host_ram_bytes=None, cores=4, stored_vectors={"records": SWE_LITE_STORED},
+            host_ram_bytes=None, cores=4, stored_vectors={"records": {"dense": SWE_LITE_STORED}},
         )
 
     def test_uncapped_at_four_gib_is_short_for_writes_and_the_cap_is_recommended(self) -> None:
@@ -433,6 +441,28 @@ class TestWriteVerdict:
         report = self._report(300_000, 3.7)
         assert report.write_status == STATUS_INSUFFICIENT
         assert report.recommendation is None
+
+    def test_a_hosts_ram_alone_recommends_nothing(self) -> None:
+        # Only the host's RAM is known: it can prove a shortfall, never that the capped figure fits.
+        report = assess_memory(
+            {"records": SWE_LITE}, configured_limit_bytes=None, host_ram_bytes=4 * GIB,
+            cores=4, stored_vectors={"records": {"dense": SWE_LITE_STORED}},
+        )
+        assert report.write_status == STATUS_INSUFFICIENT
+        assert report.recommendation is None
+
+    def test_a_cluster_node_keeps_the_unvacuumed_vectors_it_holds(self) -> None:
+        # Two shards on two nodes: the node holds half the 1.23M points but 1.33M / 2 + more stored locally.
+        info = copy.deepcopy(SWE_LITE)
+        info["config"]["params"]["shard_number"] = 2
+        local = 700_000
+        report = assess_memory(
+            {"records": info}, configured_limit_bytes=16 * GIB, host_ram_bytes=None, nodes=2,
+            cores=4, stored_vectors={"records": {"dense": local}},
+        )
+        (fp,) = report.collections
+        assert fp.stored_vectors == local * 2  # collection scale, halved again by the node's share
+        assert fp.quantized_vectors_bytes * 0.5 == local * 768
 
     def test_without_a_known_limit_writing_is_unknown_too(self) -> None:
         report = assess_memory({"records": SWE_LITE}, configured_limit_bytes=None, host_ram_bytes=None)

@@ -116,12 +116,16 @@ indexing governor slows everything down.
 The report judges this on its own, as `writeStatus` / `write_status`, from
 `writeNeededBytes` / `write_needed_bytes`: the search figure above plus the
 vectors of the largest merge, which is the collection's segment cap
-(`max_segment_size`) or, without one, about 200 MB per Qdrant CPU. Points deleted
-but not yet vacuumed still hold their quantized vector and graph links, so the
-quantized copy and the graph are counted for every stored vector when Qdrant's
-telemetry gives the count. The search verdict (`status`) is unchanged: a
+(`max_segment_size`) or, without one, about 200 MB per Qdrant CPU. The CPU count
+comes from Qdrant's telemetry and is read when Qdrant starts; without it the
+estimate assumes one CPU (about 200 MB), which can understate a larger Qdrant's
+merges, never overstate them. The search verdict (`status`) keeps its rules: a
 deployment that rarely indexes can be fine for search and short only during a
-large sync.
+large sync. Its figure can still rise: points deleted but not yet vacuumed hold
+their quantized vector and graph links, so the quantized copy and the graph are
+now counted for every stored vector (per dense vector name, from the answering
+node's telemetry), which can turn `status` from `ok` to `insufficient` while
+many deleted vectors wait for vacuum.
 
 Measured on a collection with 1.23M points (1.33M stored 3072-dim float16
 vectors, TurboQuant 2-bit pinned) at 4 CPU / 4 GiB:
@@ -132,8 +136,11 @@ vectors, TurboQuant 2-bit pinned) at 4 CPU / 4 GiB:
 | 300000 KB | 3.6 GiB | 3.9 GiB | 0.1 GiB read back; same search results |
 
 When indexing would not fit only because merges are uncapped, and the cap
-PipesHub creates new collections with (300000 KB, `QDRANT_MAX_SEGMENT_SIZE_KB`)
-would fit, `recommendation` is `cap_segments`. An existing collection gets the cap
+PipesHub creates new collections with (300000 KB, `QDRANT_MAX_SEGMENT_SIZE_KB`,
+which needs [#7478](https://github.com/pipeshub-ai/pipeshub-ai/pull/7478)) can be
+shown to fit, `recommendation` is `cap_segments`. With only the host's RAM known
+the report recommends nothing: that figure can show a shortfall, never that the
+capped one fits. An existing collection gets the cap
 from the storage reconcile (`VECTOR_STORAGE_RECONCILE_ENABLED`):
 [qdrant-search-tuning.md](qdrant-search-tuning.md).
 
@@ -224,7 +231,9 @@ With telemetry on, the same figures are gauges:
 `pipeshub_vector_db_memory_available_bytes` (labelled with its `source`),
 `pipeshub_vector_db_memory_points`, `pipeshub_vector_db_memory_insufficient`
 (1 while short), `pipeshub_vector_db_memory_write_needed_bytes` and
-`pipeshub_vector_db_memory_write_insufficient` (1 while indexing would not fit),
+`pipeshub_vector_db_memory_write_insufficient` (1 while `write_status` is
+`insufficient`; 0 for `ok` and also for `unknown` or an index under 1 GiB, so 0
+alone does not prove indexing fits),
 each labelled with the `store`.
 
 ## Write-ahead log

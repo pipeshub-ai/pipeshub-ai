@@ -542,8 +542,8 @@ class CollectionMemoryFootprint:
     original_vectors_bytes: int = 0
     # Dense vectors the segments hold: the points, plus deleted ones not yet vacuumed when telemetry tells.
     stored_vectors: int = 0
-    # Bytes of one point's full-precision dense vectors, and the collection's segment cap (None: Qdrant's choice).
-    full_vector_bytes_per_point: int = 0
+    # Bytes of the stored full-precision dense vectors, and the collection's segment cap (None: Qdrant's choice).
+    full_vector_bytes: int = 0
     max_segment_size_kb: int | None = None
 
     @property

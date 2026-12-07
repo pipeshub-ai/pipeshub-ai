@@ -112,7 +112,11 @@ from app.services.vector_db.models import (
 from app.services.vector_db.qdrant import layout_tuning
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
-from app.services.vector_db.qdrant.memory_sizing import assess_memory, parse_memory_size
+from app.services.vector_db.qdrant.memory_sizing import (
+    assess_memory,
+    named_dense_vectors,
+    parse_memory_size,
+)
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
     MAX_TIE_READ,
@@ -149,21 +153,24 @@ _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
 
 
-def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, int]:
-    """Dense vectors each collection's local shards hold, from telemetry (``num_vectors_by_name``), by collection."""
-    out: dict[str, int] = {}
+def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, dict[str, int]]:
+    """Per collection, the vectors each dense vector name holds on this node's local shards (``num_vectors_by_name``)."""
+    out: dict[str, dict[str, int]] = {}
     for collection in ((telemetry.get("collections") or {}).get("collections") or []):
         name = collection.get("id") if isinstance(collection, Mapping) else None
         if name not in infos:
             continue
-        vectors = (((infos[name].get("config") or {}).get("params") or {}).get("vectors")) or {}
-        names = [""] if "size" in vectors else [k for k, v in vectors.items() if isinstance(v, Mapping) and "size" in v]
-        total = 0
-        for shard in collection.get("shards") or []:
-            by_name = ((shard or {}).get("local") or {}).get("num_vectors_by_name") or {}
-            total += sum(int(by_name.get(n) or 0) for n in names)
-        if total:
-            out[name] = total
+        params = (infos[name].get("config") or {}).get("params") or {}
+        counts: dict[str, int] = {}
+        for vector_name, _ in named_dense_vectors(params):
+            total = sum(
+                int((((shard or {}).get("local") or {}).get("num_vectors_by_name") or {}).get(vector_name) or 0)
+                for shard in collection.get("shards") or []
+            )
+            if total:
+                counts[vector_name] = total
+        if counts:
+            out[name] = counts
     return out
 
 
