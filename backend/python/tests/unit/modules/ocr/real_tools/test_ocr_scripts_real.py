@@ -1,8 +1,8 @@
 """The CPU chain on real Latin layouts, with the real engines: every word kept and nothing marked unread.
 
 Mixed-case words (brand names, code identifiers), short lines of units and amounts, and two-column pages are where a
-change to the chain's script routing has lost or duplicated Latin text. A page in a script no engine reads is left
-unread with its reason.
+change to the chain's script routing has lost or duplicated Latin text. A page with text in a script no engine reads
+keeps all of it and is listed as partly read, with its reason.
 
 The scans are drawn in DejaVu Sans (Latin, Greek and Cyrillic glyphs), which the CI runner has.
 """
@@ -122,7 +122,17 @@ async def test_short_lines_units_amounts_and_columns_are_all_kept_once(font: str
         assert len(text.split()) <= len(_truth(lines).split()), text  # nothing read twice
 
 
-async def test_a_line_in_a_script_no_engine_reads_leaves_the_page_unread_with_its_reason(font: str) -> None:
-    text, unread = await _read(_scan(["Протокол заседания комиссии"], font, None))
+@pytest.mark.parametrize(
+    "lines",
+    [["Протокол заседания комиссии"], ["Журнал"], ["Pump station 14 maintenance", "Журнал обслуживания насосной станции"],
+     ["Quarterly service report for station 9", "Отчёт о проверке оборудования"]],
+    ids=["one-line", "one-word", "latin-and-cyrillic", "latin-and-plain-looking-cyrillic"],
+)
+async def test_a_page_with_a_script_no_engine_reads_keeps_all_its_text_and_is_partial(font: str, lines: list[str]) -> None:
+    """The second engine never removes text: OnnxTR's read stays (garbage for the Cyrillic, the Latin word for word)
+    and the page is listed as partly read, with its reason."""
+    text, unread = await _read(_scan(lines, font, None))
 
-    assert (text, unread) == ("", {1: "unsupported_script"})
+    assert text and unread == {1: "unsupported_script"}, text
+    for latin in (line for line in lines if line.isascii()):
+        assert latin in text.split("\n"), text

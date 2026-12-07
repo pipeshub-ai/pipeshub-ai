@@ -390,3 +390,23 @@ async def test_a_page_with_cyrillic_keeps_all_onnxtr_text_and_is_partial(lines, 
     assert engines.calls == [("onnxtr", [1]), ("rapidocr", [1])]
     assert result.pages[0].text == first.text
     assert dict(result.unread) == {1: reason} and result.failed_pages == ()
+
+
+
+async def test_a_line_with_one_look_alike_word_the_reread_found_nothing_for_marks_the_page() -> None:
+    """A confident page with a Russian line OnnxTR read as mostly plain Latin ("OTYêT O nposepke 06opyRosaHMR"): it is
+    re-read because of the one look-alike word, keeps all its text, and is partial."""
+    first = OcrPage(1, (_at(0, "Quarterly service report for station 9"), _at(1, "OTYêT O nposepke 06opyRosaHMR")))
+    engines = Engines(latin={1: first}, other={1: OcrPage(1, (_at(0, "Quarterly service report for station 9"),))})
+
+    result = await _chain(engines).recognize(b"%PDF", [1], timeout_s=60)
+
+    assert engines.calls == [("onnxtr", [1]), ("rapidocr", [1])]
+    assert result.pages[0].text == first.text
+    assert dict(result.unread) == {1: "unsupported_script"}
+
+
+@pytest.mark.parametrize("token", LATIN_TOKENS)
+def test_a_latin_page_with_a_name_or_unit_is_not_re_read(token: str) -> None:
+    page = OcrPage(1, (_at(0, f"Noise 40 {token} at the station"),))
+    assert pages_in_other_scripts(OcrResult(LATIN_ID, (page,)), 0.85) == []

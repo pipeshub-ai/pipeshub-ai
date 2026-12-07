@@ -105,6 +105,12 @@ def looks_alike(words: Sequence[OcrWord]) -> bool:
     return 2 * sum(_odd_word(t) for t in texts) > len(texts)
 
 
+def _suspect(line: OcrLine) -> bool:
+    """A line that may hold OnnxTR's Latin look-alikes of another script: mostly look-alike words, or any one of them
+    ("OTYêT O nposepke 06opyRosaHMR"). Only ever routes a re-read or marks a page; it never removes the line."""
+    return looks_alike(line.words) or any(_odd_word(w.text) for w in line.words)
+
+
 def line_script(line: OcrLine) -> str | None:
     return dominant_script(line.text, MIN_LINE_LETTERS)
 
@@ -152,7 +158,7 @@ def merge_page(first: OcrPage, reread: OcrPage) -> tuple[OcrPage, str | None]:
             replaced.setdefault(weaker[0], []).append(line)
             gone.update(weaker[1:])
     for own in first.lines:
-        if looks_alike(own.words) and not any(_same_line(own, line) for line in reread.lines):
+        if _suspect(own) and not any(_same_line(own, line) for line in reread.lines):
             reason = "unsupported_script"
     lines: list[OcrLine] = []
     for index, own in enumerate(first.lines):
@@ -215,7 +221,7 @@ def pages_in_other_scripts(result: OcrResult, threshold: float) -> list[int]:
     out = []
     for page in result.pages:
         confidence = mean_confidence(page)
-        if (confidence is not None and confidence < threshold) or any(looks_alike(line.words) for line in page.lines):
+        if (confidence is not None and confidence < threshold) or any(_suspect(line) for line in page.lines):
             out.append(page.page_number)
     return out
 
@@ -257,7 +263,7 @@ def merged(
 
 def _without_reread(first: OcrPage, threshold: float) -> str:
     """Why a page sent to the re-read, which could not read it, is only partly read."""
-    return "unsupported_script" if any(looks_alike(line.words) for line in first.lines) else "low_confidence"
+    return "unsupported_script" if any(_suspect(line) for line in first.lines) else "low_confidence"
 
 
 class CpuOcrProvider:
