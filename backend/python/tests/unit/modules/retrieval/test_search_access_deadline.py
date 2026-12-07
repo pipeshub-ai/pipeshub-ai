@@ -508,9 +508,11 @@ async def test_hung_post_vector_check_access_cleanup_returns_503_before_route_de
 
     try:
         with deadline_mod.deadline_after(15.0):
-            result = await settle(_search(service))
+            async with asyncio.timeout(15.0):
+                result = await settle(_search(service))
         assert result["status_code"] == 503
         assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert not allow_cleanup.is_set()
         assert len(deadline_mod._DETACHED_TIMED_OUT_TASKS) == 1
         await asyncio.sleep(0)
         assert cleanup_started.is_set()
@@ -543,9 +545,11 @@ async def test_hung_pre_vector_access_cleanup_returns_503_before_route_deadline(
 
     try:
         with deadline_mod.deadline_after(15.0):
-            result = await settle(_search(service))
+            async with asyncio.timeout(15.0):
+                result = await settle(_search(service))
         assert result["status_code"] == 503
         assert result["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+        assert not allow_cleanup.is_set()
         assert len(mod._BACKGROUND_ACCESS_TASKS) == 1
         await asyncio.sleep(0)
         assert cleanup_started.is_set()
@@ -598,3 +602,220 @@ async def test_end_turn_does_not_block_on_hung_optional_notice_lookup(
             await asyncio.sleep(0)
         assert mod._BACKGROUND_NOTICE_TASKS == set()
         assert turn_memo._DETACHED_TURN_TASKS == set()
+
+
+async def test_narrowing_later_chunks_and_fusion_get_fresh_access_budget(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "15.0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    plan = VectorNarrowing(key="virtualRecordId", values=["v1", "v2"], chunks=[["c1"], ["c2"]])
+    records_by_key = {
+        "rec1": dict(_RECORD),
+        "rec2": {**_RECORD, "_key": "rec2", "id": "rec2", "virtualRecordId": "vr2"},
+    }
+    service.graph_provider.get_records_by_record_ids = AsyncMock(
+        side_effect=lambda ids, _org: [records_by_key[i] for i in ids if i in records_by_key],
+    )
+    container_timeouts: list[float | None] = []
+    check_timeouts: list[float | None] = []
+
+    async def containers_with_timeout(*_args: object, timeout: float | None = None, **_kwargs: object) -> AccessibleContainers:
+        container_timeouts.append(timeout)
+        return AccessibleContainers(app_ids=frozenset({"app1"}))
+
+    async def check_with_timeout(*_args: object, virtual_record_ids=(), timeout: float | None = None, **_kwargs: object) -> AccessCheck:
+        check_timeouts.append(timeout)
+        vrids = list(virtual_record_ids)
+        granted_vrids = {v: ("rec1" if v == "vr1" else "rec2") for v in vrids if v in ("vr1", "vr2")}
+        return AccessCheck(node_ids=frozenset(granted_vrids.values()), records_by_vrid=granted_vrids)
+
+    vector_calls = 0
+
+    async def vector_by_chunk(*_args: object, **_kwargs: object) -> list[list[SimpleNamespace]]:
+        nonlocal vector_calls
+        vector_calls += 1
+        if vector_calls == 1:
+            now[0] += 17.0  # Spend past Chunk 1's 15s access deadline while 13s remain for narrowing.
+            return [[_point("vr1")]]
+        if vector_calls == 2:
+            p2 = _point("vr2")
+            p2.payload["metadata"]["recordId"] = "rec2"
+            return [[p2]]
+        return [[_point("vr1")]]
+
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=containers_with_timeout)
+    service.graph_provider.check_access = AsyncMock(side_effect=check_with_timeout)
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=vector_by_chunk)
+
+    with (
+        deadline_mod.deadline_after(50.0),
+        patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+    ):
+        result = await service.search_with_filters(
+            queries=["how do I roll back"],
+            user_id="u1",
+            org_id="o1",
+            filter_groups={"projectApps": ["app1"]},
+        )
+
+    assert result["status"] == Status.SUCCESS.value
+    assert len(container_timeouts) == 3
+    assert len(check_timeouts) == 3
+    assert container_timeouts[1] == pytest.approx(13.0 * 0.4)
+    assert container_timeouts[2] == pytest.approx(13.0 * 0.4)
+    assert all(t is not None and 0 < t <= 13.0 for t in check_timeouts[1:])
+
+
+async def test_narrowing_preserves_verified_chunks_and_marks_incomplete_when_time_runs_out_between_passes(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "15.0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    plan = VectorNarrowing(key="virtualRecordId", values=["v1", "v2", "v3"], chunks=[["c1"], ["c2"], ["c3"]])
+    records_by_key = {
+        "rec1": dict(_RECORD),
+        "rec2": {**_RECORD, "_key": "rec2", "id": "rec2", "virtualRecordId": "vr2"},
+    }
+
+    async def records_and_expire_after_chunk2(ids: list[str], _org: str) -> list[dict[str, object]]:
+        if "rec2" in ids:
+            now[0] += 16.0  # Exhaust 30s narrowing window after Chunk 2 verifies, before Chunk 3 starts.
+        return [records_by_key[i] for i in ids if i in records_by_key]
+
+    service.graph_provider.get_records_by_record_ids = AsyncMock(side_effect=records_and_expire_after_chunk2)
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"})),
+    )
+
+    async def check_by_vrid(*_args: object, virtual_record_ids=(), **_kwargs: object) -> AccessCheck:
+        granted = {v: ("rec1" if v == "vr1" else "rec2") for v in virtual_record_ids if v in ("vr1", "vr2")}
+        return AccessCheck(node_ids=frozenset(granted.values()), records_by_vrid=granted)
+
+    service.graph_provider.check_access = AsyncMock(side_effect=check_by_vrid)
+
+    calls = 0
+
+    async def chunks_until_deadline(*_args: object, **_kwargs: object) -> list[list[SimpleNamespace]]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            now[0] += 15.0  # Chunk 1 finishes inside 30s narrowing window.
+            return [[_point("vr1")]]
+        p2 = _point("vr2")
+        p2.payload["metadata"]["recordId"] = "rec2"
+        return [[p2]]
+
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=chunks_until_deadline)
+
+    with (
+        deadline_mod.deadline_after(50.0),
+        patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+    ):
+        result = await service.search_with_filters(
+            queries=["how do I roll back"],
+            user_id="u1",
+            org_id="o1",
+            filter_groups={"projectApps": ["app1"]},
+        )
+
+    assert result["status"] == Status.SUCCESS.value
+    assert result["narrowingIncomplete"] is True
+    assert len(result["searchResults"]) == 2
+    assert mock_vector_db_service.query_nearest_points.await_count == 2
+
+    # Also verify a later chunk whose access budget runs out as narrowing expires keeps verified Chunk 1 hits.
+    now[0] = 100.0
+    calls = 0
+    service.graph_provider.get_records_by_record_ids = AsyncMock(
+        side_effect=lambda ids, _org: [records_by_key[i] for i in ids if i in records_by_key],
+    )
+
+    async def expire_inside_chunk2_vector(*_args: object, **_kwargs: object) -> list[list[SimpleNamespace]]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            now[0] += 15.0
+            return [[_point("vr1")]]
+        now[0] += 16.0  # Expires remaining narrowing time right before Chunk 2 post-vector access check.
+        p2 = _point("vr2")
+        p2.payload["metadata"]["recordId"] = "rec2"
+        return [[p2]]
+
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=expire_inside_chunk2_vector)
+    with (
+        deadline_mod.deadline_after(50.0),
+        patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=plan)),
+    ):
+        expired = await service.search_with_filters(
+            queries=["how do I roll back"],
+            user_id="u1",
+            org_id="o1",
+            filter_groups={"projectApps": ["app1"]},
+        )
+
+    assert expired["status"] == Status.SUCCESS.value
+    assert expired["narrowingIncomplete"] is True
+    assert len(expired["searchResults"]) == 1
+
+
+async def test_search_lexical_unscoped_container_hits_forward_timeout_to_check_access(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.org_context import for_org
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "2.5")
+    service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
+    provider = Neo4jProvider(logger=logging.getLogger("test.neo4j"), config_service=MagicMock())
+    seen_check_calls: list[tuple[str, str, float | None, object]] = []
+
+    async def fake_check_access(
+        user_key: str,
+        org_id: str,
+        *,
+        connector_ids: object = None,
+        timeout: float | None = None,
+        **_kwargs: object,
+    ) -> AccessCheck:
+        seen_check_calls.append((user_key, org_id, timeout, connector_ids))
+        return AccessCheck(node_ids=frozenset({"rec1"}), records_by_vrid={"vr1": "rec1"})
+
+    provider.get_org_apps = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "id": "uk1"})  # type: ignore[method-assign]
+    provider.get_accessible_containers = AsyncMock(  # type: ignore[method-assign]
+        return_value=AccessibleContainers(
+            app_ids=frozenset({"app1"}),
+            scope_connector_ids=frozenset({"app1"}),
+        ),
+    )
+    provider.check_access = AsyncMock(side_effect=fake_check_access)  # type: ignore[method-assign]
+    service.graph_provider = provider
+    service._lexical_legs = AsyncMock(return_value=[(None, "rollback")])  # type: ignore[method-assign]
+    service._lexical_fan_out = AsyncMock(return_value=([("records", [[_point("vr1")]])], 0))  # type: ignore[method-assign]
+
+    with for_org("o1", job="t"):
+        result = await service.search_lexical(
+            ["rollback"], user_id="u1", org_id="o1", filter_groups={"apps": ["app1"]},
+        )
+
+    assert len(result.hits) == 1 and [h.virtual_record_id for h in result.hits[0]] == ["vr1"]
+    assert len(seen_check_calls) == 1
+    user_key, org_id, timeout_used, connector_ids = seen_check_calls[0]
+    assert (user_key, org_id) == ("uk1", "o1")
+    assert connector_ids == frozenset({"app1"})
+    assert timeout_used is not None and 0 < timeout_used <= 2.5

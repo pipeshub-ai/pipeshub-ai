@@ -18,6 +18,7 @@ import functools
 import io
 import json
 import re
+import sys
 import tokenize
 from collections.abc import Iterator
 from pathlib import Path
@@ -32,7 +33,12 @@ from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
 # REST paths of the Salesforce API, not key-value keys
-NOT_KEYS = ("app/sources/external/salesforce/", "app/sources/client/salesforce/", "app/connectors/sources/salesforce/")
+NOT_KEYS = (
+    "app/sources/external/salesforce/",
+    "app/sources/client/salesforce/",
+    "app/connectors/sources/salesforce/",
+    "app/ee/permission_sync/salesforce",
+)
 
 # the role each service connects as (process_monitor.sh: its own login when set; the configuration-only services use the kv login)
 SERVICES = {
@@ -308,6 +314,30 @@ def test_the_scan_finds_the_keys_it_must():
               "state:lease:", "/migrations/etcd_to_redis"):
         assert k in keys, k
     assert not any(k.startswith("/services/data/") for k in keys)          # Salesforce REST paths are not keys
+
+
+def test_not_keys_skips_ee_salesforce_rest_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """EE Salesforce permission sync holds REST paths, not KV keys, while other EE sync files stay scanned."""
+    constants = tmp_path / "app" / "config" / "constants"
+    constants.mkdir(parents=True)
+    (constants / "service.py").write_text("class config_node_constants:\n    pass\n", encoding="utf-8")
+    ee_sync = tmp_path / "app" / "ee" / "permission_sync"
+    ee_sync.mkdir(parents=True)
+    (ee_sync / "salesforce.py").write_text(
+        'V = "/services/data/v"\nQ = f"/services/data/v{api}/query/"\n', encoding="utf-8",
+    )
+    (ee_sync / "sharepoint_online.py").write_text('OTHER = "/services/other"\n', encoding="utf-8")
+    pkg = tmp_path / "app" / "sample.py"
+    pkg.write_text(
+        "from app.ee.permission_sync import salesforce, sharepoint_online\n", encoding="utf-8",
+    )
+
+    monkeypatch.setattr(sys.modules[__name__], "PYTHON", tmp_path)
+    reachable_keys.cache_clear()
+    try:
+        assert reachable_keys("app.sample") == {"/services/other": "app.ee.permission_sync.sharepoint_online"}
+    finally:
+        reachable_keys.cache_clear()
 
 
 @pytest.mark.parametrize("role", sorted(READS))

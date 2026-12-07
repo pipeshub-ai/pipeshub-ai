@@ -37,7 +37,12 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
-from app.services.graph_db.common.transaction_timeout import accepts_timeout
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    deadline_after_timeout,
+    remaining_timeout,
+    run_with_read_timeout,
+)
 from app.services.graph_db.conditions import Cond, EdgeSpec
 from app.services.graph_db.push_claim import PushClaim, PushExpect, PushSet
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
@@ -9550,6 +9555,7 @@ class IGraphDBProvider(ABC):
         scope_connector_ids: frozenset[str] | None = None,
         scopes: Iterable[RowScope] = (),
         transaction: str | None = None,
+        timeout: float | None = None,
     ) -> dict[str, str]:
         """``{virtualRecordId: recordId}`` for the retrieved virtual record ids the
         user may read, by the batch access check (``check_access``). The record
@@ -9564,6 +9570,7 @@ class IGraphDBProvider(ABC):
             virtual_record_ids: Virtual record ids returned by a search.
             user_id: The ``userId`` field value, not the graph key.
             org_id: Tenant boundary.
+            timeout: Optional seconds limit forwarded to user lookup and ``check_access``.
 
         Returns:
             The readable subset. Empty means every id was denied.
@@ -9575,16 +9582,27 @@ class IGraphDBProvider(ABC):
         asked = [v for v in dict.fromkeys(virtual_record_ids) if v]
         if not asked:
             return {}
+        deadline = deadline_after_timeout(timeout)
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+            user = await run_with_read_timeout(
+                self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id),
+                remaining_timeout(deadline),
+            )
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         user_key = (user or {}).get("id") or (user or {}).get("_key")
         if not user_key:
             return {}
+        rem = remaining_timeout(deadline)
+        check_kw: dict[str, Any] = (
+            {"timeout": rem}
+            if rem is not None and accepts_timeout(self.check_access)
+            else {}
+        )
         check = await self.check_access(
             user_key, org_id, virtual_record_ids=asked, indexed_only=True,
             connector_ids=scope_connector_ids, scopes=scopes, transaction=transaction,
+            **check_kw,
         )
         return dict(check.records_by_vrid)
 

@@ -201,33 +201,50 @@ class _AccessBudget:
 
     total: float | None
     deadline: float | None
+    cap_deadline: float | None = None
 
     @classmethod
-    def from_request(cls) -> "_AccessBudget":
+    def from_request(cls, *, cap_seconds: float | None = None) -> "_AccessBudget":
         configured = search_access_deadline_seconds()
         if configured is None:
             return cls(total=None, deadline=None)
-        req_left = seconds_left()
-        total = configured if req_left is None else min(configured, max(0.0, req_left * _ACCESS_DEADLINE_SHARE))
-        return cls(total=total, deadline=time.monotonic() + total)
+        now = time.monotonic()
+        outer = seconds_left()
+        effective_left = (
+            outer
+            if cap_seconds is None
+            else (cap_seconds if outer is None else min(outer, cap_seconds))
+        )
+        total = (
+            configured
+            if effective_left is None
+            else min(configured, max(0.0, effective_left * _ACCESS_DEADLINE_SHARE))
+        )
+        cap_deadline = None if cap_seconds is None else now + max(0.0, cap_seconds)
+        return cls(total=total, deadline=now + total, cap_deadline=cap_deadline)
+
+    def _bound_by_deadlines(self, left: float, *, with_reserve: bool = False) -> float:
+        now = time.monotonic()
+        if (req_left := seconds_left()) is not None:
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25) if with_reserve else 0.0
+            left = min(left, max(0.0, req_left - reserve))
+        if self.cap_deadline is not None:
+            cap_left = self.cap_deadline - now
+            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, cap_left) * 0.25) if with_reserve else 0.0
+            left = min(left, max(0.0, cap_left - reserve))
+        return max(0.0, left)
 
     def pre_vector_timeout(self) -> float | None:
         if self.deadline is None:
             return None
-        left = max(0.0, self.deadline - time.monotonic())
-        if (req_left := seconds_left()) is not None:
-            left = min(left, max(0.0, req_left))
-        return left
+        return self._bound_by_deadlines(max(0.0, self.deadline - time.monotonic()))
 
     def post_vector_timeout(self) -> float | None:
         if self.deadline is None or self.total is None:
             return None
         floor = min(_POST_VECTOR_CHECK_MIN_SECONDS, self.total * 0.25)
         left = max(self.deadline - time.monotonic(), floor)
-        if (req_left := seconds_left()) is not None:
-            reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
-            left = min(left, max(0.0, req_left - reserve))
-        return max(0.0, left)
+        return self._bound_by_deadlines(left, with_reserve=True)
 
 
 _ACCESS_BUDGET: contextvars.ContextVar[_AccessBudget | None] = contextvars.ContextVar(
@@ -236,12 +253,12 @@ _ACCESS_BUDGET: contextvars.ContextVar[_AccessBudget | None] = contextvars.Conte
 
 
 @contextmanager
-def _access_budget_scope() -> Iterator[None]:
+def _access_budget_scope(*, fresh: bool = False, cap_seconds: float | None = None) -> Iterator[None]:
     """Bind one ``_AccessBudget`` for the current search if none is already open."""
-    if _ACCESS_BUDGET.get() is not None:
+    if not fresh and _ACCESS_BUDGET.get() is not None:
         yield
         return
-    token = _ACCESS_BUDGET.set(_AccessBudget.from_request())
+    token = _ACCESS_BUDGET.set(_AccessBudget.from_request(cap_seconds=cap_seconds))
     try:
         yield
     finally:
@@ -1068,7 +1085,6 @@ class RetrievalService:
         return formatted_results
 
     @search_trace.traced_call
-    @_with_access_budget
     async def search_with_filters(
         self,
         queries: list[str],
@@ -1121,21 +1137,39 @@ class RetrievalService:
         plan = sink.get("narrowing")
         if plan is None:
             return first
+
+        def _pass_remaining() -> float:
+            left = deadline - time.monotonic()
+            if (req_left := seconds_left()) is not None:
+                left = min(left, req_left)
+            return left
+
+        async def _run_pass(narrowing_arg: VectorNarrowing, pass_budget: float) -> dict[str, Any]:
+            # Each later chunk/fusion pass gets a fresh access budget bounded by the remaining narrowing and request time.
+            with _access_budget_scope(fresh=True, cap_seconds=pass_budget):
+                return await await_bounded(
+                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing_arg),
+                    pass_budget,
+                    timeout_message="Narrowing pass timed out",
+                )
+
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
         answers = [first]
         cut = False
         for chunk in plan.chunks[1:]:
-            remaining = deadline - time.monotonic()
+            remaining = _pass_remaining()
             if remaining <= 0:
                 cut = True
                 break
             try:
-                answers.append(await asyncio.wait_for(
-                    self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=chunk, chunks=[])), timeout=remaining,
-                ))
-            except asyncio.TimeoutError:
+                answer = await _run_pass(dataclasses.replace(plan, values=chunk, chunks=[]), remaining)
+            except TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
                 break
+            if answer.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value and _pass_remaining() <= 0:
+                cut = True
+                break
+            answers.append(answer)
         merged = merge_chunk_responses(answers, size, incomplete=cut)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
         # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition.
@@ -1143,14 +1177,14 @@ class RetrievalService:
             return merged
         # The chunks' scores do not compare when the fusion is rank based: the records they found are searched ONCE together, so the dense and the sparse ranks are
         # fused over all of them in one query (the one-query answer).
-        remaining = deadline - time.monotonic()
+        remaining = _pass_remaining()
         if remaining <= 0:
             return {**merged, "narrowingIncomplete": True}
         try:
-            final = await asyncio.wait_for(
-                self._search_with_filters_once(*args, **opts, _narrowing=dataclasses.replace(plan, values=candidates, chunks=[])), timeout=remaining,
-            )
-        except asyncio.TimeoutError:
+            final = await _run_pass(dataclasses.replace(plan, values=candidates, chunks=[]), remaining)
+        except TimeoutError:
+            return {**merged, "narrowingIncomplete": True}
+        if final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value and _pass_remaining() <= 0:
             return {**merged, "narrowingIncomplete": True}
         if final.get("status") != Status.SUCCESS.value:
             return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
@@ -3044,7 +3078,7 @@ class RetrievalService:
                 accessible = {}
                 if returned:
                     with span("access"), _access_timeout_as_unavailable():
-                        _, watch_kw = _require_post_vector_access(
+                        provider_kw, watch_kw = _require_post_vector_access(
                             returned, self.graph_provider.filter_accessible_virtual_record_ids,
                         )
                         accessible = (
@@ -3056,6 +3090,7 @@ class RetrievalService:
                                     trusted_app_ids=containers.app_ids_trusted,
                                     trusted_group_ids=containers.record_group_ids_trusted,
                                     scope_connector_ids=containers.scope_connector_ids,
+                                    **provider_kw,
                                 ),
                                 returned,
                                 **watch_kw,
