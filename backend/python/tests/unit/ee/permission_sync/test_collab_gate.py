@@ -105,13 +105,25 @@ async def test_gated_connector_reads_nothing_from_the_source(
     _assert_nothing_read(connector)
 
 
+def _assert_grants_match(grants: list[Permission], expected: list[Permission]) -> None:
+    """Compare permission grant fields without failing on millisecond default timestamp differences."""
+    assert [g.model_dump(exclude={"created_at", "updated_at"}) for g in grants] == [
+        e.model_dump(exclude={"created_at", "updated_at"}) for e in expected
+    ]
+    for grant in grants:
+        assert isinstance(grant.created_at, int) and grant.created_at > 0
+        assert isinstance(grant.updated_at, int) and grant.updated_at > 0
+
+
 @pytest.mark.asyncio
 async def test_licensed_outlook_grants_the_group_its_mailbox() -> None:
     connector = _connector(OutlookPermissionsMixin, gated=False)
 
     grants = await connector._group_mailbox_grants("group-1")
 
-    assert grants == [Permission(external_id="group-1", type=PermissionType.READ, entity_type=EntityType.GROUP)]
+    _assert_grants_match(
+        grants, [Permission(external_id="group-1", type=PermissionType.READ, entity_type=EntityType.GROUP)],
+    )
 
 
 @pytest.mark.asyncio
@@ -144,7 +156,9 @@ async def test_licensed_slack_public_channel_grants_the_workspace_role() -> None
 
     grants = await connector._channel_permissions({"id": "C2"})
 
-    assert grants == [Permission(entity_type=EntityType.ROLE, external_id="workspace_member", type=PermissionType.READ)]
+    _assert_grants_match(
+        grants, [Permission(entity_type=EntityType.ROLE, external_id="workspace_member", type=PermissionType.READ)],
+    )
 
 
 @pytest.mark.asyncio

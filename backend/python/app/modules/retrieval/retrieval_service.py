@@ -193,15 +193,20 @@ _RESPONSE_RESERVE_SECONDS = 1.0
 # Small bounded allowance for optional access-status notices so slow notice
 # reads never starve required hit verification or delay the response.
 _NOTICE_LOOKUP_TIMEOUT_SECONDS = 2.0
+# Minimum buffer left at the end of a narrowing pass for response finalization
+# so blocked notice lookups cancel before the pass timeout races the answer.
+_NOTICE_FINALIZE_RESERVE_SECONDS = 0.15
 
 
-@dataclass(frozen=True)
+@dataclass
 class _AccessBudget:
     """Per-search wall-time budget shared by permission resolution and hit verification."""
 
     total: float | None
     deadline: float | None
     cap_deadline: float | None = None
+    timed_out: bool = False
+    completed_answer: dict[str, Any] | None = None
 
     @classmethod
     def from_request(cls, *, cap_seconds: float | None = None) -> "_AccessBudget":
@@ -222,6 +227,9 @@ class _AccessBudget:
         )
         cap_deadline = None if cap_seconds is None else now + max(0.0, cap_seconds)
         return cls(total=total, deadline=now + total, cap_deadline=cap_deadline)
+
+    def remaining_cap(self) -> float | None:
+        return None if self.cap_deadline is None else max(0.0, self.cap_deadline - time.monotonic())
 
     def _bound_by_deadlines(self, left: float, *, with_reserve: bool = False) -> float:
         now = time.monotonic()
@@ -250,17 +258,29 @@ class _AccessBudget:
 _ACCESS_BUDGET: contextvars.ContextVar[_AccessBudget | None] = contextvars.ContextVar(
     "retrieval_access_budget", default=None,
 )
+_NOTICE_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "retrieval_notice_deadline", default=None,
+)
+
+
+def _mark_access_budget_timed_out(exc: BaseException | None = None) -> None:
+    """Record a pass-local access budget timeout without conflating non-timeout failures."""
+    if (budget := _ACCESS_BUDGET.get()) is None:
+        return
+    if exc is None or isinstance(exc, TimeoutError) or isinstance(exc.__cause__, TimeoutError):
+        budget.timed_out = True
 
 
 @contextmanager
-def _access_budget_scope(*, fresh: bool = False, cap_seconds: float | None = None) -> Iterator[None]:
+def _access_budget_scope(*, fresh: bool = False, cap_seconds: float | None = None) -> Iterator[_AccessBudget | None]:
     """Bind one ``_AccessBudget`` for the current search if none is already open."""
-    if not fresh and _ACCESS_BUDGET.get() is not None:
-        yield
+    if not fresh and (existing := _ACCESS_BUDGET.get()) is not None:
+        yield existing
         return
-    token = _ACCESS_BUDGET.set(_AccessBudget.from_request(cap_seconds=cap_seconds))
+    budget = _AccessBudget.from_request(cap_seconds=cap_seconds)
+    token = _ACCESS_BUDGET.set(budget)
     try:
-        yield
+        yield budget
     finally:
         _ACCESS_BUDGET.reset(token)
 
@@ -282,7 +302,11 @@ def _access_timeout_as_unavailable() -> Iterator[None]:
     try:
         yield
     except TimeoutError as exc:
+        _mark_access_budget_timed_out()
         raise PermissionVerificationUnavailableError("Permission verification timed out") from exc
+    except PermissionVerificationUnavailableError as exc:
+        _mark_access_budget_timed_out(exc)
+        raise
 
 
 def _require_post_vector_access(
@@ -301,6 +325,7 @@ def _require_post_vector_access(
     if limit is None:
         return {}, {}
     if limit <= 0.0:
+        _mark_access_budget_timed_out()
         if asked:
             search_trace.note_access_check(asked, (), unavailable=True, via=via, form=form, nodes=nodes)
         raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
@@ -322,6 +347,7 @@ async def _run_access_call(
     if limit is None:
         return await call({})
     if limit <= 0.0:
+        _mark_access_budget_timed_out()
         raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
     timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
     with _access_timeout_as_unavailable():
@@ -335,11 +361,19 @@ async def _run_access_call(
 
 def _notice_timeout() -> float | None:
     """Separate bounded allowance for optional access-status notices."""
-    req_left = seconds_left()
-    if req_left is not None:
+    now = time.monotonic()
+    bounds: list[float] = []
+    if (notice_deadline := _NOTICE_DEADLINE.get()) is not None:
+        bounds.append(max(0.0, notice_deadline - now))
+    if (req_left := seconds_left()) is not None:
         reserve = min(_RESPONSE_RESERVE_SECONDS, max(0.0, req_left) * 0.25)
-        return max(0.0, min(_NOTICE_LOOKUP_TIMEOUT_SECONDS, req_left - reserve))
+        bounds.append(max(0.0, req_left - reserve))
     budget = _ACCESS_BUDGET.get()
+    if budget is not None and (cap_left := budget.remaining_cap()) is not None:
+        reserve = min(_RESPONSE_RESERVE_SECONDS, max(_NOTICE_FINALIZE_RESERVE_SECONDS, cap_left * 0.25))
+        bounds.append(max(0.0, cap_left - reserve))
+    if bounds:
+        return max(0.0, min(_NOTICE_LOOKUP_TIMEOUT_SECONDS, *bounds))
     if budget is not None and budget.deadline is not None:
         return _NOTICE_LOOKUP_TIMEOUT_SECONDS
     return None
@@ -1144,14 +1178,26 @@ class RetrievalService:
                 left = min(left, req_left)
             return left
 
-        async def _run_pass(narrowing_arg: VectorNarrowing, pass_budget: float) -> dict[str, Any]:
+        def _has_verified_hits(responses: list[dict[str, Any]]) -> bool:
+            return any(
+                r.get("status") == Status.SUCCESS.value and bool(r.get("searchResults"))
+                for r in responses
+            )
+
+        async def _run_pass(narrowing_arg: VectorNarrowing, pass_budget: float) -> tuple[dict[str, Any], bool]:
             # Each later chunk/fusion pass gets a fresh access budget bounded by the remaining narrowing and request time.
-            with _access_budget_scope(fresh=True, cap_seconds=pass_budget):
-                return await await_bounded(
-                    self._search_with_filters_once(*args, **opts, _narrowing=narrowing_arg),
-                    pass_budget,
-                    timeout_message="Narrowing pass timed out",
-                )
+            with _access_budget_scope(fresh=True, cap_seconds=pass_budget) as budget:
+                try:
+                    answer = await await_bounded(
+                        self._search_with_filters_once(*args, **opts, _narrowing=narrowing_arg),
+                        pass_budget,
+                        timeout_message="Narrowing pass timed out",
+                    )
+                    return answer, bool(budget is not None and budget.timed_out)
+                except TimeoutError:
+                    if budget is not None and budget.completed_answer is not None:
+                        return budget.completed_answer, False
+                    raise
 
         size = DEFAULT_SEARCH_LIMIT if limit is None else limit
         answers = [first]
@@ -1163,11 +1209,15 @@ class RetrievalService:
                 cut = True
                 break
             try:
-                answer = await _run_pass(narrowing, remaining)
+                answer, budget_timed_out = await _run_pass(narrowing, remaining)
             except TimeoutError:
                 cut = True                              # one slow chunk is bounded by what is left of the deadline
                 break
-            if answer.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value and _pass_remaining() <= 0:
+            if (
+                answer.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
+                and budget_timed_out
+                and _has_verified_hits(answers)
+            ):
                 cut = True
                 break
             answers.append(answer)
@@ -1184,13 +1234,17 @@ class RetrievalService:
         if remaining <= 0:
             return {**merged, "narrowingIncomplete": True}
         try:
-            final = await _run_pass(
+            final, final_timed_out = await _run_pass(
                 dataclasses.replace(plan, key="virtualRecordId", values=candidates, chunks=[], alternatives=[]),
                 remaining,
             )
         except TimeoutError:
             return {**merged, "narrowingIncomplete": True}
-        if final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value and _pass_remaining() <= 0:
+        if (
+            final.get("status") == Status.PERMISSION_CHECK_UNAVAILABLE.value
+            and final_timed_out
+            and _has_verified_hits([merged])
+        ):
             return {**merged, "narrowingIncomplete": True}
         if final.get("status") != Status.SUCCESS.value:
             return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
@@ -1308,6 +1362,7 @@ class RetrievalService:
                             await self._resolve_search_scope(user_id, org_id, filters, time_range)
                         )
             except PermissionVerificationUnavailableError as exc:
+                _mark_access_budget_timed_out(exc)
                 log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
                 return self._create_empty_response(
                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
@@ -1321,17 +1376,40 @@ class RetrievalService:
             async def _get_notice_apps() -> list[dict[str, Any]]:
                 nonlocal notice_apps_cache
                 if notice_apps_cache is None:
-                    notice_apps_cache = await self._notice_apps(
-                        await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
-                    )
+                    budget = _notice_timeout()
+                    if budget is not None and budget <= 0.0:
+                        notice_apps_cache = []
+                        return notice_apps_cache
+                    token = _NOTICE_DEADLINE.set(None if budget is None else time.monotonic() + budget)
+                    try:
+                        notice_apps_cache = await self._notice_apps(
+                            await self._notice_app_ids(containers, user, org_id, filters), user_id, org_id
+                        )
+                    finally:
+                        _NOTICE_DEADLINE.reset(token)
                 return notice_apps_cache
 
-            async def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
-                response = self._create_empty_response(message, status)
-                if notices := access_status.notices(await _get_notice_apps(), empty=True):
+            async def _with_optional_notices(
+                response: dict[str, Any],
+                *,
+                target_plan: _QueryPlan | None = None,
+                is_empty: bool = False,
+            ) -> dict[str, Any]:
+                if (active_budget := _ACCESS_BUDGET.get()) is not None:
+                    active_budget.completed_answer = response
+                notice_apps = await _get_notice_apps()
+                notices = access_status.notices(notice_apps, empty=is_empty)
+                if target_plan is not None:
+                    target_plan.access_apps = notice_apps
+                    target_plan.access_notices = notices
+                if notices:
                     degraded_notice.note_access(notices)
                     response["accessNotices"] = notices
                 return response
+
+            async def nothing_found(message: str, status: Status = Status.ACCESSIBLE_RECORDS_NOT_FOUND) -> dict[str, Any]:
+                response = self._create_empty_response(message, status)
+                return await _with_optional_notices(response, is_empty=True)
 
             # Under container scoping the accessible map is not built up front —
             # it is the *output* of adjudicating what the search returned. So
@@ -1383,14 +1461,7 @@ class RetrievalService:
                 if plan.narrowing_incomplete:
                     response["narrowingIncomplete"] = True
                 # Nothing found: a syncing connector is now worth saying, whatever its history.
-                notice_apps = await _get_notice_apps()
-                plan.access_apps = notice_apps
-                notices = access_status.notices(notice_apps, empty=True)
-                if notices:
-                    plan.access_notices = notices
-                    degraded_notice.note_access(notices)
-                    response["accessNotices"] = notices
-                return response
+                return await _with_optional_notices(response, target_plan=plan, is_empty=True)
 
             # Graph key for KH permission_role checks (Location trails).
             user_key = (user.get("_key") or user.get("id")) if user else None
@@ -1496,6 +1567,7 @@ class RetrievalService:
                             # Nothing was admitted to keep: report the failure as
                             # the record-id path would, never as "no match".
                             if isinstance(exc, PermissionVerificationUnavailableError):
+                                _mark_access_budget_timed_out(exc)
                                 log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
                                 return self._create_empty_response(
                                     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
@@ -1573,6 +1645,8 @@ class RetrievalService:
                         or (result.get("metadata") or {}).get("virtualRecordId") not in denied
                     ]
                 except Exception as exc:
+                    if isinstance(exc, PermissionVerificationUnavailableError):
+                        _mark_access_budget_timed_out(exc)
                     log_failure(self.logger, "search.hit_check_failed", exc, include_error_text=False)
                     return self._create_empty_response(
                         "Could not verify document permissions right now. "
@@ -2081,13 +2155,6 @@ class RetrievalService:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
                     response_data["narrowingIncomplete"] = True
-                notice_apps = await _get_notice_apps()
-                plan.access_apps = notice_apps
-                plan.access_notices = access_status.notices(notice_apps)
-                if plan.access_notices:
-                    degraded_notice.note_access(plan.access_notices)
-                    response_data["accessNotices"] = plan.access_notices
-
                 # Add KB filtering info to response if KB filtering was applied
                 if kb_ids:
                     response_data["appliedFilters"] = {
@@ -2096,7 +2163,7 @@ class RetrievalService:
                     }
 
                 classify_on_first_use_later(response_data, org_id, self.config_service, self.logger)
-                return response_data
+                return await _with_optional_notices(response_data, target_plan=plan)
             else:
                 return await empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
         except VectorSearchUnavailableError as exc:
@@ -2303,6 +2370,7 @@ class RetrievalService:
             log_failure(self.logger, "search.entity_filter_unavailable", exc, include_error_text=False)
             return None, self._create_empty_response(ENTITY_FILTER_UNAVAILABLE_MESSAGE, Status.ERROR)
         except PermissionVerificationUnavailableError as exc:
+            _mark_access_budget_timed_out(exc)
             log_failure(self.logger, "search.access_unreadable", exc, include_error_text=False)
             return None, self._create_empty_response(PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE)
         if match.error:
@@ -2351,6 +2419,7 @@ class RetrievalService:
         except SelectionNotReadyError:
             return self._create_empty_response(SELECTION_NOT_READY_MESSAGE, Status.SELECTION_NOT_READY)
         except PermissionVerificationUnavailableError as exc:
+            _mark_access_budget_timed_out(exc)
             log_failure(self.logger, "search.selection_unreadable", exc, include_error_text=False)
             return self._create_empty_response(
                 PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
@@ -2408,7 +2477,18 @@ class RetrievalService:
             target=self.graph_provider.get_accessible_containers,
         )
         if containers.fallback_reason == "query_failed":
-            raise PermissionVerificationUnavailableError("Container access verification query failed")
+            budget = _ACCESS_BUDGET.get()
+            rem = None if budget is None else budget.pre_vector_timeout()
+            if rem is None or rem <= 0.0:
+                if budget is not None and rem is not None:
+                    budget.timed_out = True
+                raise PermissionVerificationUnavailableError("Container access verification query failed")
+            self.logger.warning(
+                "container filter failed (query_failed); falling back to bounded record ids for user=%s org=%s",
+                user_id,
+                org_id,
+            )
+            return None, await _legacy(), user
         if containers.fallback_reason:
             # A data-readiness condition, not a rollout switch: an app whose
             # vector membership arrays were never built cannot be filtered by
@@ -3389,12 +3469,15 @@ class RetrievalService:
     async def _notice_apps(self, app_ids: Iterable[str], user_id: str, org_id: str) -> list[dict[str, Any]]:
         """The documents of the connectors a notice may be about: the ones this person is gated into, minus the demo apps they switched off. A run
         that searches several times reads each connector once (`degraded_notice.app_memo`)."""
+        raw_ids = frozenset(app_ids)
+        if not raw_ids:
+            return []
         limit = _notice_timeout()
         if limit is not None and limit <= 0.0:
             return []
 
         async def _load() -> list[dict[str, Any]]:
-            ids = frozenset(app_ids) - await self._excluded_demo_apps(user_id, org_id)
+            ids = raw_ids - await self._excluded_demo_apps(user_id, org_id)
             memo = degraded_notice.app_memo()
             need = sorted(i for i in ids if memo is None or i not in memo)
             fetched = await access_status.read_apps(self.graph_provider, need) if need else []

@@ -25,6 +25,15 @@ def _is_nothing_found(response: Any) -> bool:  # noqa: ANN401
     return isinstance(response, dict) and response.get("status") in _NOTHING_FOUND
 
 
+def _dedupe_notices(notices: Sequence[Any]) -> list[Any]:
+    """Deduplicate string or dict access notices while preserving order."""
+    deduped: list[Any] = []
+    for notice in notices:
+        if notice not in deduped:
+            deduped.append(notice)
+    return deduped
+
+
 def _point(hit: dict[str, Any]) -> Any:  # noqa: ANN401
     meta = hit.get("metadata") or {}
     return meta.get("point_id") or (meta.get("virtualRecordId"), hit.get("content"))
@@ -81,7 +90,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
         out["narrowingIncomplete"] = True
     notices = [n for r in wins for n in (r.get("accessNotices") or [])]
     if notices:
-        out["accessNotices"] = list(dict.fromkeys(n if isinstance(n, str) else repr(n) for n in notices)) if all(isinstance(n, str) for n in notices) else notices
+        out["accessNotices"] = _dedupe_notices(notices)
     return out
 
 
@@ -105,5 +114,5 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
             out[flag] = earlier[flag]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
-        out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
+        out["accessNotices"] = _dedupe_notices(notices)
     return out

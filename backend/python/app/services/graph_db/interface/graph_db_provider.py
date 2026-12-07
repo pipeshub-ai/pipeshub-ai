@@ -9611,28 +9611,31 @@ class IGraphDBProvider(ABC):
         asked = [v for v in dict.fromkeys(virtual_record_ids) if v]
         if not asked:
             return {}
-        deadline = deadline_after_timeout(timeout)
         try:
+            deadline = deadline_after_timeout(timeout)
             user = await run_with_read_timeout(
                 self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id),
                 remaining_timeout(deadline),
             )
+            user_key = (user or {}).get("id") or (user or {}).get("_key")
+            if not user_key:
+                return {}
+            rem = remaining_timeout(deadline)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
-        user_key = (user or {}).get("id") or (user or {}).get("_key")
-        if not user_key:
-            return {}
-        rem = remaining_timeout(deadline)
         check_kw: dict[str, Any] = (
             {"timeout": rem}
             if rem is not None and accepts_timeout(self.check_access)
             else {}
         )
-        check = await self.check_access(
-            user_key, org_id, virtual_record_ids=asked, indexed_only=True,
-            connector_ids=scope_connector_ids, scopes=scopes, transaction=transaction,
-            **check_kw,
-        )
+        try:
+            check = await self.check_access(
+                user_key, org_id, virtual_record_ids=asked, indexed_only=True,
+                connector_ids=scope_connector_ids, scopes=scopes, transaction=transaction,
+                **check_kw,
+            )
+        except TimeoutError as exc:
+            raise PermissionVerificationUnavailableError() from exc
         return dict(check.records_by_vrid)
 
     async def filter_nodes_with_permission_role(
