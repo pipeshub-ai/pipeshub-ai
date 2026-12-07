@@ -227,8 +227,10 @@ export function modelBlockers(
 }
 
 /**
- * The mode in force now, before any change: the stored one, lifted to the deployment floor when that is cloud.
- * A stored mode this version cannot read (`unreadable`) is held to the strictest Private mode, never cloud.
+ * The mode in force now, before any change: the stored one, replaced by the deployment floor when that is cloud.
+ * A stored mode this version cannot read (`unreadable`) is held to the strictest Private mode whatever the floor,
+ * as the run pin holds it, never cloud. The floor runs with no overrides, as the Python resolver runs it: a stored
+ * cloud mode's overrides do not apply to it.
  */
 export function currentMode(
   stored: StoredAiMode | null,
@@ -239,9 +241,11 @@ export function currentMode(
     return { mode: stored.mode, overrides: stored.overrides };
   }
   if (!stored && unreadable !== null) {
-    return { mode: floor ?? STRICTEST_PRIVATE_MODE, overrides: {} };
+    return { mode: STRICTEST_PRIVATE_MODE, overrides: {} };
   }
-  return { mode: floor ?? 'cloud', overrides: stored?.overrides ?? {} };
+  return floor
+    ? { mode: floor, overrides: {} }
+    : { mode: 'cloud', overrides: stored?.overrides ?? {} };
 }
 
 function policyChanges(

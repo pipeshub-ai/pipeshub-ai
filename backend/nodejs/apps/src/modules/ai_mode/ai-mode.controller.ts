@@ -243,10 +243,10 @@ export const getAiMode =
       const source =
         stored && (isPrivateMode(stored.mode) || !floor)
           ? 'stored'
-          : floor
-            ? 'env'
-            : unreadable !== null
-              ? 'unknown'
+          : unreadable !== null
+            ? 'unknown'
+            : floor
+              ? 'env'
               : 'default';
       const editionReasons = await aiModeCardBlockers(currentOrg());
       res.status(200).json({

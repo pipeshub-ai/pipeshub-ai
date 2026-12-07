@@ -10,6 +10,7 @@ import {
   privateModesAvailable,
 } from '../../../src/modules/ai_mode/release-switch'
 import { envGuard } from '../../helpers/env-guard'
+import { aiModeSection } from '../../../src/modules/agent-harness/domain/ai-mode-pin'
 import { FakeBackend } from '../tokens_manager/routes/connectors-http-harness'
 import { schemaErrors } from './support/spec-schemas'
 import { MemoryKvStore, call, cloudLlm, localEntry, seedModels, serve, sseEvents, storedModels, withSecretKey, type Served } from './support/ai-mode-http'
@@ -156,7 +157,7 @@ describe('GET and refusals of the AI mode, by deployment setting', function () {
   })
 
   it('once calls already go to a local model, no Private card says the llm is unchecked', async () => {
-    // After a switch whose health check passed the default is the local model; no later change checks it again.
+    // After a switch whose health check passed the default is the local model: the advice names a move, and there is none.
     process.env.PIPESHUB_PRIVATE_AI_MODES = 'true'
     seedModels(kv, { ...READY, aiMode: { mode: 'cpu', overrides: {}, contractVersion: 1 } })
     const body = await get()
@@ -193,6 +194,27 @@ describe('GET and refusals of the AI mode, by deployment setting', function () {
       const body = await get()
       expect(body.effective, JSON.stringify(aiMode)).to.include({ source: 'unknown', mode: 'cpu', degraded: true })
     }
+  })
+
+  it('holds a stored mode this release does not know to the strictest Private mode whatever the floor, as the run pin does', async () => {
+    process.env.PIPESHUB_PRIVATE_AI_MODES = 'true'
+    process.env.PIPESHUB_AI_MODE = 'gpu_large'
+    seedModels(kv, { ...READY, aiMode: { mode: 'gpu_future', overrides: {}, contractVersion: 9 } })
+    expect(aiModeSection(storedModels(kv), 'gpu_large')).to.deep.equal(aiModeSection({ aiMode: { mode: 'cpu' } }, null))
+    expect((await get()).effective).to.deep.equal({ mode: 'cpu', source: 'unknown', degraded: true, clampedFrom: null })
+    // The preview starts from that profile too, so it names what gpu_large changes.
+    const preview = await call(s, 'POST', '/ai-mode/preview', { mode: 'gpu_large', overrides: {}, contractVersion: 1 })
+    expect(preview.status, preview.text).to.equal(200)
+    expect(preview.json.diff.policy).to.deep.include({ key: 'retrieval.rerankTopN', from: 24, to: 100, liveness: 'live' })
+  })
+
+  it("starts a preview from the floor's own profile, without the stored cloud mode's overrides", async () => {
+    process.env.PIPESHUB_PRIVATE_AI_MODES = 'true'
+    process.env.PIPESHUB_AI_MODE = 'gpu_large'
+    seedModels(kv, { ...READY, aiMode: { mode: 'cloud', overrides: { 'indexing.classify': false }, contractVersion: 1 } })
+    const preview = await call(s, 'POST', '/ai-mode/preview', { mode: 'gpu_large', overrides: { 'indexing.classify': false }, contractVersion: 1 })
+    expect(preview.status, preview.text).to.equal(200)
+    expect(preview.json.diff.policy.find((row: { key: string }) => row.key === 'indexing.classify')).to.deep.include({ from: true, to: false })
   })
 
   it('a change over a stored mode this release does not know names it in the preview, and lands only with that hash', async () => {
