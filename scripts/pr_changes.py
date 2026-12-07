@@ -94,6 +94,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "frontend/app/(main)/knowledge-base/sort-fields.json",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
+        "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
         "scripts/engines/**",
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
@@ -410,8 +412,17 @@ CONNECTOR_ROOTS = (
     f"{PYTHON}/app/sources/external",
     *_EXTRA["root"],
 )
-# Connector framework code, which starts every connector, so it may import any connector folder.
-CONNECTOR_CORE = (f"{PYTHON}/app/connectors/core", *_EXTRA["core"])
+# Connector framework code, which starts every connector, so it may import any connector folder. The permission
+# readers in ee/ belong to many connectors and import their folders, so they count as framework code too, unless a
+# downstream roots file already lists a folder that holds them or lies inside them: that listing decides instead.
+_EE_PERMISSION_SYNC = f"{PYTHON}/app/ee/permission_sync"
+_EE_LISTED = any(
+    f"{_EE_PERMISSION_SYNC}/".startswith(f"{p}/") or f"{p}/".startswith(f"{_EE_PERMISSION_SYNC}/")
+    for p in (*_EXTRA["root"], *_EXTRA["core"])
+)
+CONNECTOR_CORE = (
+    f"{PYTHON}/app/connectors/core", *(() if _EE_LISTED else (_EE_PERMISSION_SYNC,)), *_EXTRA["core"]
+)
 # A folder inside a connector root (a framework folder or another root) would read as a connector named after it.
 _LISTED = [("root", r) for r in CONNECTOR_ROOTS] + [("core", c) for c in CONNECTOR_CORE]
 for _i, (_kind, _folder) in enumerate(_LISTED):

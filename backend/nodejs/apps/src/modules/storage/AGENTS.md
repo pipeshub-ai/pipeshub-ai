@@ -53,7 +53,7 @@ One exception: a hard delete (`?hard=true`) whose blob cleanup fails logs one WA
 A provider's `StorageError` on a read reaches the error middleware as ERROR `internal`, with the vendor status and code in its metadata. Changing that status is a change to docs/logging.md "Storage (Node)" too. A local file gone from the disk is not one of these: it is a 404 with one WARN `not_found` whose cause is `ENOENT` and no path ("a read of a local file"). Pinned by `storage.logging-once.test.ts` ("a read storage refuses").
 
 **Per-operation lines are DEBUG, with the object path and never its URL.**
-An upload, update, read, copy, rename or removal that worked writes nothing at INFO or above. A signed or object URL is never logged. Ids go in fields (`document_id`, `connector_id`), never in the message. Pinned by `storage.logging-once.test.ts` ("a write that succeeds").
+An upload, update, read, copy, rename or removal that worked writes nothing at INFO or above. A signed or object URL is never logged. Ids go in fields (`document_id`, `connector_id`), never in the message. Pinned by `storage.logging-once.test.ts` ("a write that succeeds"). A thrown error's metadata holds no object path either: the error middleware logs it at WARNING or above, and paths hold record names. Pinned by `storage.controller.move-local.test.ts` ("still fails when the files are at neither path").
 
 **A write that changes a stored document's bytes runs inside `withWriteWindow`.**
 The window registers a writer token before the first byte and removes it after, so the verified read (`storage.fingerprint.ts`) never trusts a fingerprint taken mid-write. Pinned by `storage.write-window.test.ts`.

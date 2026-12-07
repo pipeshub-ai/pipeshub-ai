@@ -11,6 +11,7 @@ key set, because that key may belong to an account nobody is paying for.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -149,6 +150,8 @@ def test_an_ordinary_run_skips_every_provider(monkeypatch) -> None:
 
 
 _PROVIDER_FROM_VARIABLE = "${{ vars.TEST_AI_MODEL_PROVIDER || 'openAI' }}"
+# A manual run's own choice, falling back to the variable: a run nobody picked a provider for follows it.
+_PROVIDER_FROM_INPUT = re.compile(r"\$\{\{ inputs\.([A-Za-z_][\w-]*) \|\| vars\.TEST_AI_MODEL_PROVIDER \|\| 'openAI' \}\}")
 # gpt-5.4-nano (the helper's local default) skipped tools in the agent tests.
 _OPENAI_MODEL_FROM_VARIABLE = "${{ vars.TEST_OPENAI_LLM_MODEL || 'gpt-5.6-luna' }}"
 # The gateway's ids for the same models (Bifrost names them provider/model).
@@ -158,6 +161,31 @@ _COMPATIBLE_MODELS_FROM_VARIABLES = {
         "${{ vars.TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL || 'openai/text-embedding-3-small' }}"
     ),
 }
+
+
+def _provider_problem(doc: dict, value: object) -> str | None:
+    """Why the provider a workflow names is not the repository variable, or None.
+
+    A ``workflow_dispatch`` input may override it for one manual run, only when the input defaults to empty, so a run
+    nobody picks a provider for still follows the variable. A workflow_call input of that name must default to empty too.
+    """
+    if value == _PROVIDER_FROM_VARIABLE:
+        return None
+    m = _PROVIDER_FROM_INPUT.fullmatch(value) if isinstance(value, str) else None
+    if not m:
+        return f"TEST_AI_MODEL_PROVIDER is {value!r}"
+    on = doc.get("on", doc.get(True))  # PyYAML reads a bare `on:` key as True
+    triggers = on if isinstance(on, dict) else {}
+    declared = {
+        event: ((triggers.get(event) or {}).get("inputs") or {}).get(m.group(1))
+        for event in ("workflow_dispatch", "workflow_call")
+    }
+    if not isinstance(declared["workflow_dispatch"], dict):
+        return f"TEST_AI_MODEL_PROVIDER reads inputs.{m.group(1)}, which is no workflow_dispatch input"
+    for event, spec in declared.items():
+        if isinstance(spec, dict) and spec.get("default") != "":
+            return f"TEST_AI_MODEL_PROVIDER reads inputs.{m.group(1)}, whose {event} default is not empty"
+    return None
 
 
 def _env_blocks(doc: dict):
@@ -177,7 +205,8 @@ def _env_blocks(doc: dict):
 
 def test_switching_provider_is_one_repository_variable() -> None:
     """Every job that names an AI provider takes it from the repository variable
-    and gets every provider's settings, so switching needs no workflow change.
+    (or a manual run's own choice that falls back to it) and gets every provider's
+    settings, so switching needs no workflow change.
 
     The Ollama workflow runs a local model and is the one exception.
     """
@@ -199,8 +228,8 @@ def test_switching_provider_is_one_repository_variable() -> None:
                     problems.append(f"{path.name} {where}: passes an AI key without TEST_AI_MODEL_PROVIDER")
                 continue
             checked += 1
-            if env["TEST_AI_MODEL_PROVIDER"] != _PROVIDER_FROM_VARIABLE:
-                problems.append(f"{path.name} {where}: TEST_AI_MODEL_PROVIDER is {env['TEST_AI_MODEL_PROVIDER']!r}")
+            if problem := _provider_problem(doc, env["TEST_AI_MODEL_PROVIDER"]):
+                problems.append(f"{path.name} {where}: {problem}")
             for key in (
                 "TEST_OPENAI_API_KEY", "TEST_AZURE_OPENAI_API_KEY",
                 "TEST_AZURE_OPENAI_ENDPOINT", "TEST_AZURE_OPENAI_DEPLOYMENT_NAME",
@@ -216,3 +245,26 @@ def test_switching_provider_is_one_repository_variable() -> None:
                     problems.append(f"{path.name} {where}: {key} is {env.get(key)!r}")
     assert checked, "no workflow sets TEST_AI_MODEL_PROVIDER"
     assert problems == [], "\n".join(problems)
+
+
+_INPUT_OR_VARIABLE = "${{ inputs.ai_provider || vars.TEST_AI_MODEL_PROVIDER || 'openAI' }}"
+
+
+def _dispatch(**input_spec: object) -> dict:
+    return {True: {"workflow_dispatch": {"inputs": {"ai_provider": {"type": "string", **input_spec}}}}}
+
+
+@pytest.mark.parametrize(("doc", "value", "ok"), [
+    ({}, _PROVIDER_FROM_VARIABLE, True),
+    (_dispatch(default=""), _INPUT_OR_VARIABLE, True),
+    (_dispatch(default="openAI"), _INPUT_OR_VARIABLE, False),
+    (_dispatch(), _INPUT_OR_VARIABLE, False),
+    ({}, _INPUT_OR_VARIABLE, False),
+    ({True: {"workflow_dispatch": {"inputs": {"ai_provider": {"default": ""}}},
+             "workflow_call": {"inputs": {"ai_provider": {"default": "azureOpenAI"}}}}}, _INPUT_OR_VARIABLE, False),
+    ({}, "azureOpenAI", False),
+    (_dispatch(default="openai"), "${{ inputs.ai_provider == 'openai' && 'openAI' || 'azureOpenAI' }}", False),
+], ids=["the_variable", "input_or_variable_with_an_empty_default", "input_with_a_default", "input_without_a_default",
+        "input_no_dispatch_declares", "workflow_call_input_with_a_default", "hard_coded", "input_mapped_without_the_variable"])
+def test_a_manual_run_may_pick_the_provider_only_over_the_variable(doc: dict, value: str, ok: bool) -> None:
+    assert (_provider_problem(doc, value) is None) is ok

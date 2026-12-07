@@ -484,11 +484,11 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
                     body={"instanceName": "{unique_name}"}),
     _on_a_connector("get_oauth_authorization_url", "GET", "/{target}/oauth/authorize", 400,
                     "does not support OAuth"),
-    # The connector's id travels in ``state``. The handler answers 200 with an
-    # error name either way, so the name is what tells the two apart.
-    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 200, '"success":false',
+    # The connector's id travels in ``state``. A failed sign-in answers an error
+    # status with an error name, and the name is what tells the two apart.
+    _on_a_connector("handle_oauth_callback", "GET", "/oauth/callback", 400, '"success":false',
                     params={"code": "it-code", "state": "{target_state}"},
-                    refusal=(200, "instance_not_found")),
+                    refusal=(400, "instance_not_found")),
     _on_a_connector("reindex_connector", "POST", "/{target}/reindex", 409, "currently disabled",
                     body={}),
     _on_a_connector("stop_connector_sync", "POST", "/{target}/sync/stop", 200,

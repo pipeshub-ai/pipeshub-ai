@@ -158,6 +158,28 @@ class TestMarks:
         kept.merge(later)
         assert (kept.owner, kept.acl, kept.narrowing, kept.attempts, kept.shared_with) == ("u-9", True, True, 0, [])
 
+    def test_a_later_grant_to_a_user_ends_the_removal_still_owed_for_them(self) -> None:
+        kept = Mark("item", "f-1", "file", revocations=[["USER", "u-2"], ["USER", "u-3"], ["GROUP", "g-1"]])
+        later = classify({"event_type": "COLLABORATION_ACCEPT", "source": {"file_id": "f-1", "user_id": "u-2",
+                                                                          "owned_by": {"id": "u-9"}}}, live=True).marks[0]
+        kept.merge(later)
+        assert kept.revocations == [["USER", "u-3"], ["GROUP", "g-1"]]
+
+    def test_an_invite_does_not_end_the_removal_still_owed(self) -> None:
+        kept = Mark("item", "f-1", "file", revocations=[["USER", "u-2"]])
+        later = classify({"event_type": "COLLABORATION_INVITE", "source": {"file_id": "f-1", "user_id": "u-2",
+                                                                          "owned_by": {"id": "u-9"}}}, live=True).marks[0]
+        assert later.shared_with == ["u-2"]
+        kept.merge(later)
+        assert kept.revocations == [["USER", "u-2"]], "a pending invite is not access"
+
+    def test_a_replayed_accept_does_not_end_the_removal_still_owed(self) -> None:
+        kept = Mark("item", "f-1", "file", revocations=[["USER", "u-2"]])
+        later = classify({"event_type": "COLLABORATION_ACCEPT", "source": {"file_id": "f-1", "user_id": "u-2",
+                                                                          "owned_by": {"id": "u-9"}}}, live=False).marks[0]
+        kept.merge(later)
+        assert kept.revocations == [["USER", "u-2"]], "history is not ordered against a live removal"
+
     def test_a_mark_round_trips_through_kv(self) -> None:
         mark = Mark("item", "f-1", "folder", "u-1", "u-2", acl=True, narrowing=True, replay=False,
                     event_type="MOVE", shared_with=["u-3"], groups=["g-1"], name="n", attempts=2)
