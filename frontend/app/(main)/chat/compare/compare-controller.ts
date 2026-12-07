@@ -103,19 +103,14 @@ if (typeof window !== 'undefined') {
   });
 }
 
-/**
- * Answers to a question card or an approval continue the compared turn; any other later question moved the chat on.
- */
-function askedAfter(rows: ConversationMessage[], question: ConversationMessage): boolean {
-  return rows
-    .slice(rows.indexOf(question) + 1)
-    .some(
-      (m) =>
-        m.messageType === 'user_query' &&
-        !isAskUserQuestionResumeQuery(m.content) &&
-        !isToolApprovalResumeQuery(m.content),
-    );
-}
+/** Answers to a question card or an approval continue the compared turn; any other question moves the chat on. */
+const isNewQuestion = (m: ConversationMessage): boolean =>
+  m.messageType === 'user_query' && !isAskUserQuestionResumeQuery(m.content) && !isToolApprovalResumeQuery(m.content);
+
+const askedAfter = (rows: ConversationMessage[], question: ConversationMessage): boolean =>
+  rows.slice(rows.indexOf(question) + 1).some(isNewQuestion);
+
+const offPage = new Set<number>();
 
 let watching = false;
 /** Losing either slot ends the turn. Merely moving to another chat does not: both streams keep running and the answers wait unchosen. */
@@ -132,9 +127,15 @@ function watchSlots(): void {
       }
       // A question asked from another tab or device arrives with a refresh: the compare is not under it.
       const rows = state.slots[primary].rawMessages;
-      if (!rows || rows === prev.slots[primary]?.rawMessages) continue;
-      const question = rows.find((m) => m._id === turn.userMessageId);
-      if (question && askedAfter(rows, question)) void dropCompare(primary, { cancelPrimary: false });
+      const before = prev.slots[primary]?.rawMessages;
+      if (!rows || rows === before) continue;
+      const isCompared = (m: ConversationMessage) => m._id === turn.userMessageId;
+      const question = rows.find(isCompared);
+      // A question gone from the refreshed rows has fallen off the latest page. Remembered, since the first such
+      // page may hold only card answers and the new question arrive with a later one.
+      if (!question && before?.some(isCompared)) offPage.add(turn.turnId);
+      const movedOn = question ? askedAfter(rows, question) : offPage.has(turn.turnId) && rows.some(isNewQuestion);
+      if (movedOn) forgetCompare(primary);
     }
   });
 }
@@ -266,6 +267,17 @@ interface DropOptions {
  */
 function warnNotDiscarded(error: unknown): void {
   console.warn('[compare] Could not discard the branch', error);
+}
+
+/**
+ * Forgets a turn the chat has moved past, without telling the server: a choice discards every branch of the chat,
+ * including one another tab has just started.
+ */
+function forgetCompare(slotId: string): void {
+  const turn = turnOf(slotId);
+  if (!turn) return;
+  removeTurn(slotId);
+  evictBranchSlot(turn.branchSlotId, false);
 }
 
 /** Forgets the compare turn locally, stops the branch and asks the server to discard it. */

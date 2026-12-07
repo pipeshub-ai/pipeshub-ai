@@ -519,20 +519,34 @@ describe('leaving the comparison', () => {
     expect(turn()).toBeUndefined();
   });
 
-  it('drops the turn when a refresh shows a question asked elsewhere, not for a card answer', async () => {
+  const asked = (_id: string, content: string) => ({ _id, messageType: 'user_query', content }) as never;
+  const compared = () => asked('u1', 'What was Q3 revenue?');
+
+  it.each([
+    ['after the compared question', () => [compared(), asked('u2', 'And Q4?')]],
+    ['on a page the compared question has fallen off', () => [asked('u9', 'Much later')]],
+    ['on a later page than the first one without it', () => [asked('u9', 'Much later')], [asked('r1', 'User selections: A')]],
+  ])('forgets the turn without a choice when a refresh shows a question %s', async (_where, later, between?: never[]) => {
     enableCompare();
     await runToCompletion();
-    const asked = (_id: string, content: string) => ({ _id, messageType: 'user_query', content }) as never;
-    const refresh = (...later: never[]) =>
-      useChatStore.getState().updateSlot(primarySlotId, { rawMessages: [asked('u1', 'What was Q3 revenue?'), ...later] });
+    const branchSlotId = turn()!.branchSlotId!;
+    const refresh = (rawMessages: never[]) => useChatStore.getState().updateSlot(primarySlotId, { rawMessages });
     useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') });
-
-    refresh();
+    refresh([compared()]);
     expect(turn()).toBeDefined();
-    refresh(asked('u2', 'And Q4?'));
+    events.length = 0;
+    if (between) {
+      refresh(between);
+      expect(turn()).toBeDefined();
+    }
 
-    await vi.waitFor(() => expect(events).toContain('choose primary'));
+    refresh(later());
+    await flush();
+
     expect(turn()).toBeUndefined();
+    expect(slotOf(branchSlotId)).toBeUndefined();
+    // A choice would also discard a comparison another tab has just started.
+    expect(events).not.toContain('choose primary');
   });
 
   it('removes a branch that finished being created after the turn was dropped', async () => {
