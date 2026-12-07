@@ -203,7 +203,7 @@ class TestTurnThree:
         assert [_text(m) for m in model.calls[0] if m.type == "ai"] == [history[1]["content"], history[3]["content"]]
         assert humans[-1].startswith(f"{KIT_Q3}\n\n<doc id=")
 
-    async def test_a_follow_up_searches_with_the_previous_question(self) -> None:
+    async def test_a_follow_up_searches_with_this_question_then_the_previous_turn(self) -> None:
         asked: list[dict[str, Any]] = []
 
         async def recording(**kwargs: Any) -> Any:  # noqa: ANN401
@@ -213,7 +213,8 @@ class TestTurnThree:
         await _turn({"query": KIT_Q2, "chatMode": "internal_search",
                      "previousConversations": self._history(60)[:2]}, _Model(), prefetch=recording)
         [call] = asked
-        assert call["query"] == f"{KIT_Q1}\n{KIT_Q2}" and call["force"] is True
+        # This question first, then what the previous turn named: the status it asked about.
+        assert call["query"] == f"{KIT_Q2}\nPassword protected" and call["force"] is True
 
     async def test_three_people_share_a_chat_and_c_gets_as_answer_only_what_nodes_filter_sent(self) -> None:
         # A asked about R (which C cannot read); Node sends C A's answer emptied, as its per-viewer filter does.

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -676,17 +677,40 @@ def apply_prefetch(
     ensure_fetch_full_record_available(context, registry=registry)
 
 
+# A markdown link (a citation): its words stay, its target goes.
+_MD_LINK = re.compile(r"\[([^\[\]\n]*)\]\([^()\s]*\)")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s|\n")
+# The answer's first sentence names the subject; past this it is a list, not a sentence.
+_ANSWER_CHARS = 300
+# What a turn names: a quoted term, a code with a digit (E-22, BP-9), an acronym, a name of several capitalised words.
+_NAMED = re.compile(
+    r"'([^'\n]{3,40})'|\"([^\"\n]{3,40})\"|(\b[A-Z][A-Za-z]*-?\d(?:[\w.-]*\w)?|\b[A-Z]{2,}[\w-]*|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)"
+)
+
+
 def contextual_query(query: str, previous_conversations: list[dict[str, Any]] | None) -> str:
-    """The retrieval query of a follow-up turn without a rewrite: the previous question, then this one."""
-    previous = next(
-        (
-            str(row.get("content") or "").strip()
-            for row in reversed(previous_conversations or [])
-            if row.get("role") == "user_query" and str(row.get("content") or "").strip()
-        ),
-        "",
+    """The retrieval query of a follow-up turn without a rewrite: this question first, then what the previous turn
+    named (in its question and the first sentence of its answer), which a "that" or a "she" here refers to. The whole
+    previous question only when it named nothing: appended in full it outweighs this question in the search."""
+    rows = list(previous_conversations or [])
+    last = next(
+        (i for i in range(len(rows) - 1, -1, -1)
+         if rows[i].get("role") == "user_query" and str(rows[i].get("content") or "").strip()),
+        None,
     )
-    return f"{previous}\n{query}" if previous else query
+    if last is None:
+        return query
+    previous = str(rows[last]["content"]).strip()
+    # Only the answer to that question: a turn that failed has none, and an older answer is about something else.
+    answer = next(
+        (str(row.get("content") or "") for row in rows[last + 1:] if row.get("role") == "bot_response"), "",
+    )
+    sentence = _SENTENCE_END.split(_MD_LINK.sub(r"\1", answer).strip(), maxsplit=1)[0][:_ANSWER_CHARS]
+    named = dict.fromkeys(
+        next(group for group in match.groups() if group)
+        for text in (previous, sentence) for match in _NAMED.finditer(text)
+    )
+    return f"{query}\n{' '.join(named) or previous}"
 
 
 def _apply_private_prefetch(

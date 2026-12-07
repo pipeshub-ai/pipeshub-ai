@@ -39,6 +39,7 @@ COMPACT_SYSTEM_PROMPT: Final = f"""You answer questions about a workspace's docu
 - When the documents do not contain the answer, say that you could not find it in the available documents, and say what they do cover if that helps. Never guess or invent details.
 - Be concise and direct. Use short paragraphs or lists. Answer in the language of the question.
 - Keep numbers, names, dates and units exactly as the documents give them.
+- When the question asks for a value the documents let you work out (a total, a difference, a discount or a credit from a rule, the range a number falls in), work it out one step per line, each step with the numbers it uses, then give the result.
 
 ## Citations
 - Cite every fact you take from a document right after it, with the document's id: [source](ref1).

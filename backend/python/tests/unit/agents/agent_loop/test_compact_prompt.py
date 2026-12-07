@@ -65,6 +65,12 @@ class TestSystemPrompt:
         assert "[source](ref1)" in COMPACT_SYSTEM_PROMPT
         assert "could not find it" in COMPACT_SYSTEM_PROMPT
 
+    def test_it_asks_for_the_calculation_before_a_derived_number(self) -> None:
+        # A small local model had the numbers and still put a quantity in the wrong discount band or multiplied wrong;
+        # one operation per line was right where a chained one-line calculation was not.
+        assert "work it out one step per line, each step with the numbers it uses" in COMPACT_SYSTEM_PROMPT
+        assert "the range a number falls in" in COMPACT_SYSTEM_PROMPT
+
 
 class TestTools:
     def test_only_the_profiles_tools_are_granted_in_its_order(self) -> None:

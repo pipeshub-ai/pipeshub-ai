@@ -4,7 +4,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -422,3 +422,54 @@ class TestAConnectedAppsLimit:
             await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service, filters=filters))
 
         assert graph_enrich.await_args.kwargs["connection_sources"] == sources
+
+
+class TestAPrivateModesEvidenceIsNotCutAgain:
+    """In a Private mode the evidence cut sizes each passage to the mode's token budget, so the per-record passage
+    cap (sized for a cloud search result) must not trim one it admitted: a scanned order form is one passage of 20
+    OCR blocks whose quantity cells come after the rest of the page, and trimming it to the blocks nearest a match
+    dropped the quantity the question asked for."""
+
+    async def test_a_form_admitted_whole_reaches_the_model_whole(self) -> None:
+        from app.agents.chat_modes.evidence import passages_from_units
+        from app.modules.retrieval.context.evidence import EvidencePlan
+        from app.utils.chat_helpers import CitationRefMapper, get_flattened_results
+        from tests.support import scanned_po_turn as po
+
+        by_vrid = po.records()
+        hits = [  # what the search matched: the order's title, the item's description and the total
+            {"metadata": {"virtualRecordId": "vr-po-55810", "blockIndex": index, "isBlockGroup": False},
+             "score": score, "content": ""}
+            for index, score in ((2, 0.9), (11, 0.8), (12, 0.7))
+        ]
+        plan = EvidencePlan(
+            query="How many optical cells did purchase order PO-55810 order, and what was the order total?",
+            language="en", first_stage=50, rerank_top_n=None, keep_max=None, evidence_tokens=1_200,
+        )
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status_code": 200, "searchResults": hits, "virtual_to_record_map": dict.fromkeys(by_vrid, {}),
+            "evidencePlan": plan,
+        }
+
+        async def flatten(results, blob, org, mm, records, *args, **kwargs) -> list[dict]:
+            records.update(by_vrid)  # the stored records, as the blob store would load them
+            return await get_flattened_results(results, blob, org, mm, records, *args, **kwargs)
+
+        blob_store = MagicMock()
+        blob_store.config_service.get_config = AsyncMock(return_value={})
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten))
+            stack.enter_context(patch(f"{_BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", new=AsyncMock()))
+            stack.enter_context(patch(f"{_BUILDER}.enrich_records_with_graph_context", new=AsyncMock()))
+            stack.enter_context(patch(f"{_BUILDER}.enrich_records_with_address_links", new=AsyncMock()))
+            stack.enter_context(patch(f"{_BUILDER}.keep_record_text_inside_connection", new=AsyncMock()))
+            result = await prefetch_retrieval(**_make_kwargs(
+                query=plan.query, retrieval_service=retrieval_service, blob_store=blob_store, limit=50, force=True,
+            ))
+
+        [passage] = passages_from_units(
+            result.ranked_results, result.virtual_record_id_to_result, CitationRefMapper(), max_tokens=1_200,
+        )
+        assert "Qty\n2,400" in passage.text and "EUR 92,400.00" in passage.text
+        assert len(passage.blocks) == 20
