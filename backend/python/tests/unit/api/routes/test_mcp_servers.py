@@ -890,6 +890,34 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
         assert result["authorizationUrl"].startswith("https://auth.example.com/authorize?")
 
     @pytest.mark.asyncio
+    async def test_registers_again_when_the_server_names_another_token_endpoint(self) -> None:
+        """A provider that moves its MCP sign-in to another authorization server doesn't know the
+        clients registered with the old one: neither the shared nor a per-owner one is sent there."""
+        old_server = {"clientId": "old-cid", "registeredAt": 1, "tokenUrl": "https://old.example.com/token"}
+        config_service = self._config_service(legacy_dcr=old_server, shared_dcr=old_server)
+        registered = DCRClient(
+            client_id="new-cid",
+            authorization_url="https://auth.example.com/authorize",
+            token_url="https://auth.example.com/token",
+            registered_at=2,
+        )
+        discovered = DiscoveredOAuthMetadata(
+            authorization_endpoint="https://auth.example.com/authorize",
+            token_endpoint="https://auth.example.com/token",
+            registration_endpoint="https://auth.example.com/register",
+        )
+
+        patches = self._patched(discovered=discovered, registered=registered)
+        with patches[0], patches[1], patches[2] as register, patches[3], patches[4], patches[5], patches[6]:
+            result = await _build_oauth_authorization_url(
+                config_service, self._oauth_instance(), "inst-1", "user-1", "org-1", "https://app.example.com",
+                request=MagicMock(), initiated_by="user-1", owner_type="user",
+            )
+
+        register.assert_awaited_once()
+        assert "client_id=new-cid" in result["authorizationUrl"]
+
+    @pytest.mark.asyncio
     async def test_legacy_per_owner_dcr_client_still_wins_over_shared(self) -> None:
         """Existing tokens are bound to the legacy per-owner client — it must keep being used
         for that owner even after the shared-client path exists."""

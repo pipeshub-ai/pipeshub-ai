@@ -340,10 +340,19 @@ def _dcr_secret_expired(record: dict[str, Any]) -> bool:
     return expires_at <= get_epoch_timestamp_in_ms() // 1000 + _DCR_SECRET_EXPIRY_MARGIN_SECONDS
 
 
-def _dcr_client_fits(record: dict[str, Any], redirect_uri: str) -> bool:
-    """A stored registration is still usable for `redirect_uri`. Records from before the
-    redirect URI and expiry were kept can't be checked, and are trusted as before."""
+def _registered_at(record: dict[str, Any], token_url: Optional[str]) -> bool:
+    """A client is registered with one authorization server: one the server now names another
+    token endpoint for (e.g. a provider moved its MCP sign-in) is unknown there."""
+    registered = record.get("tokenUrl")
+    return not (registered and token_url and registered != token_url)
+
+
+def _dcr_client_fits(record: dict[str, Any], redirect_uri: str, token_url: Optional[str]) -> bool:
+    """A stored registration is still usable for `redirect_uri` at `token_url`. Records from before
+    the redirect URI and expiry were kept can't be checked, and are trusted as before."""
     if record.get(mcp_token_refresh.REJECTED_AT_FIELD):
+        return False
+    if not _registered_at(record, token_url):
         return False
     registered_for = record.get("redirectUri")
     if registered_for and registered_for != redirect_uri:
@@ -1414,13 +1423,13 @@ async def _resolve_oauth_client(
         return _SignInClient(static_client["clientId"], static_client.get("clientSecret"), False, auth_method)
 
     legacy_dcr = await config_service.get_config(get_mcp_dcr_client_path(instance_id, owner_id), default=None)
-    if isinstance(legacy_dcr, dict) and legacy_dcr.get("clientId"):
+    if isinstance(legacy_dcr, dict) and legacy_dcr.get("clientId") and _registered_at(legacy_dcr, token_url):
         return _SignInClient(legacy_dcr["clientId"], legacy_dcr.get("clientSecret"), True, _registered_auth_method(legacy_dcr))
 
     shared_path = get_mcp_shared_dcr_client_path(instance_id)
     shared_dcr = await config_service.get_config(shared_path, default=None, use_cache=False)
     shared_exists = isinstance(shared_dcr, dict) and bool(shared_dcr.get("clientId"))
-    if shared_exists and _dcr_client_fits(shared_dcr, redirect_uri):
+    if shared_exists and _dcr_client_fits(shared_dcr, redirect_uri, token_url):
         return _SignInClient(shared_dcr["clientId"], shared_dcr.get("clientSecret"), True, _registered_auth_method(shared_dcr))
 
     if document := await _client_metadata_document(config_service, discovered, redirect_uri):

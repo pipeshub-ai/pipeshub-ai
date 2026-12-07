@@ -327,6 +327,18 @@ class TestMCPRegistry:
             "cors",
         }
 
+    def test_atlassian_rovo_uses_the_v2_endpoint(self) -> None:
+        """Atlassian retires /v1/mcp on 2027-03-01; /v2/mcp signs in through auth.atlassian.com."""
+        registry = MCPRegistry()
+        registry.auto_discover_templates()
+        rovo = registry.get_template("atlassian_rovo")
+        assert rovo is not None
+        assert rovo.default_url == "https://mcp.atlassian.com/v2/mcp"
+        assert rovo.authorization_url == "https://auth.atlassian.com/authorize"
+        assert rovo.token_url == "https://auth.atlassian.com/oauth/token"
+        assert rovo.supports_dcr is True
+        assert rovo.default_scopes == []
+
     def test_hubspot_catalog_entry(self) -> None:
         """HubSpot is one official CRM host; no DCR — admin pastes an MCP connector app."""
         registry = MCPRegistry()
