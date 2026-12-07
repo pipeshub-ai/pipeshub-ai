@@ -656,7 +656,7 @@ def list_pulls(s, viewer, p, q) -> Response:
     if state != "all":
         rows = [r for r in rows if r.state == state]
     sort = q.get("sort", "created")
-    key = (lambda r: (r.updated_at, r.id)) if sort == "updated" else (lambda r: (r.created_at, r.id))
+    key = (lambda r: (r.list_updated_at, r.id)) if sort == "updated" else (lambda r: (r.created_at, r.id))
     default_dir = "desc" if sort in ("created", "updated") and "direction" not in q else q.get("direction", "desc")
     rows.sort(key=key, reverse=default_dir == "desc")
     page, links = paginate([pr_obj(r, "pull-request-simple") for r in rows], q, f"/repos/{p['owner']}/{p['repo']}/pulls")
