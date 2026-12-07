@@ -359,7 +359,7 @@ describe('Configuration audit events', function () {
       const raw = kv.values.get(configPaths.aiModels) ?? null
       const doc = raw ? JSON.parse(EncryptionService.getInstance(loadConfigurationManagerConfig().algorithm, loadConfigurationManagerConfig().secretKey).decrypt(raw)) : null
       const diff = computeDiff(doc, { mode: 'cloud', overrides: {} }, target)
-      return { ...target, contractVersion: 1, confirmDiffHash: diffHash(diff, docDigest(raw)) }
+      return { ...target, contractVersion: 1, confirmDiffHash: diffHash(diff, docDigest(raw), target) }
     }
     const slackBot = { name: 'Ops bot', botToken: `xoxb-${SECRET}`, signingSecret: `sign-${SECRET}` }
     // Every admin write route (AUDIT §4: 37, and the AI mode), in an order where each finds what it needs. `path` may read the

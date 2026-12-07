@@ -3209,7 +3209,7 @@
         "loadFailed": "Couldn't load the AI mode.",
         "retry": "Try again",
         "effective": "Current mode: {{mode}}",
-        "degraded": "The AI settings couldn't be read just now, so the last known mode is in use.",
+        "degraded": "The saved AI mode can't be read by this version. Choose a mode to replace it.",
         "degradedBadge": "Degraded",
         "clampedFrom": "Saved as {{mode}}; the deployment's setting applies instead.",
         "floor": "This deployment requires at least {{mode}}.",
@@ -3283,7 +3283,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} didn't pass its health check. Nothing was changed.",
           "LOCALITY_NOT_PRIVATE": "A model marked local uses a public address.",
           "unavailable": "Couldn't change the AI mode. Please try again.",
-          "AI_MODE_SAVE_FAILED": "The AI mode couldn't be saved. Nothing was changed; try again."
+          "AI_MODE_SAVE_FAILED": "It isn't known whether the AI mode was saved; it may have been. Check the current mode before you try again.",
+          "AI_MODE_PUBLISH_FAILED": "The AI mode was saved, but the services were not told yet. Apply the same mode again to finish."
         },
         "values": {
           "on": "On",
@@ -3339,7 +3340,7 @@
           "roles": "Roles moved to local models",
           "defaults": "Defaults moved to local models",
           "blocked": "Models that won't be used in this mode",
-          "policy": "Behaviour changes",
+          "policy": "Settings that change with the mode",
           "unresolved": "Roles with no local model (turned off in this mode)",
           "noChanges": "Nothing else changes.",
           "change": "{{name}}: {{from}} → {{to}}",

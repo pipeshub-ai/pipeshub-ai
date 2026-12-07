@@ -6,8 +6,12 @@ it says nothing about where its requests go. Node reads the same table (``reques
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
+from app.ai_mode.locality import endpoint_is_local
 from app.ai_mode.provider_targets import (
     builder_for,
     entry_is_local,
@@ -16,6 +20,8 @@ from app.ai_mode.provider_targets import (
 )
 
 PRIVATE = {"model": "m", "endpoint": "http://10.1.2.3:8000/v1"}
+CASES = json.loads((Path(__file__).resolve().parents[5] / "contracts" / "ai-mode" / "locality-cases.json").read_text())
+ENTRY_CASES = CASES["entryCases"]
 
 
 def _entry(provider: object, configuration: object = PRIVATE, locality: object = "local") -> dict[str, object]:
@@ -89,14 +95,41 @@ def test_a_model_pipeshub_runs_itself_is_local_with_no_mark_and_no_endpoint(mode
 
 @pytest.mark.usefixtures("no_embedding_server_setting")
 @pytest.mark.parametrize(("model_type", "provider"), SELF_ROWS)
-def test_a_model_pipeshub_runs_itself_given_an_endpoint_is_judged_by_it(model_type: str, provider: str) -> None:
+def test_a_model_pipeshub_runs_itself_is_judged_by_its_server_whatever_its_endpoint_says(
+    model_type: str, provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its client never reads ``endpoint`` (the cohesion test derives "self" from that), so neither does the check."""
     remote = {"model": "m", "endpoint": "https://models.example.com/v1"}
-    assert target_address(model_type, provider, remote) == remote["endpoint"]
-    assert not entry_is_local(model_type, _entry(provider, remote, locality=None))
-    assert not entry_is_local(model_type, _entry(provider, remote))
-    assert not entry_is_local(model_type, _entry(provider, PRIVATE, locality=None))
-    assert entry_is_local(model_type, _entry(provider, PRIVATE))
-    assert not entry_is_local(model_type, _entry(provider, {"endpoint": "   "}, locality=None))
+    assert target_address(model_type, provider, remote) is None
+    assert entry_is_local(model_type, _entry(provider, remote, locality=None))
+    monkeypatch.setenv("EMBEDDING_SERVER_URL", "https://embeddings.example.com")
+    expected = model_type == "stt"  # whisper runs in process
+    assert entry_is_local(model_type, _entry(provider, PRIVATE)) is expected
+
+
+@pytest.mark.parametrize("case", ENTRY_CASES, ids=lambda case: f"{case['modelType']}/{case['provider']}: {case['why']}")
+def test_entry_cases_shared_with_node(case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    if "embeddingServer" in case:
+        monkeypatch.setenv("EMBEDDING_SERVER_URL", case["embeddingServer"])
+    else:
+        monkeypatch.delenv("EMBEDDING_SERVER_URL", raising=False)
+    entry = {"provider": case["provider"], "configuration": case["configuration"], "locality": case.get("locality")}
+    assert entry_is_local(case["modelType"], entry) is case["local"]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [case["configuration"]["endpoint"] for case in ENTRY_CASES if case["provider"] == "fireworks"]
+    + ["", "   ", "HTTP://10.1.2.3:8000/v1", "https://api.fireworks.ai/inference/v1", "http://10.1.2.3:99999/v1",
+       "http://[::1/v1", "https://10.1.2.3:8000/v1/", "10.1.2.3", "//10.1.2.3:8000/v1"],
+)
+def test_fireworks_embeddings_are_judged_by_the_address_the_builder_dials(endpoint: str) -> None:
+    from app.utils.aimodels import _fireworks_base_url
+
+    dialled = _fireworks_base_url(endpoint)
+    assert entry_is_local("embedding", _entry("fireworks", {"model": "m", "endpoint": endpoint})) is endpoint_is_local(
+        dialled
+    ), dialled
 
 
 def test_the_embedders_stop_being_local_when_the_embedding_server_is_public(monkeypatch: pytest.MonkeyPatch) -> None:

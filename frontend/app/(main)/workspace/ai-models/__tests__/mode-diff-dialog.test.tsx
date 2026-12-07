@@ -147,6 +147,24 @@ describe('ModeDiffDialog', () => {
     expect(screen.queryByText('raw provider text')).toBeNull();
   });
 
+  it('saved but the services were not told: says so, and Apply sends the same request again to tell them', async () => {
+    aiModeApi.preview.mockResolvedValue(preview('h1'));
+    aiModeApi.apply
+      .mockResolvedValueOnce({ kind: 'refused', refusal: { code: 'AI_MODE_PUBLISH_FAILED', message: null, reasons: [] } })
+      .mockResolvedValueOnce({ kind: 'done', changed: false, mode: 'cpu', reconciled: false });
+    const { onStale, onApplied } = renderDialog();
+
+    await screen.findByText(M.dialog.roles);
+    fireEvent.click(confirmButton());
+    await screen.findByText(M.errors.AI_MODE_PUBLISH_FAILED);
+    expect(onStale).toHaveBeenCalled();
+
+    fireEvent.click(confirmButton());
+    await screen.findByText(new RegExp(M.dialog.doneUnchanged.replace(/\./g, '\\.')));
+    expect(aiModeApi.apply.mock.calls[1][0]).toEqual(aiModeApi.apply.mock.calls[0][0]);
+    expect(onApplied).toHaveBeenCalledWith({ kind: 'done', changed: false, mode: 'cpu', reconciled: false });
+  });
+
   it('names the model a failed health check reports by its key', async () => {
     aiModeApi.preview.mockResolvedValue(preview('h1'));
     aiModeApi.apply.mockResolvedValue({
@@ -222,6 +240,12 @@ describe('ModeDiffDialog', () => {
 describe('ModeDiffDialog after a lost connection', () => {
   const CLOUD = { stored: { mode: 'cloud', overrides: {}, contractVersion: 1 }, effective: { mode: 'cloud' } };
   const CPU = { stored: { mode: 'cpu', overrides: {}, contractVersion: 1 }, effective: { mode: 'cpu' } };
+  /** What a preview of the same request shows once the save has landed: nothing left to move. */
+  const LANDED: AiModePreview = {
+    diffHash: 'h-after',
+    docDigest: 'digest-after-our-save',
+    diff: { roles: [], defaults: [], blocked: [], policy: [], unresolved: [] },
+  };
 
   async function flush(ms = 0) {
     await act(async () => {
@@ -261,6 +285,7 @@ describe('ModeDiffDialog after a lost connection', () => {
     expect(onApplied).not.toHaveBeenCalled();
 
     landed = true;
+    aiModeApi.preview.mockResolvedValue(LANDED);
     await flush(AI_MODE_RECHECK_INTERVAL_MS);
     expect(screen.getByText(/Private · CPU is now the AI mode\./)).toBeTruthy();
     expect(onApplied).toHaveBeenCalledWith({ kind: 'done', changed: true, mode: 'cpu', reconciled: true });
@@ -291,8 +316,8 @@ describe('ModeDiffDialog after a lost connection', () => {
     aiModeApi.apply.mockResolvedValue({ kind: 'interrupted', cause: 'dropped', message: null });
     const { onApplied } = renderDialog();
     await flush();
-    // Our own save moves the document too.
-    aiModeApi.preview.mockResolvedValue({ ...preview('h1'), docDigest: 'digest-after-our-save' });
+    // Our own save moves the document too, and leaves nothing to move.
+    aiModeApi.preview.mockResolvedValue(LANDED);
     fireEvent.click(confirmButton());
     await flush();
 
@@ -315,6 +340,7 @@ describe('ModeDiffDialog after a lost connection', () => {
     expect(aiModeApi.getStatus.mock.calls.length).toBe(calls);
 
     aiModeApi.getStatus.mockResolvedValue(CPU);
+    aiModeApi.preview.mockResolvedValue(LANDED);
     fireEvent.click(screen.getByRole('button', { name: M.dialog.checkAgain }));
     await flush();
     expect(screen.getByText(/Private · CPU is now the AI mode\./)).toBeTruthy();
@@ -330,6 +356,36 @@ describe('ModeDiffDialog after a lost connection', () => {
     expect(screen.getByText(M.dialog.interrupted)).toBeTruthy();
     expect(screen.queryByText(/not in effect/)).toBeNull();
     expect(onApplied).not.toHaveBeenCalled();
+  });
+
+  it('a request for the stored mode is saved only once its moves are stored, not on the mode alone', async () => {
+    // The mode is already Private · CPU; the request re-points a model added since. The stream drops during
+    // the health check, before the compare-and-set: the stored mode matches, but nothing has moved.
+    aiModeApi.getStatus.mockResolvedValue(CPU);
+    const { onApplied } = await applyAndLoseTheStream();
+
+    expect(screen.getByText(M.dialog.checking)).toBeTruthy();
+    await flush(AI_MODE_RECHECK_INTERVAL_MS * 2);
+    expect(screen.getByText(M.dialog.checking)).toBeTruthy();
+    expect(onApplied).not.toHaveBeenCalled();
+
+    aiModeApi.preview.mockResolvedValue(LANDED);
+    await flush(AI_MODE_RECHECK_INTERVAL_MS);
+    expect(screen.getByText(/Private · CPU is now the AI mode\./)).toBeTruthy();
+    expect(onApplied).toHaveBeenCalledWith({ kind: 'done', changed: true, mode: 'cpu', reconciled: true });
+  });
+
+  it('stops checking when the dialog is unmounted', async () => {
+    aiModeApi.getStatus.mockResolvedValue(CLOUD);
+    const { onApplied, onStale } = await applyAndLoseTheStream();
+    expect(screen.getByText(M.dialog.checking)).toBeTruthy();
+
+    cleanup();
+    const calls = aiModeApi.getStatus.mock.calls.length + aiModeApi.preview.mock.calls.length;
+    await flush(AI_MODE_RECHECK_TIMEOUT_MS + AI_MODE_RECHECK_INTERVAL_MS);
+    expect(aiModeApi.getStatus.mock.calls.length + aiModeApi.preview.mock.calls.length).toBe(calls);
+    expect(onApplied).not.toHaveBeenCalled();
+    expect(onStale).not.toHaveBeenCalled();
   });
 
   it('can be closed while checking: the checks stop and the page reads the mode itself', async () => {

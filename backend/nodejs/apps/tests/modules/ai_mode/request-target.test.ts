@@ -13,6 +13,8 @@ const REPO = join(__dirname, '..', '..', '..', '..', '..', '..')
 const SOURCE = join(REPO, 'contracts', 'ai-mode', 'provider-targets.json')
 const NODE_COPY = join(REPO, 'backend', 'nodejs', 'apps', 'src', 'modules', 'ai_mode', 'provider-targets.json')
 const PRIVATE = { endpoint: 'http://10.1.2.3:8000/v1' }
+interface EntryCase { modelType: string; provider: string; configuration: Record<string, unknown>; locality?: string; embeddingServer?: string; local: boolean; why: string }
+const ENTRY_CASES: EntryCase[] = JSON.parse(readFileSync(join(REPO, 'contracts', 'ai-mode', 'locality-cases.json'), 'utf8')).entryCases
 
 describe('the provider request-target table', () => {
   it('ships a copy byte-identical to contracts/ai-mode/provider-targets.json, imported so the build puts it in dist', () => {
@@ -66,6 +68,25 @@ describe('the provider request-target table', () => {
     expect(() => assertLocalityDeclarable('local', 'llm', 'ollama', PRIVATE)).to.not.throw()
   })
 
+  describe('the entry cases Python also answers (contracts/ai-mode/locality-cases.json)', () => {
+    let savedServer: string | undefined
+    beforeEach(() => {
+      savedServer = process.env.EMBEDDING_SERVER_URL
+    })
+    afterEach(() => {
+      if (savedServer === undefined) delete process.env.EMBEDDING_SERVER_URL
+      else process.env.EMBEDDING_SERVER_URL = savedServer
+    })
+    for (const c of ENTRY_CASES) {
+      it(`${c.modelType}/${c.provider}: ${c.why}`, () => {
+        if (c.embeddingServer === undefined) delete process.env.EMBEDDING_SERVER_URL
+        else process.env.EMBEDDING_SERVER_URL = c.embeddingServer
+        const entry = { modelKey: 'k', provider: c.provider, configuration: c.configuration, locality: c.locality } as never
+        expect(entryIsLocal(c.modelType, entry)).to.equal(c.local)
+      })
+    }
+  })
+
   describe('models PipesHub runs itself ("self")', () => {
     const SELF_ROWS: Array<[string, string]> = [['embedding', 'default'], ['embedding', 'huggingFace'], ['embedding', 'sentenceTransformers'], ['stt', 'whisper']]
     const entry = (provider: string, extra: Record<string, unknown> = {}) => ({ modelKey: 'k', provider, configuration: { model: 'm' }, ...extra }) as never
@@ -90,16 +111,17 @@ describe('the provider request-target table', () => {
       }
     })
 
-    it('one configured with an endpoint is judged by that endpoint, like any other provider', () => {
+    it('are judged by their server whatever their endpoint says: their clients never read it', () => {
       for (const [type, provider] of SELF_ROWS) {
         const remote = { model: 'm', endpoint: 'https://models.example.com/v1' }
-        expect(entryIsLocal(type, entry(provider, { configuration: remote })), provider).to.equal(false)
-        expect(entryIsLocal(type, entry(provider, { configuration: remote, locality: 'local' })), provider).to.equal(false)
-        expect(() => assertLocalityDeclarable('local', type, provider, remote), provider).to.throw()
-        // A private endpoint still needs the mark, as for any provider an admin points at an address.
-        expect(entryIsLocal(type, entry(provider, { configuration: PRIVATE })), provider).to.equal(false)
-        expect(entryIsLocal(type, entry(provider, { configuration: PRIVATE, locality: 'local' })), provider).to.equal(true)
-        expect(entryIsLocal(type, entry(provider, { configuration: { endpoint: '   ' } })), provider).to.equal(false)
+        expect(entryIsLocal(type, entry(provider, { configuration: remote })), provider).to.equal(true)
+        expect(() => assertLocalityDeclarable('local', type, provider, remote), provider).to.not.throw()
+      }
+      process.env.EMBEDDING_SERVER_URL = 'https://embeddings.example.com'
+      for (const [type, provider] of SELF_ROWS) {
+        const expected = type === 'stt' // whisper runs in process
+        expect(entryIsLocal(type, entry(provider, { configuration: PRIVATE, locality: 'local' })), provider).to.equal(expected)
+        expect(sendsToLocalAddress(type, provider, PRIVATE), provider).to.equal(expected)
       }
     })
 

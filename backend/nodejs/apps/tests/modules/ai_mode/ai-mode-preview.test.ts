@@ -133,8 +133,10 @@ describe('AI mode preview: the re-point rule', () => {
     const doc: any = { llm: [cloudLlm('mk-cloud', true), localEntry('mk-local')] }
     const a = computeDiff(doc, CLOUD, CPU)
     const b = computeDiff(JSON.parse(JSON.stringify(doc)), CLOUD, CPU)
-    expect(diffHash(a, docDigest('x'))).to.equal(diffHash(b, docDigest('x')))
-    expect(diffHash(a, docDigest('x'))).to.not.equal(diffHash(a, docDigest('y')))
+    expect(diffHash(a, docDigest('x'), CPU)).to.equal(diffHash(b, docDigest('x'), CPU))
+    expect(diffHash(a, docDigest('x'), CPU)).to.not.equal(diffHash(a, docDigest('y'), CPU))
+    // The same diff for other requested overrides (24 is cpu's own rerankTopN) stores other settings: another hash.
+    expect(diffHash(a, docDigest('x'), CPU)).to.not.equal(diffHash(a, docDigest('x'), { mode: 'cpu', overrides: { rerankTopN: 24 } }))
   })
 })
 
@@ -172,7 +174,7 @@ describe('AI mode preview over HTTP', function () {
     expect(r.status, r.text).to.equal(200)
     expect(r.json.diff.defaults).to.deep.equal([{ modelType: 'llm', from: 'mk-cloud', to: 'mk-local' }])
     expect(r.json.docDigest).to.equal(docDigest(before))
-    expect(r.json.diffHash).to.equal(diffHash(r.json.diff, r.json.docDigest))
+    expect(r.json.diffHash).to.equal(diffHash(r.json.diff, r.json.docDigest, { mode: 'cpu', overrides: {} }))
     expect(kv.values.get(configPaths.aiModels)).to.equal(before)
     expect(r.text).to.not.contain('sk-mk-cloud-secret')
   })

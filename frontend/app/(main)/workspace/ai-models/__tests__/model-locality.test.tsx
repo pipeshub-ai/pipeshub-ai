@@ -125,12 +125,23 @@ describe('Runs on this network (local)', () => {
     expect(api.addProvider.mock.calls[0][0]).not.toHaveProperty('locality');
   });
 
-  it('starts checked for a local model on edit, and unchecking it drops the declaration', async () => {
+  it('starts checked for a local model on edit, and unchecking it removes the declaration with null', async () => {
     api.updateProvider.mockResolvedValue({});
     renderDialog({ mode: 'edit', editModel: EDIT_MODEL });
     expect(localBox().getAttribute('aria-checked')).toBe('true');
 
     fireEvent.click(localBox());
+    fireEvent.click(screen.getByRole('button', { name: 'Update model' }));
+    await waitFor(() => expect(api.updateProvider).toHaveBeenCalledTimes(1));
+    // The server keeps a mark the request leaves out (while the endpoint stays local): only null removes it.
+    expect(api.updateProvider.mock.calls[0][2]).toHaveProperty('locality', null);
+  });
+
+  it('leaves locality out when an unmarked model is edited without checking the box', async () => {
+    api.updateProvider.mockResolvedValue({});
+    renderDialog({ mode: 'edit', editModel: { ...EDIT_MODEL, locality: undefined } });
+    expect(localBox().getAttribute('aria-checked')).toBe('false');
+
     fireEvent.click(screen.getByRole('button', { name: 'Update model' }));
     await waitFor(() => expect(api.updateProvider).toHaveBeenCalledTimes(1));
     expect(api.updateProvider.mock.calls[0][2]).not.toHaveProperty('locality');

@@ -3264,7 +3264,7 @@
         "loadFailed": "No se pudo cargar el modo de IA.",
         "retry": "Reintentar",
         "effective": "Modo actual: {{mode}}",
-        "degraded": "No se pudo leer la configuración de IA en este momento, así que se usa el último modo conocido.",
+        "degraded": "Esta versión no puede leer el modo de IA guardado. Elige un modo para sustituirlo.",
         "degradedBadge": "Degradado",
         "clampedFrom": "Guardado como {{mode}}; se aplica en su lugar la configuración de la implementación.",
         "floor": "Esta implementación requiere como mínimo {{mode}}.",
@@ -3338,7 +3338,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} no superó su comprobación de estado. No se cambió nada.",
           "LOCALITY_NOT_PRIVATE": "Un modelo marcado como local usa una dirección pública.",
           "unavailable": "No se pudo cambiar el modo de IA. Inténtalo de nuevo.",
-          "AI_MODE_SAVE_FAILED": "No se pudo guardar el modo de IA. No se cambió nada; inténtalo de nuevo."
+          "AI_MODE_SAVE_FAILED": "No se sabe si el modo de IA se guardó; puede que sí. Comprueba el modo actual antes de volver a intentarlo.",
+          "AI_MODE_PUBLISH_FAILED": "El modo de IA se guardó, pero todavía no se avisó a los servicios. Vuelve a aplicar el mismo modo para terminar."
         },
         "values": {
           "on": "Activado",
@@ -3394,7 +3395,7 @@
           "roles": "Roles movidos a modelos locales",
           "defaults": "Valores predeterminados movidos a modelos locales",
           "blocked": "Modelos que no se usarán en este modo",
-          "policy": "Cambios de comportamiento",
+          "policy": "Ajustes que cambian con el modo",
           "unresolved": "Roles sin modelo local (desactivados en este modo)",
           "noChanges": "No cambia nada más.",
           "change": "{{name}}: {{from}} → {{to}}",

@@ -102,6 +102,22 @@ async def test_readers_answer_the_same_with_and_without_ai_mode() -> None:
     assert await _answers(WITH_MODE) == await _answers(BASE)
 
 
+@pytest.mark.asyncio
+async def test_the_extraction_client_skips_ai_mode_in_its_walk_and_keeps_its_ceiling() -> None:
+    """Its walk over every bucket (the one GUARDED_WALKS counts) must skip the ``aiMode`` object, not stop at it: a
+    reader that gave up there would send every block untrimmed whatever the models' context lengths."""
+    from app.services.extraction.client import ExtractionClient
+
+    base = copy.deepcopy(BASE)
+    base["llm"][1]["contextLength"] = 4096
+    ceilings = [
+        await ExtractionClient(config_service=Config(document))._context_length_ceiling()  # type: ignore[arg-type]
+        for document in (base, {**base, "aiMode": AI_MODE}, {"aiMode": AI_MODE, **base})
+    ]
+    assert ceilings[0] is not None
+    assert ceilings == [ceilings[0]] * 3
+
+
 def _reader_modules() -> set[str]:
     found = set()
     for path in APP.rglob("*.py"):

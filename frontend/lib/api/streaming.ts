@@ -294,6 +294,8 @@ export interface SSEStreamingOptions<T = unknown> {
   method?: 'POST' | 'PUT';
   /** Called for every chunk of the body, comments (`: keep-alive`) included: proof the stream is alive. */
   onChunk?: () => void;
+  /** Called just before the request is handed to `fetch`: a failure before it means nothing was sent. */
+  onRequest?: () => void;
 }
 
 /**
@@ -396,7 +398,7 @@ export async function streamSSERequest<T = unknown>(
   body: Record<string, unknown>,
   options: SSEStreamingOptions<T>
 ): Promise<void> {
-  const { onEvent, onError, onResponse, onChunk, signal, method = 'POST' } = options;
+  const { onEvent, onError, onResponse, onChunk, onRequest, signal, method = 'POST' } = options;
 
   let responseStarted = false;
   try {
@@ -420,6 +422,7 @@ export async function streamSSERequest<T = unknown>(
       signal,
     };
 
+    onRequest?.();
     const response = isElectron()
       ? await streamingFetch(`${getApiBaseUrl()}${url}`, requestInit)
       : await fetch(`${API_BASE_URL}${url}`, requestInit);

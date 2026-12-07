@@ -172,7 +172,10 @@ async def test_a_heartbeat_the_subscription_delivers_marks_the_feed_seen() -> No
     store = AsyncMock()
     svc = _service(store)
 
+    published: list[str] = []
+
     async def publish_change(key: str) -> None:
+        published.append(key)
         svc._invalidation_callback(key)  # a store whose subscription delivers what is published
 
     store.publish_change = publish_change
@@ -180,6 +183,9 @@ async def test_a_heartbeat_the_subscription_delivers_marks_the_feed_seen() -> No
     await svc.publish_change_heartbeat()
     seen = svc.change_feed_seen_at()
     assert seen is not None
+    from app.config.configuration_service import CHANGE_HEARTBEAT_KEY
+
+    assert published == [CHANGE_HEARTBEAT_KEY]
 
 
 @pytest.mark.asyncio
@@ -202,12 +208,17 @@ async def test_a_failed_heartbeat_publish_does_not_raise() -> None:
 
 @pytest.mark.asyncio
 async def test_a_heartbeat_does_not_invalidate_other_keys() -> None:
+    """Through the real publisher: a heartbeat that sent a cached key would drop it from every process's cache."""
     store = AsyncMock()
     store.get_key = AsyncMock(return_value=OLD)
     svc = _service(store)
-    await svc.get_config(KEY, use_cache=True)
-    from app.config.configuration_service import CHANGE_HEARTBEAT_KEY
 
-    svc._invalidation_callback(CHANGE_HEARTBEAT_KEY)
+    async def publish_change(key: str) -> None:
+        svc._invalidation_callback(key)
+
+    store.publish_change = publish_change
+    await svc.get_config(KEY, use_cache=True)
+    await svc.publish_change_heartbeat()
+    assert svc.change_feed_seen_at() is not None
     await svc.get_config(KEY, use_cache=True)
     assert store.get_key.await_count == 1

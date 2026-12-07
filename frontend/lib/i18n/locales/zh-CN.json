@@ -3360,7 +3360,7 @@
         "loadFailed": "无法加载 AI 模式。",
         "retry": "重试",
         "effective": "当前模式：{{mode}}",
-        "degraded": "暂时无法读取 AI 设置，因此正在使用上次已知的模式。",
+        "degraded": "此版本无法读取已保存的 AI 模式。请选择一个模式来替换它。",
         "degradedBadge": "降级",
         "clampedFrom": "已保存为 {{mode}}；改为应用部署的设置。",
         "floor": "此部署至少需要 {{mode}}。",
@@ -3434,7 +3434,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} 未通过健康检查。未做任何更改。",
           "LOCALITY_NOT_PRIVATE": "一个标记为本地的模型使用了公网地址。",
           "unavailable": "无法更改 AI 模式。请重试。",
-          "AI_MODE_SAVE_FAILED": "无法保存 AI 模式。未做任何更改，请重试。"
+          "AI_MODE_SAVE_FAILED": "无法确定 AI 模式是否已保存，可能已经保存。请先查看当前模式，再重试。",
+          "AI_MODE_PUBLISH_FAILED": "AI 模式已保存，但尚未通知各项服务。请再次应用同一模式以完成。"
         },
         "values": {
           "on": "开",
@@ -3490,7 +3491,7 @@
           "roles": "改用本地模型的角色",
           "defaults": "改用本地模型的默认项",
           "blocked": "此模式下不会使用的模型",
-          "policy": "行为变化",
+          "policy": "随模式变化的设置",
           "unresolved": "没有本地模型的角色（此模式下关闭）",
           "noChanges": "其他内容不变。",
           "change": "{{name}}：{{from}} → {{to}}",

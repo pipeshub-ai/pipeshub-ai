@@ -3527,7 +3527,7 @@
         "loadFailed": "Režim AI se nepodařilo načíst.",
         "retry": "Zkusit znovu",
         "effective": "Aktuální režim: {{mode}}",
-        "degraded": "Nastavení AI se teď nepodařilo načíst, proto platí poslední známý režim.",
+        "degraded": "Uložený režim AI tato verze neumí přečíst. Vyberte režim, který ho nahradí.",
         "degradedBadge": "Omezeno",
         "clampedFrom": "Uloženo jako {{mode}}; místo toho platí nastavení nasazení.",
         "floor": "Toto nasazení vyžaduje alespoň {{mode}}.",
@@ -3601,7 +3601,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} neprošel kontrolou stavu. Nic nebylo změněno.",
           "LOCALITY_NOT_PRIVATE": "Model označený jako místní používá veřejnou adresu.",
           "unavailable": "Režim AI se nepodařilo změnit. Zkuste to prosím znovu.",
-          "AI_MODE_SAVE_FAILED": "Režim AI se nepodařilo uložit. Nic se nezměnilo; zkuste to znovu."
+          "AI_MODE_SAVE_FAILED": "Není známo, zda se režim AI uložil; je možné, že ano. Než to zkusíte znovu, zkontrolujte aktuální režim.",
+          "AI_MODE_PUBLISH_FAILED": "Režim AI se uložil, ale služby zatím nebyly upozorněny. Dokončete to opětovným použitím stejného režimu."
         },
         "values": {
           "on": "Zapnuto",
@@ -3657,7 +3658,7 @@
           "roles": "Role přesunuté na místní modely",
           "defaults": "Výchozí hodnoty přesunuté na místní modely",
           "blocked": "Modely, které se v tomto režimu nepoužijí",
-          "policy": "Změny chování",
+          "policy": "Nastavení, která se mění s režimem",
           "unresolved": "Role bez místního modelu (v tomto režimu vypnuté)",
           "noChanges": "Nic dalšího se nemění.",
           "change": "{{name}}: {{from}} → {{to}}",

@@ -12,12 +12,14 @@ import * as edition from '../../../src/edition'
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
 import { getAiMode } from '../../../src/modules/ai_mode/ai-mode.controller'
 import { envGuard } from '../../helpers/env-guard'
+import { captureLogRecords, newRequestId, recordsOf, type LogRecord } from '../../helpers/log-capture'
 import { FakeBackend, buildConfig } from '../tokens_manager/routes/connectors-http-harness'
 import {
   ADMIN,
   MemoryKvStore,
   call,
   cloudLlm,
+  decrypt,
   encrypt,
   localEntry,
   seedModels,
@@ -80,7 +82,8 @@ describe('PUT /ai-mode: the change stream', function () {
 
   describe('the embedder PipesHub runs itself', () => {
     // The default embedder (and the huggingFace and sentenceTransformers ones) runs in PipesHub's own embedding
-    // server, so it is local with no mark and no endpoint; one given an endpoint is judged by that endpoint.
+    // server, so it is local with no mark while that server's address is private, whatever endpoint the entry names:
+    // their clients never read it.
     const DEFAULT_EMBEDDER = { modelKey: 'emb-default', provider: 'default', isDefault: true, isMultimodal: false, configuration: { model: 'default' } }
     for (const mode of ['cpu', 'gpu_small', 'gpu_large']) {
       it(`is accepted under ${mode}: the preview and the change go through and the embedder stays`, async () => {
@@ -97,13 +100,15 @@ describe('PUT /ai-mode: the change stream', function () {
       })
     }
     for (const provider of ['huggingFace', 'sentenceTransformers']) {
-      it(`blocks a Private mode when the ${provider} embedder is given a public endpoint, and allows it without one`, async () => {
-        const embedder = { ...DEFAULT_EMBEDDER, provider, configuration: { model: 'bge', endpoint: 'https://models.example.com/v1' } }
+      it(`judges the ${provider} embedder by the embedding server, not by an endpoint its client never reads`, async () => {
+        const embedder = { ...DEFAULT_EMBEDDER, provider, configuration: { model: 'bge', endpoint: 'http://10.1.2.3:8000/v1' }, locality: 'local' }
         seedModels(kv, { ...SEED(), embedding: [embedder] })
+        process.env.EMBEDDING_SERVER_URL = 'https://embeddings.example.com'
         const refused = await call(s, 'POST', '/ai-mode/preview', { mode: 'cpu', overrides: {}, contractVersion: 1 })
         expect(refused.status, refused.text).to.equal(409)
         expect(refused.json.error.details.reasons).to.deep.equal(['EMBEDDING_NOT_LOCAL'])
-        seedModels(kv, { ...SEED(), embedding: [{ ...embedder, configuration: { model: 'bge' } }] })
+        process.env.EMBEDDING_SERVER_URL = 'http://embedding-server:8002'
+        seedModels(kv, { ...SEED(), embedding: [{ ...embedder, configuration: { model: 'bge', endpoint: 'https://models.example.com/v1' } }] })
         await preview('cpu')
       })
     }
@@ -170,6 +175,34 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(backend.calls).to.have.length(0)
   })
 
+  it('a reload event the broker refused ends the job with AI_MODE_PUBLISH_FAILED, and the same request sends it again', async () => {
+    const p = await preview('cpu')
+    s.aiEvents.publishEvent.rejects(new Error('broker down'))
+    const r = await put('cpu', p.diffHash)
+    expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'AI_MODE_PUBLISH_FAILED' } })
+    expect(r.text).to.not.contain('broker down')
+    // The mode is saved: only the services' reload is missing.
+    expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+    const before = kv.values.get(configPaths.aiModels)
+    s.aiEvents.publishEvent.resetBehavior()
+    s.aiEvents.publishEvent.resolves()
+    s.aiEvents.publishEvent.resetHistory()
+    const again = await put('cpu', p.diffHash)
+    expect(sseEvents(again.text)).to.deep.equal([{ event: 'done', data: { changed: false, mode: 'cpu', docDigest: docDigest(before) } }])
+    expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+    expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+  })
+
+  it('refuses a hash previewed for other overrides, even when the diff is the same, and saves nothing', async () => {
+    // 24 is cpu's own rerankTopN: the diff is the same as with no override, but the stored settings would not be.
+    const p = await preview('cpu')
+    const before = kv.values.get(configPaths.aiModels)
+    const r = await put('cpu', p.diffHash, { rerankTopN: 24 })
+    expect(r.status, r.text).to.equal(409)
+    expect(r.json.error.code).to.equal('AI_MODE_DIFF_CHANGED')
+    expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+  })
+
   it('a replay of a confirmed preview after it was applied is refused as changed, not applied twice', async () => {
     const p = await preview('cpu')
     await put('cpu', p.diffHash)
@@ -231,6 +264,44 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(kv.values.get(configPaths.aiModels)).to.equal(before)
   })
 
+  describe('the local models a change keeps', () => {
+    // A switch back to a Private mode re-points nothing when the local models were kept from an earlier switch, but
+    // one of them may have gone away since: the change checks every LLM it keeps as a default or a role.
+    const KEPT = () => ({
+      llm: [localEntry('mk-local', true, 'http://ollama-a.internal:11434'), localEntry('mk-role', false, 'http://ollama-b.internal:11434')],
+      embedding: [],
+      modelRoles: { indexing: { modelType: 'llm', modelKey: 'mk-role' } },
+      aiMode: { mode: 'cloud', overrides: {}, contractVersion: 1 },
+    })
+    const endpoints = () => backend.callsTo('POST', HEALTH).map((c) => (c.body as any).configuration.endpoint).sort()
+
+    it('checks the kept default and role once each before saving', async () => {
+      seedModels(kv, KEPT())
+      const p = await preview('cpu')
+      expect([p.diff.defaults, p.diff.roles]).to.deep.equal([[], []])
+      const r = await put('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)!.event, r.text).to.equal('done')
+      expect(endpoints()).to.deep.equal(['http://ollama-a.internal:11434', 'http://ollama-b.internal:11434'])
+    })
+
+    it('a kept model that fails its check ends the job with HEALTH_CHECK_FAILED and nothing written', async () => {
+      seedModels(kv, KEPT())
+      backend.on('POST', HEALTH, { status: 400, body: { message: 'model not found' } })
+      const before = kv.values.get(configPaths.aiModels)
+      const r = await put('cpu', (await preview('cpu')).diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'HEALTH_CHECK_FAILED', modelKey: 'mk-local' } })
+      expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+      expect(published()).to.deep.equal([])
+    })
+
+    it('a repeat of the stored mode still checks nothing', async () => {
+      seedModels(kv, { ...KEPT(), aiMode: { mode: 'cpu', overrides: {}, contractVersion: 1 } })
+      const r = await put('cpu', 'sha256:anything')
+      expect(sseEvents(r.text).map((e) => e.event)).to.deep.equal(['done'])
+      expect(backend.callsTo('POST', HEALTH)).to.have.length(0)
+    })
+  })
+
   it('a write that lands during the checks ends the job with AI_MODE_DIFF_CHANGED and keeps that write', async () => {
     const p = await preview('cpu')
     let concurrent = ''
@@ -266,20 +337,138 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(published()).to.deep.equal([])
   })
 
-  it('a save whose reply was lost after it landed ends done{reconciled:true, audited:false} and still publishes', async () => {
+  it('a client that leaves while the settings are first read stops the job before anything is saved', async () => {
     const p = await preview('cpu')
-    sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, _expected: unknown, next: unknown) => {
-      kv.values.set(key, next as string)
-      throw new Error('connection reset after the write')
+    const before = kv.values.get(configPaths.aiModels)
+    const realGet = kv.get.bind(kv)
+    let reading!: () => void
+    const started = new Promise<void>((resolve) => (reading = resolve))
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    sinon.stub(kv, 'get').callsFake(async (key: string) => {
+      if (key === configPaths.aiModels && reading) {
+        const first = reading
+        reading = undefined as never
+        first()
+        await held
+      }
+      return realGet(key)
     })
-    const r = await put('cpu', p.diffHash)
-    const events = sseEvents(r.text)
-    expect(events[events.length - 1]).to.deep.equal({
-      event: 'done',
-      data: { changed: true, mode: 'cpu', docDigest: docDigest(kv.values.get(configPaths.aiModels)), reconciled: true, audited: false },
+    const controller = new AbortController()
+    const sent = fetch(`${s.origin}/api/v1/configurationManager/ai-mode`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: p.diffHash }),
+      signal: controller.signal,
+    }).catch(() => undefined)
+    await started
+    controller.abort()
+    await sent
+    // Let the server see the socket close before the read returns.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect(kv.values.get(configPaths.aiModels)).to.equal(before)
+    expect(published()).to.deep.equal([])
+  })
+
+  describe('a save whose reply was lost', () => {
+    // A store can apply the compare-and-set and lose its reply: it throws, or (etcd, PostgreSQL) answers false, and
+    // the repository's retry then finds this job's own document. The job reads what is stored before answering.
+    const putAs = async (mode: string, confirmDiffHash: string) => {
+      const id = newRequestId('ai-mode')
+      const res = await fetch(`${s.origin}/api/v1/configurationManager/ai-mode`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-request-id': id },
+        body: JSON.stringify({ mode, overrides: {}, contractVersion: 1, confirmDiffHash }),
+      })
+      return { text: await res.text(), id }
+    }
+    const auditLines = (records: LogRecord[], id: string) =>
+      recordsOf(records, id).filter((r) => r.service === 'audit').map((r) => r.message)
+    /** The store's compare-and-set, with `first` in place of the first call. */
+    const firstCas = (first: (key: string, next: string) => Promise<boolean>) => {
+      let calls = 0
+      sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, expected: unknown, next: unknown) => {
+        calls += 1
+        if (calls === 1) return first(key, next as string)
+        return MemoryKvStore.prototype.compareAndSet.call(kv, key, expected as never, next as never)
+      })
+    }
+
+    for (const [how, lose] of [
+      ['throws', async () => { throw new Error('connection reset after the write') }],
+      ['answers false', async () => false],
+    ] as const) {
+      it(`one that ${how} ends done{reconciled:true, audited:true}, with its audit line, and still publishes`, async () => {
+        const records = captureLogRecords()
+        const p = await preview('cpu')
+        let ours = ''
+        firstCas(async (key, next) => {
+          kv.values.set(key, next)
+          ours = next
+          return lose()
+        })
+        const r = await putAs('cpu', p.diffHash)
+        const events = sseEvents(r.text)
+        expect(events.at(-1), r.text).to.deep.equal({
+          event: 'done',
+          data: { changed: true, mode: 'cpu', docDigest: docDigest(ours), reconciled: true, audited: true },
+        })
+        expect(kv.values.get(configPaths.aiModels)).to.equal(ours)
+        expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+        expect(auditLines(records, r.id)).to.deep.equal(['config.ai_models.update'])
+        expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+      })
+    }
+
+    it("reports the digest of its own write, not of a later writer's document that kept its mode", async () => {
+      const p = await preview('cpu')
+      let ours = ''
+      let later = ''
+      firstCas(async (key, next) => {
+        ours = next
+        const doc = decrypt(next)
+        later = encrypt({ ...doc, llm: [...doc.llm, localEntry('mk-added')] })
+        kv.values.set(key, later)
+        throw new Error('connection reset after the write')
+      })
+      const r = await put('cpu', p.diffHash)
+      const done = sseEvents(r.text).at(-1)!
+      expect(done.event, r.text).to.equal('done')
+      expect(done.data).to.include({ reconciled: true, docDigest: docDigest(ours) })
+      expect(done.data.docDigest).to.not.equal(docDigest(later))
     })
-    expect(storedModels(kv).aiMode.mode).to.equal('cpu')
-    expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+
+    it("one that lost to another writer's document still ends AI_MODE_DIFF_CHANGED and keeps that document", async () => {
+      const p = await preview('cpu')
+      const concurrent = encrypt({ ...SEED(), llm: [...SEED().llm, localEntry('mk-added')] })
+      firstCas(async (key) => {
+        kv.values.set(key, concurrent)
+        return false
+      })
+      const r = await put('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'AI_MODE_DIFF_CHANGED' } })
+      expect(kv.values.get(configPaths.aiModels)).to.equal(concurrent)
+      expect(published()).to.deep.equal([])
+    })
+
+    it('whose audit entry cannot then be recorded ends done{audited:false} with one ERROR line', async () => {
+      const records = captureLogRecords()
+      const p = await preview('cpu')
+      sinon.stub(kv, 'compareAndSet').callsFake(async (key: string, _expected: unknown, next: unknown) => {
+        kv.values.set(key, next as string)
+        throw new Error('connection reset after the write')
+      })
+      const r = await putAs('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({
+        event: 'done',
+        data: { changed: true, mode: 'cpu', docDigest: docDigest(kv.values.get(configPaths.aiModels)), reconciled: true, audited: false },
+      })
+      expect(recordsOf(records, r.id).filter((x) => x.message === 'ai_mode.save.unaudited').map((x) => x.level)).to.deep.equal(['error'])
+      expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+      expect(published()).to.deep.equal([EventType.LLMConfiguredEvent])
+    })
   })
 
   it('a store that fails to answer after the save landed still ends done, never AI_MODE_SAVE_FAILED', async () => {
@@ -370,7 +559,7 @@ describe('PUT /ai-mode: keep-alive while the job runs', () => {
     const save = sinon.stub().callsFake(async (_by, expected, encrypted) => kv.compareAndSet(configPaths.aiModels, expected, encrypted))
     const events = { start: sinon.stub().resolves(), publishEvent: sinon.stub().resolves(), stop: sinon.stub().resolves() }
     const handler = updateAiMode(kv as never, save, events as never, buildConfig('http://127.0.0.1:1') as never)
-    const req: any = { user: { userId: ADMIN, orgId: 'o' }, headers: {}, body: { mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: diffHash(diff, digest) } }
+    const req: any = { user: { userId: ADMIN, orgId: 'o' }, headers: {}, body: { mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: diffHash(diff, digest, { mode: 'cpu', overrides: {} }) } }
     // The org comes from the context the auth middleware binds, never from the request user.
     const done = runWithOrgContext(makeOrgContext({ orgId: 'o', userId: ADMIN, kind: 'user', source: 'jwt' }), () =>
       handler(req, res, sinon.stub() as never),

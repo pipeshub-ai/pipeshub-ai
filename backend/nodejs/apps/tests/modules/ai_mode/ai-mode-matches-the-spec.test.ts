@@ -7,6 +7,7 @@ import { AI_MODES } from '../../../src/modules/ai_mode/contract'
 import { AI_MODE_ERROR_CODES } from '../../../src/modules/ai_mode/ai-mode.controller'
 import { CARD_REASONS } from '../../../src/modules/ai_mode/preview'
 import { MemoryKvStore, configRouter, withSecretKey } from './support/ai-mode-http'
+import { schemaErrors } from './support/spec-schemas'
 
 // The AI mode routes the gateway serves are the ones the published spec documents, with the same security, and the
 // codes, modes and reasons the code sends are the ones the spec names.
@@ -52,12 +53,20 @@ describe('AI mode routes match the spec', () => {
   })
 
   it('marks the stored mode read-only on the AI models settings, and locality on each model entry', () => {
-    expect(spec.components.schemas.AiModeSetting.readOnly).to.equal(true)
+    expect(spec.components.schemas.StoredAiModeSetting.readOnly).to.equal(true)
     for (const name of ['AIModelsConfig', 'StoredAIModelsConfig']) {
-      expect(spec.components.schemas[name].properties.aiMode, name).to.deep.equal({ $ref: '#/components/schemas/AiModeSetting' })
+      expect(spec.components.schemas[name].properties.aiMode, name).to.deep.equal({ $ref: '#/components/schemas/StoredAiModeSetting' })
     }
-    for (const name of ['AIModelProviderConfig', 'AddAIModelProviderRequest', 'UpdateAIModelProviderRequest']) {
+    for (const name of ['AIModelProviderConfig', 'AddAIModelProviderRequest']) {
       expect(spec.components.schemas[name].properties.locality.enum, name).to.deep.equal(['local'])
     }
+  })
+
+  it('lets an update remove the local mark with null, and nothing else', () => {
+    const locality = 'UpdateAIModelProviderRequest/properties/locality'
+    expect(schemaErrors(locality, 'local')).to.equal(null)
+    expect(schemaErrors(locality, null)).to.equal(null)
+    expect(schemaErrors(locality, 'remote')).to.not.equal(null)
+    expect(schemaErrors('AddAIModelProviderRequest/properties/locality', null)).to.not.equal(null)
   })
 })

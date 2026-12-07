@@ -3360,7 +3360,7 @@
         "loadFailed": "無法載入 AI 模式。",
         "retry": "重試",
         "effective": "目前模式：{{mode}}",
-        "degraded": "暫時無法讀取 AI 設定，因此正在使用上次已知的模式。",
+        "degraded": "此版本無法讀取已儲存的 AI 模式。請選擇一個模式來取代它。",
         "degradedBadge": "降級",
         "clampedFrom": "已儲存為 {{mode}}；改為套用部署的設定。",
         "floor": "此部署至少需要 {{mode}}。",
@@ -3434,7 +3434,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} 未通過健康檢查。未做任何變更。",
           "LOCALITY_NOT_PRIVATE": "一個標記為本機的模型使用了公開位址。",
           "unavailable": "無法變更 AI 模式。請重試。",
-          "AI_MODE_SAVE_FAILED": "無法儲存 AI 模式。未做任何變更，請再試一次。"
+          "AI_MODE_SAVE_FAILED": "無法確定 AI 模式是否已儲存，可能已經儲存。請先查看目前模式，再試一次。",
+          "AI_MODE_PUBLISH_FAILED": "AI 模式已儲存，但尚未通知各項服務。請再次套用同一模式以完成。"
         },
         "values": {
           "on": "開",
@@ -3490,7 +3491,7 @@
           "roles": "改用本機模型的角色",
           "defaults": "改用本機模型的預設項目",
           "blocked": "此模式下不會使用的模型",
-          "policy": "行為變化",
+          "policy": "隨模式變化的設定",
           "unresolved": "沒有本機模型的角色（此模式下關閉）",
           "noChanges": "其他內容不變。",
           "change": "{{name}}：{{from}} → {{to}}",

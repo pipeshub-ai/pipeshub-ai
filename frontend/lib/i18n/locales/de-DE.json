@@ -3209,7 +3209,7 @@
         "loadFailed": "Der KI-Modus konnte nicht geladen werden.",
         "retry": "Erneut versuchen",
         "effective": "Aktueller Modus: {{mode}}",
-        "degraded": "Die KI-Einstellungen konnten gerade nicht gelesen werden, daher gilt der zuletzt bekannte Modus.",
+        "degraded": "Der gespeicherte KI-Modus kann von dieser Version nicht gelesen werden. Wählen Sie einen Modus, der ihn ersetzt.",
         "degradedBadge": "Eingeschränkt",
         "clampedFrom": "Gespeichert als {{mode}}; stattdessen gilt die Einstellung der Bereitstellung.",
         "floor": "Diese Bereitstellung erfordert mindestens {{mode}}.",
@@ -3283,7 +3283,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
           "LOCALITY_NOT_PRIVATE": "Ein als lokal markiertes Modell verwendet eine öffentliche Adresse.",
           "unavailable": "Der KI-Modus konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
-          "AI_MODE_SAVE_FAILED": "Der KI-Modus konnte nicht gespeichert werden. Es wurde nichts geändert; versuchen Sie es erneut."
+          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen.",
+          "AI_MODE_PUBLISH_FAILED": "Der KI-Modus wurde gespeichert, aber die Dienste wurden noch nicht benachrichtigt. Wenden Sie denselben Modus erneut an, um den Vorgang abzuschließen."
         },
         "values": {
           "on": "An",
@@ -3339,7 +3340,7 @@
           "roles": "Auf lokale Modelle verschobene Rollen",
           "defaults": "Auf lokale Modelle verschobene Standards",
           "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
-          "policy": "Verhaltensänderungen",
+          "policy": "Einstellungen, die sich mit dem Modus ändern",
           "unresolved": "Rollen ohne lokales Modell (in diesem Modus aus)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
