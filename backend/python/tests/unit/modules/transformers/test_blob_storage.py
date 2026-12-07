@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -15,6 +16,7 @@ from app.modules.transformers.blob_storage import (
     StorageDocumentNotFoundError,
     StorageLookupUnavailableError,
 )
+from app.utils.storage_move import MoveTreeError, MoveTreeSourceMissing
 
 
 # ---------------------------------------------------------------------------
@@ -2555,6 +2557,88 @@ class TestRelocateOnReindex:
             await bs.apply(ctx)
         assert ctx.settings["storage_path"] == "records/vr-1"
         bs._switch_mapping.assert_awaited_once()
+
+    # A title-shaped path: the relocation lines must carry ids, never these names.
+    TITLED = "records/conn/Platform Stability/[PP-682] A seat that went below zero"
+
+    LOGGER = "test.blob_storage.relocate"
+
+    def _logged_bs(self, caplog: pytest.LogCaptureFixture) -> BlobStorage:
+        bs = self._bs(computed=self.TITLED)
+        bs.logger = logging.getLogger(self.LOGGER)
+        caplog.set_level(logging.DEBUG, logger=self.LOGGER)
+        return bs
+
+    def _lines(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in caplog.records if r.name == self.LOGGER]
+
+    def _relocate_lines(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in self._lines(caplog) if r.getMessage().startswith("blob.relocate")]
+
+    def _warnings(self, caplog: pytest.LogCaptureFixture) -> list:
+        return [r for r in self._lines(caplog) if r.levelno >= logging.WARNING]
+
+    def _assert_no_names(self, caplog: pytest.LogCaptureFixture) -> None:
+        for r in self._lines(caplog):
+            text = r.getMessage() + " " + " ".join(str(v) for v in vars(r).values())
+            assert "PP-682" not in text and "Platform Stability" not in text
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_source_with_the_copy_at_its_destination_is_a_success(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bs = self._logged_bs(caplog)
+        bs._get_current_document_path = AsyncMock(side_effect=[
+            "org-1/PipesHub/records/vr-1", f"org-1/PipesHub/{self.TITLED}",
+        ])
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=MoveTreeSourceMissing(404, "STORAGE_NOT_FOUND")):
+            await bs.apply(ctx)
+        assert ctx.settings["storage_path"] == self.TITLED
+        assert not self._warnings(caplog)
+        [line] = self._relocate_lines(caplog)
+        assert (line.levelno, line.outcome, line.reason) == (logging.DEBUG, "skipped", "nothing_at_source")
+        assert (line.virtual_record_id, line.record_id, line.document_id) == ("vr-1", "rec-1", "doc-1")
+        self._assert_no_names(caplog)
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_source_and_none_at_the_destination_keeps_the_stored_path(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The document was just written, so its content is readable by its stored URL; only its
+        # folder differs from the row. The record keeps the row's path and the write goes through.
+        bs = self._logged_bs(caplog)
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=MoveTreeSourceMissing(404, "STORAGE_NOT_FOUND")):
+            await bs.apply(ctx)
+        assert ctx.settings["storage_path"] == "records/vr-1"
+        bs._switch_mapping.assert_awaited_once()
+        assert not self._warnings(caplog)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outage", [
+        MoveTreeError(503, "SERVICE_UNAVAILABLE"),
+        aiohttp.ClientConnectionError("refused"),
+    ])
+    async def test_a_storage_outage_is_not_read_as_nothing_to_move(
+        self, outage: Exception, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        bs = self._logged_bs(caplog)
+        ctx = self._ctx()
+        with patch("app.modules.transformers.blob_storage.post_move_tree",
+                   new_callable=AsyncMock, side_effect=outage):
+            await bs.apply(ctx)
+        # Not moved: the record keeps the path its row has, and the row is not read again as if it moved.
+        assert ctx.settings["storage_path"] == "records/vr-1"
+        assert bs._get_current_document_path.await_count == 1
+        [line] = self._relocate_lines(caplog)
+        assert line.getMessage() == "blob.relocate.failed"
+        assert (line.levelno, line.outcome, line.error_class) == (logging.WARNING, "failure", "unavailable")
+        assert (line.virtual_record_id, line.record_id, line.document_id) == ("vr-1", "rec-1", "doc-1")
+        assert getattr(line, "error_message", None) is None
+        self._assert_no_names(caplog)
 
     @pytest.mark.asyncio
     async def test_never_moved_into_its_own_folder(self) -> None:

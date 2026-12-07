@@ -99,6 +99,8 @@ describe('StorageController.moveTreeLocal on disk', () => {
     try { await run([a]) } catch (e) { error = e }
 
     expect(error).to.be.instanceOf(StorageNotFoundError)
+    // The error line logs its metadata; a path would put record names in the log.
+    expect(JSON.stringify((error as StorageNotFoundError).metadata ?? {})).to.not.include('Folder')
     expect(bulk.called).to.be.false
   })
 
