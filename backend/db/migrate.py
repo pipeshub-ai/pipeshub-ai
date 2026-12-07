@@ -222,7 +222,7 @@ def _progress(c: Connection, qname: str) -> Iterator[None]:
 # The type of an ONLINE_COLUMNS entry: a type name (with an optional array suffix or one size), nothing that could carry a default, a constraint or a
 # generation expression, so that the column is nullable and added without a rewrite of the table or a check of its rows.
 _ONLINE_TYPE = re.compile(r"[a-z][a-z0-9_ ]*(\(\d+\))?(\[\])?")
-_ONLINE_REFUSED = re.compile(r"\b(default|not|null|generated|constraint|check|references|primary|unique|collate|identity)\b")
+_ONLINE_REFUSED = re.compile(r"\b(default|not|null|generated|constraint|check|references|primary|unique|collate|identity|(small|big)?serial[248]?)\b")      # a serial type is a default and NOT NULL
 
 
 def _online_column(col: dict) -> tuple[str, str, str]:
@@ -246,8 +246,8 @@ def _add_online(c: Connection, modules: list, started: list[tuple[str, str]]) ->
             continue
         if c.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = %s::regclass AND attname = %s AND NOT attisdropped)", (table, name)).scalar():
             continue
+        started.append((table, name))      # before the ALTER: one that commits and then fails to answer is still dropped (DROP COLUMN IF EXISTS)
         ddl._retry(c, lambda t=table, n=name, ty=type_: c.exec_driver_sql(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS {n} {ty}"))
-        started.append((table, name))
         log(f"column {table}.{name}: added online")
 
 
@@ -489,10 +489,11 @@ def run(argv: list[str]) -> None:
                             _drop_columns(engine, columns, "the upgrade did not commit",
                                           "an earlier build refuses it as unexpected: run this build again, or drop it before going back")
                         elif committed:     # its revisions own them now; the next run finds nothing pending and builds nothing
-                            log(f"the upgrade committed although it raised: the {len(started)} indexes built for it stay; run this build again")
+                            log(f"the upgrade committed although it raised: the {len(started)} indexes and {len(columns)} columns added for it stay; run this build again")
                         else:
-                            log(f"WARNING could not tell whether the upgrade committed: the {len(started)} indexes built for it stay. Run this "
-                                "build again (it finds them valid); to go back instead, check kernel.schema_epoch and drop them if it did not")
+                            log(f"WARNING could not tell whether the upgrade committed: the {len(started)} indexes and {len(columns)} columns added for it stay "
+                                f"({', '.join(q for q in started) or 'no index'}; {', '.join(f'{t}.{n}' for t, n in columns) or 'no column'}). Run this build again "
+                                "(it finds them in place); to go back instead, check kernel.schema_epoch and, if it did not commit, drop the indexes and then the columns")
                         raise
                 else:           # an empty database has nothing to protect, and all revisions in one transaction hold ~6,600 locks
                     _upgrade_with_retries(cfg, "heads")

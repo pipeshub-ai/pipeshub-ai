@@ -18,7 +18,9 @@ def test_a_nullable_column_with_no_default_is_taken(col):
 @pytest.mark.parametrize("col", [{"table": "kg.records", "name": "x", "type": "smallint DEFAULT 0"}, {"table": "kg.records", "name": "x", "type": "int NOT NULL"},
                                  {"table": "kg.records", "name": "x", "type": "int generated always as (1) stored"}, {"table": "kg.records", "name": "x", "type": "int check (x > 0)"},
                                  {"table": "kg.records", "name": "x", "type": "int; DROP TABLE kg.records"}, {"table": "kg.records", "name": "x", "type": "int", "default": "0"},
-                                 {"table": "kg.records", "name": "x", "type": "int", "nullable": False}, {"table": "kg.records", "name": "X; DROP", "type": "int"}])
+                                 {"table": "kg.records", "name": "x", "type": "int", "nullable": False}, {"table": "kg.records", "name": "X; DROP", "type": "int"},
+                                 {"table": "kg.records", "name": "x", "type": "serial"}, {"table": "kg.records", "name": "x", "type": "bigserial"},
+                                 {"table": "kg.records", "name": "x", "type": "smallserial"}, {"table": "kg.records", "name": "x", "type": "serial8"}])
 def test_anything_but_a_nullable_column_with_no_default_is_refused(col):
     with pytest.raises((migrate.RunnerError, ValueError)) as e:
         migrate._online_column(col)
