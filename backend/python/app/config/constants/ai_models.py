@@ -7,6 +7,25 @@ DEFAULT_EMBEDDING_MODEL = "BAAI/bge-large-en-v1.5"
 PRIVATE_MODE_EMBEDDING_MODEL = "BAAI/bge-m3"
 # Pinned in Private modes (app/ai_mode/prefetch.py): the revision the int8 parity gate was measured on.
 PRIVATE_MODE_EMBEDDING_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
+
+# Embedding providers whose model the bundled embedding server runs; every other one is a hosted API.
+LOCAL_EMBEDDING_PROVIDERS = frozenset({"default", "huggingFace", "sentenceTransformers"})
+
+
+def embedder_in_use(ai_models: object) -> tuple[str, str]:
+    """``(provider, model)`` the app embeds with, given the saved AI model settings: the default embedding entry, else
+    the first. An entry that names no model, or no saved entry at all, embeds with ``DEFAULT_EMBEDDING_MODEL``; with no
+    entry that is the built-in ("default") provider. Search, the embedding server's warm-up and the Private-mode model
+    prefetch all resolve it here."""
+    configs = ai_models.get("embedding") if isinstance(ai_models, dict) else None
+    entries = [c for c in configs if isinstance(c, dict)] if isinstance(configs, list) else []
+    if not entries:
+        return "default", DEFAULT_EMBEDDING_MODEL
+    chosen = next((c for c in entries if c.get("isDefault")), entries[0])
+    model = (chosen.get("configuration") or {}).get("model")
+    return str(chosen.get("provider") or ""), model if isinstance(model, str) and model else DEFAULT_EMBEDDING_MODEL
+
+
 EMBEDDING_SERVER_PORT = 8002
 DEFAULT_EMBEDDING_SERVER_URL = f"http://localhost:{EMBEDDING_SERVER_PORT}"
 EMBEDDING_SERVER_MAX_RETRIES = 5

@@ -3,6 +3,10 @@
     python -m app.ai_mode.prefetch [MODEL ...]   # download (needs a route to huggingface.co); MODEL adds an embedder
     python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
 
+Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
+the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``). Settings
+that cannot be read (a fresh install, the store not started) count as none saved.
+
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
 HF_HOME, the model volume (Compose: ``pipeshub_hf_cache``). Run this once with a route out, in the app container
@@ -17,11 +21,14 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from typing import Final
 
 from app.config.constants.ai_models import (
+    LOCAL_EMBEDDING_PROVIDERS,
     PRIVATE_MODE_EMBEDDING_MODEL,
     PRIVATE_MODE_EMBEDDING_REVISION,
+    embedder_in_use,
 )
 
 PREFETCH_COMMAND: Final = "cd /app/python && python -m app.ai_mode.prefetch"
@@ -39,6 +46,7 @@ IGNORE_PATTERNS: Final = [
 ]
 # Files whose presence means a sentence-transformers snapshot can load with no network.
 _REQUIRED: Final = ("config.json", "modules.json", "tokenizer_config.json")
+SETTINGS_READ_TIMEOUT_S: Final = 15.0
 
 
 def private_mode() -> bool:
@@ -82,8 +90,55 @@ def fetch(extra_models: tuple[str, ...] = ()) -> None:
     fetch_docling()
 
 
-def missing() -> list[str]:
-    """The Private-mode models the cache cannot serve offline. Reads the disk only."""
+def _saved_settings() -> object:
+    """The saved AI model settings, read from the configuration store; raises when they cannot be read in time."""
+    import asyncio
+    import logging
+
+    from app.config.configuration_service import ConfigurationService
+    from app.config.constants.service import config_node_constants
+    from app.config.providers.encrypted_store import EncryptedKeyValueStore
+
+    async def read() -> object:
+        logger = logging.getLogger(__name__)
+        service = ConfigurationService(logger=logger, key_value_store=EncryptedKeyValueStore(logger=logger))
+        return await service.get_config(config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True)
+
+    result: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            result["settings"] = asyncio.run(read())
+        except Exception as error:
+            result["error"] = error
+
+    # A thread of its own, so a store that never answers cannot hold the installer past the timeout.
+    reader = threading.Thread(target=run, name="prefetch-settings", daemon=True)
+    reader.start()
+    reader.join(SETTINGS_READ_TIMEOUT_S)
+    if "settings" not in result:
+        raise TimeoutError("the AI model settings could not be read") from result.get("error")  # type: ignore[arg-type]
+    return result["settings"]
+
+
+def embedder() -> str | None:
+    """The model the app embeds with (``embedder_in_use``) when the bundled server runs it, else None. Settings that
+    cannot be read count as none saved: the app's fallback, the default model."""
+    try:
+        settings = _saved_settings()
+    except Exception:
+        settings = None
+    provider, model = embedder_in_use(settings)
+    return model if provider in LOCAL_EMBEDDING_PROVIDERS else None
+
+
+def _extra(embedding_model: str | None) -> tuple[str, ...]:
+    return (embedding_model,) if embedding_model and embedding_model not in PINNED_REVISIONS else ()
+
+
+def missing(embedding_model: str | None = None) -> list[str]:
+    """The Private-mode models the cache cannot serve offline, and ``embedding_model`` when it is not a pinned one
+    (at the revision a plain fetch stores). Reads the disk only."""
     from huggingface_hub import try_to_load_from_cache
 
     from app.modules.parsers.pdf.docling_models import cached_docling_models
@@ -93,14 +148,19 @@ def missing() -> list[str]:
         files = _REQUIRED + (_RERANKER_INT8 if repo == _RERANKER else ())
         if not all(isinstance(try_to_load_from_cache(repo, f, revision=revision), str) for f in files):
             gaps.append(repo)
+    gaps.extend(
+        repo for repo in _extra(embedding_model)
+        if not all(isinstance(try_to_load_from_cache(repo, f), str) for f in _REQUIRED)
+    )
     cached = set(cached_docling_models())
     gaps.extend(repo for repo in DOCLING_REPOS if repo not in cached)
     return gaps
 
 
 def main(argv: list[str]) -> int:
+    used = embedder()
     if argv[:1] == ["--check"]:
-        gaps = missing()
+        gaps = missing(used)
         for repo in gaps:
             print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
         return 1 if gaps else 0
@@ -110,11 +170,11 @@ def main(argv: list[str]) -> int:
         print("HF_HUB_OFFLINE is on: run this where huggingface.co is reachable", file=sys.stderr)  # noqa: T201 - CLI
         return 1
     try:
-        fetch(tuple(argv))
+        fetch(tuple(dict.fromkeys((*argv, *_extra(used)))))
     except Exception as error:
         print(f"could not fetch the models: {type(error).__name__}: {error}", file=sys.stderr)  # noqa: T201 - CLI
         return 1
-    gaps = missing()
+    gaps = missing(used)
     for repo in gaps:
         print(f"still missing after the fetch: {repo}", file=sys.stderr)  # noqa: T201 - CLI
     return 1 if gaps else 0

@@ -9,6 +9,7 @@ import pytest
 
 from app.ai_mode import prefetch
 from app.config.constants.ai_models import (
+    DEFAULT_EMBEDDING_MODEL,
     PRIVATE_MODE_EMBEDDING_MODEL,
     PRIVATE_MODE_EMBEDDING_REVISION,
 )
@@ -16,6 +17,24 @@ from app.modules.reranker.local_model import CPU_RERANKER_MODEL, CPU_RERANKER_RE
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+SAVED_BGE_M3 = {"embedding": [
+    {"provider": "default", "isDefault": True, "configuration": {"model": PRIVATE_MODE_EMBEDDING_MODEL}},
+]}
+
+
+@pytest.fixture(autouse=True)
+def saved_settings(monkeypatch) -> dict:
+    """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
+    box = {"settings": SAVED_BGE_M3}
+
+    def read() -> object:
+        if isinstance(box["settings"], BaseException):
+            raise box["settings"]
+        return box["settings"]
+
+    monkeypatch.setattr(prefetch, "_saved_settings", read)
+    return box
 
 
 @pytest.mark.parametrize("mode", ["cpu", " gpu_small ", "cpuu"])
@@ -125,3 +144,74 @@ def test_a_failed_fetch_exits_1(monkeypatch, capsys) -> None:
     with patch.object(prefetch, "fetch", side_effect=OSError("no route")):
         assert prefetch.main([]) == 1
     assert "OSError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("settings", "used"),
+    [
+        (SAVED_BGE_M3, PRIVATE_MODE_EMBEDDING_MODEL),
+        ({}, DEFAULT_EMBEDDING_MODEL),
+        ({"embedding": []}, DEFAULT_EMBEDDING_MODEL),
+        (TimeoutError("store not started"), DEFAULT_EMBEDDING_MODEL),
+        ({"embedding": [{"provider": "default", "isDefault": True}]}, DEFAULT_EMBEDDING_MODEL),
+        ({"embedding": [{"provider": "sentenceTransformers", "configuration": {"model": "org/st"}}]}, "org/st"),
+        ({"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}, None),
+    ],
+    ids=["saved-bge-m3", "none-saved", "empty", "unreadable", "entry-without-model", "sentence-transformers", "hosted"],
+)
+def test_the_embedder_covered_is_the_one_the_app_resolves(saved_settings, settings, used) -> None:
+    """The prefetch follows the app's own rule: the saved entry, else the fallback the app embeds with when none is
+    saved, which is also what settings that cannot be read count as."""
+    saved_settings["settings"] = settings
+    assert prefetch.embedder() == used
+
+
+def test_with_no_embedding_model_saved_the_check_needs_the_fallback_the_app_loads(hub, saved_settings, capsys) -> None:
+    _fill(hub)
+    saved_settings["settings"] = {}
+
+    assert prefetch.main(["--check"]) == 1
+    assert DEFAULT_EMBEDDING_MODEL in capsys.readouterr().err
+    _cache(hub, DEFAULT_EMBEDDING_MODEL, "f" * 40, prefetch._REQUIRED)
+    (hub / f"models--{DEFAULT_EMBEDDING_MODEL.replace('/', '--')}" / "refs").mkdir()
+    (hub / f"models--{DEFAULT_EMBEDDING_MODEL.replace('/', '--')}" / "refs" / "main").write_text("f" * 40)
+    assert prefetch.main(["--check"]) == 0
+
+
+def test_with_no_embedding_model_saved_the_fetch_downloads_the_fallback_too(saved_settings, monkeypatch) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("store not started")
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
+        assert prefetch.main(["org/extra"]) == 0
+    fetch.assert_called_once_with(("org/extra", DEFAULT_EMBEDDING_MODEL))
+    check.assert_called_once_with(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_the_pinned_embedder_is_fetched_once_at_its_pin(saved_settings, monkeypatch) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]):
+        assert prefetch.main([]) == 0
+    fetch.assert_called_once_with(())
+
+
+def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monkeypatch) -> None:
+    import threading
+
+    monkeypatch.undo()  # the real reader, with its store held forever
+    release = threading.Event()
+
+    class Hung:
+        def __init__(self, logger) -> None:
+            release.wait(30)
+            raise RuntimeError("never answered")
+
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", Hung)
+    monkeypatch.setattr(prefetch, "SETTINGS_READ_TIMEOUT_S", 0.2)
+    try:
+        # Answered while the store still hangs: the reader thread is left behind, not waited for.
+        assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+        assert not release.is_set()
+    finally:
+        release.set()

@@ -46,8 +46,10 @@ from app.config.constants.ai_models import (
     DEFAULT_EMBEDDING_MODEL,
     EMBEDDING_PRIORITY_QUERY,
     EMBEDDING_SERVER_PORT,
+    LOCAL_EMBEDDING_PROVIDERS,
     TOKENIZE_MAX_CHARS,
     TOKENIZE_MAX_ITEMS,
+    embedder_in_use,
 )
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -206,6 +208,11 @@ MODEL_IDLE_SECONDS = (
     float(_ENV_MODEL_IDLE_SECONDS) if _ENV_MODEL_IDLE_SECONDS
     else default_model_idle_seconds(os.getenv("PIPESHUB_AI_MODE"))
 )
+# Kept loaded by that default, only the model used last stays for good: any other (one the organisation moved off, or
+# the fallback warmed before an embedding model was saved) is dropped after the usual 15 idle minutes.
+OTHER_MODEL_IDLE_SECONDS: float | None = (
+    900.0 if not _ENV_MODEL_IDLE_SECONDS and MODEL_IDLE_SECONDS == 0 else None
+)
 if MODEL_IDLE_SECONDS < 0:
     raise ValueError(
         f"EMBEDDING_SERVER_MODEL_IDLE_SECONDS must be at least 0, got {MODEL_IDLE_SECONDS}"
@@ -213,7 +220,7 @@ if MODEL_IDLE_SECONDS < 0:
 
 # Providers whose embeddings are computed by this server. Every other provider
 # calls a remote API (or a separate server) and never touches the local model.
-_LOCAL_EMBEDDING_PROVIDERS = frozenset({"default", "huggingFace", "sentenceTransformers"})
+_LOCAL_EMBEDDING_PROVIDERS = LOCAL_EMBEDDING_PROVIDERS
 
 # Bound any Hub HTTP call so a slow/blocked network can never hang model load
 # indefinitely. huggingface_hub reads this on import, so set it before the
@@ -776,9 +783,11 @@ class ModelManager:
         max_concurrency: int = MAX_CONCURRENT_EMBEDDINGS,
         query_reserved_slots: int = QUERY_RESERVED_SLOTS,
         idle_seconds: float = MODEL_IDLE_SECONDS,
+        other_idle_seconds: float | None = OTHER_MODEL_IDLE_SECONDS,
     ) -> None:
         self._device = device
         self._idle_seconds = idle_seconds
+        self._other_idle_seconds = other_idle_seconds
         # Requests that hold a model right now, and when each model was last
         # released. Both are touched only on the event loop, so a check and the
         # change that follows it cannot interleave with another coroutine.
@@ -1088,14 +1097,20 @@ class ModelManager:
         Runs on the event loop without awaiting, so it cannot interleave with a
         request taking or releasing a lease.
         """
-        if self._idle_seconds <= 0:
+        idle = self._other_idle_seconds or self._idle_seconds
+        if idle <= 0:
             return []
         now = time.monotonic() if now is None else now
+        kept = (
+            max(self._models, key=lambda k: self._last_used.get(k, 0.0), default=None)
+            if self._other_idle_seconds else None
+        )
         dropped = [
             key
             for key in self._models
             if key not in self._in_use
-            and now - self._last_used.get(key, 0.0) >= self._idle_seconds
+            and key != kept
+            and now - self._last_used.get(key, 0.0) >= idle
         ]
         for key in dropped:
             del self._models[key]
@@ -1106,7 +1121,7 @@ class ModelManager:
         return dropped
 
     async def run_idle_reaper(self) -> None:
-        interval = max(1.0, min(60.0, self._idle_seconds / 4))
+        interval = max(1.0, min(60.0, (self._other_idle_seconds or self._idle_seconds) / 4))
         while True:
             await asyncio.sleep(interval)
             dropped = self.reap_idle()
@@ -1438,27 +1453,18 @@ async def _local_model_in_use(config_service: ConfigurationService | None) -> bo
     except Exception as exc:
         logger.warning("Could not read AI model settings; skipping warm-up: %s", exc)
         return False
-    configs = ai_models.get("embedding") if isinstance(ai_models, dict) else None
-    if not configs:
-        return True
-    entries = [c for c in configs if isinstance(c, dict)]
-    if not entries:
-        return True
-    chosen = next((c for c in entries if c.get("isDefault")), entries[0])
-    return chosen.get("provider") in _LOCAL_EMBEDDING_PROVIDERS
+    return embedder_in_use(ai_models)[0] in _LOCAL_EMBEDDING_PROVIDERS
 
 
 async def _saved_builtin_model(config_service: ConfigurationService | None) -> str | None:
-    """The model a saved built-in ("default") embedding entry names, which a Private-mode install sets to bge-m3."""
+    """The model the built-in ("default") provider embeds with: a saved entry's (a Private-mode install saves bge-m3),
+    or the default model when none is saved. None for another provider or when the settings cannot be read."""
     try:
         ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)  # type: ignore[union-attr]
-        entries = [c for c in (ai_models or {}).get("embedding") or [] if isinstance(c, dict)]
     except Exception:
         return None
-    chosen = next((c for c in entries if c.get("isDefault")), entries[0] if entries else None)
-    if not chosen or chosen.get("provider") != "default":
-        return None
-    return (chosen.get("configuration") or {}).get("model") or None
+    provider, model = embedder_in_use(ai_models)
+    return model if provider == "default" else None
 
 
 async def _warm_local_reranker() -> None:
@@ -1486,10 +1492,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     configure_default_executor(asyncio.get_running_loop(), MAX_CONCURRENT_EMBEDDINGS, QUERY_RESERVED_SLOTS)
     logger.info(
         "Starting embedding server (max_concurrency=%d, "
-        "slots reserved for search queries=%d, model idle unload=%ss)",
+        "slots reserved for search queries=%d, model idle unload=%ss, other models=%ss)",
         MAX_CONCURRENT_EMBEDDINGS,
         min(QUERY_RESERVED_SLOTS, MAX_CONCURRENT_EMBEDDINGS - 1),
         MODEL_IDLE_SECONDS or "off",
+        OTHER_MODEL_IDLE_SECONDS or MODEL_IDLE_SECONDS or "off",
     )
     logger.info(
         "Security policy: allow_remote_code=%s, allowed_models=%s",
@@ -1526,7 +1533,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await reranker_warm
 
     reaper: asyncio.Task | None = None
-    if MODEL_IDLE_SECONDS > 0:
+    if MODEL_IDLE_SECONDS > 0 or OTHER_MODEL_IDLE_SECONDS:
         reaper = spawn_detached(model_manager.run_idle_reaper(), name="embedding-idle-reaper")
 
     if config_service is not None:

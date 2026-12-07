@@ -28,6 +28,7 @@ from app.config.constants.ai_models import (
     DEFAULT_EMBEDDING_MODEL,
     LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
+    embedder_in_use,
 )
 
 # from langchain_cohere import CohereEmbeddings
@@ -903,20 +904,8 @@ class RetrievalService:
                 config_node_constants.AI_MODELS.value,
                 use_cache=use_cache
             )
-            embedding_configs = (ai_models or {}).get("embedding") or []
-            if embedding_configs:
-                # The model that embeds: the default one, else the first, as
-                # get_embedding_model_instance picks it.
-                config = next(
-                    (c for c in embedding_configs if c.get("isDefault", False)),
-                    embedding_configs[0],
-                )
-                model = (config.get("configuration") or {}).get("model")
-                if model:
-                    return model
-
-            # Return default model if no embedding config found
-            return DEFAULT_EMBEDDING_MODEL
+            # The default entry, else the first, as get_embedding_model_instance picks it; none saved: the default model.
+            return embedder_in_use(ai_models)[1]
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
             return DEFAULT_EMBEDDING_MODEL

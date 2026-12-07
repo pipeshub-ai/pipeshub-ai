@@ -2315,3 +2315,52 @@ def test_a_private_install_keeps_its_models_loaded(ai_mode: str | None, expected
 
     # Every chat question is embedded here; a CPU reload took 51 s on the first question after 15 idle minutes.
     assert default_model_idle_seconds(ai_mode) == expected
+
+
+@pytest.mark.parametrize(
+    ("ai_mode", "env_idle", "idle", "other"),
+    [
+        ("cpu", None, 0.0, 900.0),
+        ("gpu_small", None, 0.0, 900.0),
+        ("cloud", None, 900.0, None),
+        (None, None, 900.0, None),
+        ("cpu", "300", 300.0, None),
+        ("cpu", "0", 0.0, None),
+    ],
+)
+def test_the_server_reads_its_idle_times_from_the_mode_and_the_env(
+    monkeypatch: pytest.MonkeyPatch, ai_mode: str | None, env_idle: str | None, idle: float, other: float | None,
+) -> None:
+    """The module's own wiring, as the server starts with it: a Private mode with no explicit idle time keeps the
+    model used last for good and drops any other after 15 idle minutes; an explicit value is used as given."""
+    import app.embedding_main as embedding_main
+    from tests.support.fresh_module import fresh_copy
+
+    for name, value in (("PIPESHUB_AI_MODE", ai_mode), ("EMBEDDING_SERVER_MODEL_IDLE_SECONDS", env_idle)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    module = fresh_copy(embedding_main)
+
+    assert (module.MODEL_IDLE_SECONDS, module.OTHER_MODEL_IDLE_SECONDS) == (idle, other)
+    manager = module.ModelManager()
+    assert (manager._idle_seconds, manager._other_idle_seconds) == (idle, other)
+
+
+@pytest.mark.asyncio
+async def test_kept_loaded_the_model_used_last_stays_and_one_moved_off_is_dropped() -> None:
+    """The fallback warmed before the organisation saved bge-m3 must not stay resident beside it for good."""
+    manager = ModelManager(idle_seconds=0, other_idle_seconds=900)
+    loaded: list[str] = []
+    with patch("sentence_transformers.SentenceTransformer", side_effect=_fake_st(loaded)):
+        await manager.warmup("bge-large")
+        await manager.encode("bge-m3", ["x"])
+    manager._last_used["bge-large"], manager._last_used["bge-m3"] = 1000.0, 1100.0
+
+    assert manager.reap_idle(now=1000.0 + 899) == []
+    assert manager.reap_idle(now=1000.0 + 900) == ["bge-large"]
+    assert manager.list_loaded_models() == ["bge-m3"]
+    # The model in use is never dropped, however long it idles.
+    assert manager.reap_idle(now=10**9) == []
+    assert manager.list_loaded_models() == ["bge-m3"]
