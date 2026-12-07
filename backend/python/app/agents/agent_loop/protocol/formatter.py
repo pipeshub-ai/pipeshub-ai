@@ -31,6 +31,7 @@ from app.agents.agent_loop.protocol.retrieval_context import (
     RETRIEVAL_CONTEXT_EVENT_NAME,
 )
 from app.agents.agent_loop.protocol.run_usage import RUN_USAGE_EVENT_NAME
+from app.modules.agents.privacy.ledger import with_provenance
 from app.modules.retrieval import degraded_notice
 
 if TYPE_CHECKING:
@@ -96,6 +97,10 @@ class ProtocolFormatter(ABC):
     def artifact(self, context: "AgentContext", *, artifact_data: ArtifactSSEPayload) -> list[dict[str, Any]]: ...
 
     @abstractmethod
+    def custom_event(self, context: "AgentContext", *, name: str, value: dict[str, Any]) -> list[dict[str, Any]]:
+        """A named event the client renders on its own (no built-in frame)."""
+
+    @abstractmethod
     def tool_unavailable(
         self, context: "AgentContext", *, tool: str | None, toolset: str | None,
         reason: str | None, message: str | None,
@@ -122,6 +127,47 @@ class ProtocolFormatter(ABC):
         self, context: "AgentContext", *, tool: str, progress: float, total: float | None, message: str | None,
     ) -> list[dict[str, Any]]: ...
 
+    def provider_wait(self, context: "AgentContext", *, retry_at: str, message: str) -> list[dict[str, Any]]:
+        """The model provider is limiting requests and the call is retried at ``retry_at`` (ERR-UX2)."""
+        ...
+
+    def context_compacted(
+        self, context: "AgentContext", *, before_tokens: int, after_tokens: int, message: str,
+    ) -> list[dict[str, Any]]:
+        """The request's history was reduced to fit the window (QAFIX4: the person is told, as on the durable loop)."""
+        return [{
+            "event": "status",
+            "data": {
+                "status": CONTEXT_COMPACTED_STATUS,
+                "message": message,
+                "beforeTokens": before_tokens,
+                "afterTokens": after_tokens,
+            },
+        }]
+
+
+# The stream status while a rate-limited provider's wait runs, as Node projects it for a durable run (ERR-UX2).
+PROVIDER_WAIT_STATUS = "waiting_provider"
+CONTEXT_COMPACTED_STATUS = "context_compacted"
+
+
+def compacted_view(before_tokens: int, after_tokens: int) -> dict[str, Any]:
+    """Today's loop's reduction as the durable timeline's `context_compacted` view (Node's `ContextCompactedView`):
+    the live frame and the saved part carry the same one. L4 folds older user messages into notes, so not all are
+    kept."""
+    return {
+        "executor": "loop",
+        "outcome": "compacted",
+        "beforeTokens": before_tokens,
+        "afterTokens": after_tokens,
+        "userMessagesKept": False,
+    }
+
+
+# Fields of the completion that Node records on the answer and never forwards: the label (FG2) and what the run's
+# tools read (`sourcesRead`), which names records a reader may not open.
+_NODE_ONLY_FIELDS = frozenset({"label", "sourcesRead"})
+
 
 class LegacyFormatter(ProtocolFormatter):
     """Byte-identical to today's hand-built dict literals — the default
@@ -134,13 +180,16 @@ class LegacyFormatter(ProtocolFormatter):
         return [{"event": "answer_chunk", "data": data}]
 
     def answer_final(self, context, *, completion_data):
-        return [{"event": "complete", "data": degraded_notice.flag(completion_data)}]
+        return [{"event": "complete", "data": with_provenance(degraded_notice.flag(completion_data))}]
 
     def ask_user_question(self, context, *, status, tool_data):
         return [{"event": "ask_user_question", "data": {"status": status, "toolData": tool_data}}]
 
     def artifact(self, context, *, artifact_data):
         return [{"event": "artifact", "data": artifact_data.to_wire_dict()}]
+
+    def custom_event(self, context: "AgentContext", *, name: str, value: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"event": name, "data": value}]
 
     def tool_unavailable(self, context, *, tool, toolset, reason, message):
         return [{
@@ -159,8 +208,10 @@ class LegacyFormatter(ProtocolFormatter):
         return [{"event": RUN_USAGE_EVENT_NAME, "data": payload.to_wire_dict()}]
 
     def error(self, context, *, message, code):
-        return [{"event": "error", "data": {"message": message, "type": code}}]
+        return [{"event": "error", "data": with_provenance({"message": message, "type": code})}]
 
+    def provider_wait(self, context: "AgentContext", *, retry_at: str, message: str) -> list[dict[str, Any]]:
+        return [{"event": "status", "data": {"status": "retrying", "message": message}}]
     def tool_progress(
         self, context: "AgentContext", *, tool: str, progress: float, total: float | None, message: str | None,
     ) -> list[dict[str, Any]]:
@@ -200,11 +251,18 @@ class AGUIFormatter(ProtocolFormatter):
 
     def answer_final(self, context, *, completion_data):
         degraded_notice.flag(completion_data)
+        # The label rides only the frame Node saves and never forwards; the
+        # snapshot goes on to the browser.
         return [
-            frame(AGUIEventType.STATE_SNAPSHOT, runId=context.run_id, snapshot={"final": True, **completion_data}),
+            # The browser swaps the snapshot in; the answer's label is Node's to record, never shown (FG2).
+            frame(
+                AGUIEventType.STATE_SNAPSHOT,
+                runId=context.run_id,
+                snapshot={"final": True, **{k: v for k, v in completion_data.items() if k not in _NODE_ONLY_FIELDS}},
+            ),
             frame(
                 AGUIEventType.RUN_FINISHED, runId=context.run_id, threadId=context.conversation_id,
-                result=completion_data,
+                result=with_provenance(completion_data),
             ),
         ]
 
@@ -226,6 +284,9 @@ class AGUIFormatter(ProtocolFormatter):
             runId=context.run_id,
             delta=[{"op": "add", "path": "/artifacts/-", "value": artifact_data.to_wire_dict()}],
         )]
+
+    def custom_event(self, context: "AgentContext", *, name: str, value: dict[str, Any]) -> list[dict[str, Any]]:
+        return [frame(AGUIEventType.CUSTOM, name=name, value=value, runId=context.run_id)]
 
     def tool_unavailable(self, context, *, tool, toolset, reason, message):
         return [frame(
@@ -251,8 +312,26 @@ class AGUIFormatter(ProtocolFormatter):
         )]
 
     def error(self, context, *, message, code):
-        return [frame(AGUIEventType.RUN_ERROR, runId=context.run_id, message=message, code=code)]
+        return [frame(AGUIEventType.RUN_ERROR, **with_provenance({"runId": context.run_id, "message": message, "code": code}))]
 
+    def context_compacted(
+        self, context: "AgentContext", *, before_tokens: int, after_tokens: int, message: str,
+    ) -> list[dict[str, Any]]:
+        # The frame Node projects from a durable run's `x.pipeshub.context.compacted`, so the chat's existing row
+        # renders it in the reader's language. L4 folds older user messages into notes: they are not all kept.
+        return [frame(
+            AGUIEventType.CUSTOM, name=CONTEXT_COMPACTED_STATUS, runId=context.run_id,
+            value={**compacted_view(before_tokens, after_tokens), "message": message},
+        )]
+
+    def provider_wait(self, context: "AgentContext", *, retry_at: str, message: str) -> list[dict[str, Any]]:
+        # The durable projection's frame for `run.yielded{llm_backoff}` (contracts/harness/vectors/provider-wait.json):
+        # the web app words the wait from `retry_at`, never from server text.
+        return [frame(
+            AGUIEventType.STATE_SNAPSHOT,
+            runId=context.run_id,
+            snapshot={"status": PROVIDER_WAIT_STATUS, "retry_at": retry_at},
+        )]
     def tool_progress(
         self, context: "AgentContext", *, tool: str, progress: float, total: float | None, message: str | None,
     ) -> list[dict[str, Any]]:
@@ -273,6 +352,7 @@ LEGACY_FORMATTER = LegacyFormatter()
 AGUI_FORMATTER = AGUIFormatter()
 
 __all__ = [
+    "PROVIDER_WAIT_STATUS",
     "ArtifactSSEPayload",
     "ProtocolFormatter",
     "LegacyFormatter",

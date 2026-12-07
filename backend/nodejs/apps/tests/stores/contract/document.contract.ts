@@ -287,7 +287,7 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       const deleted = rows.find((r) => r._id === gone._id);
       expect(deleted?.isDeleted).to.equal(true);
       expect(Object.keys(rows[0]).sort()).to.deep.equal(
-        ['_id', 'documentName', 'documentPath', 'extension', 'isVersionedFile', 'versionHistory', 'isDeleted'].filter((k) => k in rows[0]).sort(),
+        ['_id', 'documentName', 'documentPath', 'extension', 'isVersionedFile', 'versionHistory', 'isDeleted'].filter((k) => k in rows[0]!).sort(),
       );
     });
 
@@ -385,15 +385,88 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect((await repo.listArtifactSets(org, 'v1')).map((r) => r._id)).to.deep.equal([a._id]);
     });
 
+    it('createArtifactSetOnce of one revision from many presigns at once gives every caller the one row, never a delete conflict', async () => {
+      const org = fx.newId()
+      for (let round = 0; round < 8; round++) {
+        const vrid = `v-${fx.newId()}`
+        const set = (): NewDocument =>
+          mk(org, {
+            documentName: 'revision_r9',
+            artifactSet: { virtualRecordId: vrid, rev: 'r9', root: `${org}/PipesHub/record-revisions/${vrid}/r9` },
+          })
+        const rows = await Promise.all(Array.from({ length: 12 }, () => repo.createArtifactSetOnce(set(), fence(Date.now()))))
+        expect(new Set(rows.map((r) => r._id)).size).to.equal(1)
+      }
+    })
+
+    it('a touch of a revision always moves its write stamp forward, however late it runs, so a purge that listed it sees the touch', async () => {
+      const org = fx.newId()
+      const base = Date.now() + 1_000_000_000_000
+      const set = (): NewDocument =>
+        mk(org, {
+          documentName: 'revision_r7',
+          artifactSet: { virtualRecordId: 'v7', rev: 'r7', root: `${org}/PipesHub/record-revisions/v7/r7` },
+        })
+      await repo.createArtifactSetOnce(set(), fence(base))
+      const later = await repo.createArtifactSetOnce(set(), fence(base + 1000))
+      const listed = Number(later.updatedAt)
+      expect(listed).to.equal(base + 1000)
+      // A control: nothing touched it since the listing, so a purge that listed that stamp claims the revision.
+      const control = await repo.claimArtifactSetForDelete(org, later._id, { now: base + 2000, staleMs: STALE, ifUnchangedSince: listed })
+      expect(control).to.not.equal('changed')
+      expect(control).to.not.equal(null)
+      // A second revision: the same, then a touch read at an earlier instant lands after the listing.
+      const other = (): NewDocument =>
+        mk(org, {
+          documentName: 'revision_r8',
+          artifactSet: { virtualRecordId: 'v7', rev: 'r8', root: `${org}/PipesHub/record-revisions/v7/r8` },
+        })
+      await repo.createArtifactSetOnce(other(), fence(base))
+      const second = await repo.createArtifactSetOnce(other(), fence(base + 1000))
+      const stale = await repo.createArtifactSetOnce(other(), fence(base))
+      expect(Number(stale.updatedAt)).to.be.greaterThan(Number(second.updatedAt))
+      expect(await repo.claimArtifactSetForDelete(org, second._id, { now: base + 2000, staleMs: STALE, ifUnchangedSince: Number(second.updatedAt) })).to.equal('changed')
+    })
+
+    it('createArtifactSetOnce gives each stored write of a revision a row of its own, beside the revision\'s shared row', async () => {
+      const org = fx.newId();
+      const W1 = 'a'.repeat(32);
+      const W2 = 'b'.repeat(32);
+      // As storage files them: a write's set is keyed `{rev}-{writeId}` under the one unique index on (org, vrid, rev).
+      const set = (writeId?: string): NewDocument => {
+        const key = writeId ? `r1-${writeId}` : 'r1';
+        return mk(org, {
+          documentName: `revision_${key}`,
+          artifactSet: {
+            virtualRecordId: 'v1',
+            rev: key,
+            ...(writeId && { contentRev: 'r1', writeId }),
+            root: `${org}/PipesHub/record-revisions/v1/${key}`,
+          },
+        });
+      };
+      const [a, b] = await Promise.all([repo.createArtifactSetOnce(set(W1), fence(Date.now())), repo.createArtifactSetOnce(set(W1), fence(Date.now()))]);
+      // Code that keys a set by revision alone (an older build presigning without a write id) never finds a write's row.
+      const shared = await repo.createArtifactSetOnce(set(), fence(Date.now()));
+      const second = await repo.createArtifactSetOnce(set(W2), fence(Date.now()));
+      expect(b._id).to.equal(a._id);
+      expect(new Set([shared._id, a._id, second._id]).size).to.equal(3);
+      expect(a.artifactSet).to.deep.equal({ virtualRecordId: 'v1', rev: `r1-${W1}`, contentRev: 'r1', writeId: W1, root: `${org}/PipesHub/record-revisions/v1/r1-${W1}` });
+      expect(shared.artifactSet).to.deep.equal({ virtualRecordId: 'v1', rev: 'r1', root: `${org}/PipesHub/record-revisions/v1/r1` });
+      expect((await repo.createArtifactSetOnce(set(), fence(Date.now())))._id).to.equal(shared._id);
+      expect((await repo.listArtifactSets(org, 'v1')).map((r) => r.artifactSet?.writeId ?? '').sort()).to.deep.equal(['', W1, W2]);
+    });
+
     describe('the delete fence of a content revision', () => {
-      const T0 = 1_000_000_000_000;
+      // Ahead of the real clock that stamps a first insert: a touch only moves a stamp forward.
+      const T0 = Date.now() + 1_000_000_000_000;
       const revision = async (org: string, rev = 'r1', at = T0): Promise<string> => {
         const input = mk(org, {
           documentName: `revision_${rev}`,
           artifactSet: { virtualRecordId: 'v1', rev, root: `${org}/PipesHub/record-revisions/v1/${rev}` },
         });
         await repo.createArtifactSetOnce(input, fence(at));
-        // The first call stamps the row with the real clock; a second one moves the stamp to `at`.
+        // The first call stamps the row with the real clock; a second one moves the stamp to `at`, which lies ahead of it.
         return (await repo.createArtifactSetOnce(input, fence(at)))._id;
       };
       const stamp = async (org: string, id: string): Promise<number | undefined> => (await repo.get(org, id))?.updatedAt;
@@ -494,9 +567,9 @@ export function describeDocumentContract(fx: DocumentFixture): void {
         const id = await revision(org);
         await repo.claimArtifactSetForDelete(org, id, { now: T0 + 1000, staleMs: STALE });
         const [listed] = await repo.listArtifactSets(org, 'v1');
-        expect(listed._id).to.equal(id);
-        expect(listed.artifactSet?.retiringAt).to.equal(T0 + 1000);
-        expect(listed.updatedAt).to.equal(T0);
+        expect(listed!._id).to.equal(id);
+        expect(listed!.artifactSet?.retiringAt).to.equal(T0 + 1000);
+        expect(listed!.updatedAt).to.equal(T0);
       });
     });
 
@@ -569,7 +642,7 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       await repo.create(mk(fx.newId(), { documentName: 'record_v1', documentPath: `${prefix}v1` }));
       const first = await repo.pageFlatEnvelopes(org, prefix, undefined, 1);
       expect(first.map((r) => r._id)).to.deep.equal([a._id]);
-      const next = await repo.pageFlatEnvelopes(org, prefix, first[0]._id, 10);
+      const next = await repo.pageFlatEnvelopes(org, prefix, first[0]!._id, 10);
       expect(next.map((r) => r._id)).to.deep.equal([b._id]);
     });
 
@@ -993,10 +1066,33 @@ export function describeDocumentContract(fx: DocumentFixture): void {
         const page = await repo.pageByConnector(org, sc, after, 2);
         seen.push(...page.map((p) => p._id));
         if (page.length < 2) break;
-        after = page[page.length - 1]._id;
+        after = page[page.length - 1]!._id;
       }
       expect(seen).to.deep.equal(want);
       expect(Object.keys((await repo.pageByConnector(org, sc, undefined, 1))[0]).sort()).to.deep.equal(['_id', 'documentName', 'documentPath']);
+    });
+
+    it('pages a connector folder with tags and creation time, skipping deleted rows and other folders', async () => {
+      const org = fx.newId();
+      const c = 'conn3';
+      const sc = scopeOf(org, c);
+      const folder = `${org}/PipesHub/PipesHub/KnowledgeBase/push/${c}`;
+      const pushTags = [...tag(c), { key: 'pushRecordKey', value: 'k1' }];
+      const a = await repo.create(mk(org, { documentName: 'k1', documentPath: folder, customMetadata: pushTags }));
+      const b = await repo.create(mk(org, { documentName: 'k2', documentPath: folder, customMetadata: tag(c) }));
+      const gone = await repo.create(mk(org, { documentPath: folder, customMetadata: tag(c) }));
+      await repo.update(org, gone._id, { isDeleted: true, deletedByUserId: fx.newId() });
+      await repo.create(mk(org, { documentPath: `${folder}/deeper`, customMetadata: tag(c) }));
+      await repo.create(mk(org, { documentPath: folder, customMetadata: tag('other') }));
+
+      const first = await repo.pageConnectorDocuments(org, sc, undefined, 1, folder);
+      const second = await repo.pageConnectorDocuments(org, sc, first[0]!._id, 5, folder);
+      expect([...first, ...second].map((r) => r._id)).to.deep.equal([a._id, b._id].sort());
+      const row = [...first, ...second].find((r) => r._id === a._id)!;
+      expect(row.documentName).to.equal('k1');
+      expect(row.createdAt).to.be.a('number');
+      expect(row.customMetadata).to.deep.include({ key: 'pushRecordKey', value: 'k1' });
+      expect((await repo.pageConnectorDocuments(org, sc, undefined, 10)).length).to.equal(3);
     });
 
     it('streams tagged rows filed outside the prefixes, and deleteByConnector removes all of them', async () => {
@@ -1014,6 +1110,69 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect(await repo.deleteByConnector(org, sc)).to.equal(3);
       for (const gone of [inside, taggedInside, outside]) expect(await repo.get(org, gone._id)).to.equal(null);
       expect(await repo.get(org, keep._id)).to.not.equal(null);
+    });
+  });
+
+  describe('upload and version cleanup', () => {
+    it('pageUnderPrefix pages by path then id inside the prefix and the created window', async () => {
+      const org = fx.newId();
+      const prefix = `${org}/PipesHub/PipesHub/KnowledgeBase/private/`;
+      const rows = [];
+      for (const p of ['u1', 'u1', 'u2', 'u3']) rows.push(await repo.create(mk(org, { documentPath: `${prefix}${p}` })));
+      await repo.create(mk(org, { documentPath: `${org}/PipesHub/PipesHub/KnowledgeBase/private0` }));
+      await repo.create(mk(org, { documentPath: `${org}/PipesHub/PipesHub/KnowledgeBase/push/x` }));
+      await repo.create(mk(fx.newId(), { documentPath: `${prefix}u1` }));
+      const seen: string[] = [];
+      let after: { documentPath: string; _id: string } | undefined;
+      for (let pages = 0; pages < 10; pages++) {
+        const page = await repo.pageUnderPrefix(org, prefix, after, 3, 0, Date.now() + 60_000);
+        seen.push(...page.items.map((i) => i._id));
+        if (!page.next) break;
+        after = page.next;
+      }
+      expect(seen.sort()).to.deep.equal(rows.map((r) => r._id).sort());
+      const none = await repo.pageUnderPrefix(org, prefix, undefined, 10, Date.now() + 60_000, Date.now() + 120_000);
+      expect(none.items).to.deep.equal([]);
+      expect(none.next).to.equal(null);
+    });
+
+    it('removeIfWriteSeq removes only while no write happened since the read', async () => {
+      const org = fx.newId();
+      const a = await repo.create(mk(org));
+      const seq = (await repo.peekWriteState(org, a._id))!.writeSeq;
+      await repo.bumpSeq(org, a._id);
+      expect(await repo.removeIfWriteSeq(org, a._id, seq)).to.equal(false);
+      const now = (await repo.peekWriteState(org, a._id))!.writeSeq;
+      expect(await repo.removeIfWriteSeq(org, a._id, now)).to.equal(true);
+      expect(await repo.get(org, a._id)).to.equal(null);
+    });
+
+    it('markVersionsPruned strips the stored copies of those versions and keeps the entries', async () => {
+      const org = fx.newId();
+      const v = (n: number) => ({ version: n, local: { localPath: `/v${n}`, url: `file:///v${n}` }, createdAt: n });
+      const d = await repo.create(mk(org, { isVersionedFile: true, versionHistory: [v(0), v(1), v(2)] as never }));
+      expect(await repo.markVersionsPruned(org, d._id, [0, 1], 123)).to.equal(true);
+      const after = (await repo.get(org, d._id))!.versionHistory!;
+      expect(after.map((e) => [e.version, e.prunedAt ?? null, Boolean(e.local)])).to.deep.equal([
+        [0, 123, false],
+        [1, 123, false],
+        [2, null, true],
+      ]);
+      expect(await repo.pageOverVersioned(org, 2, undefined, 10)).to.have.length(1);
+      expect(await repo.pageOverVersioned(org, 3, undefined, 10)).to.have.length(0);
+    });
+
+    it('markVersionsPruned with storedAt leaves a version whose file moved', async () => {
+      const org = fx.newId();
+      const v = (n: number, at = `/v${n}`) => ({ version: n, local: { localPath: at, url: `file://${at}` }, createdAt: n });
+      const d = await repo.create(mk(org, { isVersionedFile: true, versionHistory: [v(0), v(1, '/moved/v1'), v(2)] as never }));
+      expect(await repo.markVersionsPruned(org, d._id, [0, 1], 123, { 0: '/v0', 1: '/v1' })).to.equal(true);
+      const after = (await repo.get(org, d._id))!.versionHistory!;
+      expect(after.map((e) => [e.version, e.prunedAt ?? null, e.local?.localPath ?? null])).to.deep.equal([
+        [0, 123, null],
+        [1, null, '/moved/v1'],
+        [2, null, '/v2'],
+      ]);
     });
   });
 }

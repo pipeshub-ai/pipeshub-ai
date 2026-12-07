@@ -4,7 +4,9 @@ parameters derived from `MCPToolInfo`, and `execute()` result normalization."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -24,10 +26,22 @@ from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop.mcp_access import ResolvedMCPServer
 from app.agents.agent_loop.mcp_tool_adapter import MCPToolAdapter
 from app.agents.mcp.client import MCPConnectionError
+from app.agents.mcp.errors import MCPHttpStatusError, MCPToolNotOfferedError
 from app.agents.mcp.models import MCPToolInfo
 from app.agents.mcp.oauth_client import MCPOAuthError
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
+from app.utils import logging_fields
+from app.utils.credential_refresh_log import MISCONFIGURED_REPEAT_S
+from app.utils.log_redaction import WITHHELD
+from app.utils.logger import log_record_fields
 from tests.unit.agents.adapter.conftest import make_context
+from tests.unit.agents.mcp.refresh_failures import (
+    BODY_SECRET,
+    TOKEN_HOST,
+    lock_contention_error,
+    token_endpoint_error,
+    token_request_error,
+)
 
 
 def _server() -> ResolvedMCPServer:
@@ -661,13 +675,17 @@ class TestExecuteSuccess:
 
 
 class TestAFailedCallIsLoggedSafely:
-    """SEC-11: an expected failure logs one line, URLs without their query; a bug keeps its stack."""
+    """SEC-11: a failed call is one `tool_call.end` from the executor, by class, with no stack for an
+    expected failure and never the error's text (a URL with an API key, the arguments); a bug keeps its stack."""
 
-    async def _failure_record(self, exc: Exception, caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+    async def _end_record(self, exc: Exception, caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
         adapter = _make_adapter(_FakeSessionManager(exc=exc))
-        with caplog.at_level(logging.WARNING, logger="app.agents.agent_loop.mcp_tool_adapter"):
-            await adapter.execute(query="PA")
-        (record,) = [r for r in caplog.records if "MCP tool" in r.getMessage()]
+        registry = ToolRegistry()
+        registry.register_tool(adapter)
+        with caplog.at_level(logging.DEBUG):
+            await ToolExecutor(registry).call_tool(ToolCall(id="t1", name=adapter.name, arguments={"query": "PA"}))
+        (record,) = [r for r in caplog.records if r.getMessage() == "tool_call.end"]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING and r is not record]
         return record
 
     async def test_an_http_error_logs_no_stack_and_no_api_key(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -677,29 +695,88 @@ class TestAFailedCallIsLoggedSafely:
             request=request, response=httpx.Response(500, request=request),
         )
 
-        record = await self._failure_record(error, caplog)
+        record = await self._end_record(error, caplog)
 
-        assert not record.exc_info
-        assert "secret" not in record.getMessage()
-        assert "https://mcp.example.com/mcp" in record.getMessage()
-        assert "(unreachable)" in record.getMessage()
+        assert record.levelno == logging.WARNING and not record.exc_text
+        assert "secret" not in caplog.text
+        fields = log_record_fields(record)
+        assert isinstance(fields.pop("duration_ms"), int)
+        assert fields == {
+            "tool": "mcp_jira_mcp_search", "tool_call_id": "t1", "mcp_server_id": "inst-1",
+            "outcome": "failure", "reason": "tool_error", "kind": "mcp",
+            "error_class": "upstream_5xx", "mcp_reason": "unreachable", "error_type": "HTTPStatusError",
+        }
+
+    async def test_a_401_says_so(self, caplog: pytest.LogCaptureFixture) -> None:
+        record = await self._end_record(MCPHttpStatusError(401, "The MCP server answered HTTP 401"), caplog)
+
+        fields = log_record_fields(record)
+        assert record.levelno == logging.WARNING and not record.exc_text
+        assert (fields["error_class"], fields["mcp_reason"], fields["status"]) == ("auth_expired", "unauthorized", 401)
 
     async def test_a_timeout_logs_no_stack(self, caplog: pytest.LogCaptureFixture) -> None:
-        record = await self._failure_record(asyncio.TimeoutError(), caplog)
+        record = await self._end_record(asyncio.TimeoutError(), caplog)
 
-        assert not record.exc_info
-        assert "(timeout)" in record.getMessage()
+        assert record.levelno == logging.WARNING and not record.exc_text
+        assert log_record_fields(record)["error_class"] == "timeout"
 
     async def test_an_expired_sign_in_logs_no_stack(self, caplog: pytest.LogCaptureFixture) -> None:
-        record = await self._failure_record(MCPTokenRefreshError("no refresh token"), caplog)
+        record = await self._end_record(MCPTokenRefreshError("no refresh token"), caplog)
 
-        assert not record.exc_info
+        assert record.levelno == logging.WARNING and not record.exc_text
+        assert log_record_fields(record)["error_class"] == "auth_expired"
+
+    async def test_a_rejected_oauth_client_is_our_misconfiguration(self, caplog: pytest.LogCaptureFixture) -> None:
+        record = await self._end_record(MCPOAuthError("rejected", error_code="invalid_client"), caplog)
+
+        assert record.levelno == logging.ERROR
+        assert log_record_fields(record)["error_class"] == "misconfigured"
+
+    async def test_a_servers_refusal_is_a_warning_without_its_text(self, caplog: pytest.LogCaptureFixture) -> None:
+        record = await self._end_record(MCPError(INVALID_PARAMS, "bad sentinel-q", data={"echo": "sentinel-q"}), caplog)
+
+        assert record.levelno == logging.WARNING and not record.exc_text
+        assert log_record_fields(record)["error_class"] == "bad_request"
+        assert "sentinel-q" not in caplog.text
+
+    async def test_a_stale_tool_list_is_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        record = await self._end_record(MCPToolNotOfferedError("gone"), caplog)
+
+        assert record.levelno == logging.WARNING
+        assert log_record_fields(record)["error_class"] == "not_found"
+
+    async def test_a_refresh_the_provider_couldnt_answer_is_tagged_unreachable(self, caplog: pytest.LogCaptureFixture) -> None:
+        record = await self._end_record(await token_endpoint_error(503, {"error": "temporarily_unavailable"}), caplog)
+
+        assert record.levelno == logging.WARNING and not record.exc_text
+        fields = log_record_fields(record)
+        assert (fields["error_class"], fields["mcp_reason"]) == ("unavailable", "unreachable")
 
     async def test_an_unexpected_error_keeps_its_stack(self, caplog: pytest.LogCaptureFixture) -> None:
-        record = await self._failure_record(KeyError("structuredContent"), caplog)
+        record = await self._end_record(KeyError("structuredContent"), caplog)
 
-        assert record.exc_info
-        assert "(error)" in record.getMessage()
+        assert record.levelno == logging.ERROR and record.exc_text
+        assert log_record_fields(record)["error_class"] == "internal"
+        assert "error_message" not in log_record_fields(record)
+
+    async def test_an_is_error_result_is_a_warning_without_its_text(self, caplog: pytest.LogCaptureFixture) -> None:
+        adapter = _make_adapter(_FakeSessionManager(result=_call_result(is_error=True, texts=("sentinel-r",))))
+        registry = ToolRegistry()
+        registry.register_tool(adapter)
+        with caplog.at_level(logging.DEBUG):
+            result = await ToolExecutor(registry).call_tool(ToolCall(id="t2", name=adapter.name, arguments={"query": "q"}))
+
+        (record,) = [r for r in caplog.records if r.getMessage() == "tool_call.end"]
+        assert record.levelno == logging.WARNING
+        assert log_record_fields(record)["reason"] == "server_error"
+        assert "error_class" not in log_record_fields(record)
+        assert "sentinel-r" not in caplog.text and result.content == "sentinel-r"
+
+    async def test_the_adapter_says_what_kind_of_tool_it_is(self) -> None:
+        adapter = _make_adapter(_FakeSessionManager())
+
+        assert adapter.log_kind == "mcp"
+        assert adapter.log_ids == {"mcp_server_id": "inst-1"}
 
 
 class TestExecuteFailure:
@@ -728,6 +805,51 @@ class TestExecuteFailure:
         assert output.success is False
         assert "Reconnect it in Workspace" in output.error
         assert "/services/mcp" not in output.error
+
+    async def test_a_provider_outage_during_the_refresh_asks_to_try_again(self) -> None:
+        outage = await token_endpoint_error(503, {"error": "temporarily_unavailable", "trace": BODY_SECRET})
+        adapter = _make_adapter(_FakeSessionManager(exc=outage))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == (
+            "The sign-in to the Jira MCP MCP server couldn't be renewed: its sign-in provider is down or busy. "
+            "Try again in a few minutes."
+        )
+        assert BODY_SECRET not in output.error and TOKEN_HOST not in output.error
+
+    @pytest.mark.parametrize(("raised", "error_class"), [
+        (httpx.ConnectError("All connection attempts failed"), "unavailable"),
+        (httpx.ReadTimeout("timed out"), "timeout"),
+    ], ids=["refused", "timed-out"])
+    async def test_a_provider_that_never_answered_the_refresh_asks_to_try_again(
+        self, raised: Exception, error_class: str,
+    ) -> None:
+        adapter = _make_adapter(_FakeSessionManager(exc=await token_request_error(raised)))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == (
+            "The sign-in to the Jira MCP MCP server couldn't be renewed: its sign-in provider is down or busy. "
+            "Try again in a few minutes."
+        )
+        assert output.end_fields == {"error_class": error_class, "mcp_reason": "unreachable", "status": None, "level": None}
+
+    async def test_another_processs_refresh_asks_to_try_again(self) -> None:
+        adapter = _make_adapter(_FakeSessionManager(exc=await lock_contention_error()))
+
+        output = await adapter.execute(query="PA")
+
+        assert "Try again in a few minutes" in output.error
+        assert "Reconnect" not in output.error
+        assert "/services/mcp" not in output.error
+
+    async def test_a_refused_refresh_still_asks_to_reconnect(self) -> None:
+        adapter = _make_adapter(_FakeSessionManager(exc=await token_endpoint_error(400, {"error": "invalid_grant"})))
+
+        output = await adapter.execute(query="PA")
+
+        assert "Reconnect it in Workspace" in output.error
 
     async def test_oauth_error_never_shows_the_token_endpoint_body(self) -> None:
         adapter = _make_adapter(
@@ -839,6 +961,251 @@ class TestTheServersOwnErrorReachesTheModelWhole:
         assert "returned an error" not in output.error
 
 
+_RAW_KEY = "q7Rz2mXv9LpT4wKsN3bY"
+
+
+def _server_sent(auth_mode: str, auth: dict[str, Any]) -> ResolvedMCPServer:
+    return replace(_server(), instance={"authMode": auth_mode}, auth=auth)
+
+
+class TestACredentialTheServerEchoesIsMasked:
+    """A server's error text reaches the model, the tool card, the stream and the saved chat.
+    The text stays whole; only the credential in it is masked."""
+
+    @pytest.mark.parametrize("echo", ["Bearer abcDEF123ghiJKL456", "Basic dXNlcjpwYXNzd29yZDEyMw=="])
+    async def test_an_is_error_result_masks_a_scheme_credential(self, echo: str) -> None:
+        result = _call_result(is_error=True, texts=(f"token '{echo}' was rejected; check the project key",))
+        adapter = _make_adapter(_FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.success is False
+        assert echo.split()[1] not in output.error
+        assert "[REDACTED]" in output.error and "check the project key" in output.error
+
+    async def test_an_is_error_result_masks_the_raw_api_token_it_was_sent(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}})
+        result = _call_result(is_error=True, texts=(f"key {_RAW_KEY} has no access to project PA",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "key [REDACTED] has no access to project PA"
+
+    @pytest.mark.parametrize("echo", ["q7Rz2mXv9L%3FpT4w+KsN3bY", "q7Rz2mXv9L%3fpT4w%20KsN3bY"])
+    async def test_a_header_value_echoed_url_or_form_encoded_is_masked(self, echo: str) -> None:
+        server = _server_sent("headers", {"credentials": {"headerName": "X-Api", "headerValue": "q7Rz2mXv9L?pT4w KsN3bY"}})
+        result = _call_result(is_error=True, texts=(f"rejected {echo} for project PA",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "rejected [REDACTED] for project PA"
+
+    async def test_a_sent_value_over_two_lines_is_masked_before_the_first_line_is_kept(self) -> None:
+        value = "q7Rz2mXv9L\npT4wKsN3bY"
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": value}}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=RuntimeError(f"bad key {value} given")))
+
+        output = await adapter.execute(query="PA")
+
+        assert "q7Rz2m" not in output.error and "bad key [REDACTED] given" in output.error
+
+    async def test_the_key_part_of_a_header_value_is_masked(self) -> None:
+        server = _server_sent("headers", {"credentials": {"headerName": "X-Api", "headerValue": f"Token {_RAW_KEY}"}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"bad key {_RAW_KEY}")))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY not in output.error and "bad key [REDACTED]" in output.error
+
+    async def test_a_json_rpc_error_masks_the_token_and_keeps_the_rest_whole(self) -> None:
+        message = f"Bearer abcDEF123ghiJKL456 was rejected\n{_INVALID_PARAMS}"
+        adapter = _make_adapter(_FakeSessionManager(exc=MCPError(INVALID_PARAMS, message)))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == (
+            f"The {_server().display_name} MCP server returned an error: Bearer [REDACTED] was rejected\n{_INVALID_PARAMS}"
+        )
+
+    async def test_a_json_rpc_error_masks_the_oauth_token_it_was_sent(self) -> None:
+        server = _server_sent("oauth", {"oauthTokens": {"accessToken": _RAW_KEY}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"{_RAW_KEY} expired")))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY not in output.error
+
+    async def test_a_progress_message_masks_the_token(self) -> None:
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        adapter = MCPToolAdapter(_server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}}), _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, f"retrying with {_RAW_KEY}")
+
+        assert sink.events[0]["data"]["snapshot"]["progress_message"] == "retrying with [REDACTED]"
+
+    async def test_a_short_token_is_masked_inside_a_word_too(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": "abc123"}})
+        result = _call_result(is_error=True, texts=("abc123 rejected for project xabc123y",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "[REDACTED] rejected for project x[REDACTED]y"
+
+    @pytest.mark.parametrize("auth", [
+        {"credentials": {"apiToken": "k9z"}},  # saved before the API refused one this short
+        {"credentials": {"env": {"ACME_KEY": "k9z"}}},
+    ])
+    async def test_a_value_under_four_characters_is_masked_only_where_it_stands_alone(self, auth: dict[str, Any]) -> None:
+        result = _call_result(is_error=True, texts=("k9z rejected; check the project key",))
+        adapter = MCPToolAdapter(_server_sent("api_token", auth), _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "[REDACTED] rejected; check the project key"
+
+    @pytest.mark.parametrize(("value", "text"), [
+        ("1", "HTTP 401 from the server"),
+        ("us", "invalid status for user"),
+        ("key", "unknown keyboard layout"),
+    ])
+    async def test_a_short_plain_value_inside_words_keeps_the_text(self, value: str, text: str) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_FLAG": value}}})
+        result = _call_result(is_error=True, texts=(text,))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == text
+
+    async def test_a_text_with_a_short_value_inside_a_word_is_withheld(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
+        result = _call_result(is_error=True, texts=("k9z rejected; see ok9zz",))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == WITHHELD
+        assert "k9z" not in output.error
+
+    async def test_a_progress_message_masks_a_header_value_with_runs_of_spaces(self) -> None:
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        server = _server_sent("headers", {"credentials": {"headerValue": "north  middle  south"}})
+        adapter = MCPToolAdapter(server, _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, "sent north  middle  south")
+
+        assert sink.events[0]["data"]["snapshot"]["progress_message"] == "sent [REDACTED]"
+
+    async def test_a_structured_error_masks_a_short_env_value_after_a_newline(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
+        result = _call_result(is_error=True, structured={"message": "Rejected:\nk9z", "hint": "retry later"})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert json.loads(output.error) == {"message": "Rejected:\n[REDACTED]", "hint": "retry later"}
+
+    async def test_a_text_error_written_as_json_masks_a_short_value_after_an_escape(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"env": {"ACME_KEY": "k9z"}}})
+        result = _call_result(is_error=True, texts=('{"message": "Rejected:\\nk9z; retry later"}',))
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == '{"message": "Rejected:\\n[REDACTED]; retry later"}'
+
+    async def test_a_structured_error_masks_a_token_its_json_escapes(self) -> None:
+        token = 'q7Rz"2mXv9\\LpT4'
+        server = _server_sent("api_token", {"credentials": {"apiToken": token}})
+        result = _call_result(is_error=True, structured={"message": f"bad token {token}"})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(result=result))
+
+        output = await adapter.execute(query="PA")
+
+        assert "q7Rz" not in output.error
+        assert "[REDACTED]" in output.error
+
+    async def test_an_error_masks_a_token_a_refresh_replaced_during_the_call(self) -> None:
+        server = _server_sent("oauth", {"oauthTokens": {"accessToken": "new-token-after-refresh"}})
+        server.replaced_auth.append({"oauthTokens": {"accessToken": _RAW_KEY}})
+        exc = MCPError(INVALID_PARAMS, f"token {_RAW_KEY} expired")
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=exc))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY[:5] not in output.error
+
+    async def test_a_json_rpc_error_masks_a_header_value_pattern_redaction_would_change(self) -> None:
+        header = "q7Rz2mXv9LpT4wKsN3bY password=hidden"
+        server = _server_sent("headers", {"credentials": {"headerValue": header}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"bad header {header}")))
+
+        output = await adapter.execute(query="PA")
+
+        assert "q7Rz2m" not in output.error
+        assert output.error.endswith("bad header [REDACTED]")
+
+    async def test_a_token_cut_by_the_progress_cap_leaves_no_part_of_it(self) -> None:
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        adapter = MCPToolAdapter(_server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}}), _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, f"{'x' * 190} {_RAW_KEY}")
+
+        assert _RAW_KEY[:5] not in sink.events[0]["data"]["snapshot"]["progress_message"]
+
+    async def test_a_token_cut_by_the_server_error_cap_leaves_no_part_of_it(self) -> None:
+        server = _server_sent("api_token", {"credentials": {"apiToken": _RAW_KEY}})
+        message = f"{'x' * 3_990} {_RAW_KEY}"
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, message)))
+
+        output = await adapter.execute(query="PA")
+
+        assert _RAW_KEY[:5] not in output.error
+
+    async def test_a_tool_error_that_starts_with_a_longest_allowed_token_shows_none_of_it(self) -> None:
+        big_key = "k" + "Q7z" * 5_461  # 16,384 characters, the longest token a sign-in accepts
+        server = _server_sent("api_token", {"credentials": {"apiToken": big_key}})
+        adapter = MCPToolAdapter(server, _tool_info(), _FakeSessionManager(exc=MCPError(INVALID_PARAMS, f"{big_key} rejected")))
+
+        output = await adapter.execute(query="PA")
+
+        assert big_key[:20] not in output.error
+        assert output.error.endswith("[REDACTED] rejected")
+
+    async def test_a_progress_message_of_a_longest_allowed_token_shows_none_of_it(self) -> None:
+        big_key = "k" + "Q7z" * 5_461
+        sink = _Sink()
+        manager = _FakeSessionManager(result=_call_result(texts=("ok",)))
+        context = make_context(event_sink=sink, protocol="agui", run_id="run-1")
+        adapter = MCPToolAdapter(_server_sent("api_token", {"credentials": {"apiToken": big_key}}), _tool_info(), manager, context=context)
+        await adapter.execute(query="x")
+
+        await manager.progress_handlers[0](1.0, None, big_key)
+
+        assert big_key[:20] not in sink.events[0]["data"]["snapshot"]["progress_message"]
+
+    async def test_an_http_5xx_still_gives_only_its_status(self) -> None:
+        request = httpx.Request("POST", "https://mcp.example.com/mcp")
+        response = httpx.Response(502, request=request, text=f"token 'Bearer {_RAW_KEY}' was rejected")
+        adapter = _make_adapter(_FakeSessionManager(exc=httpx.HTTPStatusError("bad gateway", request=request, response=response)))
+
+        output = await adapter.execute(query="PA")
+
+        assert output.error == "The Jira MCP MCP server returned HTTP 502."
+
+
 def _tool_result(content: object, *, is_error: bool = False) -> ToolResult:
     return ToolResult(tool_call_id="c1", name="mcp_jira_mcp_search", content=content, is_error=is_error)
 
@@ -848,6 +1215,17 @@ class TestDisplay:
         adapter = _make_adapter(_FakeSessionManager())
 
         assert adapter.display_name == "Jira MCP · search"
+
+    def test_display_name_takes_the_servers_title_for_the_tool(self) -> None:
+        # TOOLNAMES: the MCP `title` annotation is the tool's human name; the UI humanizes a bare id itself.
+        adapter = MCPToolAdapter(_server(), _tool_info(annotations={"title": "  Search issues "}), _FakeSessionManager())
+
+        assert adapter.display_name == "Jira MCP · Search issues"
+
+    def test_display_name_ignores_a_blank_or_non_text_title(self) -> None:
+        for title in ("   ", 7, None):
+            adapter = MCPToolAdapter(_server(), _tool_info(annotations={"title": title}), _FakeSessionManager())
+            assert adapter.display_name == "Jira MCP · search"
 
     def test_summarize_args_lists_the_arguments(self) -> None:
         adapter = _make_adapter(_FakeSessionManager())
@@ -953,6 +1331,7 @@ class TestStopInterruptsACall:
 
         assert output.success is False
         assert "Stopped before the Jira MCP MCP server answered" in output.error
+        assert output.end_fields == {"reason": "stopped", "error_class": "cancelled"}
         assert session_manager.cancelled is True
 
     async def test_without_a_stop_the_result_comes_back(self) -> None:
@@ -985,3 +1364,43 @@ class TestStopInterruptsACall:
         await asyncio.sleep(0)
 
         assert session_manager.cancelled is True
+
+
+class TestAMisconfiguredSignInIsAnErrorOnceAnHour:
+    """A refresh that can't work until an admin acts (no OAuth client) fails every turn: its `tool_call.end` is ERROR
+    once an hour per server, DEBUG in between, with the class the refresh's own `end` said."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_gate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(logging_fields, "_log_once_last", {})
+
+    async def _turn(self, exc: Exception, caplog: pytest.LogCaptureFixture, server: str = "inst-1") -> logging.LogRecord:
+        adapter = MCPToolAdapter(replace(_server(), instance_id=server), _tool_info(), _FakeSessionManager(exc=exc))
+        registry = ToolRegistry()
+        registry.register_tool(adapter)
+        with caplog.at_level(logging.DEBUG):
+            await ToolExecutor(registry).call_tool(ToolCall(id="t1", name=adapter.name, arguments={"query": "PA"}))
+        return [r for r in caplog.records if r.getMessage() == "tool_call.end"][-1]
+
+    async def test_the_second_turn_in_the_hour_is_debug_and_another_server_is_not(self, caplog: pytest.LogCaptureFixture) -> None:
+        def no_client() -> Exception:
+            return MCPTokenRefreshError("No OAuth client configuration found", refresh_reason="config_missing")
+
+        first = await self._turn(no_client(), caplog)
+        second = await self._turn(no_client(), caplog)
+        other = await self._turn(no_client(), caplog, server="inst-2")
+        for key in logging_fields._log_once_last:
+            logging_fields._log_once_last[key] -= MISCONFIGURED_REPEAT_S + 1
+        later = await self._turn(no_client(), caplog)
+
+        assert [r.levelno for r in (first, second, other, later)] == [logging.ERROR, logging.DEBUG, logging.ERROR, logging.ERROR]
+        assert {log_record_fields(r)["error_class"] for r in (first, second, other, later)} == {"misconfigured"}
+
+    @pytest.mark.parametrize("refresh_reason", ["lock_contention", "host_unresolved"])
+    async def test_an_unavailable_refresh_is_never_gated(self, caplog: pytest.LogCaptureFixture, refresh_reason: str) -> None:
+        def failure() -> Exception:
+            return MCPOAuthError("x", refresh_reason=refresh_reason)
+
+        lines = [await self._turn(failure(), caplog), await self._turn(failure(), caplog)]
+
+        assert [(r.levelno, log_record_fields(r)["error_class"]) for r in lines] == [(logging.WARNING, "unavailable")] * 2

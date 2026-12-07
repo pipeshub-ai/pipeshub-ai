@@ -1,7 +1,7 @@
 # router.py fixes - Add return type annotations
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
@@ -19,6 +19,7 @@ from app.api.connection_limit import (
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -34,7 +35,6 @@ from app.connectors.sources.localKB.api.models import (
     KnowledgeBaseResponse,
     ListKnowledgeBaseResponse,
     ListPermissionsResponse,
-    ListRecordsResponse,
     ListTrashResponse,
     RemovePermissionResponse,
     RestoreRecordResponse,
@@ -47,6 +47,8 @@ from app.connectors.sources.localKB.api.models import (
     UploadRecordsinKBResponse,
 )
 from app.connectors.sources.localKB.handlers.kb_service import (
+    MAX_TRASH_CURSOR_LENGTH,
+    PAGE_BEYOND_LIMIT,
     ConnectionCheck,
     KnowledgeBaseService,
 )
@@ -55,9 +57,16 @@ from app.connectors.sources.localKB.push import api as push_api
 from app.connectors.sources.localKB.push.contract import PushRefusal
 from app.connectors.sources.localKB.push.gate import GatedRoute, KbPushFlagMiddleware
 from app.connectors.sources.localKB.push.service import KbPushService
+from app.connectors.sources.localKB.upload_grant import (
+    GrantedDocument,
+    UploadGrantError,
+    load_grant_secret,
+    verify_grant,
+)
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
+from app.services.graph_db.common.utils import api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed
@@ -129,24 +138,28 @@ HTTP_MIN_STATUS = 100
 HTTP_MAX_STATUS = 600
 HTTP_INTERNAL_SERVER_ERROR = 500
 
+
+def _raise_refusal(result: dict[str, Any] | None, fallback: str = "Unknown error") -> NoReturn:
+    """Raise the service's refusal dict as its HTTP answer. A 503 (the store could not answer) says when to ask again."""
+    error_code = int((result or {}).get("code", HTTP_INTERNAL_SERVER_ERROR))
+    status_code = error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR
+    raise HTTPException(
+        status_code=status_code,
+        detail=(result or {}).get("reason") or fallback,
+        headers={"Retry-After": "5"} if status_code == status.HTTP_503_SERVICE_UNAVAILABLE else None,
+    )
+
+
+# `UpdateRecordResponseSchema.record` documents these although they are internal elsewhere: a
+# record in the trash can still be renamed, and the answer carries its trash state.
+UPDATE_RESPONSE_DOCUMENTED_FIELDS = frozenset({"deletedAtTimestamp", "deleteBatchId", "deleteSource"})
+
 kb_router = APIRouter(
     prefix="/api/v1/kb",
     tags=["Knowledge Base"],
     dependencies=[Depends(keep_path_inside_connection)],
 )
 
-
-def _listing_or_error(result: dict[str, Any]) -> dict[str, Any]:
-    """Turn the service's error payload into an error status.
-
-    The error payload is not a valid listing, so returned as-is it fails the
-    response model and the caller gets a bare 500 without the message.
-    """
-    if result.get("success") is False:
-        raise HTTPException(status_code=result.get("code") or 500, detail=result.get("reason"))
-    if result.get("error"):
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=result["error"])
-    return result
 
 def _parse_comma_separated_str(value: Optional[str]) -> Optional[List[str]]:
     """Parses a comma-separated string into a list of strings, filtering out empty items."""
@@ -183,13 +196,7 @@ async def create_knowledge_base(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> CreateKnowledgeBaseResponse:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
 
         # Validate required field - accept both "name" and "kbName" for compatibility
         name = body.get("name") or body.get("kbName")
@@ -245,12 +252,7 @@ async def create_knowledge_base(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return CreateKnowledgeBaseResponse(**result)
 
@@ -301,12 +303,7 @@ async def list_user_knowledge_bases(
             sort_order=sort_order
         )
         if isinstance(result, dict) and result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         if isinstance(result, dict) and result.get("knowledgeBases"):
             # shortcut: hiding after paging can leave a page short and the totals
@@ -349,12 +346,7 @@ async def get_knowledge_base(
         result = await kb_service.get_knowledge_base(kb_id=kb_id, user_id=user_id)
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -384,19 +376,13 @@ async def update_knowledge_base(
 ) -> SuccessResponse:
     try:
         user_id = request.state.user.get("userId")
-        try:
-            raw_body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        raw_body = await read_json_object(request)
         try:
             body = UpdateKnowledgeBaseRequest(**raw_body)
         except ValidationError as ve:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=ve.errors()
+                detail=ve.errors(include_input=False),
             )
         updates = body.model_dump(exclude_none=True)
         if not updates:
@@ -406,12 +392,7 @@ async def update_knowledge_base(
             )
         result = await kb_service.update_knowledge_base(kb_id=kb_id, user_id=user_id, updates=updates)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return SuccessResponse(message="Knowledge base updated successfully")
 
     except HTTPException as he:
@@ -447,12 +428,7 @@ async def delete_knowledge_base(
         org_id = request.state.user.get("orgId")
         result = await kb_service.delete_knowledge_base(kb_id=kb_id, user_id=user_id, org_id=org_id)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         kb_connector = getattr(container, "connectors_map", {}).pop(kb_id, None)
         if kb_connector is not None:
@@ -493,6 +469,48 @@ async def delete_knowledge_base(
             detail=action_failed("delete this knowledge base")
         )
 
+def _upload_files(body: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - straight from a request body
+    """The upload's files as the service takes them. A body of the wrong shape is a 400, before anything else runs."""
+    files = body.get("files") if isinstance(body, dict) else None
+    if not isinstance(files, list) or not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No files provided for upload")
+    out: list[dict[str, Any]] = []
+    for file_data in files:
+        if (
+            not isinstance(file_data, dict)
+            or not isinstance(file_data.get("record"), dict)
+            or not isinstance(file_data.get("fileRecord"), dict)
+        ):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid file entry in upload")
+        out.append({
+            "record": file_data.get("record"),
+            "fileRecord": file_data.get("fileRecord"),
+            "filePath": file_data.get("filePath"),
+            "lastModified": file_data.get("lastModified"),
+        })
+    return out
+
+
+async def _granted_documents(
+    kb_service: KnowledgeBaseService, body: dict[str, Any], org_id: str, user_id: str, kb_id: str, folder_id: Optional[str]
+) -> dict[str, GrantedDocument]:
+    """The ``{record key: GrantedDocument}`` the gateway's signed grant names for this upload.
+
+    A storage document id is never read from the body: a request without a valid grant for
+    this org, user, KB and folder is refused before anything is written."""
+    try:
+        secret = await load_grant_secret(kb_service.config_service)
+        return verify_grant(
+            secret, body.get("grant"), org_id=org_id, user_id=user_id, kb_id=kb_id, folder_id=folder_id
+        )
+    except UploadGrantError as e:
+        _log.warning("kb upload refused: invalid upload grant (%s) kb=%s", e, kb_id)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Upload is not authorised") from None
+    except Exception as e:
+        _log.error("kb upload refused: could not check the upload grant: %s", e)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Upload is not authorised") from None
+
+
 @kb_router.post(
     "/{kb_id}/upload",
     response_model=UploadRecordsinKBResponse,
@@ -518,19 +536,9 @@ async def upload_records_to_kb(
         # Input validation
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
 
-        if not body.get("files"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No files provided for upload"
-            )
+        files_data = _upload_files(body)
 
         if not user_id or not org_id:
             raise HTTPException(
@@ -538,15 +546,7 @@ async def upload_records_to_kb(
                 detail="userId and orgId are required"
             )
 
-        # Convert Pydantic models to dicts for service layer
-        files_data = []
-        for file_data in body.get("files"):
-            files_data.append({
-                "record": file_data.get("record"),
-                "fileRecord": file_data.get("fileRecord"),
-                "filePath": file_data.get("filePath"),
-                "lastModified": file_data.get("lastModified"),
-            })
+        granted = await _granted_documents(kb_service, body, org_id, user_id, kb_id, None)
 
         # Call unified service (KB root upload)
         result = await kb_service.upload_records_to_kb(
@@ -554,15 +554,11 @@ async def upload_records_to_kb(
             user_id=user_id,
             org_id=org_id,
             files=files_data,
+            granted_documents=granted,
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish batch events
         container = request.app.container
@@ -625,18 +621,8 @@ async def upload_records_to_folder(
         # Input validation
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
-        if not body.get("files"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No files provided for upload"
-            )
+        body = await read_json_object(request)
+        files_data = _upload_files(body)
 
         if not user_id or not org_id:
             raise HTTPException(
@@ -644,15 +630,7 @@ async def upload_records_to_folder(
                 detail="userId and orgId are required"
             )
 
-        # Convert Pydantic models to dicts for service layer
-        files_data = []
-        for file_data in body.get("files"):
-            files_data.append({
-                "record": file_data.get("record"),
-                "fileRecord": file_data.get("fileRecord"),
-                "filePath": file_data.get("filePath"),
-                "lastModified": file_data.get("lastModified"),
-            })
+        granted = await _granted_documents(kb_service, body, org_id, user_id, kb_id, folder_id)
 
         # Call unified service (folder upload)
         result = await kb_service.upload_records_to_folder(
@@ -661,15 +639,11 @@ async def upload_records_to_folder(
             user_id=user_id,
             org_id=org_id,
             files=files_data,
+            granted_documents=granted,
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish batch events
         container = request.app.container
@@ -743,12 +717,7 @@ async def validate_folder_for_upload(
         )
 
         if not result or result.get("valid") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason,
-            )
+            _raise_refusal(result)
 
         return SuccessResponse(message="Folder is valid for upload")
 
@@ -760,6 +729,54 @@ async def validate_folder_for_upload(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=action_failed("check this folder before uploading"),
         )
+
+
+@kb_router.post(
+    "/{kb_id}/uploads/abandon",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        400: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_UPLOAD))],
+)
+@inject
+async def abandon_uploads(
+    kb_id: str,
+    request: Request,
+    kb_service: KnowledgeBaseService = Depends(get_kb_service),
+) -> dict[str, Any]:
+    """Remove the stored files of uploads whose records may not have been made."""
+    user_id = request.state.user.get("userId")
+    org_id = request.state.user.get("orgId")
+    if not user_id or not org_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="userId and orgId are required")
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request body") from e
+    document_ids = body.get("documentIds") if isinstance(body, dict) else None
+    if not isinstance(document_ids, list) or not all(isinstance(d, str) for d in document_ids):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="documentIds must be a list of ids")
+    try:
+        result = await kb_service.abandon_uploads(
+            kb_id=kb_id, user_id=user_id, org_id=org_id, document_ids=document_ids
+        )
+    except Exception as e:
+        _log.error("abandon_uploads failed: %s", e, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=action_failed("remove the files of failed uploads"),
+        ) from e
+    if not result or result.get("success") is False:
+        error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
+        raise HTTPException(
+            status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
+            detail=result.get("reason", "Unknown error") if result else "Service error",
+        )
+    return {"scheduled": result.get("count", 0)}
 
 
 @kb_router.post(
@@ -776,13 +793,7 @@ async def create_folder_in_kb_root(
 ) -> Union[CreateFolderResponse, Dict[str, Any]]:
     """Create folder in KB root"""
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
         if (
@@ -817,12 +828,7 @@ async def create_folder_in_kb_root(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -854,13 +860,7 @@ async def create_nested_folder(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"Conflicting {param_name} query parameter specified.",
                     )
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
         # Accept both "name" and "folderName" for compatibility
@@ -879,12 +879,7 @@ async def create_nested_folder(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -908,22 +903,11 @@ async def update_folder(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> SuccessResponse:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.updateFolder(folder_id=folder_id, kb_id=kb_id, user_id=user_id, name=body.get("name"))
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return SuccessResponse(message="Folder updated successfully")
 
     except HTTPException as he:
@@ -956,12 +940,7 @@ async def delete_folder(
         user_id = request.state.user.get("userId")
         result = await kb_service.delete_folder(kb_id=kb_id, folder_id=folder_id, user_id=user_id)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish batch deletion events
         event_data = result.get("eventData")
@@ -995,47 +974,6 @@ async def delete_folder(
             status_code=500,
             detail=action_failed("delete this folder")
         )
-
-@kb_router.get(
-    "/{kb_id}/records",
-    response_model=ListRecordsResponse,
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
-)
-@inject
-async def list_kb_records(
-    kb_id: str,
-    request: Request,
-    page: int = 1,
-    limit: int = 20,
-    search: Optional[str] = None,
-    record_types: Optional[List[str]] = None,
-    origins: Optional[List[str]] = None,
-    connectors: Optional[List[str]] = None,
-    indexing_status: Optional[List[str]] = None,
-    date_from: Optional[int] = None,
-    date_to: Optional[int] = None,
-    sort_by: str = "createdAtTimestamp",
-    sort_order: str = "desc",
-    kb_service: KnowledgeBaseService = Depends(get_kb_service),
-) -> Dict[str, Any]:
-    user_id = request.state.user.get("userId")
-    org_id = request.state.user.get("orgId")
-    return _listing_or_error(await kb_service.list_kb_records(
-        kb_id=kb_id,
-        user_id=user_id,
-        org_id=org_id,
-        page=page,
-        limit=limit,
-        search=search,
-        record_types=record_types,
-        origins=origins,
-        connectors=connectors,
-        indexing_status=indexing_status,
-        date_from=date_from,
-        date_to=date_to,
-        sort_by=sort_by,
-        sort_order=sort_order,
-    ))
 
 @kb_router.get(
     "/{kb_id}/children",
@@ -1078,12 +1016,7 @@ async def get_kb_children(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         hide_source_paths(request, result, kb_id)
         return result
@@ -1163,12 +1096,7 @@ async def get_folder_children(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR)) if result else HTTP_INTERNAL_SERVER_ERROR
-            error_reason = result.get("reason", "Unknown error") if result else "Service error"
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         hide_source_paths(request, result, kb_id)
         return result
@@ -1195,13 +1123,7 @@ async def create_kb_permissions(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[CreatePermissionsResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         # Role is required for users, but optional for teams (teams don't have roles)
         role = body.get("role")
@@ -1223,12 +1145,7 @@ async def create_kb_permissions(
             role=role,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1255,13 +1172,7 @@ async def update_kb_permission(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[UpdatePermissionResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         # Teams don't have roles, so we can only update user permissions
         user_ids = body.get("userIds") or []
@@ -1290,12 +1201,7 @@ async def update_kb_permission(
             new_role=new_role,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1325,13 +1231,7 @@ async def remove_kb_permission(
     Remove permissions for users and teams from a knowledge base
     """
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.remove_kb_permission(
             kb_id=kb_id,
@@ -1340,12 +1240,7 @@ async def remove_kb_permission(
             team_ids=body.get("teamIds"),
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1374,12 +1269,7 @@ async def list_kb_permissions(
         user_id = request.state.user.get("userId")
         result = await kb_service.list_kb_permissions(kb_id=kb_id, requester_id=user_id)
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
         return result
 
     except HTTPException as he:
@@ -1412,13 +1302,7 @@ async def update_record(
     try:
         container = request.app.container
         logger = container.logger()
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.update_record(
             user_id=user_id,
@@ -1427,12 +1311,7 @@ async def update_record(
             file_metadata=body.get("fileMetadata"),
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         # Publish update event
         event_data = result.get("eventData")
@@ -1448,6 +1327,10 @@ async def update_record(
                 logger.info(f"✅ Published {event_data['eventType']} event for record {record_id}")
             except Exception as e:
                 logger.error(f"❌ Failed to publish update event: {str(e)}")
+
+        # The stored document, as the record endpoint returns it.
+        if isinstance(result.get("updatedRecord"), dict):
+            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider
@@ -1465,18 +1348,21 @@ async def update_record(
                     "timestamp": get_epoch_timestamp_in_ms(),
                     "location": "kb_root",
                     "kb": {},
-                    "userPermission": "NONE",
+                    "userPermission": None,  # unknown, not "NONE": that would read as a revoked permission
                 }
                 hide_record_parents_unchecked(request, fallback)
                 return fallback
 
             # Get user permission
             user_key = user_id
-            user = await graph_provider.get_user_by_user_id(user_id)
+            # The person's record in this org (a person in two orgs has one in each); no org reads no record.
+            user = await graph_provider.get_user_by_user_id(
+                user_id, org_id=_bound_org_id() or "", raise_on_error=True,
+            )  # a failed read ends in the fallback below (role unknown), not in "NONE"
             if user:
                 user_key = user.get("_key") or user.get("id") or user_id
 
-            user_permission = await graph_provider.get_user_kb_permission(kb_id, user_key)
+            user_permission = await graph_provider.get_user_kb_permission(kb_id, user_key, org_id=_bound_org_id())
             if not user_permission:
                 user_permission = "NONE"
 
@@ -1520,10 +1406,12 @@ async def update_record(
 
             return enriched_result
 
-        except HTTPException:
-            raise
         except Exception as e:
-            logger.error(f"❌ Failed to enrich update record response: {str(e)}")
+            # The update is done: a limit check the graph could not answer (a 503) ends in the
+            # fallback below, not in a failed answer for a write that went through.
+            if isinstance(e, HTTPException) and e.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise
+            logger.exception("❌ Failed to enrich update record response")    # the traceback keeps the store's error a 503 carries as its cause
             # Return with required fields even if enrichment fails. For a
             # connected app with a limit, the enrichment's own limit check may be
             # what failed: nothing above the record is named then.
@@ -1533,7 +1421,7 @@ async def update_record(
                 "timestamp": get_epoch_timestamp_in_ms(),
                 "location": "kb_root",
                 "kb": {},
-                "userPermission": "NONE",
+                "userPermission": None,  # unknown, not "NONE": that would read as a revoked permission,
             }
             hide_record_parents_unchecked(request, fallback)
             return fallback
@@ -1564,13 +1452,7 @@ async def delete_records_in_kb(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[DeleteRecordResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.delete_records_in_kb(
             kb_id=kb_id,
@@ -1578,12 +1460,7 @@ async def delete_records_in_kb(
             user_id=user_id,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -1615,13 +1492,7 @@ async def delete_record_in_folder(
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
 ) -> Union[DeleteRecordResponse, Dict[str, Any]]:
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         result = await kb_service.delete_records_in_folder(
             kb_id=kb_id,
@@ -1630,12 +1501,7 @@ async def delete_record_in_folder(
             user_id=user_id,
         )
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return result
 
@@ -1658,14 +1524,6 @@ def _outside_connection(request: Request) -> ConnectionCheck | None:
     user = request.state.user
     return lambda kb_id, live_ids, trashed: ids_outside_connection_on_restore(
         request, request.app.state.graph_provider, user.get("orgId"), user.get("userId"), kb_id, live_ids, trashed,
-    )
-
-
-def _raise_refusal(result: dict[str, Any] | None) -> None:
-    error_code = int((result or {}).get("code", HTTP_INTERNAL_SERVER_ERROR))
-    raise HTTPException(
-        status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-        detail=(result or {}).get("reason") or action_failed("restore this item"),
     )
 
 
@@ -1694,7 +1552,7 @@ async def restore_record(
             outside=_outside_connection(request),
         )
         if not result or result.get("success") is False:
-            _raise_refusal(result)
+            _raise_refusal(result, action_failed("restore this item"))
         return RestoreRecordResponse(**result)
     except HTTPException:
         raise
@@ -1732,7 +1590,7 @@ async def restore_records(
             outside=_outside_connection(request),
         )
         if result.get("code") == status.HTTP_400_BAD_REQUEST:
-            _raise_refusal(result)
+            _raise_refusal(result, action_failed("restore these items"))
         return RestoreRecordsResponse(**result)
     except HTTPException:
         raise
@@ -1758,8 +1616,9 @@ async def list_trash(
     request: Request,
     page: int = Query(1, ge=1),
     limit: int = Query(25, ge=1, le=100),
+    cursor: str | None = Query(None, min_length=1, max_length=MAX_TRASH_CURSOR_LENGTH),
     kb_service: KnowledgeBaseService = Depends(get_kb_service),
-) -> ListTrashResponse:
+) -> ListTrashResponse | JSONResponse:
     try:
         result = await kb_service.list_trash(
             kb_id=kb_id,
@@ -1767,13 +1626,16 @@ async def list_trash(
             org_id=request.state.user.get("orgId"),
             page=page,
             limit=limit,
+            cursor=cursor,
         )
         if not result or result.get("success") is False:
-            error_code = int((result or {}).get("code", HTTP_INTERNAL_SERVER_ERROR))
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=(result or {}).get("reason") or action_failed("load the recently deleted items"),
-            )
+            if (result or {}).get("errorCode") == PAGE_BEYOND_LIMIT:
+                # The gateway tells this 400 apart by its code, not its words.
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"detail": result["reason"], "errorCode": PAGE_BEYOND_LIMIT},
+                )
+            _raise_refusal(result, action_failed("load the recently deleted items"))
         return ListTrashResponse(**result)
     except HTTPException:
         raise
@@ -1811,13 +1673,7 @@ async def move_record(
         - newParentId: Target folder ID, or null to move to KB root
     """
     try:
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid request body"
-            )
+        body = await read_json_object(request)
 
         user_id = request.state.user.get("userId")
         new_parent_id = body.get("newParentId")  # None for KB root, folder_id for folder
@@ -1833,12 +1689,7 @@ async def move_record(
         )
 
         if not result or result.get("success") is False:
-            error_code = int(result.get("code", HTTP_INTERNAL_SERVER_ERROR))
-            error_reason = result.get("reason", "Unknown error")
-            raise HTTPException(
-                status_code=error_code if HTTP_MIN_STATUS <= error_code < HTTP_MAX_STATUS else HTTP_INTERNAL_SERVER_ERROR,
-                detail=error_reason
-            )
+            _raise_refusal(result)
 
         return SuccessResponse(message="Record moved successfully")
 
@@ -1910,6 +1761,7 @@ def _push_service(request: Request, kb_service: KnowledgeBaseService, kafka_serv
         publish_event=publish,
         materialiser=runtime.materialiser,
         image_admission=runtime.image_admission,
+        ledger=runtime.ledger,
     )
 
 
@@ -1936,6 +1788,7 @@ async def push_record(
             raise PushRefusal(400, "ENVELOPE_INVALID", "userId and orgId are required.")
         service = _push_service(request, kb_service, kafka_service)
         user_key = await service.authorize(kb_id, user_id)
+        service.precheck(org_id, user_id)  # a suspended or over-budget caller is refused before a byte of the body is read
         admission = push_api.runtime_for(request.app).admission
         admission.claim(user_key)  # one push at a time per caller per process: held until the push ends
         task: asyncio.Future[Any] | None = None
@@ -1957,7 +1810,7 @@ async def push_record(
     except ClientDisconnect:
         # The caller went away mid-body: nothing was read to the end and nothing is written.
         _log.info("push_record: the client disconnected before the body ended")
-        return _refusal_response(PushRefusal(400, "CLIENT_DISCONNECTED", "The client closed the connection before the body ended."))
+        return _refusal_response(PushRefusal(400, "CLIENT_DISCONNECTED", CLIENT_LEFT))
     except Exception as e:
         _log.error("push_record failed: %s", e, exc_info=True)
         return _refusal_response(PushRefusal(500, "INTERNAL_ERROR", action_failed("push this record")))

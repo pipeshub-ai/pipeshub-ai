@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from app.services.vector_db.models import FieldCondition as F
@@ -52,6 +54,13 @@ CASES = {
     "another payload key": (
         E(must=[F("metadata.orgId", ORG), F("metadata.isBlock", True)]),
         f"{ORG_COND} AND (pt.payload #>> $6::text[] = ANY($7::text[]))", [[ORG], ["metadata", "isBlock"], ["true"]]),
+    "weight precision of one record (the end-of-record leak check)": (
+        E(must=[F("metadata.orgId", ORG), F("metadata.virtualRecordId", "r1"), F("metadata.embedPrecision", values=["int8-w"])]),
+        f"{ORG_COND} AND (p.vrid = ANY($6::text[])) AND (pt.payload #>> $7::text[] = ANY($8::text[]))",
+        [[ORG], ["r1"], ["metadata", "embedPrecision"], ["int8-w"]]),
+    "weight precision in an org (the first-claim probe)": (
+        E(must=[F("metadata.orgId", ORG), F("metadata.embedPrecision", values=["fp32"])]),
+        f"{ORG_COND} AND (pt.payload #>> $6::text[] = ANY($7::text[]))", [[ORG], ["metadata", "embedPrecision"], ["fp32"]]),
     "an empty value list matches nothing": (E(must=[F("metadata.orgId", ORG), F("metadata.virtualRecordId", values=[])]), f"{ORG_COND} AND (false)", [[ORG]]),
 }
 
@@ -103,3 +112,14 @@ def test_the_org_is_the_single_must_value() -> None:
     assert single_org(E(should=[F("metadata.orgId", ORG)])) is None                          # only MUST pins the org
     assert single_org(E(must_not=[F("metadata.orgId", ORG)])) is None
     assert single_org(E(must=[F("metadata.virtualRecordId", "r1")])) is None
+
+
+@pytest.mark.parametrize("n", [0, 2, 3])
+def test_a_min_should_match_the_sql_cannot_honour_is_refused(n) -> None:
+    from app.services.vector_db.pgvector.errors import PgVectorUnsupportedError
+
+    expr = E(must=[F("metadata.orgId", ORG)], should=[F("metadata.virtualRecordId", "r1"), F("metadata.virtualRecordId", "r2")], min_should_match=n)
+    with pytest.raises(PgVectorUnsupportedError, match="min_should_match"):
+        compile_filter(expr, first_param=5)
+    for ok in (None, 1):
+        compile_filter(dataclasses.replace(expr, min_should_match=ok), first_param=5)

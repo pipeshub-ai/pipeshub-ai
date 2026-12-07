@@ -83,6 +83,7 @@ def _use_memory_state(connector) -> None:
 def _make_connector() -> LinearConnector:
     logger = MagicMock()
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     dep.org_id = "org-linear-gaps"
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.on_new_app_users = AsyncMock()
@@ -613,6 +614,7 @@ class TestProjectStreaming:
     ])
     async def test_process_project_blockgroups_api_failure(self, response, expected_status, expected_calls) -> None:
         conn = _make_connector()
+        conn.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         record = ProjectRecord(
             id="rec-p1",
             org_id="org-linear-gaps",
@@ -946,6 +948,7 @@ class TestIssueStreaming:
     ])
     async def test_process_issue_blockgroups_api_failure(self, response, expected_status, expected_calls) -> None:
         conn = _make_connector()
+        conn.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         record = TicketRecord(
             id="rec-i1",
             org_id="org-linear-gaps",
@@ -1095,6 +1098,7 @@ class TestSyncAttachmentsEdgeCases:
     @pytest.mark.asyncio
     async def test_sync_attachments_auth_failure_stops_the_sync(self) -> None:
         conn = _make_connector()
+        conn.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         conn.data_source = MagicMock()
         conn.notify = AsyncMock()
         conn.sync_filters = None
@@ -1233,7 +1237,7 @@ class TestSyncIssuesForTeamsExtended:
         conn = _make_connector()
         conn._now = MagicMock(return_value=1704070000000)
         rg, perms = _make_team_rg()
-        conn.issues_sync_point.store["team_issues_team-1"] = {"last_sync_time": 1700000000000}
+        conn.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1700000000000}
 
         ticket = _ticket_record(source_updated_at=1704067200000)
         file_rec = _file_record()
@@ -1251,7 +1255,7 @@ class TestSyncIssuesForTeamsExtended:
         assert (full_sync_team_ids, failed) == (set(), [])
         # The checkpoint is when this run started, not the newest updatedAt it saw:
         # an issue changed while the list was being read is picked up next time.
-        assert conn.issues_sync_point.store["team_issues_team-1"]["last_sync_time"] == 1704070000000
+        assert conn.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1704070000000
 
     @pytest.mark.asyncio
     async def test_skips_empty_batches_from_fetch(self):
@@ -2256,6 +2260,7 @@ class TestDeletionSyncExtended:
     @pytest.mark.asyncio
     async def test_deleted_projects_api_failure(self):
         conn = _make_connector()
+        conn.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         conn.data_source = MagicMock()
         rg, perms = _make_team_rg()
         conn.data_entities_processor.get_records_by_record_type = AsyncMock(
@@ -2873,7 +2878,7 @@ class TestCoverageBoostFinal:
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=mock_ds)):
             await conn._sync_projects_for_teams([(rg, perms)])
 
-        mock_ds.projects.assert_awaited_once_with(first=10, after=None, filter={
+        mock_ds.projects.assert_awaited_once_with(first=10, after=None, includeArchived=True, filter={
             "accessibleTeams": {"some": {"id": {"in": ["team-1"]}}},
             "updatedAt": {"gt": conn._linear_datetime_from_timestamp(1704067200000 - 60_000)},
         })

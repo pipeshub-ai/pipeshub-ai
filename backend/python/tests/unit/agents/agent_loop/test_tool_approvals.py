@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import pytest
 from app.agent_loop_lib.agent import Agent
 from app.agent_loop_lib.agent.loops import ReActLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
+from app.agent_loop_lib.core.context import RunContext
 from app.agent_loop_lib.core.messages import (
     AssistantMessage,
     ToolCall,
@@ -29,6 +31,7 @@ from app.agent_loop_lib.hooks.middleware.decisions import PreDecision
 from app.agent_loop_lib.hooks.registry import HookRegistry
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
 from app.agent_loop_lib.tools.builtin.planning.task_complete import TaskCompleteTool
+from app.agent_loop_lib.tools.executor import ToolExecutor
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agent_loop_lib.transport.registry import TransportRegistry
 from app.agents.agent_loop import parked_turn
@@ -42,6 +45,7 @@ from app.agents.agent_loop.tool_approvals import (
     decide,
 )
 from app.agents.mcp.models import MCPToolInfo
+from app.utils.logger import log_record_fields
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
@@ -418,6 +422,9 @@ async def _gate(context: Any, adapter: MCPToolAdapter, **arguments: Any) -> Tool
     return ctx
 
 
+_ROOT_RUN = RunContext(role_name="assistant", model="m")
+
+
 class TestTheGate:
     async def test_a_read_only_tool_runs(self) -> None:
         ctx = await _gate(_context(), _adapter(read_only=True), q="x")
@@ -450,12 +457,20 @@ class TestTheGate:
         assert "canAlwaysAllow" not in details and "companyAlwaysAsk" not in details
         assert details["expiresAt"] > time.time() * 1000
 
-    async def test_the_saved_call_keeps_the_models_id_for_it(self) -> None:
+    @pytest.mark.parametrize("identity,nested", [
+        (_ROOT_RUN, False), (_ROOT_RUN.child("researcher"), True),
+    ])
+    async def test_the_saved_call_keeps_the_models_id_for_it_and_whether_a_sub_agent_asked(
+        self, identity: RunContext, nested: bool,
+    ) -> None:
         store, adapter = _Store(), _adapter(read_only=False)
         context = _context(store)
         context.tool_state.setdefault(approvals.TOOLS_BY_PATH, {})[adapter.path] = adapter
         ctx = _gate_ctx(adapter, title="Bug")
-        ctx.scope = SimpleNamespace(call=ToolCall(id="toolu_1", name=adapter.name, arguments={"title": "Bug"}))  # type: ignore[assignment]
+        ctx.scope = SimpleNamespace(  # type: ignore[assignment]
+            call=ToolCall(id="toolu_1", name=adapter.name, arguments={"title": "Bug"}),
+            turn=SimpleNamespace(run=SimpleNamespace(identity=identity)),
+        )
 
         async def _next() -> None:
             return None
@@ -463,6 +478,8 @@ class TestTheGate:
         await approvals.approval_gate(context)(ctx, _next)
         (saved,) = store.pending()
         assert saved["toolCallId"] == "toolu_1"
+        # A sub-agent's call sits nested in its parent's reply, where no history holds it.
+        assert saved["nested"] is nested
 
     async def test_only_one_call_waits_per_request(self) -> None:
         context = _context()
@@ -539,6 +556,35 @@ class TestTheGate:
         store.writes_fail = False
         assert (await _gate(context, _adapter(read_only=False, name="update_issue"))).decision == PreDecision.ASK
 
+    async def test_a_call_a_later_check_denies_leaves_nothing_waiting(self) -> None:
+        """Middleware added after the gate (as run-specific checks are) has its say before any card."""
+        store, refused, asked = _Store(), _adapter(read_only=False), _adapter(read_only=False, name="update_issue")
+        context = _context(store)
+        context.tool_state[approvals.TOOLS_BY_PATH] = {refused.path: refused, asked.path: asked}
+        hooks = HookRegistry()
+        hooks.on(HookEvent.PRE_TOOL_USE).use(approvals.approval_gate(context))
+
+        async def _later_check(ctx: ToolCallContext, next_fn: Any) -> None:  # noqa: ANN401
+            if ctx.tool_path == refused.path:
+                ctx.deny("Refused by a later check.")
+            await next_fn()
+
+        hooks.on(HookEvent.PRE_TOOL_USE).use(_later_check)
+        pipeline = hooks.on(HookEvent.PRE_TOOL_USE)
+
+        denied = await pipeline.dispatch(_gate_ctx(refused, title="Bug"))
+        assert (denied.decision, denied.decision_reason) == (PreDecision.DENY, "Refused by a later check.")
+        assert denied.pending_approval is None and store.pending() == []
+        assert approvals._PENDING_IN_RUN not in context.tool_state
+        assert approvals.PENDING_MESSAGE not in context.tool_state
+
+        # The slot is free: the next call that needs a person still gets its card.
+        waiting = await pipeline.dispatch(_gate_ctx(asked, key="X-1"))
+        assert waiting.decision == PreDecision.ASK and waiting.pending_approval is not None
+        (saved,) = store.pending()
+        assert saved["toolName"] == "update_issue"
+        assert context.tool_state[approvals.PENDING_MESSAGE].startswith(approvals.WAITING_PREFIX)
+
     async def test_the_kill_switch_lets_everything_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("MCP_TOOL_APPROVALS", "false")
         ctx = await _gate(_context(), _adapter(read_only=False))
@@ -586,6 +632,27 @@ class TestClaimingAnApproval:
             claim = await self._claim(store, approval_id)
         assert claim.status == "expired" and claim.pending is not None
         assert not [k for k in store.values if "/claims/" in k]
+
+    async def test_a_card_can_be_answered_for_an_hour(self) -> None:
+        store = _Store()
+        approval_id = await self._saved(store)
+        (saved,) = store.pending()
+        assert saved["expiresAt"] - saved["createdAt"] == 60 * 60
+        almost_an_hour = time.time() + 59 * 60
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals.time, "time", lambda: almost_an_hour)
+            assert (await self._claim(store, approval_id)).status == "claimed"
+
+    async def test_a_card_saved_with_15_minutes_keeps_them(self) -> None:
+        # A card made before cards had an hour carries its own expiry.
+        store = _Store()
+        approval_id = await self._saved(store)
+        key = next(k for k, v in store.values.items() if isinstance(v, dict) and v.get("approvalId") == approval_id)
+        store.values[key]["expiresAt"] = store.values[key]["createdAt"] + 15 * 60
+        later = store.values[key]["createdAt"] + 16 * 60
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals.time, "time", lambda: later)
+            assert (await self._claim(store, approval_id)).status == "expired"
 
     async def test_one_that_ran_shows_what_came_of_it_even_after_it_expired(self) -> None:
         store = _Store()
@@ -987,6 +1054,8 @@ class TestAnsweringTheCard:
         """A sub-agent's call: its row is nested, so the root's history doesn't hold it."""
         store, mcp = _Store(), _Server()
         approval_id = await _ask(store, mcp)
+        (saved,) = store.pending()
+        saved["nested"] = True
 
         answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
 
@@ -995,8 +1064,93 @@ class TestAnsweringTheCard:
         assert first_step[-1].content == "created Login is broken"
         assert not any(isinstance(m, AssistantMessage) and _WAITING in (m.text or "") for m in first_step)
 
+    async def test_a_call_of_a_turn_the_history_no_longer_carries_doesnt_run(self) -> None:
+        """Not a sub-agent's: the reply it was in is gone from the history (blanked or removed). Approving the card
+        grants no access the person has since lost, so the call doesn't run, and the model is told why, with nothing
+        of the call itself."""
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        answered = await _answer(store, mcp, approval_id, "allow", history=_stopped_turn(with_call=False))
+
+        assert mcp.calls == []
+        first_step = answered.sent[0]
+        assert not any(isinstance(m, AssistantMessage) and m.tool_calls for m in first_step)
+        assert not any("Login is broken" in str(m.content) for m in first_step)
+        assert any("no longer have access to something it used" in c for c in answered.goal.constraints)
+        assert answered.events.of(EventType.TOOL_CALL_START, "c1")[0]["approval_reason"] == "access_lost"
+
 
 _LOOKED_UP = "The issue tracker's project for this is PIPE, id 4242."
+
+
+def _c1_ends(caplog: pytest.LogCaptureFixture) -> list[tuple[int, dict[str, object]]]:
+    return [
+        (r.levelno, log_record_fields(r)) for r in caplog.records
+        if r.getMessage() == "tool_call.end" and log_record_fields(r).get("tool_call_id") == "c1"
+    ]
+
+
+class TestTheParkedCallIsLoggedOnce:
+    """One INFO-or-above `tool_call.end` per parked call, whether it ran or not; parking it is DEBUG."""
+
+    async def test_parking_it_is_only_a_debug_line(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.DEBUG):
+            await _ask(_Store(), _Server())
+
+        assert [(level, f["reason"]) for level, f in _c1_ends(caplog)] == [(logging.DEBUG, "awaiting_approval")]
+
+    async def test_an_approved_call_is_logged_when_it_runs(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        with caplog.at_level(logging.DEBUG):
+            await _answer(store, mcp, approval_id, "allow")
+
+        assert [(level, f["outcome"]) for level, f in _c1_ends(caplog)] == [(logging.INFO, "success")]
+
+    async def test_a_declined_call_is_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        with caplog.at_level(logging.DEBUG):
+            await _answer(store, mcp, approval_id, "deny")
+
+        ((level, fields),) = _c1_ends(caplog)
+        assert level == logging.INFO
+        assert (fields["outcome"], fields["reason"], fields["tool"]) == ("skipped", "declined", "mcp_jira_create_issue")
+
+    async def test_an_expired_card_is_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        later = time.time() + approvals.APPROVAL_TTL_SECONDS + 1
+
+        with caplog.at_level(logging.DEBUG), pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals.time, "time", lambda: later)
+            await _answer(store, mcp, approval_id, "allow")
+
+        assert [(level, f["reason"]) for level, f in _c1_ends(caplog)] == [(logging.INFO, "expired")]
+
+    async def test_an_approved_call_that_raises_has_one_stack(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        failure = RuntimeError("sentinel-a")  # built here: the stack's source lines are printed, its message isn't
+
+        class _Raising(ToolExecutor):
+            async def _run(self, *_args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+                raise failure
+
+        with caplog.at_level(logging.DEBUG), pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals, "ToolExecutor", _Raising)
+            await _answer(store, mcp, approval_id, "allow")
+
+        ((level, _),) = _c1_ends(caplog)
+        assert level == logging.ERROR
+        (run_failed,) = [r for r in caplog.records if r.getMessage() == "tool_approval.run_failed"]
+        assert run_failed.levelno == logging.DEBUG and run_failed.exc_text is None
+        assert len([r for r in caplog.records if r.exc_text and r.levelno > logging.DEBUG]) == 1
+        assert "sentinel-a" not in caplog.text
 
 
 class TestTheStoppedTurnCarriesOver:
@@ -1102,3 +1256,281 @@ def test_call_kind_explain_with_execution_needs_approval(tool_path: str, sql: st
     target = SimpleNamespace(kind="write")
     assert approvals.call_kind(target, tool_path, {"query": sql}) == "destructive"
     assert approvals.call_kind(target, tool_path, {"query": "EXPLAIN SELECT 1"}) == "write"
+
+
+def _answered(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
+    return [log_record_fields(r) | {"_level": r.levelno} for r in caplog.records if r.getMessage() == "tool_approval.answered"]
+
+
+def _one_answered(caplog: pytest.LogCaptureFixture) -> dict[str, object]:
+    (answered,) = _answered(caplog)
+    return answered
+
+
+class TestApprovalDecisionLines:
+    """P3b: the card asked (`tool_approval.requested`) and each answer (`tool_approval.answered`) are one
+    structured line each; the gate's refusals name why on the call's `tool_call.end` (`deny_reason`)."""
+
+    async def test_asking_is_one_info_line_with_the_approval_id(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        store, mcp = _Store(), _Server()
+
+        approval_id = await _ask(store, mcp)
+
+        (asked,) = [r for r in caplog.records if r.getMessage() == "tool_approval.requested"]
+        fields = log_record_fields(asked)
+        assert asked.levelno == logging.INFO
+        assert (fields["approval_id"], fields["source"], fields["kind"], fields["outcome"]) == (approval_id, "mcp", "write", "success")
+        assert (fields["tool_call_id"], fields["mcp_server_id"]) == ("c1", "inst-1")
+
+    @pytest.mark.parametrize("decision,remember,expected", [
+        ("allow", False, {"decision": "approved", "ran": True, "status": "completed", "remember": False}),
+        ("allow", True, {"decision": "approved", "ran": True, "status": "completed", "remembered": "saved"}),
+        ("deny", False, {"decision": "declined", "ran": False, "status": "blocked"}),
+        ("deny", True, {"decision": "declined", "remember": True, "remembered": "saved"}),
+    ])
+    async def test_each_answer_is_one_line(
+        self, decision: str, remember: bool, expected: dict[str, object], caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+
+        await _answer(store, mcp, approval_id, decision, remember=remember)
+
+        answered = _one_answered(caplog)
+        assert answered["_level"] == logging.INFO
+        assert (answered["approval_id"], answered["mcp_server_id"], answered["tool_call_id"]) == (approval_id, "inst-1", "c1")
+        assert {k: answered.get(k) for k in expected} == expected
+
+    async def test_an_expired_card(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        later = time.time() + approvals.APPROVAL_TTL_SECONDS + 1
+        caplog.set_level(logging.DEBUG)
+
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals.time, "time", lambda: later)
+            await _answer(store, mcp, approval_id, "allow")
+
+        assert _one_answered(caplog)["decision"] == "expired"
+
+    async def test_the_same_answer_twice_and_one_still_being_applied(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        await _answer(store, mcp, approval_id, "allow")
+        caplog.set_level(logging.DEBUG)
+        caplog.clear()
+
+        await _answer(store, mcp, approval_id, "allow")
+        assert (_one_answered(caplog)["decision"], _one_answered(caplog)["status"]) == ("already_answered", "completed")
+
+        fresh = _Server()
+        other = await _ask(store, fresh)
+        await approvals.claim_pending(store, other, org_id="org-1", user_id="user-1", conversation_id="conv-1")  # type: ignore[arg-type]
+        caplog.clear()
+        await _answer(store, fresh, other, "allow")
+        assert (_one_answered(caplog)["decision"], _one_answered(caplog)["reason"]) == ("already_answered", "in_progress")
+
+    async def test_a_tool_no_longer_there_and_a_block_set_since(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        gone = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals, "_target_for", lambda *_args: None)
+            await _answer(store, mcp, gone, "allow")
+        assert (_one_answered(caplog)["decision"], _one_answered(caplog)["reason"]) == ("unavailable", "tool_gone")
+
+        blocked = await _ask(store, _Server())
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "block"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        caplog.clear()
+        await _answer(store, mcp, blocked, "allow")
+        assert (_one_answered(caplog)["decision"], _one_answered(caplog)["status"]) == ("approved", "blocked")
+
+    async def test_stop_while_the_approved_call_runs_still_logs_the_answer(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+
+        class _Stopped:
+            def __init__(self, *_args: Any) -> None:  # noqa: ANN401
+                pass
+
+            async def call_tool(self, *_args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+                raise asyncio.CancelledError
+
+        with pytest.MonkeyPatch.context() as m, pytest.raises(asyncio.CancelledError):
+            m.setattr(approvals, "ToolExecutor", _Stopped)
+            await _answer(store, mcp, approval_id, "allow")
+
+        answered = _one_answered(caplog)
+        assert (answered["decision"], answered["ran"], answered["status"], answered["reason"]) == ("approved", True, "failed", "stopped")
+
+    async def test_a_second_cancel_while_the_outcome_is_kept_still_leaves_the_line(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+
+        class _Stopped:
+            def __init__(self, *_args: Any) -> None:  # noqa: ANN401
+                pass
+
+            async def call_tool(self, *_args: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+                raise asyncio.CancelledError
+
+        async def _cancelled_write(*_args: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
+            raise asyncio.CancelledError
+
+        with pytest.MonkeyPatch.context() as m, pytest.raises(asyncio.CancelledError):
+            m.setattr(approvals, "ToolExecutor", _Stopped)
+            m.setattr(store, "set_config", _cancelled_write)
+            await _answer(store, mcp, approval_id, "allow")
+
+        assert _one_answered(caplog)["reason"] == "stopped"
+
+    async def test_a_row_that_cant_be_shown_doesnt_lose_the_line(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+
+        async def _broken_show(*_args: Any) -> None:  # noqa: ANN401
+            raise RuntimeError("the event stream is gone")
+
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(approvals, "_show", _broken_show)
+            await _answer(store, mcp, approval_id, "deny")
+
+        assert _one_answered(caplog)["decision"] == "declined"
+        # The PRE_AGENT pipeline fails closed on the raise, and now says so once.
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == ["middleware.failed"]
+
+    async def test_an_answer_that_cant_resume_is_ignored_with_a_line(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+        answer = ToolApprovalAnswer(approval_id=approval_id, decision="allow")  # type: ignore[arg-type]
+
+        await _request(_context(store, tool_approval=answer), mcp, _DONE, history=_stopped_turn(), query="just chatting")
+
+        assert mcp.calls == []
+        answered = _one_answered(caplog)
+        assert (answered["decision"], answered["reason"], answered["approval_id"]) == ("ignored", "not_resumable", approval_id)
+
+    async def test_someone_elses_answer_is_a_forbidden_refusal(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        caplog.set_level(logging.DEBUG)
+
+        await _answer(store, mcp, approval_id, "allow", user_id="user-2")
+        answered = _one_answered(caplog)
+        assert (answered["_level"], answered["decision"], answered["reason"], answered["error_class"]) == (
+            logging.WARNING, "refused", "other_user", "forbidden",
+        )
+        assert not [r for r in caplog.records if approval_id in r.getMessage()]
+
+        caplog.clear()
+        await _answer(store, mcp, approval_id, "allow", conversation_id="conv-9")
+        answered = _one_answered(caplog)
+        assert (answered["_level"], answered["reason"]) == (logging.INFO, "other_conversation")
+
+    async def test_an_unknown_approval(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        caplog.set_level(logging.DEBUG)
+        await _answer(store, mcp, "no-such-approval", "allow")
+        answered = _one_answered(caplog)
+        assert (answered["_level"], answered["decision"], answered["reason"]) == (logging.INFO, "refused", "not_found")
+
+    async def test_a_claim_that_fails_is_one_classed_line(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        store.reads_fail = True
+        caplog.set_level(logging.DEBUG)
+
+        await _answer(store, mcp, approval_id, "allow")
+
+        (failed,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        fields = log_record_fields(failed)
+        assert (failed.getMessage(), fields["decision"], fields["error_class"]) == ("tool_approval.answered", "claim_failed", "unavailable")
+
+    async def test_a_card_that_cant_be_saved(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        store, mcp = _Store(), _Server()
+        store.writes_fail = True
+        await _request(_context(store), mcp, _FILE_IT, _DONE)
+
+        (failed,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert (failed.getMessage(), log_record_fields(failed)["error_class"]) == ("tool_approval.requested", "unavailable")
+        (end,) = [r for r in caplog.records if r.getMessage() == "tool_call.end" and log_record_fields(r)["tool_call_id"] == "c1"]
+        assert log_record_fields(end)["deny_reason"] == "approval_not_saved"
+
+        caplog.clear()
+        raising = _Store()
+
+        async def _down(*_args: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
+            raise ConnectionError("the store is down")
+
+        raising.set_config = _down  # type: ignore[method-assign]
+        ctx = await _gate(_context(raising), _adapter(read_only=False))
+        assert ctx.decision_code == "approval_not_saved"
+        (failed,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert log_record_fields(failed)["error_class"] == "unavailable"
+
+    async def test_the_gate_names_why_it_refused(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        assert (await _gate(_context(client_name="slack"), _adapter(read_only=False))).decision_code == "unattended"
+        assert (await _gate(_context(), _adapter(read_only=False, name="delete_issue"), key="X")).decision_code == "default_rule"
+        store = _Store()
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "block"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert (await _gate(_context(store), _adapter(read_only=False))).decision_code == "rule"
+        busy = _context()
+        await _gate(busy, _adapter(read_only=False), title="one")
+        assert (await _gate(busy, _adapter(read_only=False, name="update_issue"), key="X")).decision_code == "approval_busy"
+
+        down = _Store()
+        down.reads_fail = True
+        context = _context(down)
+        caplog.clear()
+        first = await _gate(context, _adapter(read_only=True), q="x")
+        second = await _gate(context, _adapter(read_only=True, name="list_issues"), q="y")
+        assert first.decision_code == second.decision_code == "rules_unavailable"
+        assert len([r for r in caplog.records if r.getMessage() == "tool_approval.rules_unavailable"]) == 1
+
+    async def test_what_came_of_dont_ask_again(self, caplog: pytest.LogCaptureFixture) -> None:
+        store, mcp = _Store(), _Server()
+        await _ask(store, mcp)
+        pending = approvals.PendingCall.model_validate(store.pending()[0])
+        caplog.set_level(logging.DEBUG)
+
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "block"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert await approvals._remember(_context(store), pending, "allow") == "block_kept"
+        org_toolset = pending.model_copy(update={"source": "toolset", "personal": False})
+        assert await approvals._remember(_context(store), org_toolset, "allow") == "not_allowed"
+
+        caplog.clear()
+        refusing = _Store()
+        refusing.writes_fail = True
+        assert await approvals._remember(_context(refusing), pending, "block") == "failed"
+        raising = _Store()
+
+        async def _down(*_args: Any, **_kwargs: Any) -> bool:  # noqa: ANN401
+            raise ConnectionError("the store is down")
+
+        raising.set_config = _down  # type: ignore[method-assign]
+        assert await approvals._remember(_context(raising), pending, "block") == "failed"
+        lines = [r for r in caplog.records if r.getMessage() == "tool_approval.rule_not_saved"]
+        assert [(r.levelno, log_record_fields(r)["error_class"]) for r in lines] == [(logging.WARNING, "unavailable")] * 2
+
+        caplog.clear()
+        await approvals._keep_outcome(refusing, "a-1", approvals.Outcome(answer="allowed", status="completed", result="r"))
+        (kept,) = [r for r in caplog.records if r.getMessage() == "tool_approval.outcome_not_kept"]
+        assert log_record_fields(kept)["error_class"] == "unavailable"
+
+    async def test_no_line_carries_the_calls_arguments(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        await _answer(store, mcp, approval_id, "allow", remember=True)
+        await _answer(store, mcp, approval_id, "allow", user_id="user-2")
+
+        rendered = caplog.text + " ".join(str(log_record_fields(r)) for r in caplog.records)
+        assert "Login is broken" not in rendered

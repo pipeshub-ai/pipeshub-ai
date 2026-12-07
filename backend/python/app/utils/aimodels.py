@@ -11,12 +11,13 @@ import socket
 from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Dict, Mapping, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse, urlsplit
 
 if TYPE_CHECKING:
     from botocore.client import BaseClient
     from botocore.config import Config as BotocoreConfig
 
+import httpx
 from langchain_core.embeddings.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
@@ -76,11 +77,17 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     return decorate_chat_model(instrument_model(model, provider, config), provider, model_name, config)
 
 
-def _decorate_embeddings(embeddings, provider, model_name, config):  # noqa: ANN001, ANN202
+def _decorate_embeddings(
+    embeddings: Embeddings, provider: str, model_name: str | None, config: dict[str, Any]
+) -> Embeddings:
     from app.edition_services import decorate_embeddings
     from app.services.model_identity.transport.instrument import instrument_model
+    from app.utils.embedding_response_adapter import decode_embedding_responses
 
-    return decorate_embeddings(instrument_model(embeddings, provider, config), provider, model_name, config)
+    # Every OpenAI-protocol embeddings client decodes its responses off the event loop (see the adapter's docstring).
+    return decorate_embeddings(
+        instrument_model(decode_embedding_responses(embeddings), provider, config), provider, model_name, config
+    )
 
 def coerce_message_content_to_text(content: Any) -> str:
     """Normalize a LangChain message ``content`` value to plain text.
@@ -191,6 +198,37 @@ def _is_locally_served_endpoint(endpoint: str | None) -> bool:
     return "." not in host
 
 
+_SHOWN_SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*")
+_SHOWN_HOST = re.compile(r"[a-z0-9._\-]+|[0-9a-f:.]+")
+
+
+def _shown(endpoint: object) -> str:
+    """*endpoint* as it may appear in an error or log line: the scheme and host only, quoted.
+
+    Never userinfo, port, path, query or fragment. A parser ends the authority at the first
+    ``/``, ``?`` or ``#`` in a password or token and would show what is left as the host, so
+    the host is shown only when the text after the last ``@``, parsed the same way, names the
+    same one. A port that is not a number (a password's second ``:`` part) fails the parse.
+    Anything that does not parse that safely is shown as ``<redacted-url>``.
+    """
+    if not isinstance(endpoint, str):
+        return repr(type(endpoint).__name__)
+    try:
+        parsed = urlsplit(endpoint)
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port  # a non-numeric port is where the rest of a "user:password" ends up
+        if "@" in endpoint:
+            after = urlsplit("//" + endpoint.rpartition("@")[2])
+            if (after.hostname or "").lower() != host:
+                host = ""
+            _ = after.port
+    except ValueError:
+        host = ""
+    if not (host and _SHOWN_SCHEME.fullmatch(parsed.scheme) and _SHOWN_HOST.fullmatch(host)):
+        return repr("<redacted-url>")
+    return repr(f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}")
+
+
 _URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
 
 
@@ -202,6 +240,7 @@ def _endpoint_host(endpoint: object) -> str:
     """
     if not isinstance(endpoint, str):
         raise ValueError(f"Model endpoint must be a URL, got {type(endpoint).__name__}.")
+    host: str | None
     try:
         parsed = urlparse(endpoint if _URL_SCHEME.match(endpoint) else f"//{endpoint}")
         host = (parsed.hostname or "").lower()
@@ -211,8 +250,12 @@ def _endpoint_host(endpoint: object) -> str:
             # Clients convert the name with IDNA before connecting, which reads "。" and
             # "．" as dots: "169.254．169.254" is dialed as 169.254.169.254.
             host = host.encode("idna").decode("ascii")
-    except ValueError as e:
-        raise ValueError(f"Model endpoint {endpoint!r} must be an http(s) URL.") from e
+    except ValueError:
+        # The parser's own error can quote the raw netloc, password included, so it is
+        # not kept as the cause or context: raise outside this handler.
+        host = None
+    if host is None:
+        raise ValueError(f"Model endpoint {_shown(endpoint)} must be an http(s) URL.")
     return host.removesuffix(".")
 
 
@@ -235,7 +278,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
     ip = literal_ip(host)
     if (ip is not None and is_never_allowed_address(ip)) or host == "metadata.google.internal":
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a link-local or cloud metadata address, which is never allowed."
+            f"Model endpoint {_shown(endpoint)} is a link-local or cloud metadata address, which is never allowed."
         )
     if (
         private_addresses_blocked()
@@ -243,7 +286,7 @@ def require_allowed_endpoint(endpoint: str | None) -> None:
         and (_ip_is_blocked(ip) if ip is not None else _is_locally_served_endpoint(f"//{host}"))
     ):
         raise ValueError(
-            f"Model endpoint {endpoint!r} is a private or internal address, which this deployment "
+            f"Model endpoint {_shown(endpoint)} is a private or internal address, which this deployment "
             f"does not allow ({PRIVATE_ADDRESS_SWITCH_ENV})."
         )
 
@@ -255,8 +298,8 @@ def _resolved_addresses(host: str) -> list[IPAddress]:
 
 def _unresolved_reason(endpoint: str, error: Exception | None) -> str:
     if isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN:
-        return f"Model endpoint {endpoint!r} could not be checked: temporary DNS failure. Try again."
-    return f"Model endpoint {endpoint!r} does not resolve: no address was found for its host name."
+        return f"Model endpoint {_shown(endpoint)} could not be checked: temporary DNS failure. Try again."
+    return f"Model endpoint {_shown(endpoint)} does not resolve: no address was found for its host name."
 
 
 async def require_public_endpoint(endpoint: str | None) -> None:
@@ -288,7 +331,7 @@ async def require_public_endpoint(endpoint: str | None) -> None:
         raise ValueError(_unresolved_reason(endpoint, lookup_error)) from lookup_error
     reason = address_refusal(addresses, allow_private=private_allowed_for(endpoint))
     if reason is not None:
-        raise ValueError(f"Model endpoint {endpoint!r} resolves to {reason}.")
+        raise ValueError(f"Model endpoint {_shown(endpoint)} resolves to {reason}.")
 
 
 def _endpoint_client_kwargs(base_url: str, config: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -418,6 +461,9 @@ class STTProvider(Enum):
     OPENROUTER = "openRouter"
 
 MAX_OUTPUT_TOKENS = 4096
+# Every chat model's client timeout (per read: a stream that trickles never trips it). Test rigs that call
+# live models build their clients with it too, so a stalled connection fails there as it does here (P4.9).
+DEFAULT_LLM_TIMEOUT_S = 360.0
 MAX_OUTPUT_TOKENS_CLAUDE_MODERN = 16384
 MAX_OUTPUT_TOKENS_CLAUDE_4_5 = 64000
 
@@ -481,7 +527,9 @@ _BEDROCK_READ_TIMEOUT_S = 120
 _BEDROCK_MAX_ATTEMPTS = 2
 
 
-def _bedrock_client_config() -> "BotocoreConfig":
+def _bedrock_client_config(sdk_retries: int | None = None) -> "BotocoreConfig":
+    """botocore's config for a Bedrock client. ``sdk_retries`` (not None) fixes the retries botocore makes on its own,
+    over the ``PIPESHUB_BEDROCK_MAX_ATTEMPTS`` default (``total_max_attempts`` counts the first request)."""
     from botocore.config import Config
 
     return Config(
@@ -491,21 +539,38 @@ def _bedrock_client_config() -> "BotocoreConfig":
         read_timeout=env_int(
             "PIPESHUB_BEDROCK_READ_TIMEOUT", _BEDROCK_READ_TIMEOUT_S, lo=5, hi=900,
         ),
-        retries={
-            "mode": "standard",
-            "max_attempts": env_int(
-                "PIPESHUB_BEDROCK_MAX_ATTEMPTS", _BEDROCK_MAX_ATTEMPTS, lo=1, hi=5,
-            ),
-        },
+        retries=(
+            {"mode": "standard", "total_max_attempts": sdk_retries + 1}
+            if sdk_retries is not None
+            else {
+                "mode": "standard",
+                "max_attempts": env_int("PIPESHUB_BEDROCK_MAX_ATTEMPTS", _BEDROCK_MAX_ATTEMPTS, lo=1, hi=5),
+            }
+        ),
     )
 
 
-def _create_bedrock_client(configuration: dict[str, Any], service_name: str = "bedrock-runtime") -> BaseClient:
+_BEDROCK_KEYS_REQUIRED = "Enter an AWS access key and secret for this model."
+
+
+class CredentialsRequiredError(ValueError):
+    """The admin has to enter credentials; the message is safe to show them."""
+
+
+class ModelSettingsError(ValueError):
+    """A model's settings are missing a field or hold one that is not valid; the message is safe to show the admin."""
+
+
+def _create_bedrock_client(
+    configuration: Mapping[str, Any], *, allow_ambient: bool, service_name: str = "bedrock-runtime",
+    sdk_retries: int | None = None,
+) -> BaseClient:
     """Create a boto3 Bedrock client with proper credential handling.
 
-    Tries credentials in this order:
-      1. Explicit keys from configuration (awsAccessKeyId / awsAccessSecretKey)
-      2. boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
+    Explicit keys from the configuration (awsAccessKeyId / awsAccessSecretKey)
+    are used when both are set. Otherwise, including when only one is set, the
+    boto3 default credential chain (env vars, ~/.aws, EC2 IAM role, ECS task role)
+    is used when the caller passes ``allow_ambient``; without it the model is refused.
     """
     import boto3
 
@@ -521,6 +586,10 @@ def _create_bedrock_client(configuration: dict[str, Any], service_name: str = "b
             region_name=region,
         )
     else:
+        if not allow_ambient:
+            raise CredentialsRequiredError(_BEDROCK_KEYS_REQUIRED)
+        if aws_access_key or aws_secret_key:
+            logger.warning("Only one of the AWS access key and secret is set for this Bedrock model.")
         logger.info(
             "No explicit AWS credentials provided for Bedrock; "
             "using default credential chain (env vars AWS_ACCESS_KEY_ID / "
@@ -528,7 +597,14 @@ def _create_bedrock_client(configuration: dict[str, Any], service_name: str = "b
         )
         session = boto3.Session(region_name=region)
 
-    return session.client(service_name, config=_bedrock_client_config())
+    return session.client(service_name, config=_bedrock_client_config(sdk_retries))
+
+
+_EMBEDDING_MODEL_NAME_MISSING = "Enter the embedding model's name, then try again."
+_VERTEX_KEY_FILE_INVALID = (
+    "The Vertex AI service account JSON isn't a valid service account key. "
+    "Upload the JSON key file downloaded from Google Cloud, then try again."
+)
 
 
 def _create_vertex_credentials(service_account_json: str) -> Any:
@@ -541,14 +617,23 @@ def _create_vertex_credentials(service_account_json: str) -> Any:
 
     from google.oauth2 import service_account
 
-    info = json.loads(service_account_json)
+    try:
+        info = json.loads(service_account_json)
+    except ValueError as e:
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
+    # A key file is a JSON object; `null`, a list or a string would fail inside google-auth with an AttributeError.
+    if not isinstance(info, dict):
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID)
     # google-auth sends the signed token request to the key file's own token_uri.
-    if isinstance(info, dict):
-        require_allowed_endpoint(info.get("token_uri"))
-    return service_account.Credentials.from_service_account_info(
-        info,
-        scopes=["https://www.googleapis.com/auth/cloud-platform"],
-    )
+    require_allowed_endpoint(info.get("token_uri"))
+    try:
+        return service_account.Credentials.from_service_account_info(
+            info,
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        )
+    except (ValueError, KeyError, TypeError) as e:
+        # google-auth's own text quotes the missing field names; the admin only needs to know the file is not a key.
+        raise ModelSettingsError(_VERTEX_KEY_FILE_INVALID) from e
 
 
 _VERTEX_LOCATION = re.compile(r"[a-z0-9-]+")
@@ -668,6 +753,111 @@ def select_model_name(
     return model_name
 
 
+# Providers whose servers take no key. A blank key becomes a placeholder because
+# the OpenAI-style SDKs fall back to OPENAI_API_KEY from the environment when
+# given None, and the Google SDKs do so for a blank string too.
+KEYLESS_PROVIDERS = frozenset({"ollama", "lmStudio", "openAICompatible", "litellmProxy"})
+# Providers that authenticate some other way (cloud credentials) or run locally.
+NON_KEY_PROVIDERS = frozenset(
+    {"bedrock", "vertexAI", "default", "sentenceTransformers", "huggingFace", "whisper"}
+)
+_KEYLESS_PLACEHOLDER = "not-needed"
+# Multimodal providers whose SDKs read a key from the environment on a blank key.
+AMBIENT_MULTIMODAL_PROVIDERS = frozenset({"gemini", "cohere", "bedrock"})
+
+
+def _ambient_cloud_credentials_allowed(model_config: Mapping[str, Any]) -> bool:
+    # Imported here: edition_services pulls in connector and graph code that
+    # every service using this module should not have to load.
+    from app.edition_services import ambient_cloud_credentials_allowed
+
+    return ambient_cloud_credentials_allowed(model_config)
+
+
+# Providers whose SDK, given a blank key, reads a key from this server's environment
+# (OPENAI_API_KEY, AZURE_OPENAI_API_KEY, ANTHROPIC_API_KEY, FIREWORKS_API_KEY,
+# TOGETHER_API_KEY, OLLAMA_API_KEY) and sends it to the model's configured endpoint,
+# with the hosts that key belongs to. No hosts: the endpoint is whatever the admin
+# typed (an Azure resource), so it is never the key's own.
+# Fireworks' own host: the server-key allowlist below and the rule that reduces a stored embeddings endpoint on it to the stock base use this one name.
+FIREWORKS_HOST = "api.fireworks.ai"
+_SERVER_KEY_HOSTS: dict[str, tuple[str, ...]] = {
+    "openAI": ("api.openai.com",),
+    # Gateways read OPENAI_API_KEY too, so only OpenAI's own host may get it.
+    "openAICompatible": ("api.openai.com",),
+    "litellmProxy": ("api.openai.com",),
+    "fireworks": (FIREWORKS_HOST,),
+    "together": ("api.together.xyz", "api.together.ai"),
+    "ollama": ("ollama.com",),
+    "azureOpenAI": (),
+    "azureAI": (),
+}
+
+
+# Providers built on the OpenAI SDK with a fixed base URL of their own: a blank key makes
+# the SDK send OPENAI_API_KEY to that host, which never owns it.
+_FIXED_FOREIGN_HOST_PROVIDERS = frozenset({"openRouter", "minimax"})
+
+
+def _server_key_would_leave(provider: str, configuration: Mapping[str, Any]) -> bool:
+    """True when a blank key would send this server's key to a host that is not the provider's own.
+
+    A blank endpoint is the SDK's default host or the one this server's environment
+    names. Otherwise only https on the provider's host or a subdomain of it (OpenAI's
+    regional hosts) is its own; the trailing-dot form counts, and an endpoint that does
+    not parse does not.
+    """
+    if provider in _FIXED_FOREIGN_HOST_PROVIDERS:
+        return True
+    hosts = _SERVER_KEY_HOSTS.get(provider)
+    endpoint = str(configuration.get("endpoint") or "").strip()
+    if hosts is None or not endpoint:
+        return False
+    try:
+        parsed = urlparse(endpoint)
+        host = (parsed.hostname or "").lower().removesuffix(".")
+    except ValueError:
+        return True
+    return parsed.scheme.lower() != "https" or not any(host == h or host.endswith(f".{h}") for h in hosts)
+
+
+def vetted_model_configuration(
+    provider: str, configuration: Mapping[str, Any], model_config: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a copy of ``configuration`` whose ``apiKey`` is safe to hand to an SDK.
+
+    ``model_config`` is the model entry the edition decides on. When server
+    credentials are allowed for it a blank key passes through unchanged, so the
+    SDK reads its own environment fallback, but only toward the provider's own
+    host: an endpoint anywhere else never gets the server's key, whatever the
+    policy. Otherwise, as when no entry is given, key-based providers with a
+    blank key are refused and keyless ones get a placeholder. Providers with no
+    key field pass unchanged.
+    """
+    result = dict(configuration)
+    if provider in NON_KEY_PROVIDERS:
+        return result
+    key = result.get("apiKey")
+    if isinstance(key, str) and key.strip():
+        return result
+    leaves = _server_key_would_leave(provider, result)
+    if not leaves and model_config is not None and _ambient_cloud_credentials_allowed(model_config):
+        return result
+    # ``openAI`` pointed at another host gets the placeholder too: that endpoint may need no key.
+    if provider in KEYLESS_PROVIDERS or (provider == "openAI" and leaves):
+        result["apiKey"] = _KEYLESS_PLACEHOLDER
+        return result
+    raise CredentialsRequiredError("Save an API key for this model.")
+
+
+def _ollama_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, Any]:
+    # The Ollama SDK adds OLLAMA_API_KEY from the environment unless an authorization
+    # header is set; a key is blank here only when the server's own is allowed for its host.
+    if not configuration.get("apiKey"):
+        return {}
+    return {"headers": {"Authorization": f"Bearer {configuration['apiKey']}"}}
+
+
 def openai_async_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, Any]:
     """``AsyncOpenAI`` kwargs, including a guarded client when a base URL is set."""
     kwargs: dict[str, Any] = {}
@@ -685,21 +875,82 @@ def openai_async_client_kwargs(configuration: Mapping[str, Any]) -> dict[str, An
     return kwargs
 
 
-def get_embedding_model(provider: str, config: dict[str, Any], model_name: str | None = None) -> Embeddings:
-    embeddings = _get_embedding_model_impl(provider, config, model_name)
+FIREWORKS_BASE_URL = f"https://{FIREWORKS_HOST}/inference/v1"
+
+
+def _parse_http_url(value: str) -> ParseResult | None:
+    """``value`` parsed, or None when it is not an http(s) URL the HTTP client would accept: no scheme or host, an unclosed bracket, a
+    non-numeric port, a control character. The port and the HTTP client's own parse are read here because ``urlparse`` checks neither."""
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+            return None
+        parsed.port  # noqa: B018 - reading it is the check: a bad port raises ValueError here
+        httpx.URL(value)
+    except (ValueError, httpx.InvalidURL):
+        return None
+    return parsed
+
+
+def _fireworks_base_url(endpoint: object) -> str:
+    """The base URL a Fireworks embeddings client dials, from the stored ``endpoint``.
+
+    Before the endpoint was honoured the stored value was ignored, so installs hold values nobody validated. None of
+    them may stop working on upgrade: a blank, non-text or unusable value (no scheme or host, a bad port or bracket, a control character) falls back to the stock base URL (with a
+    warning for the scheme-less one, which is a mistake the admin should fix), and a value on Fireworks' own host
+    (any path, a trailing dot, a trailing ``/embeddings``, a trailing slash) is reduced to the ``/inference/v1`` base. A value on
+    another host is used as given, minus a trailing ``/embeddings``.
+    """
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        return FIREWORKS_BASE_URL
+    value = endpoint.strip().rstrip("/")
+    parsed = _parse_http_url(value)
+    if parsed is None:
+        logger.warning(
+            "The stored Fireworks embedding endpoint is not an http(s) URL the client can use; using %s. Set it to a full URL such as %s",
+            FIREWORKS_BASE_URL, FIREWORKS_BASE_URL,  # the stored value is not logged: it may carry credentials
+        )
+        return FIREWORKS_BASE_URL
+    if value.endswith("/embeddings"):
+        value = value[: -len("/embeddings")].rstrip("/")
+        parsed = _parse_http_url(value) or parsed
+    if (parsed.hostname or "").lower().rstrip(".") == FIREWORKS_HOST:
+        return FIREWORKS_BASE_URL      # whatever the path: the client appends /embeddings to the one base Fireworks serves
+    return value
+
+
+def get_embedding_model(
+    provider: str, config: dict[str, Any], model_name: str | None = None, sdk_retries: int | None = None,
+) -> Embeddings:
+    """Build the embeddings client of a configured provider. ``sdk_retries`` is how many times its SDK repeats a failed
+    request on its own (``None``: the SDK's default). Providers whose clients are already built without retries
+    (every OpenAI-protocol one, Fireworks and Together included, see ``_set_openai_client_limits_kwargs``) keep that whatever the value."""
+    embeddings = _get_embedding_model_impl(provider, config, model_name, sdk_retries)
     return _decorate_embeddings(embeddings, provider, model_name, config)
 
 
-def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name: str | None = None) -> Embeddings:
+def _get_embedding_model_impl(
+    provider: str, config: dict[str, Any], model_name: str | None = None, sdk_retries: int | None = None,
+) -> Embeddings:
     configuration = config['configuration']
-    require_allowed_endpoint(configuration.get("endpoint"))
+    # Fireworks ignored its stored endpoint until it was honoured, so a value nobody validated (blank, not text, not http(s)) falls back
+    # to the stock URL: it is normalized first and the destination it resolves to is the one checked, metadata addresses included.
+    fireworks_endpoint = (
+        _fireworks_base_url(configuration.get("endpoint")) if provider == EmbeddingProvider.FIREWORKS.value else None
+    )
+    require_allowed_endpoint(fireworks_endpoint or configuration.get("endpoint"))
     is_default = config.get("isDefault")
+    if model_name is None and not iter_model_names(configuration):
+        # A saved or submitted config with no model name is the admin's to fix; the no-config default is
+        # `get_default_embedding_model`, which never comes here.
+        raise ModelSettingsError(_EMBEDDING_MODEL_NAME_MISSING)
     model_name = select_model_name(
         configuration,
         model_name,
         is_default=is_default,
         empty_error="No embedding model configured",
     )
+    configuration = vetted_model_configuration(provider, configuration, config)
 
     logger.debug(f"Getting embedding model: provider={provider}, model_name={model_name}")
 
@@ -746,10 +997,10 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
     elif provider == EmbeddingProvider.COHERE.value:
         from langchain_cohere import CohereEmbeddings
 
-        return CohereEmbeddings(
-            model=model_name,
-            cohere_api_key=configuration['apiKey'],
-        )
+        cohere_kwargs: dict[str, Any] = {"model": model_name, "cohere_api_key": configuration['apiKey']}
+        if sdk_retries is not None:
+            cohere_kwargs["max_retries"] = sdk_retries + 1  # its tenacity layer counts attempts
+        return _limit_cohere_retries(CohereEmbeddings(**cohere_kwargs), sdk_retries)
 
 
     elif provider == EmbeddingProvider.DEFAULT.value:
@@ -758,11 +1009,19 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
 
     elif provider == EmbeddingProvider.FIREWORKS.value:
         from langchain_fireworks import FireworksEmbeddings
-        return _guard_clients(FireworksEmbeddings(
+        fireworks_embeddings = FireworksEmbeddings(
             model=model_name,
             api_key=configuration['apiKey'],
-            base_url=configuration['endpoint'],
-        ), ("client",), configuration['endpoint'])
+            base_url=fireworks_endpoint,
+        )
+        # Same limits as every OpenAI-protocol embeddings client; the SDK client reads both on every request.
+        limits: dict[str, Any] = {}
+        _set_openai_client_limits_kwargs(limits, provider, fireworks_endpoint)
+        # FireworksEmbeddings builds its client against api.fireworks.ai and drops the base_url it is given.
+        fireworks_embeddings.client.base_url = fireworks_endpoint
+        fireworks_embeddings.client.timeout = limits["timeout"]
+        fireworks_embeddings.client.max_retries = limits["max_retries"]
+        return _guard_clients(fireworks_embeddings, ("client",), fireworks_endpoint)
 
     elif provider == EmbeddingProvider.GEMINI.value:
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -785,7 +1044,8 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
         )
 
     elif provider == EmbeddingProvider.JINA_AI.value:
-        from langchain_community.embeddings.jina import JinaEmbeddings
+        from app.utils.custom_embeddings import JinaEmbeddings
+
         return JinaEmbeddings(
             model_name=model_name,
             jina_api_key=configuration['apiKey'],
@@ -798,6 +1058,8 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
             model=model_name,
             api_key=configuration['apiKey'],
         )
+        if sdk_retries is not None:
+            mistral_kwargs["max_retries"] = sdk_retries + 1  # its tenacity layer counts attempts
         _set_embedding_dimensions_kwarg(mistral_kwargs, dimensions)
         return MistralAIEmbeddings(**mistral_kwargs)
 
@@ -811,6 +1073,7 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
         return _guard_clients(OllamaEmbeddings(
             model=model_name,
             base_url=ollama_embedding_url,
+            client_kwargs=_ollama_client_kwargs(configuration),
         ), _OWN_CLIENTS, ollama_embedding_url)
 
     elif provider == EmbeddingProvider.OPENAI.value:
@@ -840,7 +1103,9 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
     elif provider == EmbeddingProvider.AWS_BEDROCK.value:
         from langchain_aws import BedrockEmbeddings
 
-        bedrock_client = _create_bedrock_client(configuration)
+        bedrock_client = _create_bedrock_client(
+            configuration, allow_ambient=_ambient_cloud_credentials_allowed(config), sdk_retries=sdk_retries,
+        )
         return BedrockEmbeddings(
             model_id=model_name,
             client=bedrock_client,
@@ -915,28 +1180,29 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
             base_url=configuration['endpoint'],
         )
         _set_embedding_dimensions_kwarg(together_kwargs, dimensions)
+        _set_openai_client_limits_kwargs(together_kwargs, provider, configuration.get("endpoint"))
         return _guard_clients(TogetherEmbeddings(**together_kwargs), _OPENAI_RESOURCE_CLIENTS, configuration.get("endpoint"))
 
     elif provider == EmbeddingProvider.VOYAGE.value:
         from app.utils.custom_embeddings import VoyageEmbeddings
 
-        return VoyageEmbeddings(
-            model=model_name,
-            voyage_api_key=configuration['apiKey'],
-        )
+        voyage_kwargs: dict[str, Any] = {"model": model_name, "voyage_api_key": configuration['apiKey']}
+        if sdk_retries is not None:
+            voyage_kwargs["max_retries"] = sdk_retries + 1  # its tenacity layer counts attempts
+        return VoyageEmbeddings(**voyage_kwargs)
 
     elif provider == EmbeddingProvider.VERTEX_AI.value:
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
         sa_json = configuration.get("serviceAccountJson")
         if not sa_json:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a service account JSON. "
                 "Please upload a valid service account JSON key file."
             )
         project = configuration.get("project")
         if not project:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a GCP Project ID. "
                 "Please provide the Google Cloud project that hosts Vertex AI."
             )
@@ -950,7 +1216,7 @@ def _get_embedding_model_impl(provider: str, config: dict[str, Any], model_name:
         _set_embedding_dimensions_kwarg(vertex_emb_kwargs, dimensions, key="output_dimensionality")
         return GoogleGenerativeAIEmbeddings(**vertex_emb_kwargs)
 
-    raise ValueError(f"Unsupported embedding config type: {provider}")
+    raise ModelSettingsError("PipesHub doesn't support this embedding provider. Choose another provider, then try again.")
 
 # Bedrock/Anthropic snapshot suffixes (e.g. 20250219) are not x.y minors.
 _CLAUDE_SNAPSHOT_DATE_MIN = 100
@@ -1961,13 +2227,65 @@ def resolve_bedrock_provider(configured: str | None, model_name: str | None) -> 
     return configured or _detect_bedrock_provider(model_name)
 
 
+# Retries the SDK client of an indexing call makes on its own. Indexing sends paid requests that the gateways
+# (``LLMGateway``, ``EmbeddingGateway``) repeat under one policy, so an SDK that also retried would multiply the
+# sends of one logical call. Every indexing call site passes this to its model factory.
+INDEXING_SDK_RETRIES = 0
+
+# Providers whose wrapper counts the first request as an attempt: "no retries" is one attempt.
+_SDK_ATTEMPT_COUNTING_PROVIDERS = frozenset({LLMProvider.GEMINI.value, LLMProvider.VERTEX_AI.value})
+# Providers whose client has no retry layer of its own to switch off.
+_SDK_NO_RETRY_LAYER_PROVIDERS = frozenset({LLMProvider.OLLAMA.value})
+
+
+def _sdk_retry_kwargs(provider: str, sdk_retries: int | None) -> dict[str, Any]:
+    """The kwarg that gives a chat model's SDK client ``sdk_retries`` retries; empty when the caller keeps the SDK's own
+    default (``None``) or the client has no retry layer. Bedrock's retries live in its botocore config instead
+    (``_bedrock_client_config``), and Cohere's in the HTTP client (``_limit_cohere_retries``)."""
+    if sdk_retries is None or provider in _SDK_NO_RETRY_LAYER_PROVIDERS:
+        return {}
+    if sdk_retries < 0:
+        raise ValueError(f"sdk_retries must be >= 0, got {sdk_retries}")
+    if provider in _SDK_ATTEMPT_COUNTING_PROVIDERS:
+        return {"max_retries": sdk_retries + 1}
+    return {"max_retries": sdk_retries}
+
+
+def _limit_cohere_retries(model: _SdkModel, sdk_retries: int | None) -> _SdkModel:
+    """Cohere's SDK retries 408, 429 and 5xx twice per request unless the request says otherwise, and its LangChain
+    wrapper has no field for it: default the ``max_retries`` request option of both HTTP clients."""
+    if sdk_retries is None:
+        return model
+    for name in ("client", "async_client"):
+        sdk_client = getattr(model, name, None)
+        wrapper = getattr(sdk_client, "_client_wrapper", None)
+        http = getattr(wrapper, "httpx_client", None)
+        if http is None:
+            continue
+        for method in ("request", "stream"):
+            inner = getattr(http, method, None)
+            if inner is None:
+                continue
+
+            def limited(*args: Any, _inner: Any = inner, request_options: Any = None, **kwargs: Any) -> Any:  # noqa: ANN401
+                options = dict(request_options or {})
+                options.setdefault("max_retries", sdk_retries)
+                return _inner(*args, request_options=options, **kwargs)
+
+            setattr(http, method, limited)
+    return model
+
+
 def get_generator_model(
     provider: str,
     config: dict[str, Any],
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    sdk_retries: int | None = None,
 ) -> BaseChatModel:
-    model = _get_generator_model_impl(provider, config, model_name, reasoning_effort)
+    """Build the chat model of a configured provider. ``sdk_retries`` is how many times its SDK client repeats a failed
+    request on its own (``None``: the SDK's default; indexing call sites pass ``INDEXING_SDK_RETRIES``)."""
+    model = _get_generator_model_impl(provider, config, model_name, reasoning_effort, sdk_retries)
     return _decorate_chat_model(model, provider, model_name, config)
 
 
@@ -1976,6 +2294,7 @@ def _get_generator_model_impl(
     config: dict[str, Any],
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    sdk_retries: int | None = None,
 ) -> BaseChatModel:
     configuration = config['configuration']
     require_allowed_endpoint(configuration.get("endpoint"))
@@ -1991,6 +2310,7 @@ def _get_generator_model_impl(
         model_name = model_names[0]
     elif not is_default and model_name not in model_names:
         raise ValueError(f"Model name {model_name} not found in {configured_model}")
+    configuration = vetted_model_configuration(provider, configuration, config)
 
     # Resolved once per call from the process-wide learned-facts snapshot
     # (see `app/utils/llm_api_mode_store.py`) and threaded explicitly into
@@ -2006,7 +2326,8 @@ def _get_generator_model_impl(
         f"reasoning_effort={reasoning_effort}, api_mode={api_mode}"
     )
 
-    DEFAULT_LLM_TIMEOUT = 360.0
+    DEFAULT_LLM_TIMEOUT = DEFAULT_LLM_TIMEOUT_S
+    retries = _sdk_retry_kwargs(provider, sdk_retries)
     if provider == LLMProvider.ANTHROPIC.value:
         from langchain_anthropic import ChatAnthropic
 
@@ -2020,6 +2341,7 @@ def _get_generator_model_impl(
         )
         if _anthropic_supports_sampling_params(model_name):
             anthropic_kwargs["temperature"] = 0.2
+        anthropic_kwargs.update(retries)
         anthropic_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2060,11 +2382,18 @@ def _get_generator_model_impl(
             additional_fields=additional_fields,
         )
 
-        bedrock_client = _create_bedrock_client(configuration)
+        allow_ambient = _ambient_cloud_credentials_allowed(config)
+        bedrock_client = _create_bedrock_client(configuration, allow_ambient=allow_ambient, sdk_retries=sdk_retries)
+        # Without this, langchain_aws builds its own control-plane client from the
+        # default credential chain to resolve inference profiles.
+        bedrock_control_client = _create_bedrock_client(
+            configuration, allow_ambient=allow_ambient, service_name="bedrock", sdk_retries=sdk_retries,
+        )
 
         bedrock_kwargs: Dict[str, Any] = dict(
             model_id=model_name,
             client=bedrock_client,
+            bedrock_client=bedrock_control_client,
             region_name=configuration.get("region"),
             provider=provider_in_bedrock,
         )
@@ -2107,6 +2436,7 @@ def _get_generator_model_impl(
                 api_key=configuration.get("apiKey"),
                 max_tokens=configuration.get("maxTokens", max_tokens),
             )
+            azure_claude_kwargs.update(retries)
             if _anthropic_supports_sampling_params(model_name):
                 azure_claude_kwargs["temperature"] = temperature
             azure_claude_kwargs.update(
@@ -2134,6 +2464,7 @@ def _get_generator_model_impl(
             # `_RESPONSES_API_PROVIDERS` set — only an actual gpt-5.x model
             # name or an `api.openai.com` base_url still routes it through
             # the Responses API.
+            azure_ai_openai_kwargs.update(retries)
             azure_ai_openai_kwargs.update(
                 _reasoning_effort_kwargs(
                     reasoning_effort, config, provider=provider,
@@ -2155,6 +2486,7 @@ def _get_generator_model_impl(
             azure_deployment=configuration["deploymentName"],
             stream_usage=True,
         )
+        azure_openai_kwargs.update(retries)
         azure_openai_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2164,12 +2496,12 @@ def _get_generator_model_impl(
 
     elif provider == LLMProvider.COHERE.value:
         from langchain_cohere import ChatCohere
-        return ChatCohere(
+        return _limit_cohere_retries(ChatCohere(
                 model=model_name,
                 temperature=0.2,
                 timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
                 cohere_api_key=configuration["apiKey"],
-            )
+            ), sdk_retries)
     elif provider == LLMProvider.FIREWORKS.value:
         from langchain_fireworks import ChatFireworks
 
@@ -2179,6 +2511,7 @@ def _get_generator_model_impl(
             timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
             api_key=configuration["apiKey"],
         )
+        fireworks_kwargs.update(retries)
         fireworks_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2197,6 +2530,7 @@ def _get_generator_model_impl(
             max_retries=2,
             google_api_key=configuration["apiKey"],
         )
+        gemini_llm_kwargs.update(retries)
         gemini_llm_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2212,6 +2546,7 @@ def _get_generator_model_impl(
                 temperature=0.2,
                 timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
                 api_key=configuration["apiKey"],
+                **retries,
             )
 
     elif provider == LLMProvider.MINIMAX.value:
@@ -2227,6 +2562,7 @@ def _get_generator_model_impl(
             base_url="https://api.minimax.io/v1",
             stream_usage=True,
         )
+        minimax_kwargs.update(retries)
         minimax_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2242,6 +2578,7 @@ def _get_generator_model_impl(
                 temperature=0.2,
                 timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
                 api_key=configuration["apiKey"],
+                **retries,
             )
 
     elif provider == LLMProvider.OLLAMA.value:
@@ -2264,6 +2601,7 @@ def _get_generator_model_impl(
             # tool-call JSON (legitimate calls repeat tokens intentionally).
             repeat_penalty=1.0,
             top_p=1.0,
+            client_kwargs=_ollama_client_kwargs(configuration),
         )
         if context_length:
             ollama_kwargs["num_ctx"] = int(context_length)
@@ -2284,6 +2622,7 @@ def _get_generator_model_impl(
         )
         if openai_endpoint:
             openai_kwargs["base_url"] = openai_endpoint
+        openai_kwargs.update(retries)
         openai_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, base_url=openai_endpoint,
@@ -2305,6 +2644,7 @@ def _get_generator_model_impl(
             timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
             api_key=configuration["apiKey"],
         )
+        xai_kwargs.update(retries)
         xai_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2321,6 +2661,7 @@ def _get_generator_model_impl(
                 timeout=DEFAULT_LLM_TIMEOUT,  # 6 minute timeout
                 api_key=configuration["apiKey"],
                 base_url=configuration["endpoint"],
+                **retries,
             ), _OPENAI_ROOT_CLIENTS + _OPENAI_RESOURCE_CLIENTS, configuration["endpoint"])  # it builds a client for each
 
     elif provider == LLMProvider.OPENAI_COMPATIBLE.value:
@@ -2334,6 +2675,7 @@ def _get_generator_model_impl(
             base_url=configuration["endpoint"],
             stream_usage=True,  # Enable token usage tracking for Opik
         )
+        openai_compat_kwargs.update(retries)
         openai_compat_kwargs.update(_reasoning_effort_kwargs(
             reasoning_effort, config, provider=provider,
             base_url=configuration["endpoint"], model_name=model_name, api_mode=api_mode,
@@ -2351,6 +2693,7 @@ def _get_generator_model_impl(
             base_url=configuration["endpoint"],
             stream_usage=True,
         )
+        lm_studio_kwargs.update(retries)
         lm_studio_kwargs.update(_reasoning_effort_kwargs(
             reasoning_effort, config, provider=provider,
             base_url=configuration["endpoint"], model_name=model_name, api_mode=api_mode,
@@ -2368,6 +2711,7 @@ def _get_generator_model_impl(
             base_url=configuration["endpoint"],
             stream_usage=True,
         )
+        litellm_proxy_kwargs.update(retries)
         litellm_proxy_kwargs.update(_reasoning_effort_kwargs(
             reasoning_effort, config, provider=provider,
             base_url=configuration["endpoint"], model_name=model_name, api_mode=api_mode,
@@ -2386,6 +2730,7 @@ def _get_generator_model_impl(
             base_url=OPENROUTER_BASE_URL,
             stream_usage=True,
         )
+        openrouter_kwargs.update(retries)
         openrouter_kwargs.update(_reasoning_effort_kwargs(
             reasoning_effort, config, provider=provider,
             base_url=OPENROUTER_BASE_URL, model_name=model_name, api_mode=api_mode,
@@ -2397,13 +2742,13 @@ def _get_generator_model_impl(
 
         sa_json = configuration.get("serviceAccountJson")
         if not sa_json:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a service account JSON. "
                 "Please upload a valid service account JSON key file."
             )
         project = configuration.get("project")
         if not project:
-            raise ValueError(
+            raise ModelSettingsError(
                 "Vertex AI requires a GCP Project ID. "
                 "Please provide the Google Cloud project that hosts Vertex AI."
             )
@@ -2419,6 +2764,7 @@ def _get_generator_model_impl(
             timeout=DEFAULT_LLM_TIMEOUT,
             max_retries=2,
         )
+        vertex_llm_kwargs.update(retries)
         vertex_llm_kwargs.update(
             _reasoning_effort_kwargs(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
@@ -2434,6 +2780,7 @@ async def get_generator_model_async(
     config: dict[str, Any],
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    sdk_retries: int | None = None,
 ) -> BaseChatModel:
     """Async-safe wrapper around :func:`get_generator_model`.
 
@@ -2444,9 +2791,9 @@ async def get_generator_model_async(
     """
     if provider == LLMProvider.AWS_BEDROCK.value:
         return await asyncio.to_thread(
-            get_generator_model, provider, config, model_name, reasoning_effort
+            get_generator_model, provider, config, model_name, reasoning_effort, sdk_retries
         )
-    return get_generator_model(provider, config, model_name, reasoning_effort)
+    return get_generator_model(provider, config, model_name, reasoning_effort, sdk_retries)
 
 
 # ---------------------------------------------------------------------------
@@ -2950,6 +3297,7 @@ def get_image_generation_model(
     builder = _IMAGE_BUILDERS.get(provider)
     if builder is None:
         raise ValueError(f"Unsupported image generation provider: {provider}")
+    configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
     return adapter
@@ -3334,6 +3682,7 @@ def get_tts_model(
     builder = _TTS_BUILDERS.get(provider)
     if builder is None:
         raise ValueError(f"Unsupported TTS provider: {provider}")
+    configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
     return adapter
@@ -3342,6 +3691,35 @@ def get_tts_model(
 # ---------------------------------------------------------------------------
 # Speech-to-Text (STT)
 # ---------------------------------------------------------------------------
+
+
+# What a speech-to-text provider's 4xx means for the person who recorded: a key it rejected is the admin's to fix,
+# a request it could not read is the recording's fault.
+_STT_KEY_REJECTED_STATUSES = frozenset({401, 403})
+_STT_AUDIO_UNREADABLE_STATUSES = frozenset({400, 413, 415, 422})
+
+
+def stt_refusal_reason(status: int | None) -> str | None:
+    """``"key_rejected"`` or ``"audio_unreadable"`` for a speech-to-text provider's HTTP status, else ``None``."""
+    if status in _STT_KEY_REJECTED_STATUSES:
+        return "key_rejected"
+    if status in _STT_AUDIO_UNREADABLE_STATUSES:
+        return "audio_unreadable"
+    return None
+
+
+class SpeechToTextError(RuntimeError):
+    """A transcription the provider answered with an HTTP error, or audio that could not be decoded.
+
+    ``status_code`` is the provider's status when it answered. ``reason`` is ``"key_rejected"``,
+    ``"audio_unreadable"`` or ``None`` (any other failure). The message is for the log only: it may
+    quote the provider.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.reason = reason if reason is not None else stt_refusal_reason(status_code)
 
 
 class STTAdapter:
@@ -3558,9 +3936,10 @@ async def _transcode_to_wispr_wav(audio: bytes) -> bytes:
     stdout, stderr = await process.communicate(input=audio)
     if process.returncode != 0:
         err_msg = (stderr or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(
+        raise SpeechToTextError(
             f"ffmpeg failed to transcode audio for Wispr Flow (exit {process.returncode}): "
-            f"{err_msg or 'no stderr output'}"
+            f"{err_msg or 'no stderr output'}",
+            reason="audio_unreadable",
         )
     if not stdout:
         raise RuntimeError(
@@ -3642,9 +4021,10 @@ class _WisprFlowSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"Wispr Flow transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
             )
 
         try:
@@ -3709,6 +4089,11 @@ def _gemini_stt_mime(mime: str, filename: str | None = None) -> str:
         # Typical MediaRecorder default when the pipeline drops audio/*
         return "audio/webm"
     return _GEMINI_STT_MIME_MAP.get(normalized, normalized or "audio/mp3")
+
+
+def _gemini_key_invalid(status: int, message: str) -> bool:
+    """Gemini answers a wrong API key with 400 INVALID_ARGUMENT, which would otherwise read as unreadable audio."""
+    return status == 400 and "api key not valid" in message.lower()
 
 
 class _GeminiSTTAdapter(STTAdapter):
@@ -3783,9 +4168,11 @@ class _GeminiSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"Gemini STT transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
+                reason="key_rejected" if _gemini_key_invalid(response.status_code, snippet) else None,
             )
 
         try:
@@ -3916,9 +4303,10 @@ class _OpenRouterSTTAdapter(STTAdapter):
                 response.status_code,
                 response.text[:500],
             )
-            raise RuntimeError(
+            raise SpeechToTextError(
                 f"OpenRouter STT transcription failed (upstream {response.status_code})"
-                + (f": {snippet}" if snippet else "")
+                + (f": {snippet}" if snippet else ""),
+                status_code=response.status_code,
             )
 
         try:
@@ -4005,6 +4393,7 @@ def get_stt_model(
     builder = _STT_BUILDERS.get(provider)
     if builder is None:
         raise ValueError(f"Unsupported STT provider: {provider}")
+    configuration = vetted_model_configuration(provider, configuration, config)
     adapter = builder(configuration, model_name)
     adapter.identity_forwarding = _forwarding_configuration(configuration)
     return adapter

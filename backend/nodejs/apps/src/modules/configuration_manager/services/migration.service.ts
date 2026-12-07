@@ -17,16 +17,49 @@ import { AdminRoleMigration } from './migrations/admin_role.migration';
 import { DocumentOrgIdBackfillMigration } from './migrations/document_orgid_backfill.migration';
 import { ChatSessionsMigration } from './migrations/chat_sessions.migration';
 import { UserGroupNameIndexMigration } from './migrations/user_group_name_index.migration';
+import { SupersededChatIndexesMigration } from './migrations/superseded_chat_indexes.migration';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { SignInMethodsRemovalMigration } from './migrations/sign_in_methods_removal.migration';
 import { DelegationLogRetentionMigration } from './migrations/delegation_log_retention.migration';
 import { ServiceAccountKindBackfillMigration } from './migrations/service_account_kind_backfill.migration';
+import { WebSearchDuckDuckGoDefaultMigration } from './migrations/web_search_duckduckgo_default.migration';
+import { InstanceAppOwnerMigration } from './migrations/instance_app_owner.migration';
 
 const DEFAULT_CHAT_SESSIONS_MIGRATION_BATCH_SIZE = 10;
+
+/**
+ * A migration of conversation data that runs right after the chat sessions migration. It logs its
+ * own outcome and never throws, so the boot continues.
+ */
+export type ConversationMigration = (
+  logger: Logger,
+  keyValueStoreService: KeyValueStoreService,
+) => Promise<void>;
+
+const conversationMigrations: ConversationMigration[] = [];
+
+/** Adds migrations to run after the chat sessions migration, once each. Returns a function that removes them again. */
+export function useConversationMigrations(
+  ...migrations: ConversationMigration[]
+): () => void {
+  for (const migration of migrations) {
+    if (!conversationMigrations.includes(migration)) {
+      conversationMigrations.push(migration);
+    }
+  }
+  return () => {
+    for (const migration of migrations) {
+      const at = conversationMigrations.indexOf(migration);
+      if (at >= 0) conversationMigrations.splice(at, 1);
+    }
+  };
+}
 
 export interface MigrationDependencies {
   scheduler: CrawlingSchedulerService;
   appConfig: AppConfig;
+  /** `dynamicClientOrg` from `src/config.ts`, passed in: this module is itself exported from there. */
+  dynamicClientOrg: () => Promise<string | null>;
 }
 
 @injectable()
@@ -53,14 +86,23 @@ export class MigrationService {
     // after a wait that the connector service itself has to finish would
     // always miss the boot that introduced it.
     await this.serviceAccountKindBackfillMigration();
+    // Every start: repairs the instance apps an older release stored (and an older process during a rolling upgrade).
+    await this.instanceAppOwnerMigration(deps.dynamicClientOrg);
     // Until it runs, a policy may still name a removed sign-in method.
     await this.signInMethodsRemovalMigration();
+    // Before anyone can use the upgraded server, so an organisation that relied on the old
+    // implicit DuckDuckGo default never sees web search switch off.
+    await this.webSearchDuckDuckGoDefaultMigration();
     await this.connectorSyncScheduleMigration(deps.scheduler, deps.appConfig);
     await this.chatKbFiltersMigration();
     await this.chatSessionsMigration();
+    for (const migrate of conversationMigrations) {
+      await migrate(this.logger, this.keyValueStoreService);
+    }
     await this.adminRoleMigration();
     await this.userGroupNameIndexMigration();
     await this.delegationLogRetentionMigration();
+    await this.supersededChatIndexesMigration();
     await this.documentOrgIdMigration();
     this.logger.info('✅ Migration completed');
   }
@@ -84,6 +126,21 @@ export class MigrationService {
       this.logger.error('Service-account kind backfill failed', {
         error: error instanceof Error ? error.message : 'Unknown error',
       });
+    }
+  }
+
+  async instanceAppOwnerMigration(
+    dynamicClientOrg: () => Promise<string | null>,
+  ): Promise<void> {
+    try {
+      await new InstanceAppOwnerMigration(this.logger, dynamicClientOrg).run();
+    } catch (error) {
+      this.logger.error(
+        'Instance OAuth app repair failed; retried at the next start',
+        {
+          error: error instanceof Error ? error.message : 'Unknown error',
+        },
+      );
     }
   }
 
@@ -137,6 +194,31 @@ export class MigrationService {
     }
   }
 
+  async webSearchDuckDuckGoDefaultMigration(): Promise<void> {
+    this.logger.info(
+      'Keeping web search on for organisations that relied on DuckDuckGo',
+    );
+    try {
+      const result = await new WebSearchDuckDuckGoDefaultMigration(
+        this.logger,
+        this.keyValueStoreService,
+      ).run();
+
+      if (result.errored > 0) {
+        this.logger.warn(
+          '⚠️  Web search default migration finished with errors — will retry on next boot',
+          result,
+        );
+      } else {
+        this.logger.info('✅ Web search default handled', result);
+      }
+    } catch (error) {
+      this.logger.error('Web search default migration failed', {
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
   async userGroupNameIndexMigration(): Promise<void> {
     // PostgreSQL enforces one live group name per organisation with a partial unique index of its own.
     if (docStore() === 'postgres') return;
@@ -150,6 +232,13 @@ export class MigrationService {
     // Changing the retention constant does not move an index that already
     // exists; this does. run() logs its own outcome and never throws.
     await new DelegationLogRetentionMigration(this.logger).run();
+  }
+
+  async supersededChatIndexesMigration(): Promise<void> {
+    // The chat indexes earlier schemas declared on MongoDB; PostgreSQL's come from its own migrations.
+    if (docStore() === 'postgres') return;
+    // run() logs its own outcome and never throws.
+    await new SupersededChatIndexesMigration(this.logger).run();
   }
 
   async chatKbFiltersMigration(): Promise<void> {

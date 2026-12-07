@@ -171,6 +171,231 @@ class TestRemovalsDropTheConnector:
         tx.batch_delete_edges.assert_not_called()
         notify.assert_not_called()
 
+    async def test_users_own_grants_go_from_many_records_in_one_write_per_batch(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_user_by_email = AsyncMock(return_value=_user())
+        # Each store's edge shape: ArangoDB `_from`; Neo4j and PostgreSQL from_collection / from_id.
+        tx.get_edges_to_node = AsyncMock(side_effect=[
+            [{"_from": "users/user-key"}, {"_from": "groups/g-1"}],
+            [{"from_collection": "users", "from_id": "user-key"}, {"from_collection": "users", "from_id": "other"}],
+            [],
+        ])
+        tx.batch_delete_edges = AsyncMock(return_value=2)
+        proc = _processor(tx, events)
+
+        removed = await proc.remove_user_grants_from_records(["rec-1", "rec-2", "rec-3"], {"ana@example.com"}, CONNECTOR)
+
+        assert removed == 2
+        edges = tx.batch_delete_edges.await_args.args[0]
+        assert [(e["from_id"], e["to_id"]) for e in edges] == [("user-key", "rec-1"), ("user-key", "rec-2")]
+        tx.batch_delete_edges.assert_awaited_once()
+        _dropped_after_commit(events)
+
+    async def test_a_batch_that_fails_after_an_earlier_one_deleted_still_drops_the_connector(
+        self, notify, events
+    ) -> None:
+        tx = AsyncMock()
+        tx.get_user_by_email = AsyncMock(return_value=_user())
+        tx.get_edges_to_node = AsyncMock(side_effect=[[{"_from": "users/user-key"}], RuntimeError("graph down")])
+        tx.batch_delete_edges = AsyncMock(return_value=1)
+        proc = _processor(tx, events)
+
+        with pytest.raises(RuntimeError):
+            await proc.remove_user_grants_from_records(["rec-1", "rec-2"], {"ana@example.com"}, CONNECTOR, batch=1)
+
+        tx.batch_delete_edges.assert_awaited_once()
+        assert events[-1] == ("drop", CONNECTOR, ORG), "the first batch's deletes may have committed"
+
+    async def test_an_unreadable_record_fails_the_removal(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_user_by_email = AsyncMock(return_value=_user())
+        tx.get_edges_to_node = AsyncMock(side_effect=RuntimeError("graph down"))
+        proc = _processor(tx, events)
+
+        with pytest.raises(RuntimeError):
+            await proc.remove_user_grants_from_records(["rec-1"], {"ana@example.com"}, CONNECTOR)
+
+        tx.batch_delete_edges.assert_not_called()
+
+    async def test_every_grant_on_records_goes_whoever_holds_it_in_one_write_per_batch(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_edges_to_node = AsyncMock(side_effect=[
+            [{"_from": "users/user-key"}, {"_from": "groups/g-1"}],
+            [{"from_collection": "organizations", "from_id": ORG}, {"from_collection": "users", "from_id": "other"}],
+            [],
+        ])
+        tx.batch_delete_edges = AsyncMock(side_effect=[2, 2])
+        proc = _processor(tx, events)
+
+        removed = await proc.remove_grants_from_records(["rec-1", "rec-2", "rec-3"], CONNECTOR, batch=1)
+
+        assert removed == 4
+        batches = [[(e["from_collection"], e["from_id"], e["to_id"]) for e in call.args[0]] for call in tx.batch_delete_edges.await_args_list]
+        assert batches == [[("users", "user-key", "rec-1"), ("groups", "g-1", "rec-1")],
+                           [("organizations", ORG, "rec-2"), ("users", "other", "rec-2")]]
+        assert tx.get_edges_to_node.await_args_list[0].args == ("records/rec-1", "permission")
+        _dropped_after_commit(events)
+
+    async def test_records_holding_no_grant_drop_nothing(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_edges_to_node = AsyncMock(return_value=[])
+        proc = _processor(tx, events)
+
+        assert await proc.remove_grants_from_records(["rec-1"], CONNECTOR) == 0
+        assert await proc.remove_grants_from_records([], CONNECTOR) == 0
+
+        tx.batch_delete_edges.assert_not_called()
+        notify.assert_not_called()
+
+    async def test_a_removal_that_fails_after_a_batch_deleted_still_drops_the_connector(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_edges_to_node = AsyncMock(side_effect=[[{"_from": "users/user-key"}], RuntimeError("graph down")])
+        tx.batch_delete_edges = AsyncMock(return_value=1)
+        proc = _processor(tx, events)
+
+        with pytest.raises(RuntimeError):
+            await proc.remove_grants_from_records(["rec-1", "rec-2"], CONNECTOR, batch=1)
+
+        tx.batch_delete_edges.assert_awaited_once()
+        assert events[-1] == ("drop", CONNECTOR, ORG), "the first batch's deletes may have committed"
+
+    async def test_record_unshared_from_a_group_deletes_that_groups_edge(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_user_group_by_external_id = AsyncMock(return_value=MagicMock(id="g-1"))
+        tx.batch_delete_edges = AsyncMock(return_value=1)
+        proc = _processor(tx, events)
+
+        await proc.delete_group_permission_from_record("rec-1", "workspace-members", CONNECTOR)
+
+        edges = tx.batch_delete_edges.await_args.args[0]
+        assert [(e["from_id"], e["to_id"]) for e in edges] == [("g-1", "rec-1")]
+        _dropped_after_commit(events)
+
+    async def test_record_unshared_from_a_group_the_store_does_not_hold_deletes_nothing(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_user_group_by_external_id = AsyncMock(return_value=None)
+        proc = _processor(tx, events)
+
+        await proc.delete_group_permission_from_record("rec-1", "workspace-members", CONNECTOR)
+
+        tx.batch_delete_edges.assert_not_called()
+        notify.assert_not_called()
+
+    async def test_every_grant_on_an_owners_records_goes_for_a_member_or_a_person(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={"ana@example.com": _user()})
+        tx.get_people_by_emails = AsyncMock(return_value={"bo@example.com": ["person-key"]})
+        tx.remove_grants_on_records_owned_by = AsyncMock(return_value=3)
+        proc = _processor(tx, events)
+
+        removed = await proc.remove_grants_on_records_owned_by(
+            CONNECTOR, ["Ana@Example.com", "bo@example.com", "cy@example.com"], ["box-ana"],
+        )
+
+        assert removed == 3
+        tx.remove_grants_on_records_owned_by.assert_awaited_once_with(CONNECTOR, ["person-key", "user-key"], ["box-ana"])
+        # A record names a person only while no member holds the email: every unmatched one in one read, by the org's key.
+        tx.get_people_by_emails.assert_awaited_once_with(["bo@example.com", "cy@example.com"], ORG)
+        _dropped_after_commit(events)
+
+    async def test_every_person_sharing_an_owners_address_loses_the_grants(self, notify, events) -> None:
+        """Two people can hold one address; content linked to either is the owner's."""
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={})
+        tx.get_people_by_emails = AsyncMock(return_value={"bo@example.com": ["person-1", "person-2"]})
+        tx.remove_grants_on_records_owned_by = AsyncMock(return_value=2)
+        proc = _processor(tx, events)
+
+        assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["bo@example.com"]) == 2
+        tx.remove_grants_on_records_owned_by.assert_awaited_once_with(CONNECTOR, ["person-1", "person-2"], [])
+        _dropped_after_commit(events)
+
+    async def test_an_owners_drive_alone_is_enough_to_take_the_grants(self, notify, events) -> None:
+        """Records written before owners were stored are found through the owner's drive even when no owner node matches."""
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={})
+        tx.get_people_by_emails = AsyncMock(return_value={})
+        tx.remove_grants_on_records_owned_by = AsyncMock(return_value=2)
+        proc = _processor(tx, events)
+
+        assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["gone@example.com"], ["box-gone"]) == 2
+        tx.remove_grants_on_records_owned_by.assert_awaited_once_with(CONNECTOR, [], ["box-gone"])
+        _dropped_after_commit(events)
+
+    async def test_an_owners_records_are_read_by_the_same_owners_and_drives(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={"ana@example.com": _user()})
+        tx.get_records_owned_by = AsyncMock(return_value=[{"externalRecordId": "x-1", "mimeType": "text/plain"}])
+        proc = _processor(tx, events)
+
+        assert await proc.get_records_owned_by(CONNECTOR, ["ana@example.com"], ["box-ana"]) == [
+            {"externalRecordId": "x-1", "mimeType": "text/plain"},
+        ]
+        tx.get_records_owned_by.assert_awaited_once_with(CONNECTOR, ["user-key"], ["box-ana"])
+        tx.get_people_by_emails.assert_not_awaited()
+        assert await proc.get_records_owned_by(CONNECTOR, [], []) == []
+        notify.assert_not_called()
+
+    async def test_record_group_grantees_are_read_once_for_the_groups_asked(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_record_group_grantees = AsyncMock(return_value={"box-ana": ["user-key"]})
+        proc = _processor(tx, events)
+
+        assert await proc.get_record_group_grantees(CONNECTOR, ["box-ana", "box-bo", "box-ana", ""]) == {"box-ana": ["user-key"]}
+        tx.get_record_group_grantees.assert_awaited_once_with(CONNECTOR, ["box-ana", "box-bo"])
+        assert await proc.get_record_group_grantees(CONNECTOR, []) == {}
+        notify.assert_not_called()
+
+    async def test_an_owner_whose_records_hold_no_grant_drops_nothing(self, notify, events) -> None:
+        """Run on every sync for every owner the source hides: finding nothing to take must not drop the cache each time."""
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={"ana@example.com": _user()})
+        tx.remove_grants_on_records_owned_by = AsyncMock(return_value=0)
+        proc = _processor(tx, events)
+
+        assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["ana@example.com"]) == 0
+        notify.assert_not_called()
+
+    async def test_a_failed_removal_of_an_owners_grants_still_drops_the_connector(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_users_by_emails = AsyncMock(return_value={"ana@example.com": _user()})
+        tx.remove_grants_on_records_owned_by = AsyncMock(side_effect=RuntimeError("graph down"))
+        proc = _processor(tx, events)
+
+        with pytest.raises(RuntimeError):
+            await proc.remove_grants_on_records_owned_by(CONNECTOR, ["ana@example.com"])
+        assert events[-1] == ("drop", CONNECTOR, ORG), "part of it may have committed"
+
+    async def test_record_that_stops_inheriting_loses_its_edges_to_the_records_it_inherited_from(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_from": "records/rec-1", "_to": "records/parent-1"}])
+        proc = _processor(tx, events)
+
+        await proc.stop_inheriting_permissions("rec-1", CONNECTOR)
+
+        tx.delete_inherit_permissions_relation_record.assert_awaited_once_with("rec-1", "parent-1")
+        _dropped_after_commit(events)
+
+    async def test_record_that_stops_inheriting_from_a_record_group_loses_that_edge_too(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_from": "records/rec-1", "_to": "recordGroups/rg-1"}])
+        proc = _processor(tx, events)
+
+        await proc.stop_inheriting_permissions("rec-1", CONNECTOR)
+
+        tx.delete_inherit_permissions_relation_record_group.assert_awaited_once_with("rec-1", "rg-1")
+        tx.delete_inherit_permissions_relation_record.assert_not_called()
+
+    async def test_record_that_inherits_nothing_has_nothing_to_stop(self, notify, events) -> None:
+        tx = AsyncMock()
+        tx.get_edges_from_node = AsyncMock(return_value=[])
+        proc = _processor(tx, events)
+
+        await proc.stop_inheriting_permissions("rec-1", CONNECTOR)
+
+        tx.delete_inherit_permissions_relation_record.assert_not_called()
+        notify.assert_not_called()
+
     async def test_user_access_removed_from_a_folder_item(self, notify, events) -> None:
         tx = AsyncMock()
         proc = _processor(tx, events)

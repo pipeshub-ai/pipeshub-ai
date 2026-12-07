@@ -20,28 +20,40 @@ Covers:
 - list_kb_permissions (success, user not found, no permission, exception)
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from app.config.constants.arangodb import DeleteSource
-
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
-from app.utils.user_messages import action_failed
+from app.config.constants.arangodb import CollectionNames, DeleteSource, ProgressStatus
 from app.config.constants.service import DefaultEndpoints
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.sources.localKB.handlers.kb_service import (
     FOLDER_DEPTH_LIMIT_REASON,
+    FOLDER_NAME_DOT_REASON,
+    UPLOAD_PATH_SEGMENT_REASON,
     KnowledgeBaseService,
     folder_levels_in_path,
+    is_dot_folder_name,
+    upload_path_has_invalid_segment,
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.models.entities import FileRecord
+from app.models.entities import FileRecord, SourcePerson
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
-from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
+from app.services.graph_db.interface.graph_db_provider import (
+    IGraphDBProvider,
+    MoveDestinationMissing,
+)
+from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
+
+
+@pytest.fixture(autouse=True)
+def _one_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys these tests can name: each delete request's entry is stored as ``r``."""
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r"))
 
 
 # Fixtures live in conftest.py (service, mock_graph_provider, mock_processor, …)
@@ -136,6 +148,24 @@ def _upload_analysis(*, parent_folder_id=None):
 # ===========================================================================
 
 
+from app.connectors.sources.localKB.upload_grant import GrantedDocument  # noqa: E402
+
+
+class _AnyGrant(dict):
+    """Stands for a grant that names every record key and gives it the document ``ext-<key>``: these tests are about
+    what the service builds, not who may upload (that is test_kb_upload_grant.py and
+    test_kb_upload_foreign_pointer.py)."""
+
+    def get(self, key, default=None) -> object:
+        return GrantedDocument(f"ext-{key}", "application/pdf", "pdf")
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+_ANY_GRANT = _AnyGrant()
+
+
 class TestCreateKnowledgeBase:
     @pytest.mark.asyncio
     async def test_success(self, service):
@@ -173,7 +203,7 @@ class TestCreateKnowledgeBase:
 
     @pytest.mark.asyncio
     async def test_hidden_kb_is_owned_by_owner_user_id_not_the_caller(self, service) -> None:
-        async def lookup(*, user_id: str, **_kwargs: object) -> dict | None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
             users = {
                 "editor-1": {"id": "ek1", "_key": "ek1", "fullName": "Ed", "orgId": "org1"},
                 "owner-1": {"id": "ok1", "_key": "ok1", "fullName": "Ow", "orgId": "org1"},
@@ -224,7 +254,7 @@ class TestCreateKnowledgeBase:
 
     @pytest.mark.asyncio
     async def test_owner_in_another_org_is_not_found(self, service) -> None:
-        async def lookup(*, user_id: str, **_kwargs: object) -> dict | None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
             if user_id == "editor-1":
                 return {"id": "ek1", "orgId": "org1"}
             return {"id": "ok1", "orgId": "org-other"}
@@ -285,7 +315,7 @@ class TestCreateKnowledgeBase:
     async def test_hidden_create_does_not_demote_the_requester_via_reader_grants(
         self, service,
     ) -> None:
-        async def lookup(*, user_id: str, **_kwargs: object) -> dict | None:
+        async def lookup(user_id: str, **_kwargs: object) -> dict | None:
             users = {
                 "editor-1": {"id": "ek1", "_key": "ek1", "fullName": "Ed", "orgId": "org1"},
                 "owner-1": {"id": "ok1", "_key": "ok1", "fullName": "Ow", "orgId": "org1"},
@@ -811,12 +841,11 @@ class TestDeleteKnowledgeBase:
         assert result["success"] is False
 
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_publishes_bulk_delete_event(self, service, mock_kafka_service):
@@ -870,11 +899,37 @@ class TestDeleteKnowledgeBase:
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
-        assert calls[:3] == [
-            "intent:/services/entityCleanup/pending/kb1",
-            "intent:/services/storageRelease/pending/kb1",
+        assert calls[:4] == [
+            "intent:/services/entityCleanup/pending/org1/kb1/r",
+            "intent:/services/storageRelease/pending/org1/kb1/r",
+            "intent:/services/lateWriteSweep/pending/org1/kb1/r",
             "graph-delete",
         ]
+
+    @pytest.mark.asyncio
+    async def test_the_late_write_intent_keeps_the_kbs_record_group(self, service, mock_config_service) -> None:
+        """A KB file's code links carry the KB's record group and no connectorId, and the group goes with the delete."""
+        written: dict[str, dict] = {}
+
+        async def record(key, value) -> bool:
+            written[key] = value
+            return True
+
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
+        service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        service.graph_provider.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "kb1"}])
+        service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True, "virtual_record_ids": []})
+        mock_config_service.get_config = AsyncMock(return_value=None)
+        mock_config_service.set_config = AsyncMock(side_effect=record)
+
+        assert (await service.delete_knowledge_base("kb1", "user1", "org1"))["success"] is True
+        assert written["/services/lateWriteSweep/pending/org1/kb1/r"]["recordGroupIds"] == ["kb1"]
+        # The harness also reads the KB's publications on delete; the group read is the one on record groups.
+        group_reads = [
+            c.kwargs for c in service.graph_provider.get_nodes_by_filters.await_args_list
+            if c.kwargs.get("collection") == CollectionNames.RECORD_GROUPS.value
+        ]
+        assert [r["filters"] for r in group_reads] == [{"connectorId": "kb1"}]
 
     @pytest.mark.asyncio
     async def test_no_graph_delete_without_a_recorded_intent(self, service, mock_config_service) -> None:
@@ -963,7 +1018,9 @@ class TestDeleteKBStorageCleanup:
 
     @staticmethod
     def _helper(result=None, error=None):
-        from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
+        from app.connectors.core.base.data_processor.storage_cleanup import (
+            StorageReleaseResult,
+        )
 
         helper = AsyncMock()
         helper.release_connector_storage = AsyncMock(
@@ -981,16 +1038,20 @@ class TestDeleteKBStorageCleanup:
     @pytest.mark.asyncio
     async def test_a_completed_release_clears_its_intent(self, service, mock_config_service):
         helper = self._helper()
+        mock_config_service.list_keys_in_directory = AsyncMock(side_effect=lambda prefix: [f"{prefix}r"] if "/pending/" in prefix else [])
+        mock_config_service.get_config = AsyncMock(side_effect=lambda key, *_a, **_k: {"orgId": "org1", "connectorId": "kb1", "requestedAt": 1} if "/pending/org1/" in key else None)
 
         await self._cleanup(service, helper)
 
         helper.release_connector_storage.assert_awaited_once_with("org1", "kb1")
-        mock_config_service.delete_config.assert_awaited_once_with("/services/storageRelease/pending/kb1")
+        mock_config_service.delete_config.assert_awaited_once_with("/services/storageRelease/pending/org1/kb1/r")
         helper.close.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_an_unfinished_release_keeps_its_intent_for_a_retry(self, service, mock_config_service):
-        from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
+        from app.connectors.core.base.data_processor.storage_cleanup import (
+            StorageReleaseResult,
+        )
 
         helper = self._helper(StorageReleaseResult(completed=False, failed=1))
 
@@ -998,7 +1059,7 @@ class TestDeleteKBStorageCleanup:
 
         mock_config_service.delete_config.assert_not_awaited()
         key, intent = mock_config_service.set_config.await_args.args
-        assert key == "/services/storageRelease/pending/kb1"
+        assert key == "/services/storageRelease/pending/org1/kb1/r"
         assert intent["attempts"] == 1 and intent["nextAttemptAt"] > 0
         helper.close.assert_awaited_once()
 
@@ -1028,7 +1089,8 @@ class TestDeleteKBStorageCleanup:
             mock_asyncio.create_task.call_args[0][0].close()
 
         assert calls == [
-            "/services/entityCleanup/pending/kb1", "/services/storageRelease/pending/kb1", "delete",
+            "/services/entityCleanup/pending/org1/kb1/r", "/services/storageRelease/pending/org1/kb1/r",
+            "/services/lateWriteSweep/pending/org1/kb1/r", "delete",
         ]
 
     @pytest.mark.asyncio
@@ -1434,7 +1496,7 @@ class TestRecordEditContext:
         _, refusal = await service._record_edit_context("user1", "rec1")
 
         assert (refusal or {}).get("code") == code
-        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1")
+        service.graph_provider.get_user_kb_permission.assert_awaited_once_with("kb1", "uk1", org_id="org1")
 
     @pytest.mark.asyncio
     async def test_a_record_outside_any_collection_is_not_found(self, service):
@@ -1950,7 +2012,7 @@ class TestCreateKbPermissions:
 
         assert result == failure
         assert service.graph_provider.create_kb_permissions.await_args.kwargs["user_ids"] == ["gk_u2"]
-        notified.assert_awaited_once_with("kb1", scope_org=None)  # no org bound in this test: the global bump
+        notified.assert_awaited_once_with("kb1", scope_org="org1")  # the org the package fixture binds, as a request does
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", ["ORGANIZER", "COMMENTER", "FILEORGANIZER"])
@@ -2638,11 +2700,10 @@ class TestRemoveKbPermissionException:
 
 class TestDeleteFolderException:
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.delete_folder("kb1", "f1", "user1")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_delete_fails(self, service):
@@ -2662,11 +2723,10 @@ class TestDeleteFolderException:
 
 class TestUpdateFolderException:
     @pytest.mark.asyncio
-    async def test_exception(self, service):
+    async def test_a_failed_user_read_is_a_503(self, service) -> None:
         service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=Exception("db error"))
         result = await service.updateFolder("f1", "kb1", "user1", "New Name")
-        assert result["success"] is False
-        assert result["code"] == 500
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
 
     @pytest.mark.asyncio
     async def test_user_not_found(self, service):
@@ -2741,18 +2801,18 @@ class TestUploadRecords:
     @pytest.mark.asyncio
     async def test_upload_records_to_kb(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "test.txt"}])
+        result = await service.upload_records_to_kb("kb1", "user1", "org1", [{"name": "test.txt"}], _ANY_GRANT)
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id=None
+            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id=None, granted_documents=_ANY_GRANT
         )
         assert result["success"] is True
 
     @pytest.mark.asyncio
     async def test_upload_records_to_folder(self, service):
         service._upload_records = AsyncMock(return_value={"success": True, "totalCreated": 1})
-        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "test.txt"}])
+        result = await service.upload_records_to_folder("kb1", "f1", "user1", "org1", [{"name": "test.txt"}], _ANY_GRANT)
         service._upload_records.assert_awaited_once_with(
-            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id="f1"
+            "kb1", "user1", "org1", [{"name": "test.txt"}], parent_folder_id="f1", granted_documents=_ANY_GRANT
         )
         assert result["success"] is True
 
@@ -3239,9 +3299,8 @@ class TestMoveRecord:
 
 
 # ===========================================================================
-# list_kb_records
+# get_folder_children
 # ===========================================================================
-
 
 
 class TestGetFolderChildren:
@@ -3356,43 +3415,6 @@ class TestGetKbChildrenExtended:
         assert result["code"] == 500
 
 
-class TestListKbRecordsExtended:
-    @pytest.mark.asyncio
-    async def test_exception(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_kb_records = AsyncMock(side_effect=RuntimeError("db"))
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        assert "error" in result
-        assert result["pagination"]["totalCount"] == 0
-
-
-class TestListKbRecords:
-    @pytest.mark.asyncio
-    async def test_a_failed_user_read_is_an_error_not_a_missing_user(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=RuntimeError("graph down"))
-        result = await service.list_kb_records("kb1", "user1", "org1")
-        service.graph_provider.get_user_by_user_id.assert_awaited_once_with(user_id="user1", raise_on_error=True)
-        assert result.get("code") != 404
-        assert "error" in result
-
-    @pytest.mark.asyncio
-    async def test_user_not_found(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value=None)
-        result = await service.list_kb_records("kb1", "ghost", "org1")
-        assert result["success"] is False
-        assert result["code"] == 404
-
-    @pytest.mark.asyncio
-    async def test_pagination(self, service):
-        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "uk1"})
-        service.graph_provider.list_kb_records = AsyncMock(
-            return_value=([{"id": "r1"}], 25, {"recordTypes": ["FILE"]})
-        )
-        result = await service.list_kb_records("kb1", "user1", "org1", page=2, limit=10)
-        assert result["pagination"]["page"] == 2
-        assert result["pagination"]["totalPages"] == 3
-
-
 # ===========================================================================
 # get_kb_children
 # ===========================================================================
@@ -3456,20 +3478,21 @@ class TestUploadRecordsPipeline:
     def test_build_kb_file_record_signed_url(self, service):
         record = _minimal_upload_record_dict(recordName="report.pdf", externalRecordId="ext-99")
         file_rec = {"name": "report.pdf", "mimeType": "application/pdf", "isFile": True}
-        built = service._build_kb_file_record("kb1", record, file_rec, "parent-folder", "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, "parent-folder", "http://storage:3001", org_id="org1", granted_documents=_ANY_GRANT)
         assert isinstance(built, FileRecord)
-        assert built.fetch_signed_url.endswith("/api/v1/document/internal/ext-99/download")
+        # the document comes from the grant, not from the body's externalRecordId ("ext-99")
+        assert built.fetch_signed_url.endswith("/api/v1/document/internal/ext-rec-upload-1/download")
 
     def test_build_kb_file_record_root_no_parent(self, service):
         record = _minimal_upload_record_dict()
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
-        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001", org_id="org1", granted_documents=_ANY_GRANT)
         assert built.parent_external_record_id is None
 
-    def test_build_kb_file_record_skips_signed_url_without_external_id(self, service):
-        record = _minimal_upload_record_dict(externalRecordId="")
+    def test_build_kb_file_record_skips_signed_url_without_storage_url(self, service) -> None:
+        record = _minimal_upload_record_dict()
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
-        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, None, "", org_id="org1", granted_documents=_ANY_GRANT)
         assert built.fetch_signed_url is None
 
     def test_build_kb_file_record_ignores_client_statuses_and_content_id(self, service) -> None:
@@ -3481,7 +3504,7 @@ class TestUploadRecordsPipeline:
             isInternal=True,
         )
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": False}
-        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001")
+        built = service._build_kb_file_record("kb1", record, file_rec, None, "http://storage:3001", org_id="org1", granted_documents=_ANY_GRANT)
         assert built.indexing_status == ProgressStatus.QUEUED.value
         assert built.extraction_status == ProgressStatus.NOT_STARTED.value
         assert built.virtual_record_id is None
@@ -3491,7 +3514,7 @@ class TestUploadRecordsPipeline:
         record = _minimal_upload_record_dict()
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
         built = service._build_kb_file_record(
-            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext"
+            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext", org_id="org1", granted_documents=_ANY_GRANT
         )
         assert built.uploaded_by == "u-ext"
         assert built.to_arango_base_record()["uploadedBy"] == "u-ext"
@@ -3502,7 +3525,7 @@ class TestUploadRecordsPipeline:
         record["uploadedBy"] = "attacker"
         file_rec = {"name": "root.pdf", "mimeType": "application/pdf", "isFile": True}
         built = service._build_kb_file_record(
-            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext"
+            "kb1", record, file_rec, None, "http://storage:3001", uploaded_by="u-ext", org_id="org1", granted_documents=_ANY_GRANT
         )
         assert built.uploaded_by == "u-ext"
         assert built.to_arango_base_record()["uploadedBy"] == "u-ext"
@@ -3592,7 +3615,7 @@ class TestUploadRecordsPipeline:
             "record": _minimal_upload_record_dict(recordName="a.pdf", externalRecordId="ext-a"),
             "fileRecord": {"name": "a.pdf", "mimeType": "application/pdf", "isFile": True},
         }]
-        result = await service._upload_records("kb1", "user1", "org1", files, parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", files, parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["success"] is True
         assert result["foldersCreated"] == 1
         entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
@@ -3643,7 +3666,7 @@ class TestUploadRecordsPipeline:
                     recordName="report.pdf", externalRecordId=ext_id, mimeType="application/pdf",
                 ),
                 "fileRecord": {"name": "report.pdf", "mimeType": "application/pdf", "isFile": True},
-            }], parent_folder_id=None)
+            }], parent_folder_id=None, granted_documents=_ANY_GRANT)
 
         first, second = await asyncio.gather(upload("ext-1"), upload("ext-2"))
 
@@ -3657,7 +3680,7 @@ class TestUploadRecordsPipeline:
         service.graph_provider._validate_upload_context = AsyncMock(
             return_value={"valid": False, "success": False, "code": 404, "reason": "KB not found"}
         )
-        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["valid"] is False
         service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
 
@@ -3673,7 +3696,7 @@ class TestUploadRecordsPipeline:
         })
         service.graph_provider._populate_file_destinations = MagicMock()
         service.graph_provider._generate_upload_message = MagicMock(return_value="done")
-        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["success"] is True
         assert result["totalCreated"] == 0
         service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
@@ -3681,7 +3704,7 @@ class TestUploadRecordsPipeline:
     @pytest.mark.asyncio
     async def test_upload_records_unexpected_error(self, service):
         service.graph_provider._validate_upload_context = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None)
+        result = await service._upload_records("kb1", "user1", "org1", [], parent_folder_id=None, granted_documents=_ANY_GRANT)
         assert result["success"] is False
         assert result["code"] == 500
 
@@ -3731,7 +3754,7 @@ class TestFolderDepthLimit:
         service.graph_provider.get_folder_depth = AsyncMock(return_value=KB_MAX_FOLDER_DEPTH - 2)
 
         result = await service._upload_records(
-            "kb1", "user1", "org1", [{"filePath": _nested_path(3)}], parent_folder_id="deep"
+            "kb1", "user1", "org1", [{"filePath": _nested_path(3), "record": {"_key": "k1", "recordName": "a.pdf"}}], parent_folder_id="deep", granted_documents=_ANY_GRANT
         )
 
         assert result["code"] == 400
@@ -3752,6 +3775,198 @@ class TestFolderDepthLimit:
 
         assert result["code"] == 400
         assert result["reason"] == FOLDER_DEPTH_LIMIT_REASON
+
+
+# ===========================================================================
+# Upload path segments ('.'/'..' are not folder names)
+# ===========================================================================
+
+
+class TestUploadPathSegments:
+    @pytest.mark.parametrize("path", [
+        "../../t.txt", "../t.txt", "a/../b.txt", "./t.txt", "a/./b.txt",
+        "a//b.txt", ".", "..", "/leading.txt", "a/", "a/b/",
+        # The gateway trims folder names, so a padded "." or ".." is the same folder.
+        " .. /t.txt", "a/ . /b.txt", "\t..\t/t.txt",
+        # A blank folder is refused by the gateway for create/rename too.
+        " /t.txt", "a/   /b.txt",
+    ])
+    def test_invalid_segment_detected(self, path: str) -> None:
+        assert upload_path_has_invalid_segment(path) is True
+
+    @pytest.mark.parametrize("path", [
+        "", "report.pdf", "docs/report.pdf", "a/b/c.txt",
+        "..txt", ".env", "a/..keep/b.txt", "v1.2/data.csv", ".../x.txt", "..x/.env",
+        "a.b/c.d/e.f", "...", "docs/...",
+        # Encoded or backslashed dots are literal names: nothing decodes or splits them.
+        "%2e%2e/x.txt", "%2E/x.txt", "a\\..\\b.txt",
+    ])
+    def test_legitimate_path_allowed(self, path: str) -> None:
+        assert upload_path_has_invalid_segment(path) is False
+
+    @pytest.mark.parametrize(("name", "is_dot"), [
+        (".", True), ("..", True), (" . ", True), ("\t..\n", True),
+        ("...", False), (".env", False), ("..keep", False), ("a.b", False), ("", False),
+    ])
+    def test_is_dot_folder_name(self, name: str, is_dot: bool) -> None:
+        assert is_dot_folder_name(name) is is_dot
+
+    @staticmethod
+    def _upload(path: str, key: str = "k1") -> dict:
+        return {
+            "filePath": path,
+            "record": _minimal_upload_record_dict(_key=key, id=key, recordName=path.rsplit("/", 1)[-1] or "a.pdf"),
+            "fileRecord": {"name": path.rsplit("/", 1)[-1] or "a.pdf", "mimeType": "application/pdf", "isFile": True},
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["../../t.txt", "docs/../t.txt", " .. /t.txt", "docs//t.txt"])
+    async def test_upload_with_a_bad_segment_creates_nothing(self, service, path: str) -> None:
+        service.graph_provider._validate_upload_context = AsyncMock(return_value={"valid": True})
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1", [self._upload(path)], parent_folder_id=None, granted_documents=_ANY_GRANT
+        )
+
+        assert result == {"success": False, "code": 400, "reason": UPLOAD_PATH_SEGMENT_REASON}
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_rejected_if_any_file_has_a_bad_segment(self, service) -> None:
+        service.graph_provider._validate_upload_context = AsyncMock(return_value={"valid": True})
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1",
+            [self._upload("docs/ok.txt", "k1"), self._upload("docs/../evil.txt", "k2")],
+            parent_folder_id=None, granted_documents=_ANY_GRANT,
+        )
+
+        assert result["code"] == 400
+        assert result["reason"] == UPLOAD_PATH_SEGMENT_REASON
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_with_dotted_folder_names_still_creates_them(self, service, mock_config_service) -> None:
+        """Real names with dots ("...", "a.b", "..keep") are folders like any other."""
+        mock_config_service.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://storage:3001"}})
+        gp = service.graph_provider
+        gp._validate_upload_context = AsyncMock(return_value={"valid": True, "upload_target": "kb_root"})
+        gp._analyze_upload_structure = lambda files, validation: IGraphDBProvider._analyze_upload_structure(
+            gp, files, validation
+        )
+        gp._populate_file_destinations = lambda analysis, folder_map: IGraphDBProvider._populate_file_destinations(
+            gp, analysis, folder_map
+        )
+        gp.find_folder_by_name_in_parent = AsyncMock(return_value=None)
+        gp._fetch_existing_file_names_in_parent = AsyncMock(return_value=set())
+        gp._normalize_name = lambda n: n or ""
+        gp._normalized_name_variants_lower = lambda n: [n.lower()] if n else []
+        gp._generate_upload_message = MagicMock(return_value="uploaded")
+
+        result = await service._upload_records(
+            "kb1", "user1", "org1", [self._upload(".../a.b/..keep/.env")],
+            parent_folder_id=None, granted_documents=_ANY_GRANT,
+        )
+
+        assert result["success"] is True
+        assert result["foldersCreated"] == 3
+        entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
+        assert [e.record_name for e, _ in entities] == ["...", "a.b", "..keep", ".env"]
+
+
+class TestFolderNameDotGuard:
+    """The connector refuses "." and ".." folder names itself, as the gateway does."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", [".", "..", " .. "])
+    async def test_create_in_root_refuses_a_dot_name(self, service, name: str) -> None:
+        service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
+
+        result = await service.create_folder_in_kb("kb1", name, "user1", "org1")
+
+        assert result == {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", [".", "..", " . "])
+    async def test_create_nested_refuses_a_dot_name(self, service, name: str) -> None:
+        service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
+
+        result = await service.create_nested_folder("kb1", "parent1", name, "user1", "org1")
+
+        assert result == {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+        service.processor_for_kb.return_value.on_new_records.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", [".", ".."])
+    async def test_rename_refuses_a_dot_name(self, service, name: str) -> None:
+        service._resolve_user_and_kb_access = AsyncMock(return_value=("uk1", "OWNER", None))
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
+
+        result = await service.updateFolder("folder1", "kb1", "user1", name)
+
+        assert result == {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+        service.graph_provider.validate_folder_in_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["...", ".env", "..keep"])
+    async def test_create_accepts_real_dotted_names(self, service, name: str) -> None:
+        service.graph_provider._validate_folder_creation = AsyncMock(return_value={"valid": True})
+        service.graph_provider.find_folder_by_name_in_parent = AsyncMock(return_value=None)
+
+        result = await service.create_folder_in_kb("kb1", name, "user1", "org1")
+
+        assert result["success"] is True
+        assert result["name"] == name
+
+
+# ===========================================================================
+# Uploader recorded as the creator of uploaded records
+# ===========================================================================
+
+
+def _stub_upload_pipeline(service: KnowledgeBaseService, mock_config_service: AsyncMock, validation: dict) -> None:
+    mock_config_service.get_config = AsyncMock(return_value={"storage": {"endpoint": "http://storage:3001"}})
+    gp = service.graph_provider
+    gp._validate_upload_context = AsyncMock(return_value=validation)
+    gp._analyze_upload_structure = MagicMock(return_value=_upload_analysis())
+    gp.find_folder_by_name_in_parent = AsyncMock(return_value=None)
+    gp._populate_file_destinations = MagicMock()
+    gp._fetch_existing_file_names_in_parent = AsyncMock(return_value=set())
+    gp._normalize_name = lambda n: n or ""
+    gp._normalized_name_variants_lower = lambda n: [n.lower()] if n else []
+    gp._generate_upload_message = MagicMock(return_value="uploaded")
+
+
+_UPLOAD_FILES = [{
+    "filePath": "docs/a.pdf",
+    "record": _minimal_upload_record_dict(recordName="a.pdf", externalRecordId="ext-a"),
+    "fileRecord": {"name": "a.pdf", "mimeType": "application/pdf", "isFile": True},
+}]
+
+
+class TestUploadRecordsCreator:
+    @pytest.mark.asyncio
+    async def test_uploader_is_created_by_on_files_and_new_folders(self, service, mock_config_service) -> None:
+        uploader = {"_key": "user-key-1", "userId": "user1", "orgId": "org1",
+                    "email": "ann@acme.com", "fullName": "Ann Uploader"}
+        _stub_upload_pipeline(service, mock_config_service, {"valid": True, "user": uploader, "user_key": "user-key-1"})
+
+        await service._upload_records("kb1", "user1", "org1", [dict(f) for f in _UPLOAD_FILES], parent_folder_id=None, granted_documents=_ANY_GRANT)
+
+        entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
+        expected = SourcePerson(email="ann@acme.com", display_name="Ann Uploader")
+        assert [record.created_by for record, _ in entities] == [expected, expected]
+        assert all(record.authored_by is None for record, _ in entities)
+
+    @pytest.mark.asyncio
+    async def test_uploader_without_email_names_no_one(self, service, mock_config_service) -> None:
+        _stub_upload_pipeline(service, mock_config_service, {"valid": True, "user": {"_key": "user-key-1"}})
+
+        await service._upload_records("kb1", "user1", "org1", [dict(f) for f in _UPLOAD_FILES], parent_folder_id=None, granted_documents=_ANY_GRANT)
+
+        entities = service.processor_for_kb.return_value.on_new_records.await_args[0][0]
+        assert all(record.created_by is None for record, _ in entities)
 
 
 class TestPushedRecordFileReplace:
@@ -3783,3 +3998,26 @@ class TestPushedRecordFileReplace:
         result = await svc.update_record("u", "r", {}, file_metadata={"lastModified": 1})
         assert result["success"] is True
         processor.on_record_content_update.assert_called_once()
+
+
+class TestKeepCreator:
+    @pytest.mark.asyncio
+    async def test_a_reloaded_record_is_named_after_its_existing_creator(self, service) -> None:
+        service.graph_provider.get_record_people = AsyncMock(
+            return_value=[{"id": "u1", "name": "Ann", "email": "ann@acme.com"}],
+        )
+        record = MagicMock(id="r1", org_id="org1", created_by=None)
+
+        assert await service._keep_creator(record) is record
+
+        assert record.created_by == SourcePerson(email="ann@acme.com", display_name="Ann")
+        service.graph_provider.get_record_people.assert_awaited_once_with("r1", "org1")
+
+    @pytest.mark.asyncio
+    async def test_a_record_with_no_creator_stays_without_one(self, service) -> None:
+        service.graph_provider.get_record_people = AsyncMock(return_value=[])
+        record = MagicMock(id="r1", org_id="org1", created_by=None)
+
+        await service._keep_creator(record)
+
+        assert record.created_by is None

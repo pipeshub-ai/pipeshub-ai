@@ -11,6 +11,7 @@ import asyncpg
 import pytest
 
 from app.core import org_context
+from app.core.db.errors import ConnectionLost
 from app.services.vector_db.collection_registry import _is_collection_missing
 from app.services.vector_db.models import SearchFailureKind
 from app.services.vector_db.pgvector.catalog import Catalog
@@ -118,9 +119,9 @@ def test_a_placement_wait_of_zero_is_refused_and_a_zero_cache_time_is_allowed() 
 def test_a_misspelt_search_switch_is_refused_and_a_valid_setting_is_read() -> None:
     from app.services.vector_db.pgvector.tuning import Tuning
 
-    with pytest.raises(ValueError, match="PGVECTOR_FUSED_SEARCH"):
-        Tuning.from_dict({"fused_search": "flase"})
-    assert Tuning.from_dict({"fused_search": "off"}).fused_search is False
+    with pytest.raises(ValueError, match="PGVECTOR_VALIDATE_QUANTIZATION"):
+        Tuning.from_dict({"validate_quantization": "flase"})
+    assert Tuning.from_dict({"validate_quantization": "off"}).validate_quantization is False
     assert Tuning.from_dict({"sampler_max_per_s": "12"}).sampler_max_per_s == 12
     assert Tuning.from_dict({"sampler_max_per_s": 12.0}).sampler_max_per_s == 12
 
@@ -207,6 +208,8 @@ def test_transient_classification() -> None:
     assert classify_pg_search_error(asyncpg.QueryCanceledError()) is SearchFailureKind.TIMEOUT
     assert classify_pg_search_error(ConnectionResetError()) is SearchFailureKind.UNAVAILABLE
     assert classify_pg_search_error(asyncpg.UndefinedTableError()) is None
+    # what KernelDB.run raises for a connection it could not open or keep (57P03 while the server starts, among others)
+    assert classify_pg_search_error(ConnectionLost("cannot connect", retry_safe=True)) is SearchFailureKind.UNAVAILABLE
 
 
 # ---- capability rules ----------------------------------------------------------------------------------------------------

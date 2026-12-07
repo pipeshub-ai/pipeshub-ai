@@ -42,6 +42,7 @@ def mock_data_entities_processor() -> object:
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
     proc.on_new_records = AsyncMock()
+    proc.on_record_content_update = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
     proc.on_record_deleted = AsyncMock()
     proc.get_all_app_users = AsyncMock(return_value=[])
@@ -56,6 +57,7 @@ def mock_data_entities_processor() -> object:
     proc.get_records_by_parent = AsyncMock(return_value=[])
     proc.get_records_by_record_type = AsyncMock(return_value=[])
     proc.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())  # stored
+    proc.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     return proc
 
 

@@ -17,8 +17,10 @@ from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.sources.atlassian.core.apps import JiraDataCenterApp
 from app.connectors.sources.atlassian.jira_data_center.connector import (
-    GroupMemberships,
     JiraDataCenterConnector,
+)
+from app.ee.permission_sync.jira_data_center import (
+    GroupMemberships,
     _normalize_jira_dc_group_row,
 )
 
@@ -39,6 +41,7 @@ def _make_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_new_app_roles = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
@@ -46,6 +49,7 @@ def _make_deps():
     dep.get_all_app_users = AsyncMock(return_value=[])
 
     dsp = MagicMock()
+    dsp.transaction.return_value.__aenter__.return_value.get_sync_point = AsyncMock(return_value=None)  # nothing stored yet
     cs = MagicMock()
     cs.get_config = AsyncMock()
     return logger, dep, dsp, cs
@@ -546,20 +550,9 @@ class TestJiraDataCenterRunSyncSmoke:
 class TestJiraDataCenterModuleHelpers:
     def test_normalize_group_row(self) -> None:
         assert _normalize_jira_dc_group_row({}) is None
-        # On DC, name is the canonical group identifier; when neither
-        # groupId nor id is present, fall back to name as groupId.
-        assert _normalize_jira_dc_group_row({"name": "g"}) == {
-            "name": "g",
-            "groupId": "g",
-        }
-        assert _normalize_jira_dc_group_row({"name": "g", "groupId": "1"}) == {
-            "name": "g",
-            "groupId": "1",
-        }
-        assert _normalize_jira_dc_group_row({"name": "g", "id": "2"}) == {
-            "name": "g",
-            "groupId": "2",
-        }
+        # On DC, the name is the group's only identifier: an id in a row is not a second key.
+        for raw in ({"name": "g"}, {"name": "g", "groupId": "1"}, {"name": "g", "id": "2"}):
+            assert _normalize_jira_dc_group_row(raw) == {"name": "g", "groupId": "g"}
 
 
 # -----------------------------------------------------------------------------

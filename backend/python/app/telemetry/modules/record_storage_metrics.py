@@ -88,6 +88,20 @@ def record_retention(kind: str, outcome: str, count: int = 1) -> None:
         RETENTION.inc(kind, outcome, value=float(count))
 
 
+# job: the recovery pass (queued_sweep, stranded_republish, orphan_mapping_sweep, duplicate_reconcile, named_entity_persist_retry);
+# outcome: failed (one organisation's part failed; the later ones ran) or no_org_row (a retry row naming no organisation, cleared).
+RECOVERY_ORG_PASS = METRICS_BACKEND.counter(
+    "pipeshub_recovery_org_pass_total",
+    "Recovery passes that failed for one organisation, and retry rows with no organisation that were cleared, by job and outcome",
+    ["job", "outcome"],
+)
+
+
+def record_recovery_org_pass(job: str, outcome: str, count: int = 1) -> None:
+    if count:
+        RECOVERY_ORG_PASS.inc(job, outcome, value=float(count))
+
+
 # trigger: not_found (the gateway answered 404), signed_url (a 403 or 404 on a URL
 # signed in this call), ranged (a failed ranged download).
 # outcome: served (the mapping named a new document and it was read), unchanged
@@ -150,6 +164,32 @@ PROPERTY_PROJECTIONS = METRICS_BACKEND.counter(
 
 def record_property_projection(outcome: str) -> None:
     PROPERTY_PROJECTIONS.inc(outcome)
+
+
+# outcome: malformed (a pushed values member that does not convert), superseded (the run's bytes are not the
+# revision the record names now), unbound (the record names no pushed revision to compare with), unbound_input (the
+# run was not handed the downloaded bytes, so there is nothing to hash). Nothing is projected.
+PUSHED_PROPERTIES_REFUSED = METRICS_BACKEND.counter(
+    "pipeshub_pushed_properties_refused_total",
+    "Pushed property values an index run did not take, by reason",
+    ["outcome"],
+)
+
+
+def pushed_properties_refused(outcome: str) -> None:
+    PUSHED_PROPERTIES_REFUSED.inc(outcome)
+
+
+# outcome: skipped_live (the delete is for an earlier life of an id that is live again; its id-keyed steps were left).
+RECORD_DELETE_GUARD = METRICS_BACKEND.counter(
+    "pipeshub_record_delete_guard_total",
+    "deleteRecord events whose id-keyed cleanup was skipped because the record is live again",
+    ["outcome"],
+)
+
+
+def record_delete_guard(outcome: str) -> None:
+    RECORD_DELETE_GUARD.inc(outcome)
 
 
 PROPERTY_VALUES_DROPPED = METRICS_BACKEND.counter(

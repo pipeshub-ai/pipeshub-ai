@@ -106,7 +106,7 @@ def _node_confirms_sessions():
 
 def _sign(claims: dict, secret: str, ttl_seconds: int = 3600) -> str:
     now = int(time.time())
-    return jwt.encode({"iat": now, "exp": now + ttl_seconds, **claims}, secret, algorithm="HS256")
+    return jwt.encode({"iat": now, "sst": now * 1000, "exp": now + ttl_seconds, **claims}, secret, algorithm="HS256")
 
 
 def _node_user_action_secret(scoped_secret: str) -> str:
@@ -192,6 +192,13 @@ def test_service_token_claiming_admin_oauth_gets_no_oauth_access(client):
         SCOPED_SECRET,
     )
     assert _status(client, "/user", token) == 403
+
+
+def test_token_with_an_audience_reaches_the_same_routes(client) -> None:
+    """Node stamps /mcp tokens with an audience; their API calls pass here as before."""
+    token = _sign({**_SESSION_CLAIMS, "aud": "https://pipeshub.example.com/mcp"}, JWT_SECRET)
+    assert _status(client, "/user", token) == 200
+    assert _status(client, "/internal", token) == 403
 
 
 def test_expired_service_token_is_rejected(client):

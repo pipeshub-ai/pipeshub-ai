@@ -1,0 +1,226 @@
+{
+  "company": "Acme Corp",
+  "recordCount": 112,
+  "tools": [
+    {
+      "name": "GitHub",
+      "places": 3,
+      "records": 17
+    },
+    {
+      "name": "Jira",
+      "places": 6,
+      "records": 40
+    },
+    {
+      "name": "Slack",
+      "places": 7,
+      "records": 15
+    },
+    {
+      "name": "Google Drive",
+      "places": 11,
+      "records": 23
+    },
+    {
+      "name": "ServiceNow",
+      "places": 2,
+      "records": 6
+    },
+    {
+      "name": "Confluence",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Gmail",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Salesforce",
+      "places": 1,
+      "records": 2
+    },
+    {
+      "name": "Collections",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Zendesk",
+      "places": 1,
+      "records": 1
+    },
+    {
+      "name": "Linear",
+      "places": 2,
+      "records": 5
+    }
+  ],
+  "people": [
+    {
+      "name": "Alice Chen",
+      "title": "Senior engineer, Payments",
+      "email": "alice@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Bob Okafor",
+      "title": "Support lead",
+      "email": "bob@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Priya Natarajan",
+      "title": "Engineer, Payments",
+      "signIn": false
+    },
+    {
+      "name": "Marcus Webb",
+      "title": "Engineering manager, Payments",
+      "signIn": false
+    },
+    {
+      "name": "Dana Okafor",
+      "title": "Staff engineer, Platform",
+      "signIn": false
+    },
+    {
+      "name": "Sam Reyes",
+      "title": "Support engineer",
+      "signIn": false
+    },
+    {
+      "name": "Lena Fischer",
+      "title": "VP Sales",
+      "signIn": false
+    },
+    {
+      "name": "Omar Haddad",
+      "title": "Account executive",
+      "signIn": false
+    },
+    {
+      "name": "Nina Park",
+      "title": "Product marketing manager",
+      "signIn": false
+    },
+    {
+      "name": "Ingrid Larsen",
+      "title": "Finance controller",
+      "signIn": false
+    },
+    {
+      "name": "Tomás Rivera",
+      "title": "People partner",
+      "signIn": false
+    },
+    {
+      "name": "Gina Moretti",
+      "title": "Head of Finance Systems, Vandelay",
+      "signIn": false
+    },
+    {
+      "name": "Chioma Eze",
+      "title": "Support engineer",
+      "email": "chioma@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Lucas Moreau",
+      "title": "Support engineer, EMEA",
+      "signIn": false
+    },
+    {
+      "name": "Raj Mehta",
+      "title": "Engineering manager, Platform",
+      "email": "raj@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Priya Nair",
+      "title": "Senior site reliability engineer, Platform",
+      "signIn": false
+    },
+    {
+      "name": "Yusuf Demir",
+      "title": "Platform engineer",
+      "signIn": false
+    },
+    {
+      "name": "Grace Liu",
+      "title": "Platform engineer, observability; tech lead for Acme Flow",
+      "signIn": false
+    },
+    {
+      "name": "Tobias Weber",
+      "title": "Contract engineer, Platform (via Globus Partners)",
+      "email": "tobias@acme-demo.example",
+      "signIn": true
+    },
+    {
+      "name": "Kenji Watanabe",
+      "title": "Senior engineer, Payments (owner of svc-invoicing)",
+      "signIn": false
+    },
+    {
+      "name": "Fatima Zahra Benali",
+      "title": "Engineer, Payments",
+      "signIn": false
+    },
+    {
+      "name": "Victor Alvarez",
+      "title": "VP engineering, Globex Corporation",
+      "signIn": false
+    }
+  ],
+  "restricted": [
+    {
+      "group": "Pricing committee",
+      "records": [
+        "Enterprise pricing strategy 2026",
+        "#pricing-committee thread: 2026 enterprise pricing draft (2026-04-02)"
+      ],
+      "signInReaders": [
+        "Bob Okafor"
+      ]
+    },
+    {
+      "group": "Deal desk",
+      "records": [
+        "Deal desk decision — Northwind Traders renewal"
+      ],
+      "signInReaders": [
+        "Bob Okafor"
+      ]
+    },
+    {
+      "group": "Launch core team",
+      "records": [
+        "Next launch — embargoed brief"
+      ],
+      "signInReaders": [
+        "Alice Chen"
+      ]
+    },
+    {
+      "group": "Payments contract readers",
+      "records": [
+        "Payment processing agreement 2026"
+      ],
+      "signInReaders": [
+        "Alice Chen"
+      ]
+    },
+    {
+      "group": "People managers",
+      "records": [
+        "Compensation bands 2026"
+      ],
+      "signInReaders": [
+        "Bob Okafor"
+      ]
+    }
+  ]
+}

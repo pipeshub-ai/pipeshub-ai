@@ -1,7 +1,7 @@
 """Who gets to see a STDIO server's stderr in `app.api.routes.mcp_servers` responses."""
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,9 +15,23 @@ from app.agents.mcp.errors import (
 )
 from app.api.routes import mcp_servers
 from app.api.routes.mcp_servers import get_instance_tools, get_my_mcp_servers
+from app.utils.user_messages import action_failed
+from harness_core.mcp_hub.errors import MCPHubRefused
+from harness_core.sandbox.mcp_runner.errors import MCPRunnerRefused
+from tests.support.bound_org import bind_test_org
+from tests.unit.agents.mcp.refresh_failures import (
+    BODY_SECRET,
+    TOKEN_HOST,
+    lock_contention_error,
+    token_endpoint_error,
+)
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService, route_request
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 _STDERR = "server: EXA_API_KEY=sk-live-123 rejected"
+_UNREACHABLE_FOR_MEMBERS = "The MCP server couldn't be reached. An administrator can see the details."
 
 
 def _store() -> FakeConfigService:
@@ -43,8 +57,11 @@ async def test_tools_error_shows_stderr_to_admins_only(is_admin: bool, shows_std
         result = await get_my_mcp_servers(route_request(_store()), include_tools=True)
 
     tools_error = result["instances"][0]["toolsError"]
-    assert tools_error.startswith("Connection closed")
-    assert (_STDERR in tools_error) is shows_stderr
+    if shows_stderr:
+        assert tools_error.startswith("Connection closed")
+        assert _STDERR in tools_error
+    else:
+        assert tools_error == _UNREACHABLE_FOR_MEMBERS
 
 
 async def test_instance_tools_502_shows_nobody_the_stderr() -> None:
@@ -55,7 +72,7 @@ async def test_instance_tools_502_shows_nobody_the_stderr() -> None:
             await get_instance_tools(route_request(_store()), "inst-1")
 
     assert exc.value.status_code == 502
-    assert _STDERR not in exc.value.detail
+    assert _STDERR not in str(exc.value.detail)
 
 
 async def test_listing_without_tools_checks_the_admin_once() -> None:
@@ -140,13 +157,29 @@ async def test_a_no_auth_server_asking_for_a_sign_in_says_so_in_the_listing(fail
     assert entry["toolsErrorCode"] in {"unauthorized", "needs_permission"}
 
 
-async def test_a_rejected_token_keeps_the_servers_own_error_in_the_listing() -> None:
+async def test_a_rejected_token_on_an_org_server_is_coded_without_its_address() -> None:
     with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=_unauthorized())), \
          patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
         result = await get_my_mcp_servers(route_request(_token_store()), include_tools=True)
 
-    assert result["instances"][0]["toolsError"] == "HTTP 401"
+    assert result["instances"][0]["toolsError"] == _UNREACHABLE_FOR_MEMBERS
     assert result["instances"][0]["toolsErrorCode"] == "unauthorized"
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_the_listing_masks_the_token_a_server_echoes(is_admin: bool) -> None:
+    raw_key = "q7Rz2mXv9LpT4wKsN3bY"
+    store = _token_store()
+    store.data["/services/mcp/credentials/inst-1/admin-1"]["credentials"]["apiToken"] = raw_key
+    failure = MCPConnectionError(f"key {raw_key} has no access", stderr_tail=f"auth {raw_key} refused")
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=is_admin)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+
+    tools_error = result["instances"][0]["toolsError"]
+    assert raw_key not in tools_error
+    # A member of an org server gets only the fixed text, which has nothing to mask.
+    assert tools_error.startswith("key [REDACTED] has no access" if is_admin else _UNREACHABLE_FOR_MEMBERS)
 
 
 @pytest.mark.parametrize("failure", _ASKS_FOR_SIGN_IN)
@@ -184,3 +217,223 @@ async def test_a_healthy_listing_has_no_code() -> None:
         result = await get_my_mcp_servers(route_request(_store()), include_tools=True)
 
     assert result["instances"][0]["toolsErrorCode"] is None
+
+
+# An org server's address can carry a key in its path; members are never shown it.
+_KEYED_HOST = "mcp.keyed.example"
+_PATH_KEY = "key-in-path-SECRET123"
+_KEYED_URL = f"https://{_KEYED_HOST}/{_PATH_KEY}/mcp"
+
+
+def _keyed_store(*, scope: str = "org") -> FakeConfigService:
+    path = (
+        "/services/mcp/user-instances/org-1/admin-1/inst-1" if scope == "personal"
+        else "/services/mcp/instances/inst-1"
+    )
+    return FakeConfigService({
+        path: {
+            "_id": "inst-1", "orgId": "org-1", "createdBy": "admin-1", "name": "Keyed", "typeId": None,
+            "transport": "streamable_http", "url": _KEYED_URL, "authMode": "none", "scope": scope,
+            "isCustom": True, "createdAt": 1, "updatedAt": 1,
+        },
+    })
+
+
+_ADDRESS_NAMING_FAILURES = [
+    MCPHttpStatusError(403, f"The MCP server answered HTTP 403 at {_KEYED_URL}"),
+    MCPHttpStatusError(404, f"The MCP server answered 404 Not Found at {_KEYED_URL}. Check the URL."),
+    MCPConnectionError(f"HTTP 502 Bad Gateway from {_KEYED_URL}"),
+]
+
+
+async def _listing(store: FakeConfigService, failure: Exception, *, is_admin: bool) -> dict[str, Any]:
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=AsyncMock(side_effect=failure)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=is_admin)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+    return result["instances"][0]
+
+
+@pytest.mark.parametrize("failure", _ADDRESS_NAMING_FAILURES)
+async def test_a_member_never_sees_an_org_servers_address(failure: Exception) -> None:
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert _KEYED_HOST not in entry["toolsError"]
+    assert _PATH_KEY not in entry["toolsError"]
+    assert "url" not in entry
+    assert entry["toolsErrorCode"] == "unreachable"
+
+
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_member_still_learns_the_http_status(status: int) -> None:
+    entry = await _listing(_keyed_store(), MCPHttpStatusError(status, f"HTTP {status} at {_KEYED_URL}"), is_admin=False)
+
+    assert entry["toolsError"] == f"The MCP server answered HTTP {status}. An administrator can see the details."
+
+
+@pytest.mark.parametrize("failure", _ADDRESS_NAMING_FAILURES)
+async def test_an_admin_still_sees_the_full_text(failure: Exception) -> None:
+    entry = await _listing(_keyed_store(), failure, is_admin=True)
+
+    assert entry["toolsError"] == str(failure)
+
+
+@pytest.mark.parametrize("failure", _ADDRESS_NAMING_FAILURES)
+async def test_the_owner_of_a_personal_server_still_sees_the_full_text(failure: Exception) -> None:
+    entry = await _listing(_keyed_store(scope="personal"), failure, is_admin=False)
+
+    assert entry["toolsError"] == str(failure)
+
+
+async def test_a_member_keeps_the_blocked_url_text() -> None:
+    failure = MCPUrlBlockedError("The MCP server URL is not allowed: it must be a public http(s) URL.")
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert entry["toolsError"] == str(failure)
+    assert entry["toolsErrorCode"] == "blocked"
+
+
+async def test_a_member_is_not_told_the_host_a_proxy_refused() -> None:
+    from app.agents.mcp.url_guard import ProxyNameRefusedError
+
+    failure = ProxyNameRefusedError(f"The server name {_KEYED_HOST!r} can't be looked up on this server.")
+    entry = await _listing(_keyed_store(), failure, is_admin=False)
+
+    assert _KEYED_HOST not in entry["toolsError"]
+    assert entry["toolsError"] == _UNREACHABLE_FOR_MEMBERS
+
+
+async def test_a_member_keeps_the_insufficient_scope_text() -> None:
+    # An api_token server: on a No-authentication one, the listing asks for a sign-in instead.
+    failure = MCPInsufficientScopeError("needs repo:read. Reconnect it to grant it.", scopes=["repo:read"])
+    entry = await _listing(_token_store(), failure, is_admin=False)
+
+    assert entry["toolsError"] == str(failure)
+
+
+@pytest.fixture(autouse=True)
+def _bound_org() -> Iterator[str]:
+    """The auth middleware binds the verified token's org; these tests call the route functions directly."""
+    yield from bind_test_org("org-1")
+
+
+# A refresh the sign-in provider or another process stopped: no Reconnect, which wouldn't help.
+_RENEWAL_UNAVAILABLE = (
+    "The sign-in couldn't be renewed because this server's sign-in provider is down or busy. Try again in a few minutes."
+)
+
+
+def _oauth_store() -> FakeConfigService:
+    return FakeConfigService({
+        "/services/mcp/instances/inst-1": {
+            "_id": "inst-1", "orgId": "org-1", "createdBy": "admin-1", "name": "Jira", "typeId": None,
+            "transport": "streamable_http", "url": "https://mcp.example.com/mcp", "authMode": "oauth",
+            "isCustom": True, "createdAt": 1, "updatedAt": 1,
+        },
+        "/services/mcp/credentials/inst-1/admin-1": {
+            "isAuthenticated": True,
+            "oauthTokens": {"accessToken": "a", "refreshToken": "r", "tokenUrl": f"https://{TOKEN_HOST}/token"},
+        },
+    })
+
+
+async def _outage() -> Exception:
+    return await token_endpoint_error(503, {"error": "temporarily_unavailable", "trace": BODY_SECRET})
+
+
+async def _rate_limited() -> Exception:
+    return await token_endpoint_error(429, {"error": "slow_down", "trace": BODY_SECRET})
+
+
+_REFRESH_COULDNT_RUN = [
+    pytest.param(_outage, id="provider-503"),
+    pytest.param(_rate_limited, id="provider-429"),
+    pytest.param(lock_contention_error, id="lock-held"),
+]
+
+
+def _refresh_fails(failure: Exception) -> Any:  # noqa: ANN401
+    return patch.object(mcp_servers, "discover_tools_for_owner", new=AsyncMock(side_effect=failure))
+
+
+@pytest.mark.parametrize("make_failure", _REFRESH_COULDNT_RUN)
+async def test_the_listing_says_the_sign_in_couldnt_be_renewed(make_failure: Any) -> None:  # noqa: ANN401
+    with _refresh_fails(await make_failure()), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
+        result = await get_my_mcp_servers(route_request(_oauth_store()), include_tools=True)
+
+    entry = result["instances"][0]
+    assert entry["toolsErrorCode"] == "unreachable"
+    assert entry["toolsError"] == _RENEWAL_UNAVAILABLE
+
+
+async def test_the_listing_masks_a_token_refreshed_for_its_retry() -> None:
+    from app.agents.mcp.models import OAuthTokens
+
+    new_token = "q7Rz2mXv9LpT4wKsN3bY"
+    store = _oauth_store()
+
+    async def refresh(*_args: Any, **_kwargs: Any) -> OAuthTokens:  # noqa: ANN401
+        path = "/services/mcp/credentials/inst-1/admin-1"
+        # A new record, as the store writes it: the one the listing read keeps the old token.
+        store.data[path] = {**store.data[path], "oauthTokens": {**store.data[path]["oauthTokens"], "accessToken": new_token}}
+        return OAuthTokens(access_token=new_token)
+
+    retry_fails = MCPConnectionError(f"Couldn't reach the MCP server: proxy refused Bearer-token {new_token}")
+    listing = AsyncMock(side_effect=[MCPHttpStatusError(401), retry_fails])
+    with patch("app.agents.mcp.discovery.discover_tool_listing", new=listing), \
+         patch("app.agents.mcp.discovery.refresh_credential_record", new=AsyncMock(side_effect=refresh)), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=True)):
+        result = await get_my_mcp_servers(route_request(store), include_tools=True)
+
+    assert listing.await_count == 2
+    tools_error = result["instances"][0]["toolsError"]
+    assert new_token[:6] not in tools_error
+    assert tools_error == "Couldn't reach the MCP server: proxy refused Bearer-token [REDACTED]"
+
+
+async def test_the_listing_still_asks_for_a_reconnect_when_the_refresh_is_refused() -> None:
+    with _refresh_fails(await token_endpoint_error(400, {"error": "invalid_grant"})), \
+         patch.object(mcp_servers, "_check_user_is_admin", new=AsyncMock(return_value=False)):
+        result = await get_my_mcp_servers(route_request(_oauth_store()), include_tools=True)
+
+    entry = result["instances"][0]
+    assert entry["toolsErrorCode"] == "auth_expired"
+    assert entry["toolsError"] == "Authentication with this MCP server has expired. Reconnect it to continue."
+
+
+@pytest.mark.parametrize("make_failure", _REFRESH_COULDNT_RUN)
+async def test_instance_tools_answers_a_refresh_that_couldnt_run_as_a_server_error(make_failure: Any) -> None:  # noqa: ANN401
+    """502, as for a server error: a 409 is read as "reauthenticate" by the panel."""
+    with _refresh_fails(await make_failure()), pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_oauth_store()), "inst-1")
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"reasonCode": "unreachable", "message": action_failed("load this MCP server's tools")}
+
+
+async def test_instance_tools_still_asks_for_a_reconnect_when_the_refresh_is_refused() -> None:
+    with _refresh_fails(await token_endpoint_error(400, {"error": "invalid_grant"})), \
+         pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_oauth_store()), "inst-1")
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Authentication with this MCP server has expired. Reconnect it to continue."
+
+
+# A 502 of the tools listing names its reason (`reasonCode`): the browser tells the server's failure from ours.
+@pytest.mark.parametrize(("failure", "reason", "message"), [
+    pytest.param(MCPConnectionError("Connection closed", stderr_tail=_STDERR), "unreachable",
+                 action_failed("load this MCP server's tools"), id="server-down"),
+    pytest.param(MCPUrlBlockedError("This MCP server's address is not allowed."), "blocked",
+                 action_failed("load this MCP server's tools"), id="url-blocked"),
+    pytest.param(MCPRunnerRefused("no", reason="runner_unpinned"), "refused", "MCP runner refused: runner_unpinned",
+                 id="runner-refused"),
+    pytest.param(MCPHubRefused("no"), "refused", "MCP hub refused: mcp_hub_refused", id="hub-refused"),
+])
+async def test_instance_tools_502_names_its_reason(failure: Exception, reason: str, message: str) -> None:
+    with _refresh_fails(failure), pytest.raises(HTTPException) as exc:
+        await get_instance_tools(route_request(_store()), "inst-1")
+
+    assert exc.value.status_code == 502
+    assert exc.value.detail == {"reasonCode": reason, "message": message}
+

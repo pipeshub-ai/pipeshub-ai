@@ -1,5 +1,6 @@
 'use client';
 
+import { PromptsSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
@@ -15,10 +16,10 @@ import {
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsSaveBar } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { PromptsApi } from './api';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ============================================================
@@ -72,13 +73,13 @@ function PromptSectionCard({
             flexShrink: 0,
           }}
         >
-          <MaterialIcon name={iconName} size={20} color="var(--accent-9)" />
+          <MaterialIcon name={iconName} size={20} color="var(--accent-11)" />
         </Flex>
         <Flex direction="column" gap="1" style={{ flex: 1 }}>
           <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
             {title}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-9)', fontWeight: 300, lineHeight: '16px' }}>
+          <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300, lineHeight: '16px' }}>
             {description}
           </Text>
         </Flex>
@@ -140,7 +141,7 @@ function PromptEditor({
         style={{ resize: 'vertical' }}
       />
 
-      <Text size="1" style={{ color: 'var(--slate-10)', lineHeight: '16px', fontWeight: 300 }}>
+      <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', fontWeight: 300 }}>
         {helperText}
       </Text>
     </>
@@ -158,7 +159,7 @@ function PromptConfigCallout() {
         padding: 'var(--space-3) var(--space-4)',
       }}
     >
-       <IconButton variant="soft" size="2" style={{ flexShrink: 0, cursor: 'default', background: 'var(--slate-a2)' }} tabIndex={-1}>
+       <IconButton aria-hidden variant="soft" size="2" style={{ flexShrink: 0, cursor: 'default', background: 'var(--slate-a2)' }} tabIndex={-1}>
         <MaterialIcon name="info" size={16} color="var(--accent-11)" />
       </IconButton>
       <Flex direction="column" gap="1">
@@ -185,6 +186,7 @@ export default function PromptsPage() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   // Current editor state
@@ -211,23 +213,29 @@ export default function PromptsPage() {
   }, [isProfileInitialized, isAdmin, router]);
 
   // ── Load on mount ──────────────────────────────────────────
+  const load = useCallback(async () => {
+    setLoadError(false);
+    setIsLoading(true);
+    try {
+      const prompts = await PromptsApi.getSystemPrompts();
+      setCustomPrompt(prompts.customSystemPrompt);
+      setCustomPromptWebSearch(prompts.customSystemPromptWebSearch);
+      setCustomPromptAgent(prompts.customSystemPromptAgent);
+      setSavedPrompt(prompts.customSystemPrompt);
+      setSavedPromptWebSearch(prompts.customSystemPromptWebSearch);
+      setSavedPromptAgent(prompts.customSystemPromptAgent);
+    } catch {
+      // Editors stay hidden so a save cannot overwrite prompts that were never read.
+      setLoadError(true);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isProfileInitialized || isAdmin !== true) return;
-    const load = async () => {
-      try {
-        const prompts = await PromptsApi.getSystemPrompts();
-        setCustomPrompt(prompts.customSystemPrompt);
-        setCustomPromptWebSearch(prompts.customSystemPromptWebSearch);
-        setCustomPromptAgent(prompts.customSystemPromptAgent);
-        setSavedPrompt(prompts.customSystemPrompt);
-        setSavedPromptWebSearch(prompts.customSystemPromptWebSearch);
-        setSavedPromptAgent(prompts.customSystemPromptAgent);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    load();
-  }, [isProfileInitialized, isAdmin]);
+    void load();
+  }, [isProfileInitialized, isAdmin, load]);
 
   // ── Handlers ───────────────────────────────────────────────
   // "Reset to Default" means removing the org override entirely — an empty
@@ -262,11 +270,13 @@ export default function PromptsPage() {
         title: t('workspace.prompts.toasts.saved'),
         description: t('workspace.prompts.toasts.savedDescription'),
       });
-    } catch {
+    } catch (err: unknown) {
+      if (isUntoldFailure(err)) return;
+      // Our own toast replaces the API client's, so it carries the server's reason and reference, with Try again.
       addToast({
         variant: 'error',
         title: t('workspace.prompts.toasts.saveError'),
-        description: t('workspace.prompts.toasts.saveErrorDescription'),
+        description: describeFailure(err, t('errorToast.somethingWentWrongDescription')),
         action: { label: t('action.tryAgain'), onClick: handleSave },
       });
     } finally {
@@ -292,8 +302,19 @@ export default function PromptsPage() {
   // ── Loading state ──────────────────────────────────────────
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
+      <PromptsSkeleton />
+    );
+  }
+
+  if (loadError) {
+    return (
+      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', width: '100%' }}>
+        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          {t('workspace.prompts.loadError.title')}
+        </Text>
+        <Button variant="outline" color="gray" size="2" onClick={() => void load()}>
+          {t('action.tryAgain')}
+        </Button>
       </Flex>
     );
   }
@@ -309,7 +330,7 @@ export default function PromptsPage() {
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.prompts.customInstructionsTitle')}
             </Heading>
-            <Text size="2" style={{ color: 'var(--slate-10)', marginTop: 4, display: 'block' }}>
+            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 4, display: 'block' }}>
               {t('workspace.prompts.customInstructionsDescription')}
             </Text>
           </Box>
@@ -337,7 +358,7 @@ export default function PromptsPage() {
             borderRadius: 'var(--radius-1)',
           }}
         >
-          <IconButton variant="soft" size="2" style={{ flexShrink: 0, cursor: 'default', background: 'var(--slate-a3)' }} tabIndex={-1}>
+          <IconButton aria-hidden variant="soft" size="2" style={{ flexShrink: 0, cursor: 'default', background: 'var(--slate-a3)' }} tabIndex={-1}>
             <MaterialIcon name="info" size={16} color="var(--slate-11)" />
           </IconButton>
           <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px', fontWeight: 300 }}>

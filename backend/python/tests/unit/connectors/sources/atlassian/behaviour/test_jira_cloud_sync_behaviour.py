@@ -5,6 +5,7 @@ request is answered by an in-memory stub and our databases are in-memory fakes.
 Retry waits are recorded rather than slept (see conftest ``backoff_sleeps``).
 """
 
+import contextlib
 import json
 import logging
 from collections.abc import Callable, Iterator
@@ -37,7 +38,10 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.sources.atlassian.core.read_outcome import StoredAccessReadError
-from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
+from app.connectors.sources.atlassian.jira_cloud.connector import (
+    IncompleteSyncError,
+    JiraConnector,
+)
 from app.connectors.utils.record_ids import new_record_id
 from app.models.entities import (
     FileRecord,
@@ -83,17 +87,25 @@ class IssueSearch:
 
     def __init__(self) -> None:
         self.pages: dict[tuple[str, Optional[str]], Any] = {}
+        self.issues_by_id: dict[str, dict[str, Any]] = {}
         self.bodies: list[dict[str, Any]] = []
         self.tokens: list[str] = []
 
     def add(self, project_key: str, token: Optional[str], response: object) -> None:
         self.pages[(project_key, token)] = response
+        for page in response if isinstance(response, list) else [response]:
+            for found in page.get("issues", []) if isinstance(page, dict) else []:
+                self.issues_by_id[str(found.get("id"))] = found
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.bodies.append(body)
         self.tokens.append(bearer(request))
         key = body["jql"].split('project = "')[1].split('"')[0]
+        if "id in (" in body["jql"]:
+            # As Jira does: only the named issues, as last queued for the project, without using up its pages.
+            ids = {i.strip() for i in body["jql"].split("id in (")[1].split(")")[0].split(",")}
+            return json_response({"issues": [i for i in self.issues_by_id.values() if str(i.get("id")) in ids]})
         if "parent in (" in body["jql"]:
             # As Jira does: only the children of the named issues, without using up the
             # pages queued for the project's own search.
@@ -318,7 +330,11 @@ class TestRateLimits:
         eng_attempts = [b for b in search.bodies if '"ENG"' in b["jql"]]
         assert len(eng_attempts) == 4, "gives up after the retry cap"
         assert len(backoff_sleeps) == 3 and all(0 < s <= 60 for s in backoff_sleeps)
-        assert checkpoints.values_for("project_ENG") is None
+        # No cursor is saved, so the next sync reads the project from the start; the holders it could not read are
+        # marked unknown before the walk.
+        saved = checkpoints.values_for("project_ENG")
+        assert saved["last_sync_time"] is None and saved["last_issue_updated"] is None
+        assert saved["browse_holders"] == "?"
 
     async def test_a_failure_part_way_resumes_from_the_last_saved_page(self, api, db, checkpoints, search) -> None:
         search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000")], "nextPageToken": "T2"})
@@ -382,8 +398,15 @@ class SiteDb(CloudRecordsDb):
         for role, members in roles:
             self.app_roles[role.source_role_id] = list(members)
 
+    async def open_app_to_org_team(self, connector_id: str) -> None:
+        self.team_gate_open = True
+
+    async def withdraw_team_app_edge(self, connector_id: str) -> None:
+        self.team_gate_open = False
+
     async def get_nodes_by_filters(
-        self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None
+        self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None, *,
+        raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         """The stored project and role nodes, with the fields the connector asks for."""
         if collection == "roles":
@@ -407,6 +430,9 @@ def stub_site(api: AtlassianApiStub) -> None:
         {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs", "value": "grp-dev"}},
     ]})
     api.on("GET", f"{JIRA}/project/ENG/role", {"Developers": f"{SITE}{JIRA}/project/ENG/role/10002"})
+    # Jira product access: one role, granted through one group (whose members the group/member route answers).
+    api.on("GET", f"{JIRA}/applicationrole", json_response([{"key": "jira-software", "groupDetails": [
+        {"groupId": "grp-sw", "name": "jira-software-users"}]}]))
     api.on("GET", f"{JIRA}/project/ENG/role/10002", {
         "name": "Developers", "actors": [{"type": "atlassian-group-role-actor", "name": "devs", "groupId": "grp-dev"}],
     })
@@ -1040,6 +1066,26 @@ class TestUnfinishedUserRead:
         assert after["lead"] == []
         assert ("EntityType.USER", "bo@acme.com") not in after["project"]
 
+    async def test_a_short_read_that_shows_a_user_deactivated_withdraws_them(self, api, site_db, checkpoints, search) -> None:
+        """Absence from a list cut short says nothing, but a row marked inactive does: Bo is withdrawn with his own
+        grants, so a later read listing him active again finds him newly listed and reads his issues again."""
+        self._stub_bo_everywhere(api)
+        self._second_page(api, lambda: json_response([person("acc-bo", "bo@acme.com")]))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        bo_inactive = {**person("acc-bo", "bo@acme.com"), "active": False}
+
+        def users(request: httpx.Request) -> httpx.Response:
+            if AtlassianApiStub.query(request).get("startAt") == "0":
+                return json_response([bo_inactive, *self.FIRST_PAGE[:49]])
+            return json_response({"errorMessages": ["expired"]}, status=401)
+
+        api.on("GET", f"{JIRA}/users/search", users)
+        await connector.run_sync()
+        assert connector._user_read_unfinished is True
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-bo"]
+
     async def test_a_user_list_refused_from_the_first_page_fails_closed(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
         self._second_page(api, lambda: json_response([person("acc-bo", "bo@acme.com")]))
@@ -1052,6 +1098,8 @@ class TestUnfinishedUserRead:
         await connector.run_sync()
 
         assert saved_members(site_db, "grp-dev") == []
+        # A refused list says nothing about who left Jira: nobody is withdrawn, nor loses their own grants.
+        assert site_db.withdrawn_users == []
 
     async def test_a_first_sync_with_a_short_user_read_saves_what_was_read(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
@@ -1678,22 +1726,28 @@ class TestUnfinishedUserRead:
         graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
         assert sorted(site_db.kept_records) == stored, "the project's stored records are noted as seen"
 
-    @pytest.mark.parametrize(("status", "complete"), [(500, False), (400, True), (404, True)])
-    async def test_a_full_sync_whose_issue_search_fails_is_classed_by_its_status(
-        self, api, site_db, checkpoints, search, status, complete
+    @pytest.mark.parametrize(("status", "kept"), [(500, True), (400, False), (404, False)])
+    async def test_a_full_sync_whose_issue_search_fails_keeps_the_records_only_when_the_read_may_pass(
+        self, api, site_db, checkpoints, search, status, kept
     ) -> None:
         self._stub_bo_everywhere(api)
         self._second_page(api, lambda: json_response([person("acc-bo", "bo@acme.com")]))
         search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000")]})
         connector, _ = await ready_connector(site_db, checkpoints)
         await connector.run_sync()
+        stored = sorted(r.id for r in site_db.records.values() if r.external_record_group_id == "10000")
 
         checkpoints.sync_points.clear()
         search.add("ENG", None, json_response({"errorMessages": ["no"]}, status=status))
-        await run_full_sync(connector, site_db)
+        if status == 500:
+            # The run fails, but the removal after it still runs: the project's records are noted as seen.
+            with pytest.raises(IncompleteSyncError):
+                await run_full_sync(connector, site_db)
+        else:
+            await run_full_sync(connector, site_db)
 
-        assert connector.full_sync_coverage().complete is complete
-        assert site_db.kept_records == [], "only a refusal keeps the records"
+        assert connector.full_sync_coverage().complete is True
+        assert (sorted(site_db.kept_records) == stored) if kept else (site_db.kept_records == [])
 
     def test_the_connector_class_keeps_its_registration(self) -> None:
         # The helpers live in the same module; the builder decorator must still land on the connector.
@@ -1741,6 +1795,33 @@ class TestUnreadApplicationRoles:
 
         assert acl(site_db) == before
         assert "1" in tickets(site_db), "the project's issues are still synced"
+
+    @pytest.mark.parametrize("answer", [
+        pytest.param(json_response({"errorMessages": ["busy"]}, status=503), id="roles unread"),
+        pytest.param(json_response({"errorMessages": ["no"]}, status=403), id="roles refused"),
+    ])
+    async def test_while_product_access_is_unknown_no_new_account_is_linked_and_none_is_withdrawn(
+        self, api, site_db, checkpoints, search, answer,
+    ) -> None:
+        """Bo joins the site while the application roles cannot be read: Jira may not license him, so he is not
+        linked (and reads nothing); Ana, linked before, keeps the connector; nobody is withdrawn as unlicensed."""
+        stub_site(api)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert [u.source_user_id for u in site_db.app_users] == ["acc-ana"]
+
+        two_users(api)
+        api.on("GET", f"{JIRA}/group/member", {"values": [{"accountId": "acc-ana"}, {"accountId": "acc-bo"}], "isLast": True})
+        api.on("GET", f"{JIRA}/applicationrole", answer)
+        await connector.run_sync()
+
+        assert "acc-bo" not in {u.source_user_id for u in site_db.app_users}
+        assert site_db.withdrawn_users == []
+
+        api.on("GET", f"{JIRA}/applicationrole", json_response([{"key": "jira-software", "groupDetails": [
+            {"groupId": "grp-sw", "name": "jira-software-users"}]}]))
+        await connector.run_sync()
+        assert "acc-bo" in {u.source_user_id for u in site_db.app_users}, "linked once his product access is read"
 
     async def test_an_unread_application_role_list_still_updates_projects_that_do_not_use_one(
         self, api, site_db, checkpoints, search
@@ -1990,6 +2071,11 @@ def commented(num: int, updated: str, comments: list[dict[str, Any]], *, total: 
     return ticket
 
 
+def under(db: CloudRecordsDb, external_id: str) -> str | None:
+    """The external id of the record a stored record is filed under."""
+    return db.records[external_id].parent_external_record_id
+
+
 def jira_has_comments(api: AtlassianApiStub, num: int, comments: list[dict[str, Any]]) -> None:
     """The comment listing of an issue, and its rendered description."""
     api.on("GET", f"{JIRA}/issue/{num}/comment", {"comments": comments, "total": len(comments)})
@@ -2032,7 +2118,10 @@ class TestRestrictedComments:
         assert "ROOT CAUSE" not in served, "a comment for Administrators only is served to every reader of the issue"
         assert "INTERNAL" not in served, "an internal note is served to every reader of the issue"
 
-    async def test_a_file_attached_in_a_restricted_comment_gets_no_record(self, api, db, checkpoints, search) -> None:
+    async def test_a_file_attached_in_a_restricted_comment_is_filed_under_that_comment(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """Jira shows it only to those who can read the comment (JRACLOUD-80445)."""
         comments = [comment("c1", "see the figures", file=SALARIES, **ADMINS_ONLY)]
         search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", comments)]})
         jira_has_comments(api, 1, comments)
@@ -2040,9 +2129,9 @@ class TestRestrictedComments:
 
         await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
 
-        assert "1" in tickets(db)
-        assert "attachment_901" not in db.records, "readable by fewer people than the issue"
-        assert "attachment_902" in db.records, "a file attached to the issue itself stays"
+        assert "1" in tickets(db) and "comment_c1" in db.records
+        assert under(db, "attachment_901") == "comment_c1", "readable by those who read the comment, not the whole issue"
+        assert under(db, "attachment_902") == "1", "a file attached to the issue itself stays on the issue"
 
     async def test_an_issue_without_restricted_comments_costs_no_extra_request(self, api, db, checkpoints, search) -> None:
         search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [comment("c1", "figures", file=SALARIES)])]})
@@ -2066,7 +2155,9 @@ class TestRestrictedComments:
 
         assert "attachment_901" in db.records
 
-    async def test_a_file_stored_before_its_comment_was_restricted_is_removed(self, api, db, checkpoints, search) -> None:
+    async def test_a_file_stored_before_its_comment_was_restricted_moves_under_that_comment(
+        self, api, db, checkpoints, search
+    ) -> None:
         restricted = [comment("c1", "figures", file=SALARIES, **ADMINS_ONLY)]
         search.add("ENG", None, [
             {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [comment("c1", "figures", file=SALARIES)])]},
@@ -2075,11 +2166,13 @@ class TestRestrictedComments:
         jira_has_comments(api, 1, restricted)
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
-        assert "attachment_901" in db.records
+        stored_id = db.records["attachment_901"].id
+        assert under(db, "attachment_901") == "1"
 
         await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
 
-        assert "attachment_901" not in db.records and "attachment_902" in db.records
+        assert under(db, "attachment_901") == "comment_c1" and db.records["attachment_901"].id == stored_id
+        assert under(db, "attachment_902") == "1"
 
     async def test_a_restricted_comment_the_search_did_not_embed_is_still_read(self, api, db, checkpoints, search) -> None:
         restricted = comment("c1", "figures", file=SALARIES, **ADMINS_ONLY)
@@ -2092,7 +2185,7 @@ class TestRestrictedComments:
 
         (listing_call,) = api.calls("GET", f"{JIRA}/issue/1/comment")
         assert AtlassianApiStub.query(listing_call)["expand"] == "renderedBody"
-        assert "attachment_901" not in db.records and "attachment_902" in db.records
+        assert under(db, "attachment_901") == "comment_c1" and under(db, "attachment_902") == "1"
 
     async def test_comments_that_cannot_be_read_leave_the_attachments_as_they_are(self, api, db, checkpoints, search) -> None:
         search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [comment("c2", "thanks")], total=2)]})
@@ -2105,6 +2198,128 @@ class TestRestrictedComments:
         assert "attachment_901" not in db.records and "attachment_902" not in db.records, (
             "no attachment is given a record while it is unknown which of them a restricted comment holds"
         )
+
+    async def test_an_issue_whose_comments_could_not_be_read_is_read_again_by_the_next_sync_though_the_cursor_passed_it(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """The comment list fails, so the restricted comment has no record and the issue is left to retry. The next incremental
+        sync's search starts after the issue's `updated` (the cursor moved past it), yet the issue is read again by id and its
+        restricted comment gets its record; once it does, nothing is left to retry."""
+        restricted = comment("c1", "figures", visibility={"type": "group", "value": "admins", "identifier": "g-admins"})
+        latest = comment("c2", "thanks")
+        search.add("ENG", None, [{"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [latest], total=2)]}, {"issues": []}])
+        api.on("GET", f"{JIRA}/issue/1/comment", json_response({"errorMessages": ["boom"]}, status=500))
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert "comment_c1" not in db.records and "1" in tickets(db)
+
+        jira_has_comments(api, 1, [restricted, latest])
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert "comment_c1" in db.records, "the issue is read again although the incremental search no longer lists it"
+        assert any("id in (1)" in b["jql"] for b in search.bodies)
+        reads = len(search.bodies)
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert not any("id in (" in b["jql"] for b in search.bodies[reads:]), "nothing is left to retry"
+
+    async def test_an_issue_that_failed_to_build_is_read_again_by_the_next_sync_though_the_cursor_passed_it(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """Building the issue raises (the page goes on without it, and the cursor moves past it). The next incremental sync's search
+        no longer lists it, yet it is read again by id and written; then nothing is left to retry."""
+        search.add("ENG", None, [{"issues": [issue(1, "2024-05-01T10:00:00.000+0000")]}, {"issues": []}])
+        connector, _ = await ready_connector(db, checkpoints)
+        build = connector._build_records_for_issue
+        calls = {"n": 0}
+
+        async def fails_once(*args: object, **kwargs: object) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("malformed issue")
+            return await build(*args, **kwargs)
+        connector._build_records_for_issue = fails_once
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert "1" not in tickets(db)
+
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert "1" in tickets(db), "the issue is read again although the incremental search no longer lists it"
+        reads = len(search.bodies)
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert not any("id in (" in b["jql"] for b in search.bodies[reads:]), "nothing is left to retry"
+
+    async def test_an_issue_that_failed_to_build_on_a_page_that_wrote_nothing_is_saved_with_the_cursor(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """The only issue of the first page fails to build, so the page writes nothing but still moves the cursor past it; then the
+        next page's search fails and the sync stops. The issue was saved with that cursor, so the next sync reads it by id."""
+        search.add("ENG", None, [{"issues": [issue(1, "2024-05-01T10:00:00.000+0000")], "nextPageToken": "T2"}, {"issues": []}])
+        search.add("ENG", "T2", json_response({"errorMessages": ["bad request"]}, status=400))
+        connector, _ = await ready_connector(db, checkpoints)
+        build = connector._build_records_for_issue
+        calls = {"n": 0}
+
+        async def fails_once(*args: object, **kwargs: object) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("malformed issue")
+            return await build(*args, **kwargs)
+        connector._build_records_for_issue = fails_once
+        with contextlib.suppress(Exception):
+            await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert "1" not in tickets(db)
+
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert "1" in tickets(db), "the issue the cursor passed is read again by id"
+
+    async def test_an_issue_read_again_by_id_reads_its_sub_tasks_again(self, api, db, checkpoints, search) -> None:
+        """The parent failed to build, so the next sync reads it by id. Its level may be new, which Jira copies onto its sub-tasks
+        without moving their `updated`, so its stored sub-tasks are read again with it."""
+        child = issue(2, "2024-05-01T10:00:00.000+0000")
+        child["fields"]["issuetype"] = {"name": "Sub-task", "subtask": True}
+        child["fields"]["parent"] = {"id": "1", "key": "ENG-1", "fields": {"summary": "Issue 1"}}
+        search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000"), child]})
+        connector, _ = await ready_connector(db, checkpoints)
+        build = connector._build_records_for_issue
+        calls = {"n": 0}
+
+        async def fails_once(*args: object, **kwargs: object) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("malformed issue")
+            return await build(*args, **kwargs)
+        connector._build_records_for_issue = fails_once
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert "1" not in tickets(db) and "2" in tickets(db)
+        reads = len(search.bodies)
+
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        jql = [b["jql"] for b in search.bodies[reads:]]
+        replay = next(i for i, q in enumerate(jql) if "id in (1)" in q)
+        assert any("parent in (1)" in q for q in jql[replay + 1:]), "the replayed issue's sub-tasks are read again"
+
+    async def test_an_attachment_that_failed_to_build_keeps_the_issue_to_be_read_again(self, api, db, checkpoints, search) -> None:
+        """The file's record could not be built this read, so it is left out; the issue stays changed and the next sync reads it by
+        id (the incremental search no longer lists it) and writes the file."""
+        search.add("ENG", None, [{"issues": [issue(1, "2024-05-01T10:00:00.000+0000", attachments=[NOTES])]}, {"issues": []}])
+        connector, _ = await ready_connector(db, checkpoints)
+        create = connector._create_attachment_file_record
+        calls = {"n": 0}
+
+        def fails_once(*args: object, **kwargs: object) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("attachment lookup timed out")
+            return create(*args, **kwargs)
+        connector._create_attachment_file_record = fails_once
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert "1" in tickets(db) and "attachment_902" not in db.records
+
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert "attachment_902" in db.records, "the issue is read again and its file written"
 
     async def test_opening_an_issue_does_not_offer_a_file_from_a_restricted_comment(self, api, db, checkpoints, search) -> None:
         search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000")]})
@@ -2143,7 +2358,6 @@ def titles(connector: JiraConnector) -> list[str]:
 class TestWhatASyncKeptAsStored:
     # A kept project access or a short user read is noted as seen instead (see TestUnfinishedUserRead).
     @pytest.mark.parametrize("break_jira", [
-        pytest.param(lambda api, search: search.add("ENG", None, json_response({"errorMessages": ["boom"]}, status=500)), id="an-issue-read-failed"),
         pytest.param(lambda api, search: groups_in_two_pages(api, json_response({}, status=503)), id="the-group-list-was-cut-short"),
         pytest.param(lambda api, search: api.on("GET", f"{JIRA}/project/ENG/role/10002", json_response({}, status=500)), id="a-role-read-failed"),
     ])
@@ -2574,3 +2788,1008 @@ class TestAttachmentMetByTwoWritersAtOnce:
             ).id
 
         assert await new_id() == await new_id() == new_record_id(CONNECTOR_ID, "attachment_902")
+
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+def _access_reads(api: AtlassianApiStub, *parts: str) -> list[str]:
+    return sorted({r.url.path for r in api.requests if any(part in r.url.path for part in parts)})
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the connector still syncs the content, and reads no access from the source."""
+
+    async def test_a_gated_sync_stores_the_issues_and_reads_no_access_from_jira(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        search.add("ENG", None, {"issues": [issue(1, "2024-05-01T10:00:00.000+0000")]})
+        site_db.skips_permission_writes = _no_licence
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        assert len(tickets(site_db)) == 1
+        assert acl(site_db) == [], "the project carries no grant of its own"
+        assert site_db.user_groups == [] and site_db.app_roles == {}
+        assert _access_reads(api, "permissionscheme", "/role", "group/bulk", "issuesecurity") == []
+
+
+def missed_by_full_sync(db: CloudRecordsDb, graph: Any, stored: dict[str, str]) -> set[str]:  # noqa: ANN401
+    """External ids of the stored records the unlink after a full sync takes the edges of: still stored,
+    neither written by the sync nor noted as kept. Nothing is unlinked when the sync reports an incomplete read."""
+    from app.config.constants.arangodb import CollectionNames
+
+    if not graph.unlink_nodes_missed_by_full_sync.await_count:
+        return set()
+    seen = graph.unlink_nodes_missed_by_full_sync.await_args.args[1][CollectionNames.RECORDS.value]
+    return {ext for ext, record_id in stored.items()
+            if ext in db.records and ext not in seen and record_id not in db.kept_records}
+
+
+def ops_issue(num: int) -> dict[str, Any]:
+    ticket = issue(num, "2024-05-01T10:00:00.000+0000", project="OPS")
+    ticket["fields"]["project"] = {"id": "10001", "key": "OPS"}
+    return ticket
+
+
+class TestAFullSyncKeepsWhatItCouldNotWrite:
+    """A full sync unlinks every stored record it neither wrote nor noted as kept. An issue still in
+    Jira that it could not write in full must keep its edges, and so must its files. OPS-8, removed
+    in Jira from a project read in full, still loses them."""
+
+    @staticmethod
+    async def _synced(
+        api, site_db, checkpoints, search, eng_1: dict[str, Any] | None = None, also: tuple[dict[str, Any], ...] = (),
+    ) -> tuple[JiraConnector, dict[str, str]]:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/project/search", {"values": [
+            {"id": "10000", "key": "ENG", "name": "Engineering"}, {"id": "10001", "key": "OPS", "name": "Operations"},
+        ], "isLast": True})
+        api.on("GET", f"{JIRA}/project/OPS/permissionscheme", {"id": 1})
+        api.on("GET", f"{JIRA}/project/OPS/role", {})
+        search.add("ENG", None, {"issues": [
+            eng_1 or commented(1, "2024-05-01T10:00:00.000+0000", []),
+            issue(2, "2024-05-01T10:00:00.000+0000"),
+            issue(3, "2024-05-01T10:00:00.000+0000"),
+            *also,
+        ]})
+        search.add("OPS", None, {"issues": [ops_issue(7), ops_issue(8)]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        stored = {ext: r.id for ext, r in site_db.records.items()}
+        assert set(stored) >= {"1", "2", "3", "7", "8", "attachment_901", "attachment_902"}
+        checkpoints.sync_points.clear()
+        site_db.kept_records.clear()
+        search.add("OPS", None, {"issues": [ops_issue(7)]})
+        return connector, stored
+
+    @staticmethod
+    def _gone_unlinked(site_db: CloudRecordsDb, missed: set[str]) -> set[str]:
+        """The issues removed in Jira that the full sync unlinked, or deleted outright."""
+        return {ext for ext in ("3", "8") if ext in missed or ext not in site_db.records}
+
+    async def test_an_issue_that_fails_to_build_keeps_itself_and_its_files(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        missed = missed_by_full_sync(site_db, graph, stored)
+        assert missed - {"3", "8"} == set(), "ENG-1 is still in Jira: it and its files keep their edges"
+        assert {"3", "8"} <= missed, "ENG-3 and OPS-8 are gone: only what the sync could not write is kept"
+        assert connector.full_sync_coverage().complete is True
+        graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+
+    async def test_an_issue_whose_comments_cannot_be_read_keeps_its_files(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [], total=60),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        api.on("GET", f"{JIRA}/issue/1/comment", json_response({"errorMessages": ["oops"]}, status=500))
+
+        graph = await run_full_sync(connector, site_db)
+
+        missed = missed_by_full_sync(site_db, graph, stored)
+        assert missed - {"3", "8"} == set(), "the files of ENG-1 are still in Jira"
+        assert {"3", "8"} <= missed, "ENG-3 and OPS-8 are gone: only what the sync could not write is kept"
+        assert connector.full_sync_coverage().complete is True
+        graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+
+    async def test_a_file_whose_record_fails_to_build_keeps_its_edges(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"attachment_901"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        missed = missed_by_full_sync(site_db, graph, stored)
+        assert missed - {"3", "8"} == set(), "salaries.txt is still on ENG-1"
+        assert {"3", "8"} <= missed, "ENG-3 and OPS-8 are gone: only what the sync could not write is kept"
+        assert connector.full_sync_coverage().complete is True
+        graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+
+    @pytest.mark.parametrize("answer", [
+        pytest.param({"warnings": ["The result set was truncated"]}, id="warned"),
+        pytest.param({"isLast": False}, id="more-without-a-token"),
+    ])
+    async def test_a_search_cut_short_keeps_the_issues_it_did_not_list(
+        self, api, site_db, checkpoints, search, answer
+    ) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [])], **answer})
+
+        graph = await run_full_sync(connector, site_db)
+
+        missed = missed_by_full_sync(site_db, graph, stored)
+        assert missed - {"3", "8"} == set(), "ENG-2 may be past where Jira stopped"
+        assert "8" in self._gone_unlinked(site_db, missed), "OPS-8 is gone from a project read in full"
+        assert "3" not in missed, "which issues Jira left out is unknown, so all of ENG stays for this sync"
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_page_token_repeated_on_an_empty_page_keeps_the_issues_it_did_not_list(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [])], "nextPageToken": "T2"})
+        search.add("ENG", "T2", {"issues": [], "isLast": False, "nextPageToken": "T2"})
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {"8"}
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_an_empty_page_with_more_but_no_token_keeps_the_issues_it_did_not_list(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [])], "nextPageToken": "T2"})
+        search.add("ENG", "T2", {"issues": [], "isLast": False})
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {"8"}
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_search_cut_short_keeps_only_its_own_project(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [])],
+                                 "warnings": ["The result set was truncated"]})
+        keeps: list[tuple[str, set[str] | None]] = []
+        keep = connector._keep_stored_records
+
+        async def spy(project_id: str, issue_ids: set[str] | None = None, **kwargs: Any) -> None:  # noqa: ANN401
+            keeps.append((project_id, issue_ids))
+            await keep(project_id, issue_ids, **kwargs)
+        connector._keep_stored_records = spy
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert keeps == [("10000", None)]
+        assert missed_by_full_sync(site_db, graph, stored) == {"8"}
+
+    async def test_a_full_sync_that_reads_everything_keeps_nothing(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert site_db.kept_records == []
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+
+    @staticmethod
+    def _restricted_eng_1(api: AtlassianApiStub) -> dict[str, Any]:
+        """ENG-1 with a comment for Administrators only, which shows salaries.txt."""
+        restricted = [comment("c1", "see the figures", file=SALARIES, **ADMINS_ONLY)]
+        jira_has_comments(api, 1, restricted)
+        return commented(1, "2024-05-01T10:00:00.000+0000", restricted)
+
+    @staticmethod
+    def _sub_task_of_eng_1() -> dict[str, Any]:
+        child = issue(9, "2024-05-01T10:00:00.000+0000")
+        child["fields"]["issuetype"] = {"name": "Sub-task", "subtask": True}
+        child["fields"]["parent"] = {"id": "1", "key": "ENG-1", "fields": {"summary": "Issue 1"}}
+        return child
+
+    async def test_restricted_comments_a_failed_comment_read_removed_stay_removed(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        eng_1 = self._restricted_eng_1(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search, eng_1=eng_1)
+        assert under(site_db, "attachment_901") == "comment_c1"
+        search.add("ENG", None, {"issues": [eng_1, issue(2, "2024-05-01T10:00:00.000+0000")]})
+        api.on("GET", f"{JIRA}/issue/1/comment", json_response({"errorMessages": ["oops"]}, status=500))
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert "comment_c1" not in site_db.records and "attachment_901" not in site_db.records
+        assert {stored["comment_c1"], stored["attachment_901"]}.isdisjoint(site_db.kept_records)
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}, "the issue's own file keeps its edges"
+
+    async def test_an_issue_that_fails_to_build_keeps_its_restricted_comment_and_the_file_under_it(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        eng_1 = self._restricted_eng_1(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search, eng_1=eng_1)
+        assert {"comment_c1", "attachment_901"} <= set(stored)
+        search.add("ENG", None, {"issues": [eng_1, issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+
+    async def test_an_attachment_fetch_that_raises_keeps_the_issues_files(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        fetch = connector._fetch_issue_attachments
+
+        async def fails_on_eng_1(issue_id: str, *args: object, **kwargs: object) -> object:
+            if str(issue_id) == "1":
+                raise RuntimeError("attachment listing failed")
+            return await fetch(issue_id, *args, **kwargs)
+        connector._fetch_issue_attachments = fails_on_eng_1
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_sub_task_removed_under_an_issue_that_fails_to_build_is_unlinked(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search, also=(self._sub_task_of_eng_1(),))
+        assert "9" in stored
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8", "9"}, "only the issue and its files are kept"
+
+    async def test_a_sub_task_still_in_jira_is_written_and_its_parent_that_fails_to_build_kept(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import CollectionNames
+
+        connector, stored = await self._synced(api, site_db, checkpoints, search, also=(self._sub_task_of_eng_1(),))
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000"), self._sub_task_of_eng_1()]})
+        site_db.fail_lookup_for = {"1"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert "9" in graph.unlink_nodes_missed_by_full_sync.await_args.args[1][CollectionNames.RECORDS.value]
+        assert stored["1"] in site_db.kept_records, "so the sub-task's edges into it stay"
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+
+    async def test_a_soft_deleted_file_under_a_kept_comment_is_kept(self, api, site_db, checkpoints, search) -> None:
+        eng_1 = self._restricted_eng_1(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search, eng_1=eng_1)
+        assert under(site_db, "attachment_901") == "comment_c1"
+        site_db.records["attachment_901"].is_deleted = True  # in the trash: a restored file must come back with its edges
+        search.add("ENG", None, {"issues": [eng_1, issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+
+        await run_full_sync(connector, site_db)
+
+        assert stored["attachment_901"] in site_db.kept_records
+
+    @staticmethod
+    def _no_security_schemes(api: AtlassianApiStub) -> None:
+        """No issue security scheme: the issues are open to their project."""
+        for key in ("ENG", "OPS"):
+            api.on("GET", f"{JIRA}/project/{key}/issuesecuritylevelscheme", json_response(
+                {"errorMessages": [f"Security level for project {key} does not exist."]}, status=404))
+
+    @staticmethod
+    def _granted(site_db: CloudRecordsDb, external_id: str) -> None:
+        from app.models.permission import EntityType, Permission, PermissionType
+
+        site_db.record_permissions[external_id] = [
+            Permission(entity_type=EntityType.USER, email="dave@example.com", type=PermissionType.READ)]
+
+    async def test_an_issue_that_fails_to_build_is_kept_closed(self, api, site_db, checkpoints, search) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        self._granted(site_db, "1")  # grants Jira may no longer give: its access was not read again
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        eng_1 = site_db.records["1"]
+        assert eng_1.access_rule == AccessRule.RESTRICTED and eng_1.rewrite_permissions is True
+        assert site_db.record_permissions["1"] == [], "no one reads it, nor its files, until a sync builds it"
+        assert eng_1.id == stored["1"], "the same record: its links stay"
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}, "it and its files keep their edges"
+
+    async def test_an_issue_closed_after_a_failed_build_keeps_its_links(self, api, site_db, checkpoints, search) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, _ = await self._synced(api, site_db, checkpoints, search)
+        site_db.records["1"].related_external_records = []  # as the scan loads it: the links are not read
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        closes: list[Any] = []
+        write = site_db.on_new_records
+
+        async def spy(records: list[tuple[Any, list[Any]]]) -> None:
+            closes.extend(r for r, _ in records if r.external_record_id == "1" and r.access_rule == AccessRule.RESTRICTED)
+            await write(records)
+        site_db.on_new_records = spy
+
+        await run_full_sync(connector, site_db)
+
+        assert len(closes) == 1
+        assert closes[0].related_external_records is None, "not read, so the processor keeps its stored link edges"
+
+    async def _owned_file_fails_its_lookup(self, api, site_db, checkpoints, search) -> tuple[JiraConnector, dict[str, str]]:
+        """ENG-1's salaries.txt, stored on the issue, is now shown only in a comment for Administrators,
+        and its record lookup fails in a full sync."""
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        assert under(site_db, "attachment_901") == "1"
+        self._granted(site_db, "attachment_901")
+        search.add("ENG", None, {"issues": [self._restricted_eng_1(api), issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"attachment_901"}
+        return connector, stored
+
+    async def test_a_file_whose_record_fails_to_build_is_kept_closed(self, api, site_db, checkpoints, search) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._owned_file_fails_its_lookup(api, site_db, checkpoints, search)
+        before = (site_db.records["1"].access_rule, list(site_db.record_permissions["1"]))
+
+        graph = await run_full_sync(connector, site_db)
+
+        salaries = site_db.records["attachment_901"]
+        assert salaries.access_rule == AccessRule.RESTRICTED and salaries.rewrite_permissions is True
+        assert site_db.record_permissions["attachment_901"] == [], "the project's readers no longer read it"
+        assert salaries.id == stored["attachment_901"] and salaries.related_external_records is None
+        assert stored["attachment_901"] in site_db.kept_records
+        assert (site_db.records["1"].access_rule, site_db.record_permissions["1"]) == before, "ENG-1 was built"
+        assert site_db.records["attachment_902"].access_rule != AccessRule.RESTRICTED, "built: it keeps its access"
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+
+    async def test_a_file_whose_record_fails_to_build_and_cannot_be_closed_is_not_kept(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._owned_file_fails_its_lookup(api, site_db, checkpoints, search)
+        write = site_db.on_new_records
+
+        async def closing_fails(records: list[tuple[Any, list[Any]]]) -> None:
+            if any(r.external_record_id == "attachment_901" and r.access_rule == AccessRule.RESTRICTED for r, _ in records):
+                raise RuntimeError("graph unavailable")
+            await write(records)
+        site_db.on_new_records = closing_fails
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert stored["attachment_901"] not in site_db.kept_records
+        assert stored["1"] in site_db.kept_records, "ENG-1 is still kept: it is read first by the next sync"
+        assert missed_by_full_sync(site_db, graph, stored) == {"attachment_901", "3", "8"}, (
+            "its access cannot be shown to match Jira, so the unlink takes its edges")
+        graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+
+    async def test_a_file_closed_after_a_failed_build_opens_again_next_sync(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._owned_file_fails_its_lookup(api, site_db, checkpoints, search)
+        await run_full_sync(connector, site_db)
+        assert site_db.records["attachment_901"].access_rule == AccessRule.RESTRICTED, "closed"
+        site_db.fail_lookup_for = set()
+
+        await connector.run_sync()  # incremental: ENG-1 is unchanged in Jira, and read first
+
+        salaries = site_db.records["attachment_901"]
+        assert salaries.access_rule != AccessRule.RESTRICTED and salaries.id == stored["attachment_901"]
+        assert under(site_db, "attachment_901") == "comment_c1", "filed under the comment that shows it"
+
+    @staticmethod
+    def _closing_fails_for(site_db: CloudRecordsDb, external_id: str) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        write = site_db.on_new_records
+
+        async def closing_fails(records: list[tuple[Any, list[Any]]]) -> None:
+            if any(r.external_record_id == external_id and r.access_rule == AccessRule.RESTRICTED for r, _ in records):
+                raise RuntimeError("graph unavailable")
+            await write(records)
+        site_db.on_new_records = closing_fails
+
+    async def test_a_search_cut_short_keeps_a_file_whose_record_fails_to_build_closed(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._owned_file_fails_its_lookup(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [self._restricted_eng_1(api)], "warnings": ["The result set was truncated"]})
+        before = (site_db.records["1"].access_rule, list(site_db.record_permissions["1"]))
+
+        graph = await run_full_sync(connector, site_db)
+
+        salaries = site_db.records["attachment_901"]
+        assert salaries.access_rule == AccessRule.RESTRICTED and salaries.source_updated_at == 0
+        assert site_db.record_permissions["attachment_901"] == [], "the project's readers no longer read it"
+        assert stored["attachment_901"] in site_db.kept_records
+        assert (site_db.records["1"].access_rule, site_db.record_permissions["1"]) == before, "ENG-1 was built"
+        assert site_db.records["attachment_902"].access_rule != AccessRule.RESTRICTED, "built: it keeps its access"
+        assert missed_by_full_sync(site_db, graph, stored) == {"8"}
+
+    async def test_a_search_cut_short_does_not_keep_a_failed_file_that_cannot_be_closed(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        connector, stored = await self._owned_file_fails_its_lookup(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [self._restricted_eng_1(api)], "warnings": ["The result set was truncated"]})
+        self._closing_fails_for(site_db, "attachment_901")
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert stored["attachment_901"] not in site_db.kept_records
+        assert missed_by_full_sync(site_db, graph, stored) == {"attachment_901", "8"}, "only the file is unlinked"
+
+    async def _comment_file_fails_its_lookup(self, api, site_db, checkpoints, search) -> tuple[JiraConnector, dict[str, str]]:
+        """salaries.txt, already filed under ENG-1's restricted comment, fails its record lookup in a full sync."""
+        eng_1 = self._restricted_eng_1(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search, eng_1=eng_1)
+        assert under(site_db, "attachment_901") == "comment_c1"
+        self._granted(site_db, "attachment_901")
+        search.add("ENG", None, {"issues": [eng_1, issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"attachment_901"}
+        return connector, stored
+
+    async def test_a_file_under_a_comment_whose_record_fails_to_build_is_kept_closed(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._comment_file_fails_its_lookup(api, site_db, checkpoints, search)
+
+        graph = await run_full_sync(connector, site_db)
+
+        salaries = site_db.records["attachment_901"]
+        assert salaries.access_rule == AccessRule.RESTRICTED and site_db.record_permissions["attachment_901"] == []
+        assert stored["attachment_901"] in site_db.kept_records
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+
+    async def test_a_file_under_a_comment_that_cannot_be_closed_is_not_kept_with_the_comment(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        connector, stored = await self._comment_file_fails_its_lookup(api, site_db, checkpoints, search)
+        self._closing_fails_for(site_db, "attachment_901")
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert stored["comment_c1"] in site_db.kept_records
+        assert stored["attachment_901"] not in site_db.kept_records
+        assert missed_by_full_sync(site_db, graph, stored) == {"attachment_901", "3", "8"}
+
+    async def test_a_file_that_fails_on_the_retry_read_and_builds_on_the_search_is_not_closed(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._owned_file_fails_its_lookup(api, site_db, checkpoints, search)
+        await run_full_sync(connector, site_db)  # ENG-1 goes on the retry list
+        site_db.kept_records.clear()
+        fetch = connector._fetch_issues_batched
+
+        async def the_search_reads_it(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if not kwargs.get("issue_ids"):  # the retry read fails it; the search after it builds it
+                site_db.fail_lookup_for = set()
+            async for batch in fetch(*args, **kwargs):
+                yield batch
+        connector._fetch_issues_batched = the_search_reads_it
+
+        await run_full_sync(connector, site_db)
+
+        salaries = site_db.records["attachment_901"]
+        assert salaries.access_rule != AccessRule.RESTRICTED, "built on the later read: not closed"
+        assert salaries.id == stored["attachment_901"] and under(site_db, "attachment_901") == "comment_c1"
+
+    async def test_an_issue_that_fails_to_build_and_cannot_be_closed_is_not_kept(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        write = site_db.on_new_records
+
+        async def closing_fails(records: list[tuple[Any, list[Any]]]) -> None:
+            if any(r.external_record_id == "1" and r.access_rule == AccessRule.RESTRICTED for r, _ in records):
+                raise RuntimeError("graph unavailable")
+            await write(records)
+        site_db.on_new_records = closing_fails
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {"1", "attachment_901", "attachment_902", "3", "8"}, (
+            "its access cannot be shown to match Jira, so the unlink takes its edges, as before the keep")
+        graph.unlink_nodes_missed_by_full_sync.assert_awaited_once()
+
+    async def test_an_issue_whose_close_is_quarantined_is_not_kept(self, api, site_db, checkpoints, search) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        unclosed = site_db.records["1"].model_copy()
+        assert unclosed.source_updated_at, "a close would change it"
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        write = site_db.on_new_records
+
+        async def schema_rejects_the_close(records: list[tuple[Any, list[Any]]]) -> None:
+            if any(r.external_record_id == "1" and r.access_rule == AccessRule.RESTRICTED for r, _ in records):
+                # The processor quarantines a write the schema refuses: nothing is stored and nothing is raised.
+                site_db.records["1"] = unclosed
+                site_db.fail_lookup_for = set()
+                site_db.quarantined.add("1")
+                return
+            await write(records)
+        site_db.on_new_records = schema_rejects_the_close
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert stored["1"] not in site_db.kept_records
+        assert missed_by_full_sync(site_db, graph, stored) == {"1", "attachment_901", "attachment_902", "3", "8"}, (
+            "still stored with its old grants, so the unlink takes its edges")
+
+    async def test_a_closed_looking_issue_with_grants_whose_close_is_quarantined_is_not_kept(
+        self, api, site_db, checkpoints, search,
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        # A leveled issue whose dependent read failed: RESTRICTED, no source time, and its level's grants.
+        unclosed = site_db.records["1"].model_copy(update={"access_rule": AccessRule.RESTRICTED, "source_updated_at": 0})
+        site_db.records["1"] = unclosed
+        self._granted(site_db, "1")
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        write = site_db.on_new_records
+
+        async def schema_rejects_the_close(records: list[tuple[Any, list[Any]]]) -> None:
+            if any(r.external_record_id == "1" and r.rewrite_permissions for r, _ in records):
+                site_db.records["1"] = unclosed
+                site_db.fail_lookup_for = set()
+                site_db.quarantined.add("1")
+                return
+            await write(records)
+        site_db.on_new_records = schema_rejects_the_close
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert site_db.record_permissions["1"], "the quarantined close left its grants"
+        assert stored["1"] not in site_db.kept_records, "reads back closed, but still has grants"
+        assert missed_by_full_sync(site_db, graph, stored) == {"1", "attachment_901", "attachment_902", "3", "8"}
+
+    async def test_an_issue_whose_close_cannot_be_read_back_is_not_kept(self, api, site_db, checkpoints, search) -> None:
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        site_db.data_store_provider.fail = True
+
+        await run_full_sync(connector, site_db)
+
+        assert stored["1"] not in site_db.kept_records, "its grants could not be read, so the close is not confirmed"
+
+    async def test_an_issue_built_this_sync_keeps_its_access(self, api, site_db, checkpoints, search) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        self._no_security_schemes(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        before = (site_db.records["1"].access_rule, list(site_db.record_permissions["1"]))
+        assert before[0] != AccessRule.RESTRICTED, "a close would change it"
+        # ENG-1 is built, but its comments cannot be read: it is kept as it is. ENG-2 fails to build.
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", [], total=60),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        api.on("GET", f"{JIRA}/issue/1/comment", json_response({"errorMessages": ["oops"]}, status=500))
+        site_db.fail_lookup_for = {"2"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert stored["1"] in site_db.kept_records, "ENG-1 is kept: its comments are read again by the next sync"
+        assert (site_db.records["1"].access_rule, site_db.record_permissions["1"]) == before, "as its build wrote it"
+        assert site_db.records["2"].access_rule == AccessRule.RESTRICTED and site_db.record_permissions["2"] == []
+        assert missed_by_full_sync(site_db, graph, stored) == {"3", "8"}
+
+    async def test_a_search_cut_short_closes_an_issue_that_fails_to_build(self, api, site_db, checkpoints, search) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        self._no_security_schemes(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        self._granted(site_db, "1")  # grants Jira may no longer give: its access was not read again
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")],
+                                 "warnings": ["The result set was truncated"]})
+        site_db.fail_lookup_for = {"1"}
+
+        graph = await run_full_sync(connector, site_db)
+
+        eng_1 = site_db.records["1"]
+        assert eng_1.access_rule == AccessRule.RESTRICTED and site_db.record_permissions["1"] == []
+        assert stored["1"] in site_db.kept_records, "closed, then kept with the rest of ENG"
+        assert site_db.records["2"].access_rule != AccessRule.RESTRICTED, "ENG-2 was built: it keeps its access"
+        assert missed_by_full_sync(site_db, graph, stored) == {"8"}, "the rest of ENG, ENG-3 too, keeps its edges"
+
+    async def test_a_search_cut_short_does_not_keep_an_issue_that_cannot_be_closed(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        from app.config.constants.arangodb import AccessRule
+
+        eng_1 = self._restricted_eng_1(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search, eng_1=eng_1)
+        assert under(site_db, "attachment_901") == "comment_c1" and under(site_db, "attachment_902") == "1"
+        search.add("ENG", None, {"issues": [eng_1, issue(2, "2024-05-01T10:00:00.000+0000")],
+                                 "warnings": ["The result set was truncated"]})
+        site_db.fail_lookup_for = {"1"}
+        write = site_db.on_new_records
+
+        async def closing_fails(records: list[tuple[Any, list[Any]]]) -> None:
+            if any(r.external_record_id == "1" and r.access_rule == AccessRule.RESTRICTED for r, _ in records):
+                raise RuntimeError("graph unavailable")
+            await write(records)
+        site_db.on_new_records = closing_fails
+
+        graph = await run_full_sync(connector, site_db)
+
+        assert missed_by_full_sync(site_db, graph, stored) == {
+            "1", "comment_c1", "attachment_901", "attachment_902", "8",
+        }, "ENG-1, its comment and their files lose their edges; the rest of ENG, ENG-3 too, is kept"
+
+    async def test_an_issue_closed_after_a_failed_build_opens_again_next_sync(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        self._no_security_schemes(api)
+        connector, stored = await self._synced(api, site_db, checkpoints, search)
+        before = (site_db.records["1"].access_rule, list(site_db.record_permissions["1"]))
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        await run_full_sync(connector, site_db)
+        assert site_db.records["1"].access_rule != before[0], "closed"
+        site_db.fail_lookup_for = set()
+
+        await connector.run_sync()  # incremental: ENG-1 is unchanged in Jira
+
+        assert (site_db.records["1"].access_rule, site_db.record_permissions["1"]) == before, "built with its access"
+        assert site_db.records["1"].id == stored["1"]
+        assert not any("1" in json.loads(point.get("issues_to_retry") or "[]")
+                       for point in checkpoints.sync_points.values()), "it leaves the retry list once written"
+
+    async def test_a_sync_that_is_not_a_full_sync_scans_nothing(self, api, site_db, checkpoints, search) -> None:
+        connector, _ = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-02T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        scanned: list[str] = []
+        scan = site_db.get_records_in_record_group
+
+        async def spy(connector_id: str, group_id: str, *args: object, **kwargs: object) -> list[Any]:
+            scanned.append(group_id)
+            return await scan(connector_id, group_id, *args, **kwargs)
+        site_db.get_records_in_record_group = spy
+
+        await connector.run_sync()
+
+        assert "10000" not in scanned and site_db.kept_records == []
+        assert any("1" in json.loads(point.get("issues_to_retry") or "[]") for point in checkpoints.sync_points.values()), \
+            "the issue is still read first by the next sync"
+
+    async def test_a_keep_whose_scan_fails_unlinks_nothing(self, api, site_db, checkpoints, search) -> None:
+        connector, _ = await self._synced(api, site_db, checkpoints, search)
+        search.add("ENG", None, {"issues": [commented(1, "2024-05-01T10:00:00.000+0000", []),
+                                            issue(2, "2024-05-01T10:00:00.000+0000")]})
+        site_db.fail_lookup_for = {"1"}
+        site_db.fail_record_scan = True
+
+        with pytest.raises(RuntimeError, match="graph unavailable"):
+            await run_full_sync(connector, site_db)  # a failed sync is not followed by the unlink
+
+
+CUSTOM_TYPE = "com.atlassian.jira.plugin.system.customfieldtypes:"
+SITE_FIELDS = [
+    {"id": "customfield_10016", "name": "Story point estimate", "custom": True,
+     "schema": {"type": "number", "custom": CUSTOM_TYPE + "float"}},
+    {"id": "customfield_10050", "name": "Support level", "custom": True,
+     "schema": {"type": "option", "custom": CUSTOM_TYPE + "select"}},
+    {"id": "customfield_10060", "name": "Notes", "custom": True, "schema": {"type": "string", "custom": CUSTOM_TYPE + "textarea"}},
+]
+KEPT = {f"{CONNECTOR_ID}/customfield_10016": 8, f"{CONNECTOR_ID}/customfield_10050": "Gold"}
+
+
+def with_custom_fields(num: int, updated: str) -> dict[str, Any]:
+    found = issue(num, updated)
+    found["fields"].update({"customfield_10016": 8, "customfield_10050": {"value": "Gold"}, "customfield_10060": "long text"})
+    return found
+
+
+class TestCustomFields:
+    """Once records store attribute values, a sync asks Jira for the site's filterable custom fields with every
+    issue and keeps their values on the ticket."""
+
+    @pytest.fixture(autouse=True)
+    def _values_written(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.models import entities
+
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+
+    async def test_a_sync_asks_for_the_custom_fields_and_the_ticket_keeps_their_values(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(SITE_FIELDS))
+        search.add("ENG", None, {"issues": [with_custom_fields(1, "2024-05-01T10:00:00.000+0000")]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        issue_searches = [b for b in search.bodies if 'project = "ENG"' in b["jql"]]
+        assert issue_searches
+        for body in issue_searches:
+            assert {"customfield_10016", "customfield_10050"} <= set(body["fields"]), "the catalog fields are asked for"
+            assert "customfield_10060" not in body["fields"], "long text is left to text search"
+            assert len(body["fields"]) == len(set(body["fields"]))
+        assert getattr(tickets(site_db)["1"], "source_attributes", None) == KEPT
+
+    async def test_a_field_list_that_cannot_be_read_keeps_the_values_a_ticket_holds(
+        self, api, site_db, checkpoints, search
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(SITE_FIELDS))
+        search.add("ENG", None, [
+            {"issues": [with_custom_fields(1, "2024-05-01T10:00:00.000+0000")]},
+            {"issues": [with_custom_fields(1, "2024-05-03T10:00:00.000+0000")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert tickets(site_db)["1"].source_attributes == KEPT
+
+        api.on("GET", f"{JIRA}/field", json_response({"errorMessages": ["down"]}, status=503))
+        await connector.run_sync()
+
+        assert tickets(site_db)["1"].version == 1, "the issue was written again"
+        assert tickets(site_db)["1"].source_attributes == KEPT, "an unread field list is not taken for empty fields"
+
+
+
+SPRINT_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
+ESTIMATE_SCHEMA = "com.pyxis.greenhopper.jira:jsw-story-points"
+FLOAT_SCHEMA = "com.atlassian.jira.plugin.system.customfieldtypes:float"
+
+
+def field_list(sprint_id: str, points_id: str, points_name: str, points_schema: str) -> list[dict[str, Any]]:
+    """GET /field as a Jira Cloud site answers it: system fields, then this site's custom ones.
+
+    Routed through ``json_response``: the stub takes a bare list as one answer per call.
+    """
+    return [
+        {"id": "summary", "key": "summary", "name": "Summary", "custom": False, "schema": {"type": "string", "system": "summary"}},
+        {"id": "labels", "key": "labels", "name": "Labels", "custom": False,
+         "schema": {"type": "array", "items": "string", "system": "labels"}},
+        {"id": "customfield_10019", "key": "customfield_10019", "name": "Rank", "custom": True,
+         "schema": {"type": "any", "custom": "com.pyxis.greenhopper.jira:gh-lexo-rank", "customId": 10019}},
+        {"id": sprint_id, "key": sprint_id, "name": "Sprint", "custom": True,
+         "schema": {"type": "array", "items": "json", "custom": SPRINT_SCHEMA, "customId": int(sprint_id.split("_")[1])}},
+        {"id": points_id, "key": points_id, "name": points_name, "custom": True,
+         "schema": {"type": "number", "custom": points_schema, "customId": int(points_id.split("_")[1])}},
+    ]
+
+
+def wont_do_issue(num: int, updated: str, sprint_id: str, points_id: str) -> dict[str, Any]:
+    """An issue closed as Won't Do, in two releases and two components, carried over from a closed sprint."""
+    ticket = issue(num, updated)
+    ticket["fields"].update({
+        "status": {"name": "Won't Do", "id": "10004", "statusCategory": {"id": 3, "key": "done", "colorName": "green", "name": "Done"}},
+        "resolution": {"id": "10001", "name": "Won't Do", "description": "This issue won't be actioned."},
+        "resolutiondate": "2026-10-29T12:00:00.000+0000",
+        "labels": ["backend", "q4-goal"],
+        "components": [{"id": "10000", "name": "API"}, {"id": "10001", "name": "Search"}],
+        "fixVersions": [
+            {"id": "10010", "name": "2.4.0", "released": False, "releaseDate": "2026-12-01"},
+            {"id": "10011", "name": "2.5.0", "released": False},
+        ],
+        sprint_id: [
+            {"id": 3, "name": "ENG Sprint 3", "state": "closed", "boardId": 1, "goal": "",
+             "startDate": "2026-10-01T09:00:00.000Z", "endDate": "2026-10-14T17:00:00.000Z",
+             "completeDate": "2026-10-14T16:30:00.000Z"},
+            {"id": 5, "name": "ENG Sprint 5", "state": "active", "boardId": 1, "goal": "Search beta",
+             "startDate": "2026-10-28T09:00:00.000Z", "endDate": "2026-11-11T17:00:00.000Z"},
+        ],
+        points_id: 5,
+    })
+    return ticket
+
+
+def plain_issue(num: int, updated: str, sprint_id: str, points_id: str) -> dict[str, Any]:
+    """An issue with none of them: Jira sends empty lists and nulls."""
+    ticket = issue(num, updated)
+    ticket["fields"].update({
+        "status": {"name": "To Do", "id": "10000", "statusCategory": {"id": 2, "key": "new", "colorName": "blue-gray", "name": "To Do"}},
+        "resolution": None, "labels": [], "components": [], "fixVersions": [], sprint_id: None, points_id: None,
+    })
+    return ticket
+
+
+class TestWorkStatusFields:
+    """State category, releases, components, labels, sprints and story points are kept from the search answer."""
+
+    @pytest.mark.parametrize(("sprint_id", "points_id", "points_name", "points_schema"), [
+        ("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA),
+        ("customfield_10104", "customfield_10106", "Story Points", FLOAT_SCHEMA),
+    ])
+    async def test_a_sync_stores_them_from_this_sites_own_fields(
+        self, api, site_db, checkpoints, search, sprint_id, points_id, points_name, points_schema
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(field_list(sprint_id, points_id, points_name, points_schema)))
+        search.add("ENG", None, {"issues": [
+            wont_do_issue(1, "2026-10-29T12:00:00.000+0000", sprint_id, points_id),
+            plain_issue(2, "2026-10-29T13:00:00.000+0000", sprint_id, points_id),
+        ]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+
+        closed, plain = tickets(site_db)["1"], tickets(site_db)["2"]
+        assert closed.state_category == "cancelled"
+        assert closed.fix_versions == ["2.4.0", "2.5.0"]
+        assert closed.components == ["API", "Search"]
+        assert closed.labels == ["backend", "q4-goal"]
+        assert closed.iterations == ["ENG Sprint 5", "ENG Sprint 3"], "the active sprint first"
+        assert closed.story_points == 5.0
+        assert closed.to_arango_record()["stateCategory"] == "cancelled"
+        assert plain.state_category == "not_started"
+        assert (plain.fix_versions, plain.components, plain.labels, plain.iterations) == ([], [], [], [])
+        assert plain.story_points is None
+
+        asked = search.bodies[0]["fields"]
+        assert {"labels", "components", "fixVersions", "resolution", sprint_id, points_id} <= set(asked)
+        assert "*all" not in asked and "customfield_10019" not in asked
+
+    async def test_the_field_list_is_read_once_per_run_however_many_issues(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)))
+        search.add("ENG", None, {"issues": [
+            plain_issue(n, f"2026-10-29T1{n}:00:00.000+0000", "customfield_10020", "customfield_10016") for n in range(1, 5)
+        ], "nextPageToken": "T2"})
+        search.add("ENG", "T2", {"issues": [plain_issue(5, "2026-10-29T15:00:00.000+0000", "customfield_10020", "customfield_10016")]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        assert len(tickets(site_db)) == 5
+        assert len(api.calls("GET", f"{JIRA}/field")) == 2, "one read per run, none per issue or page"
+        assert not [r for r in api.requests if r.url.path.startswith(f"{JIRA}/issue/")], "no issue is read on its own"
+
+    async def test_a_sprint_or_estimate_change_is_saved_on_the_next_sync(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{JIRA}/field", json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)))
+        search.add("ENG", None, [
+            {"issues": [plain_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [wont_do_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+        ])
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._discover_work_field_ids()
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+        assert db.records["1"].iterations == []
+
+        await connector._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        (updated,) = db.content_updates
+        assert updated.version == 1
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].fix_versions == ["2.4.0", "2.5.0"]
+        assert db.records["1"].state_category == "cancelled"
+
+    async def test_an_unreadable_field_list_keeps_the_stored_sprints_and_points(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        edited = plain_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")
+        edited["fields"]["labels"] = ["triaged"]
+        search.add("ENG", None, [
+            {"issues": [wont_do_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [edited]},
+        ])
+        first, _ = await ready_connector(db, checkpoints)
+        await first._discover_work_field_ids()
+        await first._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        second, _ = await ready_connector(db, checkpoints)
+        await second._discover_work_field_ids()
+        await second._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert second._work_field_ids is None
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"], "unknown is not empty"
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].labels == ["triaged"], "fields the search returned are still saved"
+
+    async def test_a_stored_ticket_the_typed_read_cannot_build_is_not_overwritten(
+        self, api, db, checkpoints, search,
+    ) -> None:
+        """The sprint field is unread, so the stored ticket must supply the sprints and points; the store answers None
+        for a ticket it cannot build. Written anyway, the update would clear them: the issue waits for a later read."""
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        edited = plain_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")
+        edited["fields"]["labels"] = ["triaged"]
+        search.add("ENG", None, [
+            {"issues": [wont_do_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [edited]},
+        ])
+        first, _ = await ready_connector(db, checkpoints)
+        await first._discover_work_field_ids()
+        await first._sync_all_project_issues([project("ENG", "10000")], [], None)
+        db.typed_unbuildable.add("1")
+
+        second, _ = await ready_connector(db, checkpoints)
+        await second._discover_work_field_ids()
+        await second._sync_all_project_issues([project("ENG", "10000")], [], None)
+
+        assert db.records["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert db.records["1"].story_points == 5.0
+        assert db.records["1"].labels != ["triaged"], "the write waits until the stored ticket can be read"
+
+    async def test_a_field_created_between_runs_is_read_by_the_next_run(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        without_points = [f for f in field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)
+                          if f["id"] != "customfield_10016"]
+        api.on("GET", f"{JIRA}/field", [
+            json_response(without_points),
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+        ])
+        search.add("ENG", None, [
+            {"issues": [plain_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [wont_do_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        assert "customfield_10016" not in search.bodies[0]["fields"]
+
+        await connector.run_sync()
+
+        assert "customfield_10016" in search.bodies[-1]["fields"], "the same connector instance reads the new field"
+        assert tickets(site_db)["1"].story_points == 5.0
+
+    async def test_a_failed_read_keeps_the_last_good_field_list(self, api, site_db, checkpoints, search) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/field", [
+            json_response(field_list("customfield_10020", "customfield_10016", "Story point estimate", ESTIMATE_SCHEMA)),
+            json_response({"errorMessages": ["Internal server error"]}, status=500),
+        ])
+        search.add("ENG", None, [
+            {"issues": [plain_issue(1, "2026-10-29T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+            {"issues": [wont_do_issue(1, "2026-10-30T12:00:00.000+0000", "customfield_10020", "customfield_10016")]},
+        ])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        await connector.run_sync()
+
+        assert len(api.calls("GET", f"{JIRA}/field")) == 2
+        assert {"customfield_10020", "customfield_10016"} <= set(search.bodies[-1]["fields"])
+        assert tickets(site_db)["1"].iterations == ["ENG Sprint 5", "ENG Sprint 3"]
+        assert tickets(site_db)["1"].story_points == 5.0

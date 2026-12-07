@@ -780,6 +780,17 @@ class TestSqlToolConnectorAccess:
         impl.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_failed_access_check_keeps_the_graph_error_out_of_the_tool_result(self) -> None:
+        """The tool result goes to the model; the graph's text (host, query, values) must not."""
+        secret = "neo4j://graph-db.internal.example:7687 MATCH (u:User {id: 'gk-7f3a9c'})"
+        factory = _reachable()
+        factory["graph_provider"].get_user_by_user_id = AsyncMock(side_effect=ConnectionError(secret))
+        result, impl = await self._call(**factory)
+        assert result["ok"] is False and "Query execution failed" in result["error"]
+        assert secret not in result["error"] and "graph-db.internal" not in result["error"]
+        impl.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_connector_of_another_org_is_refused(self) -> None:
         factory = _reachable(app_org="org-2")
         result, impl = await self._call(**factory)
@@ -873,6 +884,16 @@ class TestCreateExecuteQueryTool:
 
         assert result["ok"] is False
         assert "unexpected" in result["error"]
+
+class TestTheFullResultRows:
+    """The tool hands a query's full result rows to the edition's hook (``SqlExtension``). These run with the
+    default one, whichever this build installs: a CSV of the rows is exported in the background."""
+
+    @pytest.fixture(autouse=True)
+    def _default_sql_extension(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.agents.sql_extension import default_sql_extension
+
+        monkeypatch.setattr("app.edition_services.sql_extension", default_sql_extension)
 
     @pytest.mark.asyncio
     async def test_csv_export_registered_when_prerequisites_met(self):
@@ -1050,6 +1071,53 @@ class TestCreateExecuteQueryTool:
             })
 
         mock_register.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_csv_export_is_stamped_with_the_turn_run_id(self) -> None:
+        from app.utils.execute_query import create_execute_query_tool
+
+        impl = {"ok": True, "markdown_result": "|x|", "row_count": 1, "column_count": 1,
+                "raw_columns": ["x"], "raw_rows": [(1,)]}
+        with patch("app.utils.execute_query._execute_query_impl", new_callable=AsyncMock, return_value=impl), \
+                patch("app.utils.execute_query.register_task") as register, \
+                patch("app.sandbox.artifact_upload.save_query_result_csv", new_callable=AsyncMock) as save:
+            tool = create_execute_query_tool(
+                config_service=MagicMock(), conversation_id="conv-1", blob_store=MagicMock(),
+                run_id="run-9", **_reachable(),
+            )
+            result = await tool.ainvoke({"query": "SELECT 1", "source_name": "PostgreSQL", "connector_id": "conn-1"})
+            await register.call_args[0][1]
+
+        assert save.await_args.kwargs["run_id"] == "run-9"
+        assert "result_artifact" not in result
+
+    @pytest.mark.asyncio
+    async def test_the_rows_and_the_turn_go_to_the_editions_hook(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.modules.agents.sql_extension import SqlExtension
+        from app.utils.execute_query import create_execute_query_tool
+
+        kept: list[dict] = []
+
+        class _Recording(SqlExtension):
+            async def keep_query_result(self, result: dict, **kwargs: object) -> None:
+                kept.append(kwargs)
+                result["kept"] = True
+
+        monkeypatch.setattr("app.edition_services.sql_extension", lambda: _Recording())
+        impl = {"ok": True, "markdown_result": "|x|", "row_count": 1, "column_count": 1,
+                "raw_columns": ["x"], "raw_rows": [(1,)]}
+        with patch("app.utils.execute_query._execute_query_impl", new_callable=AsyncMock, return_value=impl):
+            tool = create_execute_query_tool(
+                config_service=MagicMock(), conversation_id="conv-1", run_id="run-9",
+                artifact_owner_user_id="u-bob", **_reachable(),
+            )
+            result = await tool.ainvoke({"query": "SELECT 1", "source_name": "PostgreSQL", "connector_id": "conn-1"})
+
+        (call,) = kept
+        assert (call["columns"], call["rows"], call["run_id"]) == (["x"], [(1,)], "run-9")
+        assert (call["user_id"], call["artifact_owner_user_id"], call["source_name"]) == ("u1", "u-bob", "PostgreSQL")
+        assert result["kept"] is True
+        assert "raw_columns" not in result and "raw_rows" not in result
 
 
 class TestExecuteQueryToolConnectorAllowlist:
@@ -1467,3 +1535,78 @@ async def test_a_database_timeout_is_a_tool_error() -> None:
     ):
         out = await eq._execute_postgres_query("SELECT pg_sleep(999)", MagicMock(), "c")
     assert out["ok"] is False and f"up to {SQL_QUERY_TIMEOUT_S}s" in out["error"]
+
+
+class TestZeroRowNote:
+    """A filter on a literal from the question ('America', 'stealth') returned
+    nothing and the answer said "none" without checking the stored spelling."""
+
+    @pytest.mark.parametrize(("query", "rows", "expected"), [
+        ("SELECT name FROM cards WHERE keyword = 'stealth'", [], True),
+        ("SELECT COUNT(*) FROM players WHERE country = 'America'", [(0,)], True),
+        ("SELECT SUM(x) FROM t WHERE t.name ILIKE '%acme%'", [(None,)], True),
+        ("SELECT name FROM t WHERE name = 'O''Brien'", [], True),
+        ("SELECT COUNT(*) FROM players WHERE country = 'America'", [(3,)], False),
+        ("SELECT name FROM cards WHERE keyword = 'stealth'", [("a",)], False),
+        ("SELECT name FROM cards WHERE year = 2020", [], False),
+        ("SELECT a, b FROM t WHERE c = 'x'", [(0, 0), (0, 0)], False),
+        ("SELECT name FROM t WHERE name = 'a\\'b'", [], False),
+        ("SELECT COUNT(*) FROM t WHERE c = 'x'", [(False,)], False),
+        ("SELECT name FROM t WHERE country NOT LIKE 'America'", [], False),
+        ("SELECT name FROM t WHERE country NOT ILIKE 'America'", [], False),
+        ("SELECT name FROM t WHERE country NOT LIKE 'A%' AND city = 'Paris'", [], True),
+        ("SELECT name FROM t WHERE id = 42 /* country = 'America' */", [], False),
+        ("SELECT name FROM t WHERE id = 42 -- country = 'America'", [], False),
+        ("SELECT name FROM t WHERE id = '42'", [], False),
+        ("SELECT CASE WHEN kind = 'a' THEN 1 END FROM t WHERE id = 7", [], False),
+        ("SELECT COUNT(*) FROM a JOIN b ON b.kind = 'gold'", [(0,)], True),
+    ])
+    def test_only_an_empty_result_on_a_text_literal_gets_the_note(self, query: str, rows: list, expected: bool) -> None:
+        from app.utils.execute_query import _zero_row_note
+
+        assert (_zero_row_note(query, "postgres", rows) is not None) is expected
+
+    def test_the_note_names_the_column_and_a_case_insensitive_lookup(self) -> None:
+        from app.utils.execute_query import _zero_row_note
+
+        note = _zero_row_note("SELECT * FROM p WHERE p.country = 'America'", "mariadb", [])
+        assert "p.country = 'America'" in note
+        assert "LOWER(p.country) LIKE LOWER('%America%')" in note
+
+    @pytest.mark.parametrize("query", [
+        "SELECT * FROM p WHERE \"Country\" = 'America'",
+        "SELECT * FROM p WHERE p.\"Country\" = 'America'",
+        "SELECT * FROM p WHERE \"my \"\"odd\"\" col\" = 'America'",
+    ])
+    def test_a_quoted_column_is_kept_whole(self, query: str) -> None:
+        from app.utils.execute_query import _zero_row_note
+
+        column = query.split(" WHERE ")[1].split(" = ")[0]
+        assert f"LOWER({column}) LIKE" in _zero_row_note(query, "postgres", [])
+
+    def test_a_decimal_zero_counts_as_empty(self) -> None:
+        from decimal import Decimal
+
+        from app.utils.execute_query import _zero_row_note
+
+        assert _zero_row_note("SELECT SUM(amount) FROM t WHERE region = 'West'", "postgres", [(Decimal("0"),)])
+
+    def test_the_suggested_lookup_keeps_apostrophes_escaped(self) -> None:
+        from app.utils.execute_query import _zero_row_note
+
+        note = _zero_row_note("SELECT id FROM t WHERE name = 'O''Brien'", "postgres", [])
+        assert "name = 'O'Brien'" in note
+        assert "LIKE LOWER('%O''Brien%')" in note
+
+    def test_postgres_reads_only_the_statement_it_ran(self) -> None:
+        from app.utils.execute_query import _zero_row_note
+
+        query = "SELECT name FROM t WHERE name = 'Alpha'; SELECT COUNT(*) FROM t WHERE id = -1;"
+        assert _zero_row_note(query, "postgres", [(0,)]) is None
+
+    @pytest.mark.asyncio
+    async def test_the_note_reaches_the_model_with_the_empty_result(self) -> None:
+        with patch.object(eq, "_execute_postgres_query", AsyncMock(return_value={"ok": True, "columns": ["n"], "rows": [(0,)]})):
+            out = await eq._execute_query_impl("SELECT COUNT(*) AS n FROM p WHERE country = 'America'", "PostgreSQL", MagicMock(), "c")
+        assert "the filter country = 'America' may not match the stored value" in out["markdown_result"]
+        assert out["raw_rows"] == [(0,)]

@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Badge, Checkbox, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
-import { fetchToolCatalog } from '@/chat/hooks/use-project-scope-hydration';
+import { useToolCatalog } from '@/chat/hooks/use-project-scope-hydration';
 import { bareToolFullName, type CatalogToolGroupRow } from '@/chat/tool-groups';
 import { toolDisplayName } from '@/app/(main)/workspace/mcp-servers/tool-rules';
 import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
@@ -47,7 +47,7 @@ function toCardRows(groups: CatalogToolGroupRow[], kind: 'toolset' | 'mcp'): Too
     toolKinds: byBareName(g.toolKinds),
     icon:
       kind === 'mcp' ? (
-        <McpServerIcon typeId={g.typeId} name={g.label} />
+        <McpServerIcon instanceId={g.instanceId} typeId={g.typeId} name={g.label} />
       ) : (
         <ConnectorIcon type={resolveConnectorType(g.toolsetSlug || g.label)} size={16} />
       ),
@@ -78,38 +78,20 @@ interface ToolsMcpCardProps {
 
 /**
  * Project Tools & MCP picker over the same catalog the composer uses
- * (`fetchToolCatalog`). Persists bare `fullName`s: the server compares
+ * (`useToolCatalog`). Persists bare `fullName`s: the server compares
  * `project.tools` against the bare names on the wire, so a stored
  * `instanceId:` prefix would never match.
  */
 export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardProps) {
   const { t } = useTranslation();
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
-  const [groups, setGroups] = useState<ToolGroupRow[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const { data: catalog, error, isLoading } = useToolCatalog(mcpEnabled);
+  const groups = useMemo<ToolGroupRow[]>(
+    () => (catalog ? [...toCardRows(catalog.toolGroups, 'toolset'), ...toCardRows(catalog.mcpGroups, 'mcp')] : []),
+    [catalog],
+  );
+  const loadError = Boolean(error) && !catalog;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setIsLoading(true);
-      setLoadError(false);
-      try {
-        const catalog = await fetchToolCatalog(mcpEnabled);
-        if (cancelled) return;
-        setGroups([...toCardRows(catalog.toolGroups, 'toolset'), ...toCardRows(catalog.mcpGroups, 'mcp')]);
-      } catch {
-        if (!cancelled) setLoadError(true);
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [mcpEnabled]);
 
   // Tolerate legacy `instanceId:`-prefixed entries already persisted on a project.
   const selectedSet = useMemo(() => new Set(selectedTools.map(bareToolFullName)), [selectedTools]);
@@ -149,7 +131,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
 
   if (isLoading) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('common.loading', { defaultValue: 'Loading…' })}
       </Text>
     );
@@ -163,7 +145,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
   }
   if (groups.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-10)' }}>
+      <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noToolsAvailable', {
           defaultValue: 'No authenticated actions or MCP servers to add yet.',
         })}
@@ -173,7 +155,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
 
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--slate-10)', marginBottom: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--slate-11)', marginBottom: 'var(--space-1)' }}>
         {t('chat.projects.workspace.toolsSubtitle')}
       </Text>
       {groups.map((group) => {
@@ -216,7 +198,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
               >
                 {group.label}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-10)', flexShrink: 0 }}>
+              <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
                 {group.fullNames.filter((fn) => selectedSet.has(fn)).length}/{group.fullNames.length}
               </Text>
               <IconButton
@@ -240,7 +222,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
                     <Text
                       size="1"
                       weight="medium"
-                      style={{ color: 'var(--slate-10)', marginLeft: 'var(--space-5)', paddingTop: 'var(--space-1)' }}
+                      style={{ color: 'var(--slate-11)', marginLeft: 'var(--space-5)', paddingTop: 'var(--space-1)' }}
                     >
                       {t(`chat.projects.workspace.toolKind.${section.kind}`)}
                     </Text>
@@ -288,7 +270,7 @@ export function ToolsMcpCard({ selectedTools, canEdit, onChange }: ToolsMcpCardP
                             <Text
                               size="1"
                               style={{
-                                color: 'var(--slate-10)',
+                                color: 'var(--slate-11)',
                                 overflow: 'hidden',
                                 display: '-webkit-box',
                                 WebkitLineClamp: 2,

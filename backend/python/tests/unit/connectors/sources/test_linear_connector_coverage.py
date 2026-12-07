@@ -112,6 +112,7 @@ def _make_connector():
     """Build a LinearConnector with all dependencies mocked."""
     logger = MagicMock()
     data_entities_processor = MagicMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.org_id = "org-1"
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.on_new_app_users = AsyncMock()
@@ -925,7 +926,7 @@ class TestLinearSyncIssuesForTeams:
         assert failed == []
         # ...and once its whole list is stored, the checkpoint (kept under the team's
         # id) moves to the moment the run started.
-        assert c.issues_sync_point.store["team_issues_team-1"]["last_sync_time"] == 1_700_000_000_000
+        assert c.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1_700_000_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_error_continues(self):
@@ -935,7 +936,7 @@ class TestLinearSyncIssuesForTeams:
         team_rg2, perms2 = _make_team_record_group("team-2", "DES")
 
         async def read(key) -> dict:
-            if key == "team_issues_team-1":
+            if key == "team_issues_v2_team-1":
                 raise Exception("checkpoint error")
             return {}
 
@@ -953,8 +954,8 @@ class TestLinearSyncIssuesForTeams:
         assert full_sync_team_ids == {"team-2"}
         assert fetch.call_count == 1
         assert fetch.call_args.kwargs["team_id"] == "team-2"
-        assert "team_issues_team-1" not in c.issues_sync_point.store
-        assert c.issues_sync_point.store["team_issues_team-2"]["last_sync_time"] == 1_700_000_000_000
+        assert "team_issues_v2_team-1" not in c.issues_sync_point.store
+        assert c.issues_sync_point.store["team_issues_v2_team-2"]["last_sync_time"] == 1_700_000_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_auth_error_stops_the_sync(self) -> None:
@@ -2033,6 +2034,7 @@ class TestLinearFetchDocumentContent:
     ])
     async def test_failure_is_mapped_for_the_reader(self, response, expected_status, expected_calls) -> None:
         c = _make_connector()
+        c.config_service.get_config = AsyncMock(return_value={"auth": {"authType": "API_TOKEN"}})  # a key is not renewed
         c.data_source = MagicMock()
         mock_ds = MagicMock()
         mock_ds.document = AsyncMock(return_value=response)
@@ -2437,7 +2439,7 @@ class TestLinearPlaceholderSweep:
         team_rg, perms = _make_team_record_group()
         team_rg2, perms2 = _make_team_record_group("team-2", "DES")
         # team-2 completed a run before; team-1 never did.
-        c.issues_sync_point.store["team_issues_team-2"] = {"last_sync_time": 1_700_000_000_000}
+        c.issues_sync_point.store["team_issues_v2_team-2"] = {"last_sync_time": 1_700_000_000_000}
 
         async def fake_fetch(*args, **kwargs):
             if False:
@@ -2458,6 +2460,7 @@ class TestLinearCreateConnector:
     @pytest.mark.asyncio
     async def test_create_connector(self):
         processor = MagicMock()
+        processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
         processor.org_id = "org-1"
         connector = await LinearConnector.create_connector(
             logger=MagicMock(),

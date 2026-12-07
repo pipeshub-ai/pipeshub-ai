@@ -85,7 +85,9 @@ class TestPacing:
 
 class TestOnARealLoop:
     async def test_it_waits_while_other_work_is_ready_and_not_otherwise(self) -> None:
-        pacer = LoopShare(0.25, max_pause_seconds=0.2)
+        # A yield on an idle loop still waits for the GIL while another thread of the process runs (up to
+        # sys.getswitchinterval(), 5ms, a turn), so "busy" here is well above that and the workers' turns further.
+        pacer = LoopShare(0.25, max_pause_seconds=0.2, busy_probe_seconds=0.03)
         pacer.begin()
         time.sleep(0.02)  # the sweep's own unit of work
         assert await pacer.pause() == 0.0
@@ -94,7 +96,7 @@ class TestOnARealLoop:
 
         async def indexing() -> None:
             while not stop.is_set():
-                time.sleep(0.005)  # a record's CPU between awaits
+                time.sleep(0.02)  # a record's CPU between awaits
                 await asyncio.sleep(0)
 
         workers = [asyncio.create_task(indexing()) for _ in range(3)]

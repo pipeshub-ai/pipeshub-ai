@@ -6,7 +6,8 @@ import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
-import { isProcessedError } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { failOnSessionEnd } from '@/lib/api/session-cache';
 import { integrationHandoffLink } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
 import {
@@ -14,13 +15,6 @@ import {
   postToolsetOAuthSuccessToOpener,
 } from '@/app/(main)/toolsets/oauth/toolset-oauth-window-messages';
 import { parseToolsetOAuthCallbackSlug } from '@/app/(main)/toolsets/oauth/parse-toolset-oauth-callback-slug';
-
-/** `apiClient` errors are normalized by the axios interceptor to `ProcessedError`. */
-function userFacingCallbackError(e: unknown, fallback: string): string {
-  if (isProcessedError(e)) return e.message;
-  if (e instanceof Error && e.message.trim()) return e.message;
-  return fallback;
-}
 
 type CallbackStatus = 'processing' | 'success' | 'error';
 
@@ -88,12 +82,15 @@ export function ToolsetOAuthCallbackClient() {
           throw new Error(t('agentBuilder.toolsetOAuthNoState'));
         }
 
-        const data = await ToolsetsApi.completeToolsetOAuthCallback({
-          code,
-          state,
-          oauthError,
-          baseUrl: window.location.origin,
-        });
+        // A sign-out (e.g. in another tab) drops the answer: fail into the error state rather than spin forever.
+        const data = await failOnSessionEnd(
+          ToolsetsApi.completeToolsetOAuthCallback({
+            code,
+            state,
+            oauthError,
+            baseUrl: window.location.origin,
+          }),
+        );
 
         if (data?.success === false) {
           const friendlyMessage = data.errorMessage;
@@ -120,7 +117,7 @@ export function ToolsetOAuthCallbackClient() {
           closeWindow();
         }, 1200);
       } catch (e) {
-        const detail = userFacingCallbackError(e, t('agentBuilder.toolsetOAuthErrorRetryHint'));
+        const detail = getUserFacingErrorMessage(e, t('agentBuilder.toolsetOAuthErrorRetryHint'));
         setStatus('error');
         setError(detail);
         postToolsetOAuthErrorToOpener(toolsetSlug, detail);
@@ -171,7 +168,7 @@ export function ToolsetOAuthCallbackClient() {
               size="3"
               style={{
                 margin: 0,
-                color: 'var(--gray-10)',
+                color: 'var(--gray-11)',
                 lineHeight: '24px',
                 maxWidth: 432,
               }}
@@ -218,7 +215,7 @@ export function ToolsetOAuthCallbackClient() {
               key="toolset-oauth-success-body"
               as="p"
               size="3"
-              style={{ margin: 0, color: 'var(--gray-10)', lineHeight: '24px' }}
+              style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px' }}
             >
               {message}
             </Text>
@@ -251,7 +248,7 @@ export function ToolsetOAuthCallbackClient() {
               weight="medium"
               style={{
                 margin: 0,
-                color: 'var(--red-10)',
+                color: 'var(--red-11)',
                 letterSpacing: '-0.04px',
                 lineHeight: '26px',
               }}
@@ -264,7 +261,7 @@ export function ToolsetOAuthCallbackClient() {
               size="3"
               style={{
                 margin: 0,
-                color: 'var(--gray-10)',
+                color: 'var(--gray-11)',
                 lineHeight: '24px',
                 wordBreak: 'break-word',
               }}

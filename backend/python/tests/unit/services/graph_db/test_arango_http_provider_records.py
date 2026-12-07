@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import MissingOrgContext
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import FolderChangedDuringDelete
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -720,18 +720,18 @@ class TestGetFileRecordById:
 class TestGetUserByEmail:
     async def test_found(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [_arango_user()]
-        result = await connected_provider.get_user_by_email("user@example.com")
+        result = await connected_provider.get_user_by_email("user@example.com", org_id="org-1")
         assert result is not None
         assert result.email == "user@example.com"
 
     async def test_not_found(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_by_email("nobody@example.com")
+        result = await connected_provider.get_user_by_email("nobody@example.com", org_id="org-1")
         assert result is None
 
     async def test_exception(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = Exception("err")
-        result = await connected_provider.get_user_by_email("user@example.com")
+        result = await connected_provider.get_user_by_email("user@example.com", org_id="org-1")
         assert result is None
 
 
@@ -809,7 +809,7 @@ class TestGetGraphUserKeysByMongoUserIds:
             {"userId": "m2", "_key": "k2"},
         ]
         result = await connected_provider.get_graph_user_keys_by_mongo_user_ids(
-            user_ids=["m1", "m2"], chunk_size=100,
+            user_ids=["m1", "m2"], org_id="org-1", chunk_size=100,
         )
         assert result == {"m1": "k1", "m2": "k2"}
 
@@ -825,7 +825,7 @@ class TestGetGraphUserKeysByMongoUserIds:
         ]
         with pytest.raises(ValueError, match="Users not found"):
             await connected_provider.get_graph_user_keys_by_mongo_user_ids(
-                user_ids=["m1", "m2"], chunk_size=100,
+                user_ids=["m1", "m2"], org_id="org-1", chunk_size=100,
             )
 
     async def test_chunking(self, connected_provider):
@@ -834,10 +834,26 @@ class TestGetGraphUserKeysByMongoUserIds:
             [{"userId": "m2", "_key": "k2"}],
         ]
         result = await connected_provider.get_graph_user_keys_by_mongo_user_ids(
-            user_ids=["m1", "m2"], chunk_size=1,
+            user_ids=["m1", "m2"], org_id="org-1", chunk_size=1,
         )
         assert result == {"m1": "k1", "m2": "k2"}
         assert connected_provider.http_client.execute_aql.await_count == 2
+
+    async def test_missing_org_is_refused_not_unscoped(self, connected_provider):
+        """A lookup with no org must not match users of every organisation."""
+        for org in (None, ""):
+            with pytest.raises(ValueError, match="org_id is required"):
+                await connected_provider.get_graph_user_keys_by_mongo_user_ids(
+                    ["m1"], org_id=org, chunk_size=100,
+                )
+        connected_provider.http_client.execute_aql.assert_not_called()
+
+    async def test_query_always_filters_on_the_org(self, connected_provider):
+        connected_provider.http_client.execute_aql.return_value = [{"userId": "m1", "_key": "k1"}]
+        await connected_provider.get_graph_user_keys_by_mongo_user_ids(["m1"], org_id="org-1", chunk_size=100)
+        call = connected_provider.http_client.execute_aql.call_args
+        assert "@org_id == null" not in call[0][0]
+        assert call[1]["bind_vars"]["org_id"] == "org-1"
 
 
 # ===================================================================
@@ -1316,6 +1332,23 @@ class TestGetOrgApps:
         result = await connected_provider.get_org_apps("org1")
         assert result == []
 
+    @pytest.mark.parametrize("org_id", ["", None])
+    async def test_no_org_id_is_no_apps_without_a_query(self, connected_provider, org_id) -> None:
+        connected_provider.http_client.execute_aql.side_effect = AssertionError("no query for a blank org")
+        assert await connected_provider.get_org_apps(org_id, raise_on_error=True) == []
+        connected_provider.http_client.execute_aql.assert_not_called()
+
+    async def test_the_org_id_is_a_bind_variable_never_query_text(self, connected_provider) -> None:
+        org = "org1' RETURN 1 //"
+        connected_provider.http_client.execute_aql.return_value = []
+        await connected_provider.get_org_apps(org, app_ids=["a"])
+        call = connected_provider.http_client.execute_aql.await_args
+        query = call.args[0]
+        bind_vars = call.kwargs.get("bind_vars") or (call.args[1] if len(call.args) > 1 else None)
+        assert org not in query and "org1" not in query
+        assert bind_vars["org_id"] == org
+        assert bind_vars["app_ids"] == ["a"]
+
 
 # ===================================================================
 # get_departments
@@ -1382,6 +1415,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [dup],   # duplicates found
         ]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
         )
@@ -1408,25 +1442,27 @@ class TestUpdateQueuedDuplicatesStatus:
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
         )
 
         assert result == 1
-        assert connected_provider.batch_update_nodes.await_args.args[0][0]["extractionStatus"] == "COMPLETED"
+        assert connected_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "COMPLETED"
 
     async def test_promoted_duplicates_take_the_primarys_enrichment_outcome(self, connected_provider) -> None:
         ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc", "extractionStatus": "FAILED"}
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
 
         await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
         )
 
-        assert connected_provider.batch_update_nodes.await_args.args[0][0]["extractionStatus"] == "FAILED"
+        assert connected_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "FAILED"
 
     async def test_with_duplicates_empty_status(self, connected_provider):
         ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc", "sizeInBytes": 100}
@@ -1436,6 +1472,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [dup],
         ]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="EMPTY",
         )
@@ -2006,21 +2043,20 @@ class TestDeleteKbHubApp:
 
 class TestBatchUpsertAppUsers:
     async def test_empty_list(self, connected_provider):
-        await connected_provider.batch_upsert_app_users([])
+        await connected_provider.batch_upsert_app_users([], org_id="org1")
 
-    async def test_no_orgs_raises(self, connected_provider):
+    async def test_no_org_raises(self, connected_provider):
         user = MagicMock()
         user.connector_id = "conn1"
-        connected_provider.http_client.execute_aql.return_value = []  # no orgs
-        with pytest.raises(Exception, match="No organizations"):
-            await connected_provider.batch_upsert_app_users([user])
+        with pytest.raises(MissingOrgContext, match="needs the org"):
+            await connected_provider.batch_upsert_app_users([user], org_id="")
 
     async def test_exception_raises(self, connected_provider):
         user = MagicMock()
         user.connector_id = "conn1"
         connected_provider.http_client.execute_aql.side_effect = Exception("err")
         with pytest.raises(Exception):
-            await connected_provider.batch_upsert_app_users([user])
+            await connected_provider.batch_upsert_app_users([user], org_id="org1")
 
 
 # ===================================================================
@@ -2127,7 +2163,7 @@ class TestBatchCreateUserAppEdges:
 class TestGetEntityIdByEmail:
     async def test_found_in_users(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["u1"]
-        result = await connected_provider.get_entity_id_by_email("user@example.com")
+        result = await connected_provider.get_entity_id_by_email("user@example.com", org_id="org-1")
         assert result == "u1"
 
     async def test_found_in_groups(self, connected_provider):
@@ -2135,7 +2171,7 @@ class TestGetEntityIdByEmail:
             [],      # users
             ["g1"],  # groups
         ]
-        result = await connected_provider.get_entity_id_by_email("group@example.com")
+        result = await connected_provider.get_entity_id_by_email("group@example.com", org_id="org-1")
         assert result == "g1"
 
     async def test_found_in_people(self, connected_provider):
@@ -2144,17 +2180,17 @@ class TestGetEntityIdByEmail:
             [],      # groups
             ["p1"],  # people
         ]
-        result = await connected_provider.get_entity_id_by_email("external@example.com")
+        result = await connected_provider.get_entity_id_by_email("external@example.com", org_id="org-1")
         assert result == "p1"
 
     async def test_not_found(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = [[], [], []]
-        result = await connected_provider.get_entity_id_by_email("nobody@example.com")
+        result = await connected_provider.get_entity_id_by_email("nobody@example.com", org_id="org-1")
         assert result is None
 
     async def test_exception(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = Exception("err")
-        result = await connected_provider.get_entity_id_by_email("user@example.com")
+        result = await connected_provider.get_entity_id_by_email("user@example.com", org_id="org-1")
         assert result is None
 
 
@@ -2164,7 +2200,7 @@ class TestGetEntityIdByEmail:
 
 class TestBulkGetEntityIdsByEmail:
     async def test_empty_input(self, connected_provider):
-        result = await connected_provider.bulk_get_entity_ids_by_email([])
+        result = await connected_provider.bulk_get_entity_ids_by_email([], org_id="org-1")
         assert result == {}
 
     async def test_found_in_users(self, connected_provider):
@@ -2174,16 +2210,14 @@ class TestBulkGetEntityIdsByEmail:
             [],  # people (remaining)
         ]
         result = await connected_provider.bulk_get_entity_ids_by_email(
-            ["user@example.com"]
-        )
+            ["user@example.com"], org_id="org-1")
         assert "user@example.com" in result
         assert result["user@example.com"][0] == "u1"
 
     async def test_exception_returns_empty(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = Exception("err")
         result = await connected_provider.bulk_get_entity_ids_by_email(
-            ["user@example.com"]
-        )
+            ["user@example.com"], org_id="org-1")
         assert result == {}
 
 
@@ -2290,48 +2324,6 @@ class TestDeleteRecordByExternalId:
 
 
 # ===================================================================
-# get_key_by_external_file_id
-# ===================================================================
-
-class TestGetKeyByExternalFileId:
-    async def test_found(self, connected_provider):
-        connected_provider.http_client.execute_aql.return_value = ["key1"]
-        result = await connected_provider.get_key_by_external_file_id("ext-f1")
-        assert result == "key1"
-
-    async def test_not_found(self, connected_provider):
-        connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_key_by_external_file_id("missing")
-        assert result is None
-
-    async def test_exception(self, connected_provider):
-        connected_provider.http_client.execute_aql.side_effect = Exception("err")
-        result = await connected_provider.get_key_by_external_file_id("ext-f1")
-        assert result is None
-
-
-# ===================================================================
-# get_key_by_external_message_id
-# ===================================================================
-
-class TestGetKeyByExternalMessageId:
-    async def test_found(self, connected_provider):
-        connected_provider.http_client.execute_aql.return_value = ["key1"]
-        result = await connected_provider.get_key_by_external_message_id("ext-m1")
-        assert result == "key1"
-
-    async def test_not_found(self, connected_provider):
-        connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_key_by_external_message_id("missing")
-        assert result is None
-
-    async def test_exception(self, connected_provider):
-        connected_provider.http_client.execute_aql.side_effect = Exception("err")
-        result = await connected_provider.get_key_by_external_message_id("ext-m1")
-        assert result is None
-
-
-# ===================================================================
 # get_related_records_by_relation_type
 # ===================================================================
 
@@ -2367,36 +2359,6 @@ class TestGetMessageIdHeaderByKey:
             record_key="r1", collection="mails",
         )
         assert result is None
-
-
-# ===================================================================
-# get_related_mails_by_message_id_header
-# ===================================================================
-
-class TestGetRelatedMailsByMessageIdHeader:
-    async def test_found(self, connected_provider):
-        connected_provider.http_client.execute_aql.return_value = ["k2", "k3"]
-        result = await connected_provider.get_related_mails_by_message_id_header(
-            message_id_header="<msg@test.com>",
-            exclude_key="k1", collection="mails",
-        )
-        assert result == ["k2", "k3"]
-
-    async def test_empty(self, connected_provider):
-        connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_related_mails_by_message_id_header(
-            message_id_header="<msg@test.com>",
-            exclude_key="k1", collection="mails",
-        )
-        assert result == []
-
-    async def test_exception(self, connected_provider):
-        connected_provider.http_client.execute_aql.side_effect = Exception("err")
-        result = await connected_provider.get_related_mails_by_message_id_header(
-            message_id_header="<msg@test.com>",
-            exclude_key="k1", collection="mails",
-        )
-        assert result == []
 
 
 # ===================================================================
@@ -2555,24 +2517,21 @@ class TestGetUserSyncState:
             {"syncState": "IN_PROGRESS", "_key": "edge1"}
         ]
         result = await connected_provider.get_user_sync_state(
-            user_email="user@example.com", service_type="GOOGLE_DRIVE",
-        )
+            user_email="user@example.com", service_type="GOOGLE_DRIVE", org_id="org-1")
         assert result is not None
         assert result["syncState"] == "IN_PROGRESS"
 
     async def test_user_not_found(self, connected_provider):
         connected_provider.get_entity_id_by_email = AsyncMock(return_value=None)
         result = await connected_provider.get_user_sync_state(
-            user_email="none@example.com", service_type="GOOGLE_DRIVE",
-        )
+            user_email="none@example.com", service_type="GOOGLE_DRIVE", org_id="org-1")
         assert result is None
 
     async def test_no_sync_edge(self, connected_provider):
         connected_provider.get_entity_id_by_email = AsyncMock(return_value="u1")
         connected_provider.http_client.execute_aql.return_value = []
         result = await connected_provider.get_user_sync_state(
-            user_email="user@example.com", service_type="GOOGLE_DRIVE",
-        )
+            user_email="user@example.com", service_type="GOOGLE_DRIVE", org_id="org-1")
         assert result is None
 
     async def test_exception(self, connected_provider):
@@ -2580,8 +2539,7 @@ class TestGetUserSyncState:
             side_effect=Exception("err")
         )
         result = await connected_provider.get_user_sync_state(
-            user_email="user@example.com", service_type="GOOGLE_DRIVE",
-        )
+            user_email="user@example.com", service_type="GOOGLE_DRIVE", org_id="org-1")
         assert result is None
 
 
@@ -2596,15 +2554,13 @@ class TestUpdateUserSyncState:
             {"syncState": "COMPLETED"}
         ]
         result = await connected_provider.update_user_sync_state(
-            user_email="user@example.com", state="COMPLETED",
-        )
+            user_email="user@example.com", state="COMPLETED", org_id="org-1")
         assert result is not None
 
     async def test_user_not_found(self, connected_provider):
         connected_provider.get_entity_id_by_email = AsyncMock(return_value=None)
         result = await connected_provider.update_user_sync_state(
-            user_email="none@example.com", state="COMPLETED",
-        )
+            user_email="none@example.com", state="COMPLETED", org_id="org-1")
         assert result is None
 
     async def test_exception(self, connected_provider):
@@ -2612,8 +2568,7 @@ class TestUpdateUserSyncState:
             side_effect=Exception("err")
         )
         result = await connected_provider.update_user_sync_state(
-            user_email="user@example.com", state="COMPLETED",
-        )
+            user_email="user@example.com", state="COMPLETED", org_id="org-1")
         assert result is None
 
 
@@ -2843,7 +2798,7 @@ class TestDeleteLocalFsRecord:
 
 
 # ===================================================================
-# _collect_connector_entities  (lines 7675-7763)
+# collect_connector_entities  (lines 7675-7763)
 # ===================================================================
 
 class TestCollectConnectorEntities:
@@ -2854,7 +2809,7 @@ class TestCollectConnectorEntities:
             ["role1"],
             ["grp1"],
         ]
-        result = await connected_provider._collect_connector_entities(
+        result = await connected_provider.collect_connector_entities(
             "c1", include_virtual_record_ids=True
         )
         assert result["record_keys"] == ["r1", "r2"]
@@ -2882,7 +2837,7 @@ class TestCollectConnectorEntities:
             [],
             [],
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["virtual_record_ids"] == []
         assert result["record_keys"] == ["r1"]
 
@@ -2901,7 +2856,7 @@ class TestCollectConnectorEntities:
             [],
             [],
         ]
-        result = await connected_provider._collect_connector_entities(
+        result = await connected_provider.collect_connector_entities(
             "c1", include_virtual_record_ids=True
         )
         assert result["virtual_record_ids"] == ["vr-shared", "vr-other"]
@@ -2912,7 +2867,7 @@ class TestCollectConnectorEntities:
         connected_provider.http_client.execute_aql.side_effect = [
             None, None, None, None,
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["record_keys"] == []
         assert result["record_ids"] == []
         assert result["virtual_record_ids"] == []
@@ -2926,7 +2881,7 @@ class TestCollectConnectorEntities:
             [{"_key": "r1"}, {"_key": "r2", "virtualRecordId": None}],
             [], [], [],
         ]
-        result = await connected_provider._collect_connector_entities("c1")
+        result = await connected_provider.collect_connector_entities("c1")
         assert result["record_keys"] == ["r1", "r2"]
         assert result["virtual_record_ids"] == []
 
@@ -2934,7 +2889,7 @@ class TestCollectConnectorEntities:
         connected_provider.http_client.execute_aql.side_effect = [
             [], [], [], [],
         ]
-        await connected_provider._collect_connector_entities("c1", transaction="txn1")
+        await connected_provider.collect_connector_entities("c1", transaction="txn1")
         for call in connected_provider.http_client.execute_aql.call_args_list:
             assert call.kwargs.get("txn_id") == "txn1"
 
@@ -3282,21 +3237,18 @@ class TestDeleteNodesByConnectorId:
 # ===================================================================
 
 class TestDeleteSyncPointsByConnectorId:
-    async def test_delegates_to_delete_nodes_by_connector_id(self, connected_provider):
-        connected_provider._delete_nodes_by_connector_id = AsyncMock(return_value=(5, True))
+    async def test_deletes_the_connectors_sync_points_but_the_lasting_ones(self, connected_provider):
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1] * 5)
         deleted, success = await connected_provider.delete_sync_points_by_connector_id("c1")
-        assert deleted == 5
-        assert success is True
-        connected_provider._delete_nodes_by_connector_id.assert_called_once_with(
-            transaction=None, connector_id="c1", collection="syncPoints"
-        )
+        assert (deleted, success) == (5, True)
+        kwargs = connected_provider.http_client.execute_aql.await_args.kwargs
+        assert kwargs["bind_vars"] == {"@collection": "syncPoints", "connector_id": "c1"}
+        assert "doc.keepOnFullSync != true" in kwargs["query"]
 
     async def test_forwards_transaction(self, connected_provider):
-        connected_provider._delete_nodes_by_connector_id = AsyncMock(return_value=(0, True))
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
         await connected_provider.delete_sync_points_by_connector_id("c1", transaction="txn1")
-        connected_provider._delete_nodes_by_connector_id.assert_called_once_with(
-            transaction="txn1", connector_id="c1", collection="syncPoints"
-        )
+        assert connected_provider.http_client.execute_aql.await_args.kwargs["txn_id"] == "txn1"
 
 
 # ===================================================================
@@ -3305,7 +3257,7 @@ class TestDeleteSyncPointsByConnectorId:
 
 class TestDeleteConnectorSyncEdges:
     async def test_success(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": ["records/r1", "records/r2"]}
         )
         connected_provider._delete_all_edges_for_nodes = AsyncMock(return_value=(10, []))
@@ -3314,7 +3266,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is True
 
     async def test_no_entities(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": []}
         )
         deleted, success = await connected_provider.delete_connector_sync_edges("c1")
@@ -3322,7 +3274,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is True
 
     async def test_partial_edge_failure(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": ["records/r1"]}
         )
         connected_provider._delete_all_edges_for_nodes = AsyncMock(
@@ -3333,7 +3285,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is False
 
     async def test_exception(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             side_effect=Exception("fail")
         )
         deleted, success = await connected_provider.delete_connector_sync_edges("c1")
@@ -3341,7 +3293,7 @@ class TestDeleteConnectorSyncEdges:
         assert success is False
 
     async def test_uses_correct_sync_edge_collections(self, connected_provider):
-        connected_provider._collect_connector_entities = AsyncMock(
+        connected_provider.collect_connector_entities = AsyncMock(
             return_value={"all_node_ids": ["records/r1"]}
         )
         connected_provider._delete_all_edges_for_nodes = AsyncMock(return_value=(0, []))
@@ -3479,7 +3431,7 @@ class TestDeleteConnectorInstance:
 
     async def test_isoftype_collect_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_ids": [],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": [],
@@ -3496,7 +3448,9 @@ class TestDeleteConnectorInstance:
 
     async def test_success_empty_connector(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        # Nothing was written during the delete, so its sweep finds nothing left at once.
+        connected_provider._count_connector_blocks_and_stage_states = AsyncMock(return_value=0)
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_ids": [],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": [],
@@ -3535,12 +3489,14 @@ class TestDeleteConnectorInstance:
         connected_provider.begin_transaction = AsyncMock(
             side_effect=lambda *a, **k: order.append("txn") or "txn1"
         )
+        connected_provider.commit_transaction = AsyncMock(side_effect=lambda *a, **k: order.append("commit"))
 
         result = await connected_provider.delete_connector_instance("c1", "org1")
 
         assert result["success"] is True
-        assert order == ["blocks", "txn"]
-        connected_provider.delete_blocks_by_connector_id.assert_awaited_once_with("c1")
+        # The second pass, after the commit, sweeps blocks in-flight indexing wrote meanwhile.
+        assert order == ["blocks", "txn", "commit", "blocks"]
+        assert [c.args for c in connected_provider.delete_blocks_by_connector_id.await_args_list] == [("c1",), ("c1",)]
 
     async def test_exception_returns_failure(self, connected_provider):
         connected_provider.get_document = AsyncMock(side_effect=Exception("db err"))
@@ -3549,7 +3505,7 @@ class TestDeleteConnectorInstance:
 
     async def test_critical_record_deletion_failure_rolls_back(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": ["r1"], "record_ids": ["records/r1"],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": ["records/r1"],
@@ -3576,7 +3532,7 @@ class TestDeleteConnectorInstance:
 
     async def test_uses_provided_transaction(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"_key": "c1"})
-        connected_provider._collect_connector_entities = AsyncMock(return_value={
+        connected_provider.collect_connector_entities = AsyncMock(return_value={
             "record_keys": [], "record_ids": [],
             "virtual_record_ids": [], "record_group_keys": [],
             "role_keys": [], "group_keys": [], "all_node_ids": [],
@@ -3761,32 +3717,32 @@ class TestGetKbContextForRecord:
 class TestGetUserKbPermission:
     async def test_owner(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["OWNER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "OWNER"
 
     async def test_no_permission_null(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = [None]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     async def test_no_permission_empty(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result is None
 
     async def test_exception_raises(self, connected_provider):
         """A caller must answer 500 during an outage, not a misleading 403."""
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
         with pytest.raises(Exception, match="fail"):
-            await connected_provider.get_user_kb_permission("kb1", "u1")
+            await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
 
     async def test_a_retired_role_reads_as_reader(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["FILEORGANIZER"]
-        assert await connected_provider.get_user_kb_permission("kb1", "u1") == "READER"
+        assert await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1") == "READER"
 
     async def test_correct_bind_vars(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        await connected_provider.get_user_kb_permission("kb1", "u1")
+        await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         call_kwargs = connected_provider.http_client.execute_aql.call_args
         bv = call_kwargs.kwargs["bind_vars"]
         assert bv["kb_id"] == "kb1"
@@ -3796,7 +3752,7 @@ class TestGetUserKbPermission:
 
     async def test_writer_role(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = ["WRITER"]
-        result = await connected_provider.get_user_kb_permission("kb1", "u1")
+        result = await connected_provider.get_user_kb_permission("kb1", "u1", org_id="org-1")
         assert result == "WRITER"
 
 
@@ -4305,7 +4261,8 @@ class TestPrincipalLookupsCanRaise:
             "get_person_by_email": ("a@b.com", "org-1"),
             "upsert_person_by_email": (Person(email="a@b.com", org_id="org-1"),),
         }[method]
-        return getattr(provider, method)(*args, raise_on_error=raise_on_error)
+        scope = {"org_id": "org-1"} if method == "get_user_by_email" else {}
+        return getattr(provider, method)(*args, raise_on_error=raise_on_error, **scope)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["get_user_by_email", "get_person_by_email", "upsert_person_by_email"])

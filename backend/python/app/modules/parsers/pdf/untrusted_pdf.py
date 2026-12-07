@@ -25,6 +25,7 @@ Callers parse the bytes returned here, never the ones they passed in.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
@@ -35,11 +36,15 @@ from app.exceptions.indexing_exceptions import (
 from app.modules.parsers import parse_pool
 from app.modules.parsers.parse_pool import ParseAbandonedError, ParseWorkerError
 from app.modules.parsers.pdf.pdf_inspection import (
+    PdfFacts,
     PdfStructure,
     detect_ocr,
     open_pdf,
+    quick_facts,
     repair_pdf,
 )
+from app.modules.parsers.worker_deaths import is_retrying_death
+from app.services.resource_governor.kinds import ParseKind
 from app.utils.env_config import env_float, env_int
 
 if TYPE_CHECKING:
@@ -101,6 +106,27 @@ async def inspect_untrusted_pdf(content: bytes, *, label: str = "") -> Inspected
     return InspectedPdf(copy.content, await _needs_ocr(copy, label), copy.repaired, page_count)
 
 
+async def inspect_for_class(content: bytes | str, *, label: str = "") -> PdfFacts | None:
+    """The page count and text layer of *content*, read on the inspect pool, for the cost class.
+
+    A ``str`` is the path of a file on disk (a record's spool file): the job carries the path and the worker opens the
+    file, so a large file is neither read into this process nor copied through the worker's pipe.
+
+    Cheap and best effort: ``None`` when the file cannot be read this way (the class then stays on its size
+    prior and the full inspection at parse time deals with the file), and for a stop or a dead worker, which
+    the parse that follows will meet again. One exception: the first kill of the record's worker is the
+    record's retry (see ``worker_deaths``), which is not swallowed, or the full parse would run in the same
+    delivery and its own death would then read as the second one.
+    """
+    try:
+        return await _in_worker(quick_facts, content, label=label)
+    except Exception as exc:
+        if is_retrying_death(exc):
+            raise
+        _logger.info("No quick facts for PDF %s (%s); its class stays on the size prior", label, type(exc).__name__)
+        return None
+
+
 async def _readable_copy(content: bytes, label: str) -> _Copy:
     original = await _try(open_pdf, content, label=label)
     if isinstance(original, PdfStructure) and _sound(original):
@@ -160,9 +186,12 @@ async def _try(fn: Callable[..., T], content: bytes, *args: object, label: str) 
         return exc
 
 
-async def _in_worker(fn: Callable[..., T], content: bytes, *args: object, label: str) -> T:
+async def _in_worker(fn: Callable[..., T], content: bytes | str, *args: object, label: str) -> T:
+    # Admission prices the job by the file's size whether it carries the bytes or a path.
+    size = os.path.getsize(content) if isinstance(content, str) else len(content)
     return await parse_pool.submit(
-        fn, content, *args, label=label, size=len(content), timeout=inspection_timeout_seconds()
+        fn, content, *args, label=label, size=size, timeout=inspection_timeout_seconds(),
+        kind=ParseKind.INSPECT,
     )
 
 

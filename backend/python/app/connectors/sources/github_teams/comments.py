@@ -24,8 +24,14 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
-from app.config.constants.arangodb import MimeTypes, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    CollectionNames,
+    MimeTypes,
+    OriginTypes,
+    ProgressStatus,
+)
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.pr_links import link_changed_files
 from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     raise_for_stream_fetch,
@@ -41,11 +47,11 @@ from app.models.blocks import (
     ChildType,
     CommentAttachment,
     DataFormat,
+    FileChangeMetadata,
     GroupSubType,
     GroupType,
 )
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
-from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
 from app.utils.markdown_code import fenced_code
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -53,10 +59,8 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from .constants import (
     ATTACHMENT_MAX_SIZE_BYTES,
     PR_DIFF_TEXT_MAX_BYTES,
-    PR_FILE_INLINE_CONTENT_MAX_BYTES,
-    PR_FILE_INLINE_MAX_FILES,
 )
-from .models import GitHubLiterals, RecordUpdate
+from .models import GitHubLiterals, RecordUpdate, blob_external_id
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -82,6 +86,43 @@ _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"II*\x00", "tiff"),
     (b"MM\x00*", "tiff"),
 )
+
+
+def _count(value: object) -> int | None:
+    """A line count GitHub gave, else None: absent is unknown, not 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"  # git's blob id for empty content
+
+
+def _no_diff_label(file: object) -> str | None:
+    """What a pull request file GitHub lists without ``patch`` is, from the listing alone.
+
+    GitHub counts a binary's lines as 0/0, so counted lines mean the diff was too
+    large to show; 0/0 is a binary, an empty file, a mode change or a pure rename.
+    None: nothing to say beyond the rename or copy line.
+    """
+    additions = _count(getattr(file, "additions", None))
+    deletions = _count(getattr(file, "deletions", None))
+    if additions is None or deletions is None:
+        return "(no textual diff available — binary or too large)"
+    if additions or deletions:
+        return "Diff too large to show."
+    status = getattr(file, "status", "")
+    sha = getattr(file, "sha", None)
+    if status in ("renamed", "copied"):
+        return None
+    if status == "changed":
+        return "File mode or type changed."
+    if status == "modified":
+        # A mode-only change and an edited binary look the same here.
+        return "Binary content or file mode changed."
+    if status == "added" and sha == EMPTY_BLOB_SHA:
+        return "Empty file."
+    if status == "added" and sha:
+        return "Binary file."
+    return "Binary or empty file."
 
 
 def _image_format_from_bytes(image_bytes: bytes) -> str | None:
@@ -572,6 +613,7 @@ class CommentsHelper:
         processor = c.data_entities_processor
         kept: list[Record] = []
         legacy: list[Record] = []
+        untitled: list[dict[str, str]] = []
         by_external_id: dict[str, Record] = {}
         after: str | None = None
         while True:
@@ -581,12 +623,15 @@ class CommentsHelper:
             for r in page:
                 key = str(r.external_record_id or "")
                 by_external_id[key] = r
+                if self._carries_another_repos_title(r, external_group_id):
+                    untitled.append({"id": r.id, "recordName": key})
                 if r.record_type == RecordType.FILE.value and _is_github_attachment_url(key.split("#", 1)[0]):
                     (kept if "#" in key else legacy).append(r)
             if len(page) < _STORED_PAGE:
                 break
             after = page[-1].id
         processor.note_kept_records(c.connector_id, [r.id for r in kept])
+        await self._clear_foreign_titles(untitled, external_group_id)
         if not legacy:
             return
         # Their parents are streamed once more, which writes the keyed records (the ones
@@ -598,6 +643,32 @@ class CommentsHelper:
         await c.record_remover.remove_records(legacy)
         self.logger.info("Replaced %s attachment record(s) keyed by URL alone in %s; re-reading %s parent(s)",
                          len(legacy), external_group_id, len(parents))
+
+    def _carries_another_repos_title(self, record: Record, external_group_id: str) -> bool:
+        """A placeholder of this connector, in a repository's group, named for something other than its own id
+        and not an issue or pull request of that repository: a stub stored before a link to another repository
+        stopped carrying the linked title. An id that names no repository counts as another one."""
+        key = str(record.external_record_id or "")
+        return bool(
+            record.is_placeholder
+            and record.connector_id == self.c.connector_id
+            and record.record_name
+            and record.record_name != key
+            and key.split("/", 1)[0] != external_group_id.split("-", 1)[0]
+        )
+
+    async def _clear_foreign_titles(self, patches: list[dict[str, str]], external_group_id: str) -> None:
+        """Name those stubs by their ids. A partial update that names one key, so nothing else on the record
+        changes, and a second run finds nothing to do. A failed write is logged and tried again next time."""
+        if not patches:
+            return
+        try:
+            await self.c.data_entities_processor.batch_update_nodes(patches, CollectionNames.RECORDS.value)
+        except Exception as e:
+            self.logger.warning("Could not rename %s stub record(s) in %s: %s", len(patches), external_group_id, e)
+            return
+        self.logger.info("A link to an issue in another repository no longer shows that issue's title: "
+                         "renamed %s stub record(s) in %s", len(patches), external_group_id)
 
     async def remove_unlinked_attachments(self, record: Record, linked_keys: set[str]) -> None:
         """Remove the attachment records of ``record`` that nothing links any more.
@@ -685,13 +756,10 @@ class CommentsHelper:
         """Build conversation-comment BlockGroups, then one TEXT_SECTION BlockGroup
         per changed file with that file's review comments attached.
 
-        A file's group holds its diff, not the whole file (with "Index Code
-        Files" on, the default branch's copy is its own code-file record). Only a file
-        that changed but that GitHub returns without a diff (too large, or
-        binary) and that still exists has its text at the PR head inlined,
-        within ``PR_FILE_INLINE_CONTENT_MAX_BYTES``. A rename or copy names
-        its source path. All diff and inlined text together stays within
-        ``PR_DIFF_TEXT_MAX_BYTES``: a file that doesn't fit in what is left
+        A file's group holds its diff, never the whole file: one GitHub
+        returns without a diff (too large, or binary) says so and is not
+        fetched. A rename or copy names its source path. All diff text
+        together stays within ``PR_DIFF_TEXT_MAX_BYTES``: a file that doesn't fit in what is left
         keeps its group, status and review comments, with its text replaced by
         a note, and later smaller files still fit.
 
@@ -860,12 +928,9 @@ class CommentsHelper:
                 message=files_res.error,
             )
 
-        head_sha = getattr(pull_request, "head", None)
-        head_sha = getattr(head_sha, "sha", None) if head_sha else None
         changes_url = f"{getattr(pull_request, 'html_url', '')}/files"
 
         changed_files = list(files_res.data or [])
-        fetched = 0
         text_left = PR_DIFF_TEXT_MAX_BYTES
         omitted = 0
         over_budget_note = (
@@ -879,45 +944,7 @@ class CommentsHelper:
                 continue
             status = getattr(file, "status", "")
             diff = getattr(file, "patch", None)
-            patch = redact_secrets(diff or "(no textual diff available — binary or too large)").text
-            file_content: str | None = None
-            oversized = False
-            content_bytes: int | None = None
-            # The diff and review comments describe a change; the whole file
-            # at the PR head is fetched only when the file changed but GitHub
-            # gives no diff (too large to show, or binary: GitHub counts a
-            # binary file's lines as 0/0), since it is then the only view of it.
-            # A rename, copy or mode change with no line changes is not
-            # fetched: any text it has is the same file indexed once more.
-            line_changes = (getattr(file, "additions", 0) or 0) + (getattr(file, "deletions", 0) or 0)
-            changed = line_changes > 0 or status in ("added", "modified")
-            # Each fetch is one API call, so a PR of many binary or huge files
-            # stops inlining after PR_FILE_INLINE_MAX_FILES of them.
-            needs_content = not diff and changed and status != "removed" and head_sha
-            beyond_inline_limit = bool(needs_content) and fetched >= PR_FILE_INLINE_MAX_FILES
-            # Not fetched when what's left couldn't hold a file at the inline
-            # cap, so the call isn't spent on text that may not fit.
-            content_over_budget = (
-                bool(needs_content) and not beyond_inline_limit
-                and text_left < PR_FILE_INLINE_CONTENT_MAX_BYTES
-            )
-            if needs_content and not beyond_inline_limit and not content_over_budget:
-                fetched += 1
-                content_res = await c.runtime.ds_call(
-                    c.data_source.get_file_contents, owner, repo, filename, head_sha,
-                )
-                if content_res.success and content_res.data is not None:
-                    file_content, oversized, content_bytes = self._inline_file_content(
-                        content_res.data,
-                    )
-            if file_content:
-                # Measured after redaction, which can lengthen a short secret.
-                file_content = redact_secrets(file_content).text
-                content_bytes_used = len(file_content.encode("utf-8"))
-                if content_bytes_used > text_left:
-                    file_content, content_over_budget = None, True
-                else:
-                    text_left -= content_bytes_used
+            patch = redact_secrets(diff).text if diff else ""
             diff_over_budget = False
             if diff:
                 diff_bytes = len(patch.encode("utf-8"))
@@ -925,7 +952,7 @@ class CommentsHelper:
                     diff_over_budget = True
                 else:
                     text_left -= diff_bytes
-            if content_over_budget or diff_over_budget:
+            if diff_over_budget:
                 omitted += 1
 
             data_parts = [f"[{status} file]"]
@@ -934,29 +961,7 @@ class CommentsHelper:
             previous = getattr(file, "previous_filename", None)
             if previous and status in ("renamed", "copied"):
                 data_parts.append(f"{status.capitalize()} from {previous}.")
-            if beyond_inline_limit:
-                data_parts.append(
-                    f"Full File Content: omitted (the pull request has more than "
-                    f"{PR_FILE_INLINE_MAX_FILES} changed files without a diff)"
-                )
-            elif content_over_budget:
-                data_parts.append(f"Full File Content: omitted ({over_budget_note})")
-            elif oversized:
-                data_parts.append(
-                    f"Full File Content: omitted ({content_bytes} bytes exceeds the "
-                    f"{PR_FILE_INLINE_CONTENT_MAX_BYTES}-byte inline limit)"
-                )
-            elif file_content:
-                # Fenced, like the diff, so the file is read as code, not markdown.
-                data_parts.append(
-                    f"Full File Content:\n{fenced_code(file_content, detect_language(filename) or '')}"
-                )
-            # No diff and nothing fetched: say only what the listing shows.
-            # GitHub counts a binary's lines as 0/0 even when its bytes
-            # changed, so "no changes" is never claimed for a rename or copy.
-            if not diff and not changed and status == "changed":
-                data_parts.append("File mode or type changed.")
-            elif diff_over_budget:
+            if diff_over_budget:
                 data_parts.append(
                     f"Diff: omitted ({getattr(file, 'additions', 0) or 0} lines added, "
                     f"{getattr(file, 'deletions', 0) or 0} removed; {over_budget_note})"
@@ -965,8 +970,9 @@ class CommentsHelper:
                 # Bare, a diff is read as markdown: removed lines become list
                 # items, and indented context lines code blocks or headings.
                 data_parts.append(f"Diff:\n{fenced_code(patch, 'diff')}")
-            elif changed or status not in ("renamed", "copied"):
-                data_parts.append(f"Diff:\n{patch}")
+            # No diff: say only what the listing shows; the file is not fetched.
+            elif label := _no_diff_label(file):
+                data_parts.append(label)
             sections = review_comment_sections.get(filename)
             if sections:
                 data_parts.append("Review comments on this file:")
@@ -984,6 +990,13 @@ class CommentsHelper:
                 comments=list(threads.values()),
                 weburl=changes_url,
                 requires_processing=True,
+                file_change_metadata=FileChangeMetadata(
+                    path=filename,
+                    previous_path=previous if previous and status in ("renamed", "copied") else None,
+                    status=status or None,
+                    additions=_count(getattr(file, "additions", None)),
+                    deletions=_count(getattr(file, "deletions", None)),
+                ),
             )
             block_groups.append(bg)
             block_group_number += 1
@@ -994,52 +1007,11 @@ class CommentsHelper:
                 "past the %s-byte diff limit",
                 pr_number, owner, repo, omitted, len(changed_files), PR_DIFF_TEXT_MAX_BYTES,
             )
+        repo_id = (getattr(record, "external_record_group_id", None) or "").split("-", 1)[0]  # "{repo.id}-pull-requests"
+        if repo_id.isdigit():
+            await link_changed_files(c.data_entities_processor, record, block_groups,
+                                     lambda path: blob_external_id(int(repo_id), path))
         return block_groups, remaining
-
-    def _inline_file_content(
-        self, content_file: Any,
-    ) -> tuple[str | None, bool, int | None]:
-        """Embed decoded PR-file text only when it is under the byte cap.
-
-        Prefer the Contents API ``size`` (bytes) so a huge blob is never
-        decoded. Listing ``changes`` is a line count and is not consulted.
-        """
-        declared = getattr(content_file, "size", None)
-        if isinstance(declared, int) and declared > PR_FILE_INLINE_CONTENT_MAX_BYTES:
-            return None, True, declared
-        decoded = self._decode_content_file(content_file)
-        if decoded is None:
-            return None, False, declared if isinstance(declared, int) else None
-        if "\x00" in decoded:
-            # Binary (git's own test: a NUL byte). Decoding it as UTF-8 would
-            # index a page of replacement characters.
-            return None, False, declared if isinstance(declared, int) else None
-        size = len(decoded.encode("utf-8"))
-        if size > PR_FILE_INLINE_CONTENT_MAX_BYTES:
-            return None, True, size
-        return decoded, False, size
-
-    def _decode_content_file(self, content_file: Any) -> str | None:
-        """Decoded file text, or ``None`` when it could not be decoded.
-
-        Returns ``None`` rather than ``""`` so callers can distinguish a
-        genuinely empty file from a decode failure and omit the section instead
-        of emitting an empty one.
-        """
-        try:
-            decoded = getattr(content_file, "decoded_content", None)
-            if decoded is not None:
-                return decoded.decode("utf-8", errors="replace")
-            raw = getattr(content_file, "content", None)
-            if raw:
-                return base64.b64decode(raw).decode("utf-8", errors="replace")
-        except Exception as e:
-            self.logger.warning(
-                "Could not decode GitHub file content for %s: %s",
-                getattr(content_file, "path", "<unknown>"), e,
-            )
-            return None
-        return None
 
     # ------------------------------------------------------------------
     # Commit blocks (PR commits section)

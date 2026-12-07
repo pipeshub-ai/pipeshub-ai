@@ -101,6 +101,7 @@ class TestDocumentSchemaInventory:
             "department_schema",
             "agent_template_schema",
             "agent_schema",
+            "agent_versions_schema",
             "team_schema",
             "people_schema",
             "knowledge_schema",
@@ -161,9 +162,10 @@ class TestEmailFieldPolicy:
         assert email_prop == {"type": "string"}
         assert "format" not in email_prop
 
-    def test_people_schema_email_is_string_without_format(self):
+    def test_people_schema_email_is_optional_string_without_format(self):
+        # A person a source names only by its own user id has no email (sourceKey instead).
         email_prop = documents.people_schema["rule"]["properties"]["email"]
-        assert email_prop == {"type": "string"}
+        assert email_prop == {"type": ["string", "null"]}
         assert "format" not in email_prop
 
     @pytest.mark.parametrize("schema_name,schema", sorted(ALL_DOCUMENT_SCHEMAS.items()))
@@ -230,7 +232,6 @@ class TestRequiredFields:
         ("schema_name", "required_field"),
         [
             ("user_schema", "email"),
-            ("people_schema", "email"),
             ("orgs_schema", "accountType"),
             ("app_schema", "name"),
             ("record_schema", "recordName"),
@@ -240,6 +241,12 @@ class TestRequiredFields:
     def test_required_fields_present(self, schema_name: str, required_field: str):
         rule = ALL_DOCUMENT_SCHEMAS[schema_name]["rule"]
         assert required_field in rule.get("required", [])
+
+    def test_a_person_is_valid_with_an_email_or_with_only_a_source_key(self) -> None:
+        validator = Draft4Validator(adapt_schema(documents.people_schema))
+        base = {"orgId": "o", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        assert validator.is_valid({**base, "email": "a@b.com"})
+        assert validator.is_valid({**base, "sourceKey": "conn:acc-1"})
 
     def test_user_schema_disallows_extra_properties(self):
         rule = documents.user_schema["rule"]
@@ -332,6 +339,42 @@ class TestAppSchemaPermissionModel:
         validator.validate(_valid_app_doc(permissionModel="RECORD_LEVEL"))
 
 
+class TestAppSchemaAccessLimit:
+    """``accessLimit`` says who reaches a limited connector; the app schema is
+    strict, so the field has to be listed before anything can write it."""
+
+    @pytest.mark.parametrize("limit", ["CREATOR", "ORG", None])
+    def test_accepts_the_two_limits_and_none(self, limit) -> None:
+        validator = Draft4Validator(adapt_schema(documents.app_schema))
+        validator.validate(_valid_app_doc(accessLimit=limit, permissionModel="APP_LEVEL"))
+
+    def test_a_document_without_it_is_still_valid(self) -> None:
+        Draft4Validator(adapt_schema(documents.app_schema)).validate(_valid_app_doc())
+
+    @pytest.mark.parametrize("limit", ["USERS", "creator", "", True, 1, ["CREATOR"]])
+    def test_rejects_anything_else(self, limit) -> None:
+        validator = Draft4Validator(adapt_schema(documents.app_schema))
+        with pytest.raises(ValidationError):
+            validator.validate(_valid_app_doc(accessLimit=limit))
+
+    def test_the_values_are_the_enum(self) -> None:
+        from app.config.constants.arangodb import AccessLimit
+
+        listed = documents.app_schema["rule"]["properties"]["accessLimit"]["enum"]
+        assert listed == [*(limit.value for limit in AccessLimit), None]
+
+    def test_the_update_validator_of_the_other_backends_takes_it(self, monkeypatch) -> None:
+        """Neo4j and PostgreSQL validate every app write against this schema."""
+        from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
+
+        monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")
+        validator, apps = NodeSchemaValidator(), CollectionNames.APPS.value
+        validator.validate_node_update(apps, {"accessLimit": "CREATOR", "permissionModel": "APP_LEVEL"})
+        validator.validate_node_update(apps, {"accessLimit": None, "permissionModel": "RECORD_LEVEL"})
+        with pytest.raises(SchemaValidationError):
+            validator.validate_node_update(apps, {"accessLimit": "EVERYONE"})
+
+
 class TestAppSchemaVectorMembership:
     def test_accepts_backfill_fields(self):
         validator = Draft4Validator(adapt_schema(documents.app_schema))
@@ -412,7 +455,7 @@ class TestArtifactVersionsField:
         ])
 
         NodeSchemaValidator().validate_node_update(
-            CollectionNames.ARTIFACTS.value, {"version": 2, "versions": payload},
+            CollectionNames.ARTIFACTS.value, {"versions": payload},
         )
 
     def test_still_accepts_arrays_written_before_serialization(self):

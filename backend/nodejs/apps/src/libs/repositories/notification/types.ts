@@ -4,9 +4,13 @@
  * Rows leave as plain objects with every id as a string. A notification older
  * than the retention window, or deleted, is never returned or changed: the
  * window and the delete flag are part of every method here, not of the caller's
- * filter.
+ * filter. So is `visibleAt`: a notification created with a `visibleAt` still in
+ * the future is neither listed, counted, marked read nor found by id until then.
  */
 export type NotificationStatus = 'read' | 'unread' | 'archived';
+
+export type NotificationSeverity =
+  'info' | 'warning' | 'error' | 'critical' | 'success';
 
 export interface NotificationRow {
   _id: string;
@@ -22,14 +26,30 @@ export interface NotificationRow {
   payload?: Record<string, unknown>;
   isDeleted: boolean;
   deletedBy?: string;
+  /** When set, the notification is not visible before this instant. */
+  visibleAt?: Date;
+  /** Per recipient: `insertNew` stores one notification per `(assignedTo, dedupeKey)`. */
+  dedupeKey?: string;
   createdAt: Date;
   updatedAt?: Date;
+}
+
+/** What `insertNew` did with its rows. */
+export interface InsertNewResult {
+  /** The rows it stored, in input order. */
+  inserted: NotificationRow[];
+  /** Rows not stored because they were delivered before: their `dedupeKey` or `_id` was taken (see `insertNew`). */
+  duplicates: number;
+  /** Why the store refused the other rows it did not store. A store that writes all or nothing throws instead. */
+  refused: string[];
 }
 
 /** Whose notifications a call reads or changes. */
 export interface NotificationScope {
   orgId: string;
   userId: string;
+  /** Chat notices (`chat.*`) are neither read nor changed: a token without `conversation:read`. */
+  hideChatNotices?: boolean;
 }
 
 /** A notification to store; ids are strings. */
@@ -46,7 +66,26 @@ export interface NotificationCursor {
 
 export interface NotificationRepository {
   insert(row: NewNotification): Promise<NotificationRow>;
+  /**
+   * One row per input, in order. A row that names its own `_id` (a 24-hex id) is stored under that id, and is IDEMPOTENT: when a notification of the org already has that id,
+   * nothing is written and the existing row is returned. A row without `_id` gets a new one.
+   */
   insertMany(rows: NewNotification[]): Promise<NotificationRow[]>;
+  /**
+   * Stores the rows in one write, except a row that was delivered before: its recipient already has a notification with
+   * its `dedupeKey` inside the retention window (a deleted or scheduled one too), the org already has a notification with
+   * the `_id` it names, or an earlier row of the call stores the same key or id. A row with neither is always stored.
+   */
+  insertNew(rows: readonly NewNotification[]): Promise<InsertNewResult>;
+  /** The fields of `row` this store would refuse (a missing or malformed id, a value outside its set); empty when it would store it. */
+  invalidPaths(row: NewNotification): string[];
+  /** Removes these notifications of the org outright, not as a soft delete, which frees their `dedupeKey`. Returns how many. */
+  deleteByIds(orgId: string, ids: readonly string[]): Promise<number>;
+  /**
+   * Whether the notification with this id exists for this user in this org. Ungated: neither the retention window, the delete flag nor `visibleAt` hides it (a read-back asks
+   * "was it stored", not "is it in the inbox"). An id or user that is not a valid id, or another org's or user's notification, is false.
+   */
+  exists(scope: NotificationScope, id: string): Promise<boolean>;
   /**
    * Newest first, keyset on (createdAt, _id). `status: null` lists everything
    * but archived. Returns up to `limit + 1` rows so the caller can tell whether
@@ -82,4 +121,11 @@ export interface NotificationRepository {
     scope: NotificationScope,
     id: string,
   ): Promise<NotificationRow | null>;
+  /**
+   * Erasure of a conversation (CLEANUP-3): removes outright every notification of the org that links to it
+   * (`payload.conversationId`), whoever it was for, deleted or past retention. Returns how many went.
+   */
+  eraseForConversation(orgId: string, conversationId: string): Promise<number>;
+  /** An org's erasure (CLEANUP-G1): removes up to `limit` of the org's notifications outright; how many went. */
+  eraseForOrg(orgId: string, limit: number): Promise<number>;
 }

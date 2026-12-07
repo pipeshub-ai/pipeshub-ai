@@ -242,7 +242,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = {"_key": "k1", "id": "u1"}
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result == "k1"
 
     @pytest.mark.asyncio
@@ -250,7 +250,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = {"id": "u1"}
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result == "u1"
 
     @pytest.mark.asyncio
@@ -258,16 +258,19 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = None
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_returns_none_on_exception(self) -> None:
+    async def test_raises_unavailable_on_exception(self) -> None:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
+        from app.exceptions.graph_db_exceptions import (
+            PermissionVerificationUnavailableError,
+        )
         gp = AsyncMock()
         gp.get_user_by_user_id.side_effect = RuntimeError("db error")
-        result = await _get_user_key(gp, "u1")
-        assert result is None
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await _get_user_key(gp, "u1", "org-1")
 
 
 class TestTimeRangeToKhFilters:

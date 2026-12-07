@@ -19,7 +19,9 @@ from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
+    replace_action_item,
 )
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -39,6 +41,9 @@ from app.connectors.core.registry.filters import (
     FilterOptionsResponse,
     load_connector_filters,
 )
+from app.connectors.core.registry.folder_filter_action_item import (
+    FOLDER_FILTER_UNMATCHED_CODE,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.network_share.entities_processor import (
     NetworkShareEntitiesProcessor,
@@ -53,9 +58,11 @@ from app.connectors.sources.network_share.operations import (
     ShareWalkReport,
     create_share_groups,
     reindex_records,
+    requeue_parked_records,
     stream_file,
     walk_shares,
 )
+from app.connectors.sources.network_share.permissions import share_permissions
 from app.connectors.sources.network_share.record_mapper import RecordMapper
 from app.connectors.sources.smb.auth import STANDARD_PORTS, auth_problems, port_of
 from app.connectors.sources.smb.common.apps import SmbApp
@@ -151,7 +158,7 @@ if TYPE_CHECKING:
             "https://docs.pipeshub.com/connectors/smb/smb",
             "pipeshub",
         ))
-        .add_filter_field(CommonFields.folder_paths_filter("share"))
+        .add_filter_field(CommonFields.folder_paths_filter("share", path_style="windows", wildcards=True))
         .add_filter_field(CommonFields.file_extension_filter())
         .add_filter_field(CommonFields.modified_date_filter("Filter files by modification date."))
         .add_filter_field(CommonFields.created_date_filter("Filter files by creation date. Uses last-write time when the server omits created time."))
@@ -163,6 +170,7 @@ if TYPE_CHECKING:
     )\
     .build_decorator()
 class SmbConnector(BaseConnector):
+    REQUEUE_PARKED = True
     # An edition swaps these two by subclassing instead of copying init / create_connector.
     # ConnectorFactory builds the processor from processor_cls.
     processor_cls: type[NetworkShareEntitiesProcessor] = NetworkShareEntitiesProcessor
@@ -285,6 +293,8 @@ class SmbConnector(BaseConnector):
         except (DirectoryListingError, ShareListingError, OSError, FileNotFoundError) as exc:
             self.logger.warning("SMB connection test failed: %r", exc)
             await self._auth_error("Connection test failed", await self._describe(exc))
+            if is_source_outage(exc):
+                raise
             return False
 
     @classmethod
@@ -345,6 +355,7 @@ class SmbConnector(BaseConnector):
             data_source=self.data_source,
             record=record,
             display_name=self.display_name,
+            logger=self.logger,
         )
 
     async def run_sync(self) -> None:
@@ -367,6 +378,8 @@ class SmbConnector(BaseConnector):
                 payload={"connectorId": self.connector_id, "connectorName": Connectors.SMB.value},
             )
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""
@@ -394,9 +407,7 @@ class SmbConnector(BaseConnector):
             processor=self.data_entities_processor,
             connector_name=self.connector_name,
             connector_id=self.connector_id,
-            scope=self.scope,
-            created_by=self.created_by,
-            creator_email=self.creator_email,
+            permissions=await share_permissions(self),
             description_prefix="SMB share",
         )
         report = await walk_shares(
@@ -417,6 +428,9 @@ class SmbConnector(BaseConnector):
             prune=prune,
         )
         self._last_walk = report
+        if report.complete:
+            # Only a walk that read everything knows a pattern matched nothing.
+            replace_action_item(self, FOLDER_FILTER_UNMATCHED_CODE, report.unmatched_patterns_item())
         if report.unreadable:
             raise ShareWalkIncompleteError(
                 f"Nothing could be listed in {', '.join(report.unreadable)}. "
@@ -437,6 +451,17 @@ class SmbConnector(BaseConnector):
             await self.data_source.close()
         self.data_source = None
         await self._release_thread_lease()
+
+    async def requeue_records(self, records: list[Record]) -> None:
+        if not self.data_source:
+            raise ConnectionError("SMB connector is not initialized.")
+        await requeue_parked_records(
+            data_source=self.data_source,
+            processor=self.data_entities_processor,
+            records=records,
+            indexing_filters=self.indexing_filters,
+            logger=self.logger,
+        )
 
     async def reindex_records(self, record_results: list[Record]) -> None:
         if not self.data_source:

@@ -1,0 +1,595 @@
+"""The late-write sweep removes what indexing writes for a connector after its delete, until it stops."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.connectors.services.late_write_sweep import (
+    GIVE_UP_MS,
+    GRACE_MS,
+    PENDING_DIRECTORY,
+    QUIET_MS,
+    RETRY_CAP_MS,
+    RETRY_MS,
+    STALE_MS,
+    LateWriteSweeper,
+    LateWriteSweepIntentError,
+    list_pending_late_write_sweeps,
+    record_pending_late_write_sweep,
+    retry_delay_ms,
+)
+from app.core.org_context import current_org_id
+
+
+@pytest.fixture(autouse=True)
+def _one_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys these tests can name: each delete request's entry is stored as ``r``."""
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r"))
+
+NOW = 30 * 24 * 60 * 60 * 1000
+ORG, CONNECTOR = "org1", "conn1"
+KEY = f"{PENDING_DIRECTORY}{ORG}/{CONNECTOR}/r"
+
+
+class Config:
+    """The KV store as the connectors service sees it: full keys listed, a missing key's delete refused."""
+
+    def __init__(self) -> None:
+        self.kv: dict[str, object] = {}
+        self.read_error: Exception | None = None
+
+    async def get_config(self, key, default=None, use_cache=True, *, raise_on_error=False, **_kw) -> object:
+        if self.read_error is not None:
+            # As ConfigurationService: a store failure reads as the default unless asked to raise.
+            if raise_on_error:
+                raise self.read_error
+            return default
+        return self.kv.get(key, default)
+
+    async def set_config(self, key, value, **_kw) -> bool:
+        self.kv[key] = value
+        return True
+
+    async def delete_config(self, key) -> bool:
+        return self.kv.pop(key, None) is not None
+
+    async def list_keys_in_directory(self, directory) -> list[str]:
+        return [k for k in self.kv if k.startswith(directory)]
+
+
+class Graph:
+    """``passes`` are what each sweep pass returns, (removed, left), or an exception to raise."""
+
+    def __init__(self, app: dict | None = None, passes: list | None = None, groups: list | Exception = ()) -> None:
+        self.app = app
+        self.passes = list(passes or [])
+        self.groups = groups
+        self.swept_in: list[str | None] = []
+        self.swept_groups: list[list[str]] = []
+        self.read_in: list[str | None] = []
+        self.records: list[str] = []
+        self.record_deletes: list[str] = []
+        self.record_delete_fails = False
+        self.processor_orgs: list[str] = []
+        self.forgotten: list[str] = []
+        self.forget_error: Exception | None = None
+
+    async def get_document(self, key, collection, **_kw) -> object:
+        self.read_in.append(current_org_id())
+        if isinstance(self.app, Exception):
+            raise self.app
+        return self.app
+
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, **_kw) -> list:
+        assert filters == {"connectorId": CONNECTOR}
+        if collection == "records":
+            return [{"_key": r} for r in self.records if r not in self.record_deletes]
+        assert collection == "recordGroups"
+        if isinstance(self.groups, Exception):
+            raise self.groups
+        return [{"_key": g} for g in self.groups]
+
+    async def on_records_deleted_cascade(self, record_ids, connector_id, cascade_children=True, within_folder_id=None, *,
+                                         include_trashed_roots=False, soft_delete=None, **_kw) -> dict:
+        """The records processor's delete (the fake processor is the graph): hard, trashed roots included."""
+        assert not self.swept_in  # records go before the block sweep of the same pass
+        assert connector_id == CONNECTOR and include_trashed_roots is True and soft_delete is False
+        self.processor_orgs.append(current_org_id())
+        if self.record_delete_fails:
+            return {"success": False}
+        self.record_deletes.extend(record_ids)
+        return {"success": True, "successfully_deleted": len(record_ids)}
+
+    async def kh_scope_forget(self, connector_id: str) -> None:
+        if self.forget_error is not None:
+            raise self.forget_error
+        self.forgotten.append(connector_id)
+
+    async def sweep_deleted_connector_writes(self, connector_id: str, record_group_ids=()) -> tuple[int, int]:
+        assert connector_id == CONNECTOR
+        self.swept_in.append(current_org_id())
+        self.swept_groups.append(list(record_group_ids))
+        result = self.passes.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def sweeper(graph: Graph, config: Config, *, now: int = NOW, leader: bool = True) -> LateWriteSweeper:
+    lock = SimpleNamespace(try_acquire=AsyncMock(return_value=leader))
+    async def processor_for(org_id: str) -> Graph:
+        assert org_id == ORG
+        return graph
+    return LateWriteSweeper(logger=MagicMock(), graph_provider=graph, config_service=config, lock=lock,
+                            processor_for=processor_for, now_ms=lambda: now)
+
+
+async def recorded(*, age_ms: int, **fields: object) -> Config:
+    config = Config()
+    await record_pending_late_write_sweep(config, Graph(), org_id=ORG, connector_id=CONNECTOR, now_ms=NOW - age_ms)
+    config.kv[KEY] = {**config.kv[KEY], **fields}
+    return config
+
+
+def intent(config: Config) -> dict | None:
+    return config.kv.get(KEY)  # type: ignore[return-value]
+
+
+@pytest.mark.asyncio
+async def test_within_the_grace_the_delete_is_left_to_sweep_for_itself() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS - 1), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {}
+    assert graph.swept_in == []
+
+
+@pytest.mark.asyncio
+async def test_rows_written_after_the_delete_are_removed_and_the_watch_goes_on() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(3, 0)])
+    s = sweeper(graph, config)
+
+    assert await s.tick() == {"swept": 1}
+
+    assert graph.swept_in == [ORG]  # the pass runs in the intent's org
+    kept = intent(config)
+    assert kept["lastFoundAt"] == NOW and kept["attempts"] == 1 and kept["nextAttemptAt"] == NOW + RETRY_MS
+    s.logger.warning.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_every_pass_sweeps_the_groups_read_before_the_delete() -> None:
+    """Links written late carry a record group and no connector; the groups are gone after the delete."""
+    config = Config()
+    await record_pending_late_write_sweep(
+        config, Graph(groups=["rg1", "", "rg2", "rg1"]), org_id=ORG, connector_id=CONNECTOR,
+        now_ms=NOW - GRACE_MS - 1,
+    )
+    graph = Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"swept": 1}
+    assert graph.swept_groups == [["rg1", "rg2"]]
+
+
+@pytest.mark.asyncio
+async def test_a_retried_delete_keeps_the_groups_the_first_attempt_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first attempt may have removed some groups before it failed; their links still need sweeping."""
+    config = Config()
+    await record_pending_late_write_sweep(config, Graph(groups=["rg1", "rg2"]), org_id=ORG, connector_id=CONNECTOR)
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r2"))
+    await record_pending_late_write_sweep(config, Graph(groups=["rg2"]), org_id=ORG, connector_id=CONNECTOR)
+    [pending] = await list_pending_late_write_sweeps(config)
+    assert sorted(pending["recordGroupIds"]) == ["rg1", "rg2"]
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_intent_that_cannot_be_read_keeps_the_groups_it_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next attempt has an entry of its own, so nothing is rewritten from an unknown earlier value."""
+    config = Config()
+    await record_pending_late_write_sweep(config, Graph(groups=["rg1"]), org_id=ORG, connector_id=CONNECTOR)
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r2"))
+    config.read_error = ConnectionError("store down")
+    await record_pending_late_write_sweep(config, Graph(), org_id=ORG, connector_id=CONNECTOR)
+    config.read_error = None
+    [pending] = await list_pending_late_write_sweeps(config)
+    assert pending["recordGroupIds"] == ["rg1"]
+
+
+@pytest.mark.asyncio
+async def test_groups_that_cannot_be_read_refuse_the_delete() -> None:
+    config = Config()
+    with pytest.raises(LateWriteSweepIntentError):
+        await record_pending_late_write_sweep(config, Graph(groups=RuntimeError("timeout")), org_id=ORG, connector_id=CONNECTOR)
+    assert intent(config) is None
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_removes_only_links_restarts_the_quiet_clock() -> None:
+    config = await recorded(age_ms=QUIET_MS * 2, recordGroupIds=["rg1"])
+    assert await sweeper(Graph(passes=[(1, 0)]), config).tick() == {"swept": 1}
+    assert intent(config)["lastFoundAt"] == NOW
+
+
+@pytest.mark.asyncio
+async def test_a_zero_count_alone_does_not_end_the_watch() -> None:
+    """A writer from before the delete may still commit: the intent stays until QUIET_MS without writes."""
+    config, graph = await recorded(age_ms=QUIET_MS - 1), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"swept": 1}
+    assert intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_the_watch_ends_once_nothing_has_been_written_for_the_quiet_period() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"cleared": 1}
+    assert await list_pending_late_write_sweeps(config) == []
+
+
+@pytest.mark.asyncio
+async def test_the_quiet_period_counts_from_the_last_rows_found() -> None:
+    config = await recorded(age_ms=QUIET_MS + 10, lastFoundAt=NOW - QUIET_MS + 1)
+    assert await sweeper(Graph(passes=[(0, 0)]), config).tick() == {"swept": 1}
+    assert intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_rows_left_after_the_pass_keep_the_watch_whatever_its_age() -> None:
+    config = await recorded(age_ms=QUIET_MS * 2)
+    assert await sweeper(Graph(passes=[(5, 2)]), config).tick() == {"swept": 1}
+    assert intent(config)["lastFoundAt"] == NOW
+
+
+@pytest.mark.asyncio
+async def test_the_watch_survives_a_restart() -> None:
+    """The intent is all the state there is: a new process picks the watch up where it was."""
+    config = await recorded(age_ms=GRACE_MS + 1)
+    assert await sweeper(Graph(passes=[(4, 0)]), config).tick() == {"swept": 1}
+
+    later = NOW + QUIET_MS
+    assert await sweeper(Graph(passes=[(0, 0)]), config, now=later).tick() == {"cleared": 1}
+    assert intent(config) is None
+
+
+@pytest.mark.asyncio
+async def test_a_pass_not_due_yet_waits() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1, nextAttemptAt=NOW + 1), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {}
+    assert graph.swept_in == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_is_retried_with_backoff() -> None:
+    config = await recorded(age_ms=GRACE_MS + 1, attempts=2)
+    assert await sweeper(Graph(passes=[RuntimeError("store down")]), config).tick() == {"retrying": 1}
+    kept = intent(config)
+    assert kept["attempts"] == 3 and kept["nextAttemptAt"] == NOW + retry_delay_ms(2)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_is_not_a_quiet_one() -> None:
+    """A write conflict raises on Arango, so the pass that fails is the sign a writer is still there."""
+    config = await recorded(age_ms=QUIET_MS - 1)
+    assert await sweeper(Graph(passes=[RuntimeError("write-write conflict")]), config).tick() == {"retrying": 1}
+    assert intent(config)["lastFoundAt"] == NOW
+
+    due = intent(config)["nextAttemptAt"]
+    assert await sweeper(Graph(passes=[(0, 0)]), config, now=due).tick() == {"swept": 1}
+    kept = intent(config)
+    assert kept is not None and kept["lastFoundAt"] == NOW
+
+
+@pytest.mark.asyncio
+async def test_the_app_is_read_in_the_intents_org() -> None:
+    """The loop runs with no ambient org; a store that scopes every read by org refuses one outside it."""
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"swept": 1}
+    assert graph.read_in == [ORG]
+
+
+@pytest.mark.asyncio
+async def test_passes_that_fail_for_a_week_are_given_up_on() -> None:
+    """A pass that always raises restarts the quiet clock each time, so only the age of the delete can end it."""
+    config = await recorded(age_ms=GIVE_UP_MS, lastFoundAt=NOW - 1)
+    s = sweeper(Graph(passes=[RuntimeError("not implemented on this store")]), config)
+    assert await s.tick() == {"given_up": 1}
+    assert intent(config) is None
+    s.logger.error.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_app_read_never_passes_for_a_gone_app() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(app=RuntimeError("timeout"), passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"retrying": 1}
+    assert graph.swept_in == []
+
+
+@pytest.mark.asyncio
+async def test_a_connector_that_still_exists_is_never_swept() -> None:
+    config, graph = await recorded(age_ms=STALE_MS - 1), Graph(app={"_key": CONNECTOR}, passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {}
+    assert graph.swept_in == [] and intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_the_intent_of_a_delete_that_was_undone_is_dropped_once_stale() -> None:
+    config, graph = await recorded(age_ms=STALE_MS), Graph(app={"_key": CONNECTOR}, passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"dropped": 1}
+    assert graph.swept_in == [] and intent(config) is None
+
+
+@pytest.mark.asyncio
+async def test_a_connector_still_being_deleted_keeps_its_intent() -> None:
+    """A KB stuck DELETING is finished by the storage release; its writes are swept after."""
+    config = await recorded(age_ms=STALE_MS * 3)
+    graph = Graph(app={"_key": CONNECTOR, "status": "DELETING"}, passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {}
+    assert graph.swept_in == [] and intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_writes_that_never_stop_are_given_up_on_after_a_week() -> None:
+    config = await recorded(age_ms=GIVE_UP_MS)
+    s = sweeper(Graph(passes=[(2, 1)]), config)
+    assert await s.tick() == {"given_up": 1}
+    assert intent(config) is None
+    s.logger.error.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_another_replica_holding_the_lease_sweeps_instead() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config, leader=False).tick() == {"not_leader": 1}
+    assert graph.swept_in == []
+
+
+def test_passes_back_off_to_an_hour() -> None:
+    assert [retry_delay_ms(n) for n in range(6)] == [RETRY_MS * 2 ** n for n in range(4)] + [RETRY_CAP_MS] * 2
+
+
+@pytest.mark.asyncio
+async def test_an_intent_never_sweeps_or_settles_another_orgs_connector() -> None:
+    graph = Graph(app={"_key": CONNECTOR, "orgId": "org2", "status": "DELETING"})
+    config = await recorded(age_ms=STALE_MS - 1)
+    assert await sweeper(graph, config).tick() == {}
+    assert graph.swept_in == [] and intent(config) is not None
+
+    stale = await recorded(age_ms=STALE_MS + 1)
+    assert await sweeper(graph, stale).tick() == {"dropped": 1}
+    assert graph.swept_in == [] and intent(stale) is None
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_pending_sweep_is_neither_replaced_nor_merged() -> None:
+    config = await recorded(age_ms=GRACE_MS, recordGroupIds=["theirs"])
+    theirs = config.kv[KEY]
+    await record_pending_late_write_sweep(config, Graph(), org_id="org2", connector_id=CONNECTOR, now_ms=NOW)
+    assert config.kv[KEY] == theirs
+    assert config.kv[f"{PENDING_DIRECTORY}org2/{CONNECTOR}/r"]["recordGroupIds"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_delete_recorded_while_a_sweep_runs_stays_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = await recorded(age_ms=QUIET_MS + 1)
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r2"))
+
+    class Deleting(Graph):
+        async def sweep_deleted_connector_writes(self, connector_id: str, record_group_ids: object = ()) -> tuple[int, int]:
+            await record_pending_late_write_sweep(config, Graph(), org_id=ORG, connector_id=CONNECTOR, now_ms=NOW)
+            return 0, 0
+
+    assert await sweeper(Deleting(), config).tick() == {"cleared": 1}
+    assert [i["requestedAt"] for i in await list_pending_late_write_sweeps(config)] == [NOW]
+
+
+@pytest.mark.asyncio
+async def test_records_a_straggling_sync_wrote_after_the_delete_are_removed_before_the_blocks() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(1, 0)])
+    graph.records = ["late1", "late2"]
+    s = sweeper(graph, config)
+
+    assert await s.tick() == {"swept": 1}
+
+    assert graph.record_deletes == ["late1", "late2"] and graph.swept_in == [ORG]
+    assert graph.processor_orgs == [ORG], "the record delete runs once, as the org"
+    assert intent(config)["lastFoundAt"] == NOW  # found something: the quiet clock restarts
+    assert s.logger.warning.call_args.args[1] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_late_record_not_deleted_keeps_the_intent_for_retry() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+    graph.records, graph.record_delete_fails = ["late1"], True
+
+    assert await sweeper(graph, config).tick() == {"retrying": 1}
+
+    assert graph.swept_in == [] and intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_every_pass_drops_the_kh_scope_a_failed_forget_at_delete_left() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"swept": 1}
+    assert graph.forgotten == [CONNECTOR]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_kh_scope_forget_keeps_the_intent_for_retry() -> None:
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+    graph.forget_error = RuntimeError("neo4j timeout")
+    assert await sweeper(graph, config).tick() == {"retrying": 1}
+    assert intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_stored_files_written_after_the_release_are_released_and_the_watch_goes_on() -> None:
+    """An indexing run in flight at the delete stores a record's content after the connector's storage was released."""
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+    released: list[tuple[str, str, str | None]] = []
+
+    async def release_storage(org_id: str, connector_id: str) -> int:
+        released.append((org_id, connector_id, current_org_id()))
+        return 3
+
+    s = sweeper(graph, config)
+    s.release_storage = release_storage
+    assert await s.tick() == {"swept": 1}
+    assert released == [(ORG, CONNECTOR, ORG)]
+    assert intent(config)["lastFoundAt"] == NOW
+
+
+@pytest.mark.asyncio
+async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one_is_retried() -> None:
+    from app.connectors.services import late_write_sweep
+    from app.connectors.services.storage_release import (
+        PENDING_DIRECTORY as STORAGE_RELEASE_PENDING,
+    )
+
+    calls: list[tuple[str, str]] = []
+    outcome = SimpleNamespace(completed=True, deleted=3, reason=None)
+
+    class Helper:
+        def __init__(self, *_a: object) -> None:
+            pass
+
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+            calls.append((org_id, connector_id))
+            return outcome
+
+        async def close(self) -> None:
+            pass
+
+    config = Config()
+    # An intent an earlier version kept unscoped still holds the release back.
+    config.kv[f"{STORAGE_RELEASE_PENDING}{CONNECTOR}"] = {"orgId": ORG, "connectorId": CONNECTOR, "requestedAt": NOW}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.connectors.core.base.data_processor.storage_cleanup.StorageCleanupHelper", Helper)
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 0
+        assert calls == []
+        config.kv.clear()
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 3
+        assert calls == [(ORG, CONNECTOR)]
+        outcome.completed = False
+        with pytest.raises(RuntimeError):
+            await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR)
+
+
+@pytest.mark.asyncio
+async def test_each_pass_on_a_gone_connector_sends_its_vector_cleanup_again() -> None:
+    """An indexing run in flight at the delete writes its chunk and entity points after the delete's purge ran."""
+    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+    sent: list[tuple[str, str, str | None]] = []
+
+    async def republish(org_id: str, connector_id: str) -> None:
+        sent.append((org_id, connector_id, current_org_id()))
+
+    s = sweeper(graph, config)
+    s.republish_cleanup = republish
+    assert await s.tick() == {"swept": 1}
+    assert sent == [(ORG, CONNECTOR, ORG)]
+
+
+@pytest.mark.asyncio
+async def test_a_vector_cleanup_not_sent_keeps_the_intent_for_retry() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+
+    async def republish(org_id: str, connector_id: str) -> None:
+        raise ConnectionError("broker down")
+
+    s = sweeper(graph, config)
+    s.republish_cleanup = republish
+    assert await s.tick() == {"retrying": 1}
+    assert intent(config) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_connector_still_being_deleted_gets_no_vector_cleanup_from_the_sweep() -> None:
+    config = await recorded(age_ms=GRACE_MS + 1)
+    graph = Graph(app={"_key": CONNECTOR, "status": "DELETING"}, passes=[(0, 0)])
+    republish = AsyncMock()
+    s = sweeper(graph, config)
+    s.republish_cleanup = republish
+    assert await s.tick() == {}
+    republish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_republished_cleanup_is_the_connector_scoped_embeddings_and_entities_purge() -> None:
+    from app.config.constants.arangodb import EventTypes
+    from app.connectors.services.late_write_sweep import republish_vector_cleanup
+
+    producer = SimpleNamespace(send_message=AsyncMock())
+    await republish_vector_cleanup(producer, ORG, CONNECTOR)
+    sent = [c.kwargs for c in producer.send_message.await_args_list]
+    assert [m["topic"] for m in sent] == ["record-events", "record-events"]
+    assert [m["message"]["eventType"] for m in sent] == [
+        EventTypes.DELETE_CONNECTOR_EMBEDDINGS.value, EventTypes.DELETE_CONNECTOR_ENTITIES.value,
+    ]
+    assert all(m["message"]["payload"]["orgId"] == ORG and m["message"]["payload"]["connectorId"] == CONNECTOR for m in sent)
+
+    producer.send_message.side_effect = ConnectionError("broker down")
+    with pytest.raises(ConnectionError):
+        await republish_vector_cleanup(producer, ORG, CONNECTOR)
+
+
+
+
+@pytest.mark.asyncio
+async def test_a_late_storage_release_waits_while_the_delete_recorded_its_release() -> None:
+    """The delete records its storage release under the org and connector; the late sweep must see that one."""
+    from app.connectors.services import late_write_sweep
+    from app.connectors.services.storage_release import (
+        clear_pending_storage_release,
+        read_pending_storage_release,
+        record_pending_storage_release,
+    )
+
+    calls: list[tuple[str, str]] = []
+
+    class Helper:
+        def __init__(self, *_a: object) -> None:
+            pass
+
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+            calls.append((org_id, connector_id))
+            return SimpleNamespace(completed=True, deleted=2, reason=None)
+
+        async def close(self) -> None:
+            pass
+
+    config = Config()
+    await record_pending_storage_release(config, org_id=ORG, connector_id=CONNECTOR, now_ms=NOW)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.connectors.core.base.data_processor.storage_cleanup.StorageCleanupHelper", Helper)
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 0
+        assert calls == []
+        intent = await read_pending_storage_release(config, ORG, CONNECTOR)
+        assert await clear_pending_storage_release(config, intent)
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 2
+        assert calls == [(ORG, CONNECTOR)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["graph", "storage", "vectors", "storage+vectors"])
+async def test_each_step_of_a_pass_runs_whatever_another_did_and_any_failure_keeps_the_intent(failing: str) -> None:
+    """A storage release that keeps failing (an older storage service, a holder with no path) must not hold back the
+    vector cleanup for the week the intent lives, nor the other way round."""
+    config = await recorded(age_ms=QUIET_MS * 2)
+    graph = Graph(passes=[RuntimeError("graph down") if "graph" in failing else (0, 0)])
+    ran: list[str] = []
+
+    async def release_storage(org_id: str, connector_id: str) -> int:
+        ran.append("storage")
+        if "storage" in failing:
+            raise RuntimeError("relocate route missing")
+        return 0
+
+    async def republish(org_id: str, connector_id: str) -> None:
+        ran.append("vectors")
+        if "vectors" in failing:
+            raise ConnectionError("broker down")
+
+    s = sweeper(graph, config)
+    s.release_storage, s.republish_cleanup = release_storage, republish
+    assert await s.tick() == {"retrying": 1}
+    assert ran == ["storage", "vectors"]
+    assert intent(config) is not None

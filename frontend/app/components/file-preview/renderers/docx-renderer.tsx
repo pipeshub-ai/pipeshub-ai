@@ -18,6 +18,8 @@ interface DocxRendererProps {
   fileBlob?: Blob;
   citations?: PreviewCitation[];
   activeCitationId?: string | null;
+  /** Increments on every click on a citation, so a repeat click on the active one scrolls again. */
+  citationClickVersion?: number;
   onHighlightClick?: (citationId: string) => void;
 }
 
@@ -108,7 +110,7 @@ const DOCX_FRAME_CSS = `
  * DOCX is converted to HTML on a detached element (nothing in it loads or
  * runs), sanitised, and shown in the same isolated frame as HTML previews.
  */
-export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCitationId, onHighlightClick }: DocxRendererProps) {
+export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCitationId, citationClickVersion, onHighlightClick }: DocxRendererProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sanitizedHtml, setSanitizedHtml] = useState('');
@@ -171,6 +173,7 @@ export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCit
       } catch (err) {
         if (!cancelled) {
           console.error('Error loading docx file:', err);
+          // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
           setError(err instanceof Error ? err.message : 'Failed to load document');
         }
       } finally {
@@ -206,6 +209,7 @@ export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCit
           baseCss={DOCX_FRAME_CSS}
           citations={citations}
           activeCitationId={activeCitationId}
+          citationClickVersion={citationClickVersion}
           onHighlightClick={onHighlightClick}
         />
       )}
@@ -239,7 +243,7 @@ export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCit
             padding: 'var(--space-6)',
           }}
         >
-          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-9)' }}>
+          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
             error_outline
           </span>
           <Text size="3" weight="medium" color="red">{error}</Text>

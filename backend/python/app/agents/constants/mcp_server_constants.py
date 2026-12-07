@@ -11,13 +11,14 @@ would create under concurrent admin writes):
   /services/mcp/credentials/{instanceId}/{userId}/dcr-client      -> legacy per-owner DCRClient
   /services/mcp/dcr-clients/{instanceId}                          -> shared per-instance DCRClient
   /services/mcp/oauth-clients/{instanceId}                        -> admin shared OAuth app creds
+  /services/mcp/logos/{instanceId}                                -> a custom server's uploaded logo (`logo`)
   /services/mcp/oauth-states/{sha256(state)}                      -> CSRF state (state-keyed, O(1) callback lookup)
   /services/mcp/oauth-state-claims/{sha256(state)}                -> single-use claim of a state (callback)
   /services/mcp/refresh-locks/{instanceId}/{ownerId}              -> cluster-wide token refresh lock
   /services/mcp/tool-catalogs/pointers/{instanceId}/{ownerKey}    -> which catalog a sign-in's discovery gave
   /services/mcp/tool-catalogs/blobs/{sha256}                      -> a tool catalog, stored once (`tool_cache`)
   /services/mcp/user-tool-rules/{userId}/{instanceId}             -> a person's own rules per tool (`tool_approvals`)
-  /services/mcp/tool-approvals/pending/{approvalId}               -> a call waiting for approval (answerable for 15 min)
+  /services/mcp/tool-approvals/pending/{approvalId}               -> a call waiting for approval (answerable for 60 min)
   /services/mcp/tool-approvals/claims/{approvalId}                -> single-use claim of an approval, and what came of it
 
 DCR clients used to be registered per-owner (one OAuth app per user per instance at the
@@ -70,6 +71,11 @@ def get_mcp_credentials_path(instance_id: str, user_id: str) -> str:
     return f"{MCP_ROOT}/credentials/{instance_id}/{user_id}"
 
 
+def get_mcp_credentials_prefix() -> str:
+    """Every instance's auth records: /services/mcp/credentials/"""
+    return f"{MCP_ROOT}/credentials/"
+
+
 def get_mcp_instance_credentials_prefix(instance_id: str) -> str:
     """Prefix to list every user's auth record for an instance (used on full instance delete)."""
     return f"{MCP_ROOT}/credentials/{instance_id}/"
@@ -108,6 +114,11 @@ def get_mcp_shared_dcr_client_path(instance_id: str) -> str:
 def get_mcp_oauth_client_config_path(instance_id: str) -> str:
     """Admin-configured shared OAuth app credentials: /services/mcp/oauth-clients/{instanceId}"""
     return f"{MCP_ROOT}/oauth-clients/{instance_id}"
+
+
+def get_mcp_logo_path(instance_id: str) -> str:
+    """A custom server's uploaded logo: /services/mcp/logos/{instanceId}"""
+    return f"{MCP_ROOT}/logos/{instance_id}"
 
 
 def _state_key(state: str) -> str:
@@ -160,6 +171,11 @@ def get_mcp_tool_catalog_blob_path(digest: str) -> str:
 
 def get_mcp_user_tool_rules_path(user_id: str, instance_id: str) -> str:
     return f"{MCP_ROOT}/user-tool-rules/{user_id}/{instance_id}"
+
+
+def get_mcp_user_tool_rules_prefix(user_id: str | None = None) -> str:
+    """Every user's tool rules, or `user_id`'s when given."""
+    return f"{MCP_ROOT}/user-tool-rules/{user_id}/" if user_id else f"{MCP_ROOT}/user-tool-rules/"
 
 
 def get_mcp_tool_approval_path(approval_id: str) -> str:

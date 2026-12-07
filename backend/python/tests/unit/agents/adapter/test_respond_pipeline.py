@@ -7,9 +7,12 @@ completion_data shape and the empty-answer / agent-failure fallback paths."""
 
 from __future__ import annotations
 
+import asyncio
+
 from app.agents.agent_loop.error_classification import _USER_MESSAGES
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.respond import AnswerFinalizer
+from app.utils.conversation_tasks import pop_tasks, register_task
 from tests.unit.agents.adapter.conftest import make_context
 
 
@@ -34,7 +37,7 @@ class TestErrorPath:
         assert result["answerMatchType"] == "Error"
         assert result["errorCode"] == "unknown"
         event_types = [e["event"] for e in sink.events]
-        assert event_types == ["answer_chunk", "complete"]
+        assert event_types == ["complete"]
         assert context.tool_state["response"] == result["answer"]
 
     async def test_agent_failure_with_no_error_message_uses_generic_text(self) -> None:
@@ -86,6 +89,17 @@ class TestErrorPath:
         )
 
 
+def _failure_line(context: object) -> tuple:
+    """The finalizer's own failure line: DEBUG, since `agent_turn.end` says why at INFO."""
+    calls = [
+        c.args for c in context.logger.debug.call_args_list
+        if c.args and str(c.args[0]).startswith("AnswerFinalizer: agent run failed")
+    ]
+    assert len(calls) == 1, calls
+    context.logger.error.assert_not_called()
+    return calls[0]
+
+
 class TestModelCallFailure:
     async def test_unclassified_model_call_failure_is_logged_and_named(self) -> None:
         context = make_context(conversation_id="conv-1", run_id="run-1")
@@ -101,9 +115,8 @@ class TestModelCallFailure:
         assert result["errorCode"] == "unknown"
         assert result["answer"] != _USER_MESSAGES["unknown"]
         assert "AI model" in result["answer"]
-        assert [e["event"] for e in sink.events] == ["answer_chunk", "complete"]
-        context.logger.error.assert_called_once()
-        logged = context.logger.error.call_args.args
+        assert [e["event"] for e in sink.events] == ["complete"]
+        logged = _failure_line(context)
         assert "unknown" in logged
         assert "conv-1" in logged and "run-1" in logged and "org-1" in logged
         assert "APIError: upstream hiccup" in logged[-1]
@@ -121,7 +134,7 @@ class TestModelCallFailure:
             event_sink=_RecordingSink(),
         )
 
-        logged = context.logger.error.call_args.args[-1]
+        logged = _failure_line(context)[-1]
         assert "AIzaSECRET" not in logged
         assert "org-abc12345" not in logged
         assert "APIError: 403 for [url]" in logged
@@ -143,8 +156,7 @@ class TestModelCallFailure:
 
         assert result["errorCode"] == "content_filter"
         assert result["answer"] == _USER_MESSAGES["content_filter"]
-        context.logger.error.assert_called_once()
-        assert "content_filter" in context.logger.error.call_args.args
+        assert "content_filter" in _failure_line(context)
 
 
 class TestSuccessPath:
@@ -262,6 +274,25 @@ class TestSuccessPath:
         assert result["status"] == "waiting_input"
         assert "I wasn't able" not in (result.get("answer") or "")
         assert all(e["event"] != "answer_chunk" or not (e.get("data") or {}).get("accumulated") for e in sink.events)
+
+    async def test_needs_input_delivers_the_files_the_run_made(self) -> None:
+        """Left behind, they would land in the next answer in this chat."""
+        async def _file() -> dict:
+            return {"type": "artifacts", "artifacts": [{"fileName": "report.csv", "mimeType": "text/csv", "recordId": "rec-1"}]}
+
+        context = make_context(conversation_id="conv-1")
+        register_task("conv-1", asyncio.create_task(_file()))
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+
+        result = await finalizer.run(
+            agent_success=True, agent_error=None, agent_output="", event_sink=_RecordingSink(),
+            agent_needs_input="Waiting for user answers",
+        )
+
+        assert result["status"] == "waiting_input"
+        assert "::artifact[report.csv](record:rec-1)" in result["answer"]
+        assert context.tool_state["response"] == result["answer"]
+        assert pop_tasks("conv-1") == []
 
     async def test_empty_output_keeps_streamed_follow_up(self) -> None:
         context = make_context()
@@ -481,6 +512,26 @@ class TestAskUserQuestionFallback:
         assert not context.tool_state.get("ask_user_question_emitted")
 
 
+class TestFailureAnswerIsNotStreamed:
+    """A failure's text is written for the person who asked (A2-22). Streamed as answer text it would reach the chat's
+    other readers, who get every frame of the transcript live, before the saved row is projected for them."""
+
+    async def test_a_refusal_mid_run_comes_whole_in_the_final_frame_and_never_as_text(self) -> None:
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False, agent_error="Something failed inside the model call", agent_output=None,
+            event_sink=sink, streamed_answer="",
+        )
+
+        assert result["answerMatchType"] == "Error"
+        assert result["answer"]
+        assert [e["event"] for e in sink.events] == ["complete"]
+        assert sink.events[0]["data"]["answer"] == result["answer"]
+
+
 class TestCancelledPath:
     """`agent_cancelled=True` (Stop Generation, Phase 3b) — must persist
     whatever text was already streamed as a first-class `status: "stopped"`
@@ -593,3 +644,24 @@ class TestCancelledPath:
 
         assert result["status"] == "stopped"
         assert "reasoning" in result
+
+
+class TestBudgetRefusal:
+    async def test_a_gateway_402_budget_refusal_answers_with_the_usage_limit_not_a_generic_failure(self) -> None:
+        """The Gemini SDK flattens the gateway's top-level body into ``402 None. {...}`` (no ``Error code:``)."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+
+        result = await finalizer.run(
+            agent_success=False,
+            agent_error=(
+                "LLM call failed: LangChain transport error (complete): 402 None. {'type': 'budget_exceeded', "
+                "'message': 'model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars'}"
+            ),
+            event_sink=sink,
+        )
+
+        assert result["errorCode"] == "budget_exceeded"
+        assert "usage limit" in result["answer"]
+        assert result["answer"] != _USER_MESSAGES["unknown"]

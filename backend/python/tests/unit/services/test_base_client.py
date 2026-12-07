@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +22,10 @@ from app.services.base_client import (
     ServiceCallError,
     ServiceUnavailableError,
 )
+from tests.support.log_capture import assert_not_logged, failure_line
+
+SEED = "seed-7f3a91"  # stands in for a URL or a header value an httpx error can quote
+_RealAsyncClient = httpx.AsyncClient
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -358,6 +363,90 @@ async def test_health_check_returns_false_for_connection_error() -> None:
     assert result is False
 
 
+@pytest.mark.asyncio
+async def test_a_refused_health_check_is_a_warning_without_text(caplog: pytest.LogCaptureFixture) -> None:
+    """The breaker's recovery probe for every subclass that keeps it (Docling, parsing, extraction)."""
+    client = _ConcreteClient()
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused {SEED}", request=request)
+
+    transport = httpx.MockTransport(refuse)
+    caplog.set_level(logging.DEBUG)
+    with patch("httpx.AsyncClient", lambda **k: _RealAsyncClient(transport=transport, **k)):
+        assert await client.health_check() is False
+
+    fields = failure_line(caplog.records, "service.health_check_failed", "unavailable", logging.WARNING, SEED,
+                          handler="health_check")
+    assert fields["upstream"] == "FakeService"
+
+
+# ---------------------------------------------------------------------------
+# A request error the client does not retry
+# ---------------------------------------------------------------------------
+
+def _raising_client(exc: httpx.RequestError) -> httpx.AsyncClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        exc.request = request
+        raise exc
+
+    return _RealAsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "level", "error_class"),
+    [
+        (httpx.ReadError(f"connection reset {SEED}"), logging.WARNING, "unavailable"),
+        (httpx.RemoteProtocolError(f"peer closed connection {SEED}"), logging.WARNING, "unavailable"),
+        (httpx.UnsupportedProtocol(f"no scheme in {SEED}"), logging.ERROR, "internal"),
+        (httpx.LocalProtocolError(f"illegal header value {SEED}"), logging.ERROR, "internal"),
+        (httpx.DecodingError(f"bad gzip {SEED}"), logging.ERROR, "internal"),
+        (httpx.CloseError(f"close failed {SEED}"), logging.ERROR, "internal"),
+        (httpx.ProxyError(f"proxy refused {SEED}"), logging.ERROR, "internal"),
+    ],
+    ids=lambda v: type(v).__name__ if isinstance(v, Exception) else None,
+)
+async def test_a_request_error_that_is_not_retried_is_one_line_without_text(
+    exc: httpx.RequestError, level: int, error_class: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A connection dropped mid-answer is the service's outage (WARNING); the rest are our bugs (ERROR)."""
+    client = _ConcreteClient(max_retries=3, retry_delay=0.0)
+    client._make_client = lambda: _raising_client(exc)  # type: ignore[method-assign]
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(ServiceCallError):
+        await client._post_json("/test", {})
+
+    [line] = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert (line.getMessage(), line.levelno) == ("service.call_failed", level)
+    assert (line.outcome, line.error_class, line.error_type) == ("failure", error_class, type(exc).__name__)
+    assert (line.upstream, line.operation) == ("FakeService", "POST")
+    assert_not_logged(caplog.records, SEED)
+    assert client.circuit_breaker._state == CircuitState.CLOSED
+    assert client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_docling_answer_leaves_the_fallback_line_its_level(caplog: pytest.LogCaptureFixture) -> None:
+    """The base client's line does not mark the error as logged, so the caller's index.parse_fallback stays WARNING."""
+    from app.services.docling.client import DoclingClient, DoclingUnavailableError
+    from app.utils.error_class import log_failure
+
+    client = DoclingClient(service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
+    client._make_client = lambda: _raising_client(httpx.ReadError(f"connection reset {SEED}"))  # type: ignore[method-assign]
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(DoclingUnavailableError) as raised:
+        await client.parse_pdf("doc.pdf", b"%PDF-1.4")
+    # As EventProcessor._dispatch_pdf_binary logs it.
+    log_failure(logging.getLogger("test.events"), "index.parse_fallback", raised.value,
+                level=getattr(raised.value, "log_level", None), include_error_text=False)
+
+    [line] = [r for r in caplog.records if r.getMessage() == "index.parse_fallback"]
+    assert line.levelno == logging.WARNING
+
+
 # ---------------------------------------------------------------------------
 # Service tokens
 # ---------------------------------------------------------------------------
@@ -466,3 +555,41 @@ def test_only_one_thread_claims_the_half_open_probe() -> None:
     for thread in threads:
         thread.join()
     assert claims.count(True) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failures", "delivered"),
+    [
+        pytest.param([httpx.ConnectError("refused")] * 2, False, id="never-connected"),
+        pytest.param([httpx.ConnectTimeout("slow connect")] * 2, False, id="connect-timeouts"),
+        pytest.param([httpx.ConnectError("refused"), httpx.ReadTimeout("no answer")], True, id="read-timeout-after-send"),
+        pytest.param([httpx.WriteError("broken pipe")] * 2, True, id="write-error"),
+    ],
+)
+async def test_an_unavailable_service_says_whether_a_request_may_have_reached_it(
+    failures: list[Exception], delivered: bool
+) -> None:
+    """A caller that pays for the work behind a request (a model call) needs to know whether it may have been done."""
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+
+    with patch.object(client, "_make_client") as mock_make_client:
+        mock_httpx = AsyncMock()
+        mock_httpx.__aenter__ = AsyncMock(return_value=mock_httpx)
+        mock_httpx.__aexit__ = AsyncMock(return_value=False)
+        mock_httpx.request = AsyncMock(side_effect=failures)
+        mock_make_client.return_value = mock_httpx
+
+        with pytest.raises(ServiceUnavailableError) as raised:
+            await client._post_json("/test", {})
+    assert raised.value.delivered is delivered
+
+
+@pytest.mark.asyncio
+async def test_an_open_circuit_sent_nothing() -> None:
+    client = _ConcreteClient(max_retries=1, retry_delay=0.0)
+    for _ in range(client.circuit_breaker.failure_threshold + 1):
+        client.circuit_breaker.record_failure()
+    with pytest.raises(ServiceUnavailableError) as raised:
+        await client._post_json("/test", {})
+    assert raised.value.delivered is False

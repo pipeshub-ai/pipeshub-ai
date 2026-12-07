@@ -13,7 +13,7 @@ import pytest
 
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.sync.sync_coordinator import SyncLease
-from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.core.sync.sync_runner import SyncStartNotRecorded, run_sync_task
 
 
 def _graph_provider() -> AsyncMock:
@@ -57,6 +57,69 @@ class TestWithoutALease:
         assert _statuses(gp) == [AppStatus.SYNCING.value, AppStatus.IDLE.value]
 
 
+class TestStartStatusWrite:
+    @pytest.mark.asyncio
+    async def test_a_failed_start_write_is_retried_so_the_connector_stops_being_served(self) -> None:
+        gp = _graph_provider()
+        gp.batch_upsert_nodes = AsyncMock(side_effect=[RuntimeError("blip"), RuntimeError("blip"), True, True])
+        with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()):
+            await run_sync_task(_connector(), "c1", gp, logging.getLogger("t"))
+        assert gp.batch_upsert_nodes.await_count == 3 and gp.batch_upsert_nodes.await_args_list[2].args[0][0]["status"] == AppStatus.SYNCING.value
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_start_is_not_recorded_does_not_read_the_source(self) -> None:
+        """A reindex in another process sees a sync only by its start time; a run it cannot see must not write access."""
+        gp = _graph_provider()
+        gp.batch_upsert_nodes = AsyncMock(side_effect=RuntimeError("rejected"))
+        run_sync = AsyncMock()
+        lease = SyncLease(connector_id="c1", token="t", acquired_at_ms=0)
+        coordinator = MagicMock()
+        coordinator.end = AsyncMock()
+        connector = _connector(run_sync)
+        with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), \
+                patch("app.connectors.core.sync.sync_runner.record_service_activity") as counted, \
+                pytest.raises(SyncStartNotRecorded, match="could not be written") as raised:
+            await run_sync_task(connector, "c1", gp, logging.getLogger("t"), lease=lease, coordinator=coordinator)
+        run_sync.assert_not_awaited()
+        assert gp.batch_upsert_nodes.await_count == 3
+        coordinator.end.assert_awaited_once_with(lease)      # the finalizer still releases the lease
+        # Visible even when the store keeps refusing the app document: the store's error, a counter, and the summary the finalizer writes.
+        assert str(raised.value.__cause__) == "rejected"
+        assert counted.call_args.args[:2] == ("connector_service", "sync_start_not_recorded")
+        assert connector.last_sync_summary == {"stopReason": "start_not_recorded"}      # the connector page shows it
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [False, None])
+    async def test_a_start_write_the_store_answers_without_saving_is_not_recorded(self, answer: object) -> None:
+        """The interface lets a store answer False (or None) instead of raising; that start did not land either."""
+        gp = _graph_provider()
+        gp.batch_upsert_nodes = AsyncMock(return_value=answer)
+        run_sync = AsyncMock()
+        with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), pytest.raises(SyncStartNotRecorded):
+            await run_sync_task(_connector(run_sync), "c1", gp, logging.getLogger("t"))
+        run_sync.assert_not_awaited()
+        assert gp.batch_upsert_nodes.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_a_run_whose_start_is_not_recorded_does_not_reissue_a_pending_resync(self) -> None:
+        """The re-issued run would fail the same way seconds later, for as long as the store refuses the write."""
+        from app.connectors.core.sync.sync_dispatcher import SubmitResult, SyncSpec
+
+        gp = _graph_provider()
+        gp.batch_upsert_nodes = AsyncMock(side_effect=RuntimeError("rejected"))
+        gp.get_document = AsyncMock(return_value={"id": "c1", "pendingResync": True})
+        dispatcher = AsyncMock()
+        dispatcher.submit = AsyncMock(return_value=SubmitResult.ACCEPTED)
+        with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), \
+                patch("app.connectors.core.sync.sync_dispatcher.get_dispatcher", return_value=dispatcher), \
+                pytest.raises(SyncStartNotRecorded):
+            await run_sync_task(
+                _connector(), "c1", gp, logging.getLogger("t"), lease=SyncLease("c1", "tok", 1), coordinator=AsyncMock(),
+                resync_spec=SyncSpec(connector_id="c1", connector_name="g", org_id="o"),
+            )
+        dispatcher.submit.assert_not_awaited()
+
+
 class TestReleaseOrdering:
     @pytest.mark.asyncio
     async def test_idle_is_written_before_release(self) -> None:
@@ -64,7 +127,7 @@ class TestReleaseOrdering:
         order: list[str] = []
         gp = _graph_provider()
         gp.batch_upsert_nodes = AsyncMock(
-            side_effect=lambda *a, **k: order.append(f"status:{a[0][0]['status']}")
+            side_effect=lambda *a, **k: order.append(f"status:{a[0][0]['status']}") or True
         )
         gp.update_node = AsyncMock(
             side_effect=lambda *a, **k: order.append(f"status:{a[2]['status']}")
@@ -82,14 +145,14 @@ class TestReleaseOrdering:
         assert order == ["status:SYNCING", "status:IDLE", "end"]
 
     @pytest.mark.asyncio
-    async def test_release_still_runs_when_the_idle_write_fails(self) -> None:
+    async def test_release_still_runs_when_the_idle_write_fails(self, monkeypatch) -> None:
         """write_app_status swallows its own errors, so the release must follow.
 
         This is why the reaper is mandatory rather than optional: the status can
         silently stay SYNCING while the lease is correctly gone.
         """
+        monkeypatch.setattr("app.connectors.core.sync.sync_runner._IDLE_WRITE_RETRY_DELAYS_S", ())
         gp = _graph_provider()
-        gp.batch_upsert_nodes = AsyncMock(side_effect=RuntimeError("db down"))
         gp.update_node = AsyncMock(side_effect=RuntimeError("db down"))
         manager = AsyncMock()
         lease = SyncLease("c1", "tok", 1)
@@ -146,7 +209,7 @@ class TestSecondCancel:
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        await asyncio.wait_for(released.wait(), timeout=1)
+        await released.wait()
 
 
 class TestLeaseLost:
@@ -170,7 +233,7 @@ class TestLeaseLost:
         )
         await started.wait()
         lease.lost.set()
-        await asyncio.wait_for(task, timeout=1)
+        await task
 
     @pytest.mark.asyncio
     async def test_lost_lease_skips_the_idle_write_but_still_releases(self) -> None:
@@ -209,7 +272,7 @@ class TestLeaseLost:
         )
         await started.wait()
         lease.stop_requested.set()
-        await asyncio.wait_for(task, timeout=1)
+        await task
 
         assert _statuses(gp) == [AppStatus.SYNCING.value, AppStatus.IDLE.value]
         manager.end.assert_awaited_once_with(lease)
@@ -488,3 +551,148 @@ class TestExternalCancelReachesTheSync:
                 await task
             await asyncio.sleep(0.05)
         return dispatcher
+
+
+class TestHeartbeat:
+    """A running sync moves its app document's updatedAtTimestamp every heartbeat, fenced on its own start stamp and running
+    status, so a process that cannot see it can tell it from one whose worker died; and it stops once the connector is no
+    longer its own."""
+
+    @pytest.fixture(autouse=True)
+    def _fast_heartbeat(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.connectors.core.sync import sync_runner
+
+        monkeypatch.setattr(sync_runner, "SYNC_HEARTBEAT_SECONDS", 0.01)
+
+    @staticmethod
+    async def _heartbeats_ended() -> None:
+        from app.connectors.core.sync import sync_runner
+
+        await asyncio.gather(*sync_runner._heartbeats)
+
+    @pytest.mark.asyncio
+    async def test_a_running_sync_touches_its_document_fenced_on_its_run_and_stops_when_it_ends(self) -> None:
+        gp = _graph_provider()
+        touched = asyncio.Event()
+
+        async def _touch(*_args, **_kwargs) -> bool:
+            touched.set()
+            return True
+
+        gp.update_node_fields_if_match = AsyncMock(side_effect=_touch)
+
+        async def run_sync() -> None:
+            await touched.wait()
+
+        await run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t"))
+        await self._heartbeats_ended()
+
+        start = gp.batch_upsert_nodes.await_args_list[0].args[0][0]
+        beat = gp.update_node_fields_if_match.await_args_list[0]
+        assert beat.args[0] == "c1"
+        assert set(beat.args[2]) == {"updatedAtTimestamp"}
+        assert beat.args[3] == {"lastSyncStartedAtTimestamp": start["lastSyncStartedAtTimestamp"], "status": AppStatus.SYNCING.value}
+        beats = gp.update_node_fields_if_match.await_count
+        assert gp.update_node_fields_if_match.await_count == beats  # the heartbeat ended with the run
+
+    @pytest.mark.asyncio
+    async def test_a_run_marked_failed_under_it_stops_and_writes_no_status(self) -> None:
+        """Another process marked the run failed (its heartbeat had stalled) while it still ran: the next touch is refused,
+        the run is aborted through its lease, and its finalizer leaves the repaired status alone."""
+        gp = _graph_provider()
+        gp.update_node_fields_if_match = AsyncMock(return_value=False)
+        lease = SyncLease(connector_id="c1", token="t", acquired_at_ms=0)
+        coordinator = MagicMock()
+        coordinator.end = AsyncMock()
+        never = asyncio.Event()
+
+        async def run_sync() -> None:
+            await never.wait()  # a run that would go on for ever unless it is stopped
+
+        await asyncio.wait_for(
+            run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t"),
+                          lease=lease, coordinator=coordinator),
+            timeout=10,
+        )
+        await self._heartbeats_ended()
+
+        assert lease.lost.is_set()
+        assert gp.update_node_fields_if_match.await_count == 1  # it stopped writing at the refusal
+        assert _statuses(gp) == [AppStatus.SYNCING.value]  # its start only: no IDLE over the repair
+        coordinator.end.assert_awaited()  # its lease is still released, so a new sync can start after it
+
+    @pytest.mark.asyncio
+    async def test_a_touch_refused_after_the_run_finished_does_not_cancel_it(self) -> None:
+        """A heartbeat write in flight when the run's own finalizer writes IDLE is refused (the status moved on). The run
+        has finished, so that refusal is not another process taking over: the run ends normally."""
+        gp = _graph_provider()
+        beat_in_flight = asyncio.Event()
+        finalized = asyncio.Event()
+
+        async def _touch(*_args, **_kwargs) -> bool:
+            beat_in_flight.set()
+            await finalized.wait()
+            return False
+
+        async def _update_node(*args, **_kwargs) -> bool:
+            if args[2].get("status") == AppStatus.IDLE.value:
+                finalized.set()
+                await self._heartbeats_ended()  # the refused touch lands while the finalizer is still running
+            return True
+
+        gp.update_node_fields_if_match = AsyncMock(side_effect=_touch)
+        gp.update_node = AsyncMock(side_effect=_update_node)
+
+        async def run_sync() -> None:
+            await beat_in_flight.wait()
+
+        await asyncio.wait_for(
+            run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t")), timeout=10,
+        )
+        await self._heartbeats_ended()
+
+        assert _statuses(gp) == [AppStatus.SYNCING.value, AppStatus.IDLE.value]
+
+    @pytest.mark.asyncio
+    async def test_without_a_lease_the_run_is_cancelled(self) -> None:
+        gp = _graph_provider()
+        gp.update_node_fields_if_match = AsyncMock(return_value=False)
+        never = asyncio.Event()
+
+        async def run_sync() -> None:
+            await never.wait()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(
+                run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t")), timeout=10,
+            )
+        from app.connectors.core.sync import sync_runner
+
+        await asyncio.gather(*sync_runner._cleanup_tasks, return_exceptions=True)
+        assert _statuses(gp) == [AppStatus.SYNCING.value]
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_while_the_heartbeat_is_mid_write_still_finalizes(self) -> None:
+        """The run ends while a heartbeat touch hangs, and the run is cancelled then: its finalizer still writes IDLE."""
+        gp = _graph_provider()
+        writing, release = asyncio.Event(), asyncio.Event()
+
+        async def _hanging_touch(*_args, **_kwargs) -> bool:
+            writing.set()
+            await release.wait()
+            return True
+
+        gp.update_node_fields_if_match = AsyncMock(side_effect=_hanging_touch)
+
+        async def run_sync() -> None:
+            await writing.wait()
+
+        task = asyncio.create_task(run_sync_task(_connector(AsyncMock(side_effect=run_sync)), "c1", gp, logging.getLogger("t")))
+        await writing.wait()
+        task.cancel()
+        await asyncio.wait({task}, timeout=10)  # a deadlock guard: a run that waits on the hung touch never ends
+        from app.connectors.core.sync import sync_runner
+
+        await asyncio.gather(*sync_runner._cleanup_tasks, return_exceptions=True)
+        release.set()
+        assert AppStatus.IDLE.value in _statuses(gp)

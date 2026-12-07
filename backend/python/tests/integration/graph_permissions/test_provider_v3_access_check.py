@@ -24,6 +24,8 @@ from .test_provider_v3_scope_arms import (
     _visible,
 )
 
+pytestmark = pytest.mark.integration
+
 ITEM = {"record_type": "FILE", "connector_id": APP}
 
 # The listing hides these below a hideChildren group; the access check does not.
@@ -31,10 +33,8 @@ BELOW_HIDE_CHILDREN = {"v3-hidden-r1", "v3-hide-folder-r1", "v3-dec-nested-hidde
 # Granted and STRICT, reachable from an accessible node only through a
 # link. Links are stored apart from the hierarchy, so neither side walks it.
 LINK_ONLY = "v3-linked-strict"
-# A node is judged under the App its own connectorId names. These two hang under
-# APP but name another connector or none -- fixture-only shapes -- so the check
-# fails closed where the listing, walking from APP, shows them.
-NAMES_NO_GATED_APP = {"v3-foreign-dec", "v3-noconn-dec"}
+# The placeholders of the graph the check admits when they are asked by id.
+ADMITTED_PLACEHOLDERS = {"v3-dec-placeholder"}
 
 
 USER_U_ID = "user-u-id"
@@ -133,9 +133,15 @@ async def test_the_check_is_the_listing_up_to_decisions_81_56_82(
     a new listing arm the check lacks (or the reverse) fails here."""
     listing = await _visible(neo4j_provider) | await _visible(neo4j_provider, app_id=KB_APP)
     assert LINK_ONLY not in listing                  # a link is not hierarchy
-    expected = ((listing | BELOW_HIDE_CHILDREN | {APP, KB_APP, OWN_ATTACHMENT})
-                - NAMES_NO_GATED_APP)
-    assert await _check(provider, _node_ids(access_graph)) == expected
+    # A node is judged under the App its own connectorId names, by the check and the listing alike: the two groups of the fixture that
+    # hang under APP but name another connector or none are in neither.
+    expected = listing | BELOW_HIDE_CHILDREN | {APP, KB_APP, OWN_ATTACHMENT}
+    check = await provider.check_access(USER_U, ORG, node_ids=_node_ids(access_graph))
+    # A placeholder asked by id is admitted (and flagged) where the listing never lists it: browsing reaches it
+    # as a stub, and the routes that serve a record refuse it. Any other id the check admits must be in the listing.
+    assert check.placeholder_ids == ADMITTED_PLACEHOLDERS
+    assert check.node_ids - check.placeholder_ids == expected
+    assert not ADMITTED_PLACEHOLDERS & listing
 
 
 async def test_hide_children_does_not_hide_access(access_graph, neo4j_provider, provider) -> None:
@@ -205,13 +211,15 @@ async def test_membership_opens_only_a_declared_group(access_graph, provider) ->
 
 async def test_record_details_follow_the_check(access_graph, provider) -> None:
     """Record details and content are gated by the batch check:
-    details come back exactly for the records the check admits."""
+    details come back exactly for the records the check admits, except a
+    placeholder, which is listed but refused like an unreadable record."""
     records = [n["id"] for n in access_graph["nodes"] if n["kind"] == "Record"]
-    admitted = await _check(provider, records)
-    assert admitted and set(records) - admitted
+    check = await provider.check_access(USER_U, ORG, node_ids=records)
+    admitted = set(check.node_ids)
+    assert admitted and set(records) - admitted and check.placeholder_ids & admitted
     for record_id in records:
         details = await provider.check_record_access_with_details(USER_U_ID, ORG, record_id)
-        assert (details is not None) == (record_id in admitted), record_id
+        assert (details is not None) == (record_id in admitted - check.placeholder_ids), record_id
 
 
 async def test_details_of_a_record_admitted_without_a_role_read_as_reader(access_graph, provider) -> None:
@@ -287,3 +295,17 @@ async def test_the_search_verifier_knows_no_stranger(access_graph, provider) -> 
     assert (await provider.check_access(
         "no-such-user", ORG, virtual_record_ids=["vr-shared"], indexed_only=True,
     )).records_by_vrid == {}
+
+
+async def test_one_batch_names_exactly_what_the_hub_opens_one_by_one(access_graph, provider) -> None:
+    """A shared chat names its sources from one ``check_access``. For every node of the graph (every route the
+    fixture holds, denials included) it must answer what the hub's own open of that node answers, name and all."""
+    ids = _node_ids(access_graph)
+    batch = (await provider.check_access(USER_U, ORG, node_ids=ids)).names
+    one_by_one: dict[str, str] = {}
+    for node_id in ids:
+        opened = await provider.get_knowledge_hub_node_access(node_id, USER_U, ORG, [])
+        if opened is not None:
+            one_by_one[node_id] = opened["name"] or ""
+    assert one_by_one and set(ids) - set(one_by_one)
+    assert batch == one_by_one

@@ -37,6 +37,7 @@ from app.connectors.core.sync.sync_runner import (
 )
 from app.connectors.sources.linear import connector as connector_module
 from app.connectors.sources.linear.connector import LinearConnector
+from app.connectors.sources.linear.cycles import cycle_external_id
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
@@ -47,6 +48,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.graph_db.linear_workspace import (
     Attachment,
     Comment,
+    Cycle,
     Document,
     Issue,
     LinearWorkspace,
@@ -77,9 +79,19 @@ logger = logging.getLogger("linear-access-it")
 class _Config:
     def __init__(self, connector_id: str, config: dict[str, Any]) -> None:
         self.path, self.config = f"/services/connectors/{connector_id}/config", config
+        self.values: dict[str, object] = {}  # the listed-authenticators marker
 
     async def get_config(self, path: str, default: object = None, **_: object) -> object:
-        return self.config if path == self.path else default
+        return self.config if path == self.path else self.values.get(path, default)
+
+    async def create_config_if_absent(self, path: str, value: object, **_: object) -> bool:
+        if path in self.values:
+            return False
+        self.values[path] = value
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.values if k.startswith(directory)]
 
 
 @dataclass
@@ -189,14 +201,14 @@ class _Env:
 
     # ------------------------------------------------------------------ the oracle
 
-    def in_scope(self, item: Issue | Project) -> bool:
-        """Whether the sync filters cover an issue or project. What they leave out may stay
-        stored, but nobody may read it."""
+    def in_scope(self, item: Issue | Project | Cycle) -> bool:
+        """Whether the sync filters cover an issue, project or cycle. What they leave out may
+        stay stored, but nobody may read it."""
         values = self.config["filters"]["sync"]["values"]
         team_filter = values.get("team_ids") or {}
         team_ids = set(team_filter.get("value") or [])
         if team_ids:
-            teams = {item.team.id} if isinstance(item, Issue) else {t.id for t in item.teams}
+            teams = {t.id for t in item.teams} if isinstance(item, Project) else {item.team.id}
             excluding = team_filter.get("operator") == "not_in"
             if (teams <= team_ids) if excluding else not (teams & team_ids):
                 return False
@@ -212,22 +224,24 @@ class _Env:
         return {t.id for t in self.ws.teams if self.ws.can_see_team(self.ws.sync_user, t)
                 and (not team_ids or ((t.id not in team_ids) if excluding else (t.id in team_ids)))}
 
-    def readers(self, item: Issue | Project) -> set[str]:
+    def readers(self, item: Issue | Project | Cycle) -> set[str]:
         """Emails of the users PipesHub shows an issue or project to. Linear shows a project
-        in several teams to the readers of any of them; PipesHub, by choice, only to those of
-        its home team: the lead team, else the first synced team by id."""
+        in several teams to the readers of any of them; PipesHub does so for the teams it
+        syncs, as a team outside the sync adds no readers."""
         if not isinstance(item, Project):
             return self.ws.readers(item)
         synced = self.synced_team_ids()
         teams = [t for t in item.teams if t.id in synced]
-        home = item.lead if item.lead in teams else min(teams, key=lambda t: t.id, default=None)
-        if item.trashed or home is None:
+        if item.trashed:
             return set()
-        return {u.email for u in self.ws.users if self.ws.can_see_team(u, home)}
+        return {u.email for u in self.ws.users if any(self.ws.can_see_team(u, t) for t in teams)}
 
-    def owners(self, doc: dict[str, Any]) -> list[Issue | Project]:
-        """The Linear issues or projects a record's content comes from."""
+    def owners(self, doc: dict[str, Any]) -> list[Issue | Project | Cycle]:
+        """The Linear issues, projects or cycles a record's content comes from."""
         external_id = str(doc.get("externalRecordId") or "")
+        for cycle in self.ws.cycles:
+            if external_id == cycle_external_id(cycle.id):
+                return [] if cycle.archived_at else [cycle]
         for issue in self.ws.issues:
             if external_id == issue.id or any(external_id == c.id for c in [*issue.attachments, *issue.documents]):
                 return [issue]
@@ -667,15 +681,44 @@ async def test_a_deactivated_person_outside_the_organization_reads_nothing(env: 
 
 # ---------------------------------------------------------------------- projects in several teams
 
-async def test_a_project_is_readable_through_its_home_team_only(env: _Env) -> None:
-    """A project in several teams, with its documents, links and files, is filed under its
-    lead team, else its first team by id, whatever order the teams are listed in."""
+async def test_a_cycle_is_an_iteration_its_team_reads_and_its_issues_name(env: _Env) -> None:
+    """A team's cycle is an ITERATION record its team's readers read, named in its issues'
+    iterations; one archived on Linear is withdrawn by the next listing."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", visibility="private", members=[p["sync"], p["alice"]])
+    ws.team("OPS", members=[p["sync"], p["bob"]])
+    sprint = ws.cycle(eng, name="Sprint 7")
+    unnamed = ws.cycle(eng)
+    issue = ws.issue(eng, "Ship the importer", cycle=sprint)
+
+    await env.sync()
+
+    iterations = {d["recordName"] for d in await env.records() if d["recordType"] == "ITERATION"}
+    assert iterations == {"Sprint 7", f"Cycle {unnamed.number}"}
+    ticket = await env.graph.get_document((await env.record(issue.id))["id"], CollectionNames.TICKETS.value)
+    assert ticket["iterations"] == ["Sprint 7"]
+    await env.assert_matches_linear()
+
+    sprint.archived_at = ws.tick()
+    await env.sync()
+
+    assert {d["recordName"] for d in await env.records() if d["recordType"] == "ITERATION"} == {
+        f"Cycle {unnamed.number}"}
+    await env.assert_matches_linear()
+
+
+async def test_a_project_is_readable_through_every_team_it_belongs_to(env: _Env) -> None:
+    """A project in several teams, with its documents, links and files, is readable by the
+    readers of each of them, whatever order the teams are listed in and whichever leads."""
     p = await _people(env, "alice", "bob", "carol", "gail", guests=("gail",))
     ws = env.ws
     eng = ws.team("ENG", members=[p["sync"], p["carol"], p["gail"]])
     sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
     legal = ws.team("LEGAL", visibility="private", members=[p["sync"], p["bob"]])
     plan = ws.upload("plan.pdf", b"%PDF plan")
+    # Audit and Review are in two private teams, which Linear's docs do not spell out: the
+    # union of both teams' readers is expected, by our reading of linear.app/docs/private-teams.
     for name, teams, lead in (("Launch", [sec, eng], None), ("Launch again", [eng, sec], None),
                               ("Audit", [legal, sec], None), ("Review", [sec, legal], legal)):
         ws.project(name, teams, lead=lead, content=f"[plan.pdf]({plan})",
@@ -703,6 +746,78 @@ async def test_a_project_that_leaves_a_team_is_withdrawn_from_it(env: _Env) -> N
 
     audit.teams, audit.updated_at = [legal], ws.tick()
     await env.sync()
+    await env.assert_matches_linear()
+
+
+async def test_a_team_taken_off_a_project_loses_it_even_when_the_project_is_not_marked_updated(env: _Env) -> None:
+    """A team change need not move the project's updatedAt; the next sync still withdraws it."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    legal = ws.team("LEGAL", visibility="private", members=[p["sync"], p["bob"]])
+    audit = ws.project("Audit", [sec, legal], lead=sec, documents=[Document("Audit doc", "text")],
+                       links=[Link("Audit deck", "https://deck.example/a")])
+    await env.sync()
+    await env.assert_matches_linear()
+
+    audit.teams = [sec]
+    await env.sync()
+    await env.assert_matches_linear()
+
+
+
+async def test_a_project_follows_what_its_other_team_grants_without_being_edited(env: _Env) -> None:
+    """The other team made private, then taken out of the sync: neither touches the project,
+    and the next incremental sync still withdraws what that team gave."""
+    p = await _people(env, "alice", "bob", "carol")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    eng = ws.team("ENG", members=[p["sync"], p["bob"]])
+    ws.project("Audit", [sec, eng], lead=sec, documents=[Document("Audit doc", "text")],
+               links=[Link("Audit deck", "https://deck.example/a")])
+    await env.sync()
+    await env.assert_matches_linear()
+
+    eng.visibility = "private"
+    await env.sync()
+    await env.assert_matches_linear()
+
+    env.select_teams(sec)
+    await env.sync()
+    await env.assert_matches_linear()
+
+
+async def test_an_archived_project_keeps_its_readers_until_it_is_trashed(env: _Env) -> None:
+    """Archive, unarchive, trash, each synced incrementally. An archived project is still shown
+    to every team it belongs to (linear.app/docs/delete-archive-issues); a trashed one is not."""
+    p = await _people(env, "alice", "bob", "carol")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    eng = ws.team("ENG", members=[p["sync"], p["bob"]])
+    launch = ws.project("Launch", [sec, eng], lead=sec, documents=[Document("Launch doc", "text")],
+                        links=[Link("Launch deck", "https://deck.example/l")])
+    # Archived before the first sync: only a listing with includeArchived finds it.
+    old = ws.project("Old", [sec, eng], lead=sec, documents=[Document("Old doc", "text")],
+                     links=[Link("Old deck", "https://deck.example/o")])
+    old.archived_at = old.updated_at = ws.tick()
+    await env.sync()
+    assert await env.record(old.id) is not None, "a project archived before the first sync is missing"
+    await env.assert_matches_linear()
+
+    launch.archived_at = launch.updated_at = ws.tick()
+    await env.sync()
+    assert await env.record(launch.id) is not None, "archiving removed the project"
+    await env.assert_matches_linear()
+
+    launch.archived_at, launch.updated_at = None, ws.tick()
+    await env.sync()
+    await env.assert_matches_linear()
+
+    launch.trashed = True
+    launch.archived_at = launch.updated_at = ws.tick()
+    await env.sync()
+    assert await env.record(launch.id) is None, "the trashed project is still stored"
+    assert await env.record(launch.documents[0].id) is None, "the trashed project's document is still stored"
     await env.assert_matches_linear()
 
 

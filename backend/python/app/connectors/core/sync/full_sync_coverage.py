@@ -30,11 +30,18 @@ class FullSyncCoverage:
     ``windowed_group_types``: record group types that the window applies to as
     well (a Slack thread, which is read only when its first message is inside
     the window). A group of another type is always read, so an unseen one is gone.
+
+    ``lists_everything``: False for a source that only ever shows part of what it
+    holds (an RSS feed lists only its latest entries). A node the sync did not see
+    may still be there, so nothing is unlinked; a retry would see no more, so none
+    is owed. Overrides ``complete``, except that a complete run still gives each
+    group whose members it read exactly those members.
     """
 
     complete: bool = True
     window_start_ms: int | None = None
     windowed_group_types: frozenset[str] = frozenset()
+    lists_everything: bool = True
 
 
 #: Not a collection: the records whose permission edges this full sync has
@@ -69,6 +76,11 @@ class FullSyncSeen:
     group_memberships: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
     groups_members_unsure: set[str] = field(default_factory=set)
     groups_written_without_members: set[str] = field(default_factory=set)
+    #: Reads a step of this sync may reuse in a later one, keyed by the step: gone with the run.
+    memo: dict[str, object] = field(default_factory=dict)
+    #: Set when the sync could not keep stored nodes it did not write (``note_full_sync_gap``): the unlink would
+    #: take their links, so the run counts as incomplete whatever the connector's coverage says.
+    has_gap: bool = False
 
     def add(self, collection: str, node_id: object) -> None:
         if not node_id:

@@ -4,7 +4,7 @@ A label another connector still links, and that connector's relationship, stay.
 
 Runs on Neo4j (backend-matrix). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_orphan_type_docs_and_labels_real_neo4j.py -m integration
 """
@@ -131,7 +131,7 @@ async def test_connector_delete_keeps_the_other_connectors_label_link(neo4j) -> 
         await provider.batch_create_edges([{
             "from_id": record_key, "from_collection": RECORDS,
             "to_id": topic, "to_collection": TOPICS,
-            "createdAtTimestamp": now, "updatedAtTimestamp": now,
+            "createdAtTimestamp": now,
         }], BELONGS_TO_TOPIC)
 
     result = await provider.delete_connector_instance(conn_a, org_id)
@@ -177,7 +177,7 @@ async def test_connector_delete_keeps_a_label_it_never_linked(neo4j) -> None:
     await provider.batch_create_edges([{
         "from_id": record_key, "from_collection": RECORDS,
         "to_id": linked, "to_collection": TOPICS,
-        "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        "createdAtTimestamp": now,
     }], BELONGS_TO_TOPIC)
 
     result = await provider.delete_connector_instance(connector_id, org_id)
@@ -210,11 +210,11 @@ async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo
     await provider.batch_create_edges([{
         "from_id": rec_a, "from_collection": RECORDS,
         "to_id": topic, "to_collection": TOPICS,
-        "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        "createdAtTimestamp": now,
     }], BELONGS_TO_TOPIC)
 
     rel = edge_collection_to_relationship(BELONGS_TO_TOPIC)
-    delete_labels = provider._delete_unlinked_taxonomy_nodes
+    delete_labels = provider.delete_unlinked_taxonomy_nodes
     waited = []
 
     async def link_while_the_delete_runs(*args, **kwargs) -> int:
@@ -234,7 +234,7 @@ async def test_a_link_committed_while_the_label_delete_waits_keeps_the_label(neo
             await tx.commit()
         return await task
 
-    monkeypatch.setattr(provider, "_delete_unlinked_taxonomy_nodes", link_while_the_delete_runs)
+    monkeypatch.setattr(provider, "delete_unlinked_taxonomy_nodes", link_while_the_delete_runs)
     result = await provider.delete_connector_instance(conn_a, org_id)
     assert result.get("success") is True, result
 

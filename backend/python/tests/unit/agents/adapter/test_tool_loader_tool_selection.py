@@ -11,6 +11,7 @@ factories (the OAuth/network boundary) are replaced with fakes.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
@@ -120,11 +121,13 @@ async def _load(toolsets: list[dict]) -> tuple["ToolRegistry", AgentContext]:
     return registry, context
 
 
-def _stale_warnings(context: AgentContext) -> list[tuple]:
-    """(toolset, missing picks) of each "picked tools no longer exist" warning."""
+def _stale_warnings(caplog: pytest.LogCaptureFixture) -> list[tuple]:
+    """(toolset, how many picks) of each "picked tools no longer exist" warning (a count: no tool names)."""
+    from app.utils.logger import log_record_fields
+
     return [
-        call.args[1:] for call in context.logger.warning.call_args_list
-        if "no longer exist" in call.args[0]
+        (log_record_fields(r)["toolset"], log_record_fields(r)["missing"]) for r in caplog.records
+        if r.getMessage() == "toolset.tools_missing" and r.levelno == logging.WARNING
     ]
 
 
@@ -177,7 +180,7 @@ class TestOnlyPickedToolsLoad:
 
         assert sorted(registry.tools_in_toolset("jira")) == ["jira__create_issue", "jira__search_issues"]
 
-    async def test_picks_that_no_longer_exist_drop_only_that_toolset(self) -> None:
+    async def test_picks_that_no_longer_exist_drop_only_that_toolset(self, caplog: pytest.LogCaptureFixture) -> None:
         registry, context = await _load([
             {"name": "jira", "instanceId": "jira-1", "tools": _picked("renamed_tool")},
             {"name": "onedrive", "instanceId": "od-1"},
@@ -186,17 +189,80 @@ class TestOnlyPickedToolsLoad:
         assert "jira" not in {g.name for g in registry.toolsets()}
         assert not any(name.startswith("jira__") for name in registry.names())
         assert registry.tools_in_toolset("onedrive") == ["onedrive__list_items"]
-        assert ("jira", ["renamed_tool"]) in _stale_warnings(context)
+        assert ("jira", 1) in _stale_warnings(caplog)
 
-    async def test_a_pick_renamed_since_the_agent_was_saved_is_reported(self) -> None:
+    async def test_a_pick_renamed_since_the_agent_was_saved_is_reported(self, caplog: pytest.LogCaptureFixture) -> None:
         registry, context = await _load([
             {"name": "jira", "instanceId": "jira-1", "tools": _picked("search_issues", "get_issue_comments")},
         ])
 
         assert registry.tools_in_toolset("jira") == ["jira__search_issues"]
-        assert _stale_warnings(context) == [("jira", ["get_issue_comments"])]
+        assert _stale_warnings(caplog) == [("jira", 1)]
 
     async def test_internal_toolset_ignores_picks(self) -> None:
         registry, _ = await _load([{"name": "calculator", "tools": [{"name": "add"}]}])
 
         assert sorted(registry.tools_in_toolset("calculator")) == ["calculator__add", "calculator__multiply"]
+
+
+class _Merging:
+    """A toolset that merged ``list_old`` into ``list_new`` for this request:
+    ``list_old`` is not offered but stays callable by name."""
+
+    def __init__(self, client: dict) -> None:
+        self.client = client
+
+    @tool(path="/tools/merging/list_new", short_description="List", description="List items")
+    async def list_new(self) -> tuple[bool, str]:
+        return True, "new"
+
+    @tool(path="/tools/merging/list_old", short_description="List (old)", description="List items, old")
+    async def list_old(self) -> tuple[bool, str]:
+        return True, "old"
+
+    @tool(path="/tools/merging/other", short_description="Other", description="Something else")
+    async def other(self) -> tuple[bool, str]:
+        return True, "other"
+
+    def tools_for_request(self, tools: list) -> list:
+        return [t for t in tools if t.name != "merging__list_old"]
+
+    def retired_tools_for_request(self, tools: list) -> list:
+        return [(t, "list_new") for t in tools if t.name == "merging__list_old"]
+
+
+class TestMergedTools:
+    @pytest.fixture(autouse=True)
+    def _merging(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setitem(ClientFactoryRegistry._factories, "merging", _Factory())
+
+    async def _load(self, picked: tuple[str, ...] | None) -> "ToolRegistry":
+        entry: dict[str, Any] = {"name": "merging", "instanceId": "m-1"}
+        if picked is not None:
+            entry["tools"] = _picked(*picked)
+        context = _context([entry])
+        context.toolset_configs["m-1"] = {"auth": {"token": "t"}}
+        fake = MagicMock()
+        fake.get_all_toolsets.return_value = {
+            "merging": {"class": _Merging, "isInternal": False, "description": "Merging"},
+        }
+        with patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=fake):
+            return await PipesHubToolLoader().load(context)
+
+    async def test_an_agent_saved_with_the_old_tool_gets_its_successor_and_the_old_name_callable(self) -> None:
+        registry = await self._load(("list_old",))
+        assert registry.tools_in_toolset("merging") == ["merging__list_new"]
+        assert not registry.has("merging__list_old")
+        assert registry.resolve_by_name("merging__list_old").path == "/tools/merging/list_old"
+
+    async def test_an_agent_that_did_not_pick_the_old_tool_cannot_call_it(self) -> None:
+        registry = await self._load(("other",))
+        assert registry.tools_in_toolset("merging") == ["merging__other"]
+        with pytest.raises(Exception, match="list_old"):
+            registry.resolve_by_name("merging__list_old")
+
+    async def test_with_no_picks_the_old_name_is_callable_and_never_listed(self) -> None:
+        registry = await self._load(None)
+        assert sorted(registry.tools_in_toolset("merging")) == ["merging__list_new", "merging__other"]
+        assert "merging__list_old" not in {s.name for s in registry.schemas()}
+        assert registry.resolve_by_name("merging__list_old").name == "merging__list_old"

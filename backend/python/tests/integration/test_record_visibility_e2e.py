@@ -19,9 +19,10 @@ Needs Docker services. A backend whose env var is set but cannot be reached
 fails, naming it; one that is not configured skips, so the bare unit job can
 collect this file:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
-  cd backend/python && pytest tests/integration/test_record_visibility_e2e.py -m integration
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
+    pytest tests/integration/test_record_visibility_e2e.py -m integration
 
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
@@ -78,6 +79,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.resource_governor.models import ParseTier
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -86,9 +88,7 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
-NEO4J_URI = os.environ.get("NEO4J_IT_URI", "bolt://localhost:17687")
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
-ARANGO_URL = os.environ.get("ARANGO_IT_URL", "http://localhost:18529")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
 ARANGO_DB = "record_visibility_it"
 
@@ -131,7 +131,8 @@ KB_RECORDS = ("kb_live", "kb_trashed", "kb_folder", "kb_child_live", "kb_child_t
 
 
 async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
-    monkeypatch.setenv("NEO4J_URI", NEO4J_URI)
+    neo4j_uri = it_backends.endpoint("NEO4J_IT_URI")
+    monkeypatch.setenv("NEO4J_URI", neo4j_uri)
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
@@ -142,9 +143,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
 
 
 async def _connect_arango() -> IGraphDBProvider:
+    arango_url = it_backends.endpoint("ARANGO_IT_URL")
     config_service = MagicMock()
     config_service.get_config = AsyncMock(
-        return_value={"url": ARANGO_URL, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
+        return_value={"url": arango_url, "username": "root", "password": ARANGO_PASSWORD, "db": ARANGO_DB}
     )
     provider = ArangoHTTPProvider(logger, config_service)
     if not await asyncio.wait_for(provider.connect(), timeout=60):
@@ -193,10 +195,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         try:
             graph = await (_connect_neo4j(monkeypatch) if request.param == "neo4j" else _connect_arango())
         except Exception as exc:
-            env = "NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL"
-            if os.environ.get(env):
-                pytest.fail(f"{request.param} is configured ({env}) but not reachable: {exc!r}")
-            pytest.skip(f"{request.param} not configured ({env} unset) and not reachable locally: {exc!r}")
+            it_backends.unavailable("NEO4J_IT_URI" if request.param == "neo4j" else "ARANGO_IT_URL", exc)
         disconnect = getattr(graph, "disconnect", None)
         if disconnect is not None:
             cleanup.push_async_callback(disconnect)
@@ -416,6 +415,13 @@ async def _by_external_id(w: _World, visibility: RecordVisibility) -> set[str]:
     return found
 
 
+async def _by_connector_external_ids(w: _World, visibility: RecordVisibility) -> set[str]:
+    found = await w.graph.get_records_by_connector_external_ids(
+        w.connector_id, [w.ext("live"), w.ext("trashed"), w.ext("live")], visibility=visibility,
+    )
+    return {record.id for record in found.values()}
+
+
 async def _by_status(w: _World, visibility: RecordVisibility) -> set[str]:
     return _ids(await w.graph.get_records_by_status(
         w.org_id, w.connector_id, [ProgressStatus.FAILED.value], visibility=visibility,
@@ -460,6 +466,7 @@ async def _by_revision(w: _World, visibility: RecordVisibility) -> set[str]:
 
 PARAM_PROBES = {
     "get_record_by_external_id": (_by_external_id, {"live"}, {"trashed"}),
+    "get_records_by_connector_external_ids": (_by_connector_external_ids, {"live"}, {"trashed"}),
     "get_records_by_status": (_by_status, {"live_failed"}, {"trashed_failed"}),
     "get_records_by_parent": (
         _by_parent,
@@ -487,8 +494,9 @@ EXERCISED_HERE: dict[str, str] = {
     "filter_accessible_record_ids": "test_search_permission_checks",
     "get_records_by_record_group": "test_reindex_walks",
     "get_records_by_parent_record": "test_reindex_walks",
+    "sample_record_ids_in_group": "test_reindex_walks",
+    "get_records_owned_by": "test_an_owners_records",
     "get_linked_records": "test_linked_records",
-    "list_kb_records": "test_kb_listings",
     "get_kb_children": "test_kb_listings",
     "get_folder_children": "test_kb_listings",
     "get_connector_stats": "test_connector_stats",
@@ -496,6 +504,7 @@ EXERCISED_HERE: dict[str, str] = {
     "find_next_queued_duplicate": "test_next_queued_duplicate",
     "update_queued_duplicates_status": "test_queued_duplicate_status_is_not_copied_onto_the_trash",
     "get_failed_records_by_org": "test_failed_records",
+    "get_records_with_refresh_intent": "test_records_with_a_refresh_request",
     "get_record_by_weburl": "test_weburl_lookup",
     "get_records_by_weburls": "test_weburl_lookup",
     "get_records_linking_to_weburls": "test_records_linking_to_an_address",
@@ -504,11 +513,16 @@ EXERCISED_HERE: dict[str, str] = {
     "get_entity_candidate_records": "test_entity_candidate_records",
     "get_records_pending_duplicate_reconcile": "test_duplicate_reconcile_sweep",
     "get_permitted_entity_records": "test_permitted_entity_records",
+    "get_record_query_candidates": "test_record_query_candidates",
+    "get_record_query_rows": "test_record_query_rows",
+    "page_record_ids_by_type": "test_record_ids_by_type",
     "get_records_for_named_entities": "test_named_entity_records",
     "get_knowledge_hub_connector_page_v3": "test_knowledge_hub_listing",
     "get_record_by_id": "test_point_reads_return_the_trash_with_its_state",
     "get_file_record_by_id": "test_point_reads_return_the_trash_with_its_state",
     "filter_nodes_with_permission_role": "test_location_trail_stops_at_a_trashed_folder",
+    "get_organization_record_reach": "test_organization_record_reach",
+    "get_slack_message_records_in_span": "test_slack_message_records_in_span",
 }
 
 
@@ -694,6 +708,16 @@ async def test_failed_records(world: _World) -> None:
     assert _ids(await g.get_failed_records_by_org(world.org_id, world.connector_id)) == {world.ids["live_failed"]}
 
 
+async def test_records_with_a_refresh_request(world: _World) -> None:
+    """The intent sweep's read: a live record that holds a Force reindex request is listed, a trashed one is not."""
+    g = world.graph
+    fields = {"refreshIntentId": "i-visibility", "refreshIntentAtMs": 1}
+    assert await g.update_record_fields_for_ids([world.ids["live"], world.ids["trashed"]], fields) == 2
+    listed = await g.get_records_with_refresh_intent(world.org_id, limit=500)
+    assert {d.get("_key") or d.get("id") for d in listed} >= {world.ids["live"]}
+    assert world.ids["trashed"] not in {d.get("_key") or d.get("id") for d in listed}
+
+
 async def test_weburl_lookup(world: _World) -> None:
     g = world.graph
     assert (await g.get_record_by_weburl(world.url("live"), world.org_id)).id == world.ids["live"]
@@ -749,6 +773,27 @@ async def test_issue_sites(world: _World) -> None:
     assert await g.get_issue_sites(world.org_id, [Connectors.JIRA.value]) == ["https://live.example"]
 
 
+async def test_slack_message_records_in_span(world: _World) -> None:
+    """The Slack reconcile deletes what this lists, so a trashed message is never listed."""
+    g = world.graph
+    group = f"C-{world.connector_id}"
+    for name, trashed in (("live", False), ("trashed", True)):
+        message_id = f"message-{name}-{uuid.uuid4().hex[:8]}"
+        world.ids[f"message_{name}"] = message_id
+        node = _file(world, "live", trashed=False).to_arango_base_record()
+        node.update(
+            id=message_id, _key=message_id, recordType=RecordType.MESSAGE.value,
+            connectorName=Connectors.SLACK_WORKSPACE.value, externalGroupId=group,
+            externalRecordId=f"ext-{message_id}", sourceCreatedAtTimestamp=1_000,
+            sourceLastModifiedTimestamp=2_000, isDeleted=trashed,
+        )
+        await g.batch_upsert_nodes([node], CollectionNames.RECORDS.value)
+
+    got = await g.get_slack_message_records_in_span(world.connector_id, group, 0, 3_000)
+
+    assert [r.id for r in got] == [world.ids["message_live"]]
+
+
 async def test_entity_candidate_records(world: _World) -> None:
     refs = [
         {"id": world.ids[name], "type": "record", "connectorIds": [world.connector_id]}
@@ -757,6 +802,11 @@ async def test_entity_candidate_records(world: _World) -> None:
     got = await world.graph.get_entity_candidate_records(refs, world.org_id)
     assert [row["_key"] for row in got[("record", world.ids["live"])]] == [world.ids["live"]]
     assert got[("record", world.ids["trashed"])] == []
+
+
+async def test_record_ids_by_type(world: _World) -> None:
+    got = await world.graph.page_record_ids_by_type(world.org_id, [RecordType.FILE.value], limit=1000)
+    assert set(got) & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
 
 
 async def test_permitted_entity_records(world: _World) -> None:
@@ -769,6 +819,20 @@ async def test_permitted_entity_records(world: _World) -> None:
     )
     assert [row["_key"] for row in got[("record", world.ids["live"])]] == [world.ids["live"]]
     assert list(got[("record", world.ids["trashed"])]) == []
+
+
+async def test_record_query_candidates(world: _World) -> None:
+    got = await world.graph.get_record_query_candidates(
+        world.org_id, connector_ids=[world.connector_id], pushdown={},
+    )
+    assert {key.id for key in got.keys} & {world.ids["live"], world.ids["trashed"]} == {world.ids["live"]}
+
+
+async def test_record_query_rows(world: _World) -> None:
+    rows = await world.graph.get_record_query_rows(
+        world.org_id, record_ids=[world.ids["live"], world.ids["trashed"]], pushdown={},
+    )
+    assert [row["_key"] for row in rows] == [world.ids["live"]]
 
 
 async def test_named_entity_records(world: _World) -> None:
@@ -880,8 +944,24 @@ async def test_reindex_walks(world: _World) -> None:
     g = world.graph
     in_group = await g.get_records_by_record_group(world.record_group_id, world.connector_id, world.org_id, 0)
     assert _ids(in_group) == {world.ids["live_shared"]}
+    kind = in_group[0].record_type.value
+    assert await g.sample_record_ids_in_group(world.record_group_id, world.connector_id, world.org_id, kind, 5) == [world.ids["live_shared"]]
     under = _ids(await g.get_records_by_parent_record(world.ids["ref_trash_q"], world.connector_id, world.org_id, 1))
     assert world.ids["live"] in under and world.ids["trashed"] not in under
+
+
+async def test_an_owners_records(world: _World) -> None:
+    """Found by the stored owner and by the record group, as the restore after an owner returns reads them."""
+    g = world.graph
+    await g.batch_create_entity_relations([
+        {"_from": f"{CollectionNames.RECORDS.value}/{world.ids[name]}", "_to": f"{CollectionNames.USERS.value}/{world.user_key}",
+         "edgeType": "OWNED_BY", "origin": "INFERRED", "source": world.connector_id, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        for name in ("live", "trashed")
+    ])
+    by_owner = await g.get_records_owned_by(world.connector_id, [world.user_key])
+    assert [row["externalRecordId"] for row in by_owner] == [world.ext("live")]
+    by_group = await g.get_records_owned_by(world.connector_id, [], [f"ext-{world.record_group_id}"])
+    assert [row["externalRecordId"] for row in by_group] == [world.ext("live_shared")]
 
 
 async def test_linked_records(world: _World) -> None:
@@ -891,16 +971,24 @@ async def test_linked_records(world: _World) -> None:
     assert world.ids["live_shared"] in got and world.ids["trashed_shared"] not in got
 
 
+async def test_organization_record_reach(world: _World) -> None:
+    orgs = CollectionNames.ORGS.value
+    key = f"named-{world.connector_id}"
+    await world.graph.create_organization_if_absent(world.org_id, {"id": key, "name": "Named", "normalizedName": "named"})
+    try:
+        await world.graph.batch_create_entity_relations([
+            {"_from": f"{CollectionNames.RECORDS.value}/{world.ids[name]}", "_to": f"{orgs}/{key}",
+             "edgeType": "MENTIONS", "origin": "EXTRACTED", "createdAtTimestamp": 1}
+            for name in ("live", "trashed")
+        ])
+        reach = await world.graph.get_organization_record_reach(world.org_id, [key])
+        assert reach[key]["records"] == 1
+    finally:
+        await world.graph.delete_nodes_and_edges([key], orgs)
+
+
 async def test_kb_listings(world: _World) -> None:
     g = world.graph
-    kb_records, _, _ = await g.list_kb_records(
-        world.kb_id, world.user_key, world.org_id, 0, 100,
-        None, None, None, None, None, None, None, "recordName", "asc",
-    )
-    got = _ids_anywhere(kb_records)
-    assert world.ids["kb_live"] in got and world.ids["kb_child_live"] in got
-    assert not {world.ids["kb_trashed"], world.ids["kb_child_trashed"]} & got
-
     root = _ids_anywhere(await g.get_kb_children(world.kb_id, 0, 100))
     assert world.ids["kb_live"] in root and world.ids["kb_trashed"] not in root
 
@@ -958,7 +1046,7 @@ async def test_point_reads_return_the_trash_with_its_state(world: _World) -> Non
 
 
 async def test_connector_delete_collects_the_trash(world: _World) -> None:
-    got = await world.graph._collect_connector_entities(world.connector_id)
+    got = await world.graph.collect_connector_entities(world.connector_id)
     keys = set(got["record_keys"])
     assert world.ids["trashed"] in keys and world.ids["live"] in keys
 

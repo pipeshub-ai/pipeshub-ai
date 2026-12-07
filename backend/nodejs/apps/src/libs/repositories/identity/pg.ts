@@ -4,7 +4,7 @@
  * is bound, the only questions are which one is the install's organisation and how many there are; both are vetted functions.
  */
 import { ValidationError } from '../../errors/validation.error';
-import { stripNul } from '../nul';
+import { stripNul } from '../strip-nul';
 import { assertOrg, inPreOrgUnit, inUnit, oidOf } from '../pg-util';
 import { recordBeforeOrg } from '../activity/pg';
 import type { CredentialDto } from '../credential/types';
@@ -79,6 +79,19 @@ export class PgIdentityPort implements IdentityPort, Importable {
         [liveOnly],
       );
       return Number(rows[0]?.n ?? 0);
+    });
+  }
+
+  async nextOrgId(
+    after: string | null,
+    includeDeleted: boolean,
+  ): Promise<string | null> {
+    return inPreOrgUnit({ write: false }, async (k) => {
+      const { rows } = await k.query<{ id: string | null }>(
+        '/* pipeshub:identity.next_org */ SELECT identity.next_org($1, $2) AS id',
+        [after ?? '', includeDeleted],
+      );
+      return rows[0]?.id ?? null;
     });
   }
 

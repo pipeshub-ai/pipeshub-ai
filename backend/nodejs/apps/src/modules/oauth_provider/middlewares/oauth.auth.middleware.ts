@@ -7,17 +7,24 @@ import {
   parseScopeString,
 } from '../services/scope.validator.service';
 import { OAuthTokenPayload } from '../types/oauth.types';
+import { withoutRetiredScopes } from '../config/scopes.config';
 import {
   InvalidTokenError,
   ExpiredTokenError,
 } from '../../../libs/errors/oauth.errors';
 import { UnauthorizedError } from '../../../libs/errors/http.errors';
+import {
+  answerOAuthServerFailure,
+  logOAuthServerFailure,
+} from '../utils/oauth-failure';
+import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { assertDelegationStillHolds } from '../services/delegation-guard';
 import {
   makeOrgContext,
   runWithOrgContext,
 } from '../../../libs/context/orgContext';
+import { setContextIdentity } from '../../../libs/context/request-context';
 
 /**
  * A delegated token has to satisfy the rules that issued it on every request,
@@ -77,7 +84,7 @@ async function assertDelegatedTokenStillHolds(
     // Only the guard's own refusals become `invalid_token` with their reason.
     // Anything else — a failed read, a dropped connection — is rethrown so it
     // lands in the generic branch of `authenticate`, which logs it and answers
-    // `Token validation failed`. Dressing a driver error up as an invalid
+    // 503. Dressing a driver error up as an invalid
     // token would hand its text to the caller and skip the log, leaving an
     // outage looking like a withdrawn permission.
     if (error instanceof UnauthorizedError) {
@@ -172,14 +179,25 @@ export class OAuthAuthMiddleware {
 
       await asToken(payload, () => assertDelegatedTokenStillHolds(payload));
 
+      // The organisation the token names must still exist (a removed organisation's tokens stop with it).
+      const orgLive = await asToken(payload, () =>
+        getOrgRepository().isActive(payload.orgId),
+      );
+      if (!orgLive) {
+        throw new InvalidTokenError(
+          'Organization not found or has been removed',
+        );
+      }
+
       // Attach OAuth info to request
       req.oauth = {
         clientId: payload.client_id,
         userId: payload.userId,
         orgId: payload.orgId,
-        scopes,
+        scopes: withoutRetiredScopes(scopes),
         payload,
       };
+      setContextIdentity(payload);
 
       // The handlers after this one run in the token's organisation.
       asToken(payload, next);
@@ -212,18 +230,9 @@ export class OAuthAuthMiddleware {
         return;
       }
 
-      this.logger.error('OAuth authentication error', {
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-
-      res.setHeader(
-        'WWW-Authenticate',
-        buildWwwAuthenticateHeader('invalid_token', 'Token validation failed'),
-      );
-      res.status(401).json({
-        error: 'invalid_token',
-        error_description: 'Token validation failed',
-      });
+      // Our failure (a store read, a dropped connection), not the token's: a 401 would
+      // tell the client to drop a token that may be fine.
+      answerOAuthServerFailure(this.logger, res, error, 503);
     }
   };
 
@@ -276,9 +285,7 @@ export class OAuthAuthMiddleware {
 
         next();
       } catch (error) {
-        this.logger.error('Scope check error', {
-          error: error instanceof Error ? error.message : 'Unknown error',
-        });
+        logOAuthServerFailure(this.logger, res, error);
 
         res.status(500).json({
           error: 'server_error',
@@ -337,9 +344,7 @@ export class OAuthAuthMiddleware {
 
         next();
       } catch (error) {
-        this.logger.error('Scope check error', {
-          error: error instanceof Error ? error.message : 'Unknown error',
-        });
+        logOAuthServerFailure(this.logger, res, error);
 
         res.status(500).json({
           error: 'server_error',
@@ -400,7 +405,7 @@ export function scopeCheck(
           }
 
           const hasAllScopes = scopeValidatorService.hasAllScopes(
-            tokenScopes,
+            withoutRetiredScopes(tokenScopes),
             requiredScopes,
           );
 
@@ -442,6 +447,7 @@ export function scopeCheck(
             scopes: tokenScopes,
             payload,
           };
+          setContextIdentity(payload);
 
           next();
           return;

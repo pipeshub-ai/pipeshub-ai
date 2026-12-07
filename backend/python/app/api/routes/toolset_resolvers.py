@@ -12,6 +12,7 @@ from app.agents.toolset_store import (
     assert_public_addresses,
     find_personal_instance,
 )
+from app.api.middlewares.auth import confirmed_role
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.http_status_code import HttpStatusCode
@@ -20,6 +21,7 @@ from app.config.redaction import (
     REDACTED_PLACEHOLDER,
     hide_secrets_by_default,
 )
+from app.utils.user_lookup import raise_if_unavailable
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +68,8 @@ async def get_oauth_credentials_for_toolset(
     if not oauth_config_id and instance_id:
         if logger:
             logger.warning(
-                f"No oauthConfigId in user config for instance {instance_id}. "
-                f"Fetching current instance's OAuth config (admin may have updated it)."
+                "No oauthConfigId in the user's toolset config: reading the instance's (an admin may have changed it)",
+                extra={"toolset_id": instance_id},
             )
         try:
             instances = await config_service.get_config(DEFAULT_TOOLSET_INSTANCES_PATH, default=[])
@@ -79,9 +81,7 @@ async def get_oauth_credentials_for_toolset(
                 if current_instance:
                     oauth_config_id = current_instance.get("oauthConfigId")
                     if logger:
-                        logger.info(
-                            f"Retrieved oauthConfigId from instance {instance_id}"
-                        )
+                        logger.info("Retrieved oauthConfigId from the instance", extra={"toolset_id": instance_id})
             if not oauth_config_id:
                 # A personal instance signs in with the client its owner entered on it.
                 personal = await find_personal_instance(config_service, toolset_config.get("orgId"), instance_id)
@@ -110,11 +110,6 @@ async def get_oauth_credentials_for_toolset(
             None,
         )
         if not oauth_config:
-            if logger:
-                logger.error(
-                    f"OAuth configuration '{oauth_config_id}' not found for toolset '{toolset_type}'. "
-                    f"Available config count: {len(oauth_configs)}"
-                )
             raise ValueError(
                 f"OAuth configuration '{oauth_config_id}' not found for toolset '{toolset_type}'. "
                 f"This can happen if:\n"
@@ -139,17 +134,10 @@ async def get_oauth_credentials_for_toolset(
                 f"Please ask an administrator to update the OAuth configuration."
             )
 
-        if logger:
-            logger.debug(
-                f"✅ Fetched complete OAuth config '{oauth_config_id}' "
-                f"for toolset type '{toolset_type}' ({len(config_data)} fields)"
-            )
         return dict(config_data)
     except ValueError:
         raise
     except Exception as e:
-        if logger:
-            logger.error(f"Failed to fetch OAuth credentials: {e}", exc_info=True)
         raise ValueError(
             f"Failed to retrieve OAuth credentials for toolset: {str(e)}"
         ) from e
@@ -192,7 +180,8 @@ async def check_user_is_admin(
     config_service: ConfigurationService,
 ) -> bool:
     """Whether the caller is an org admin, from the live role Node reports for the
-    caller's own token.
+    caller's own token. When Node gives no answer this raises the sign-in 503: "not an
+    administrator" would be wrong for an administrator during a Node blip.
 
     ``user_id``/``org_id`` stay for the edition seam's signature; the token identifies
     the user, so no other user's status can be checked instead.
@@ -200,7 +189,7 @@ async def check_user_is_admin(
     del user_id, org_id
     if request is None:
         return False
-    return (await fetch_caller_role(request, config_service)).is_admin
+    return confirmed_role(await fetch_caller_role(request, config_service)).is_admin
 
 
 async def resolve_inherited_from_org_id(
@@ -237,9 +226,12 @@ async def load_instances_for_mutation(
     org_id: str,
     config_service: ConfigurationService,
 ) -> list[dict[str, Any]]:
-    """Load instances for create/update/delete."""
+    """Load instances for create/update/delete.
+
+    The whole list is written back, so a store that can't be read must fail the
+    mutation rather than read as no instances and be overwritten."""
     try:
-        instances_data = await config_service.get_config(DEFAULT_TOOLSET_INSTANCES_PATH, default=[])
+        instances_data = await config_service.get_config(DEFAULT_TOOLSET_INSTANCES_PATH, default=[], raise_on_error=True)
         if not isinstance(instances_data, list):
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
@@ -249,7 +241,7 @@ async def load_instances_for_mutation(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to load toolset instances: {e}", exc_info=True)
+        raise_if_unavailable(e)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to access toolset instances. Please try again or contact support."

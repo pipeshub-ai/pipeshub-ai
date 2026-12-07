@@ -2,8 +2,9 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
-  InProcessCacheService, getSharedRedisService, usesInProcessCache,
+  InProcessCacheService, getSharedRedisService, usesInProcessCache, usesPostgresCache,
 } from '../../../src/libs/services/redis.service'
+import { PostgresCacheService } from '../../../src/libs/services/cache/postgresCache.service'
 import { Logger } from '../../../src/libs/services/logger.service'
 
 describe('InProcessCacheService', () => {
@@ -21,6 +22,31 @@ describe('InProcessCacheService', () => {
     expect(await c.get('k')).to.deep.equal({ a: 1 })
     clock.tick(2)
     expect(await c.get('k')).to.equal(null)
+  })
+
+  it('takes a value once, and saves only when a key is absent or expired', async () => {
+    const c = new InProcessCacheService()
+    await c.set('t', { a: 1 }, { ttl: 10 })
+    const [first, second] = await Promise.all([c.take('t'), c.take('t')])
+    expect([first, second]).to.deep.equal([{ a: 1 }, null])
+    expect(await c.setIfAbsent('n', 1, { ttl: 5 })).to.equal(true)
+    expect(await c.setIfAbsent('n', 2, { ttl: 5 })).to.equal(false)
+    expect(await c.get('n')).to.equal(1)
+    await c.set('x', 1, { ttl: 5 })
+    clock.tick(5_001)
+    // The expired entry is still stored here; setIfAbsent must replace it.
+    expect(await c.setIfAbsent('n', 3, { ttl: 5 })).to.equal(true)
+    expect(await c.get('n')).to.equal(3)
+    expect(await c.take('x')).to.equal(null)
+  })
+
+  it('saves once even when serializing the value saves the same key', async () => {
+    const c = new InProcessCacheService()
+    const inner: Promise<boolean>[] = []
+    const value = { toJSON: () => { inner.push(c.setIfAbsent('r', 'inner', { ttl: 5 })); return 'outer' } }
+    const outer = await c.setIfAbsent('r', value, { ttl: 5 })
+    const results = [outer, ...(await Promise.all(inner))]
+    expect(results.filter(Boolean)).to.have.length(1)
   })
 
   it('deletes, and counts with the expiry fixed when the counter is created', async () => {
@@ -68,7 +94,7 @@ describe('InProcessCacheService', () => {
     expect(size()).to.be.lessThan(10)
   })
 
-  it('is chosen when no Redis is configured', () => {
+  it('is chosen when no Redis and no PostgreSQL cache is configured', () => {
     const saved = { ...process.env }
     try {
       delete process.env.REDIS_MODE
@@ -83,7 +109,15 @@ describe('InProcessCacheService', () => {
       expect(usesInProcessCache()).to.equal(false)
       process.env.REDIS_MODE = 'postgres'                       // the mode the Python side defaults to: no Redis server either
       expect(usesInProcessCache()).to.equal(true)
+      expect(usesPostgresCache()).to.equal(true)
+      // shared by every API process and kept across a restart, as Redis is; building it opens no connection
+      const pg = getSharedRedisService({ host: 'x', port: 1 }, Logger.getInstance({ service: 't' }))
+      expect(pg).to.be.instanceOf(PostgresCacheService)
+      expect(getSharedRedisService({ host: 'y', port: 2 }, Logger.getInstance({ service: 't' }))).to.equal(pg)
+      delete process.env.REDIS_MODE                              // the key-value store and the broker both PostgreSQL: the same
+      expect(getSharedRedisService({ host: 'x', port: 1 }, Logger.getInstance({ service: 't' }))).to.equal(pg)
       process.env.REDIS_MODE = 'inprocess'
+      expect(usesPostgresCache()).to.equal(false)
       const svc = getSharedRedisService({ host: 'x', port: 1 }, Logger.getInstance({ service: 't' }))
       expect(svc).to.be.instanceOf(InProcessCacheService)
       expect(getSharedRedisService({ host: 'y', port: 2 }, Logger.getInstance({ service: 't' }))).to.equal(svc)

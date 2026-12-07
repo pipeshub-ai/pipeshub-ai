@@ -1,3 +1,5 @@
+import { localDaysBetween } from './local-day';
+
 /**
  * Format file size in bytes to human readable format
  */
@@ -157,16 +159,18 @@ export function formatRelativeTime(timestamp?: number | null): string {
   const seconds = Math.floor(diff / 1000);
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  const weeks = Math.floor(days / 7);
 
   const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 
   if (seconds < 60) return rtf.format(-seconds, 'second');
   if (minutes < 60) return rtf.format(-minutes, 'minute');
   if (hours < 24) return rtf.format(-hours, 'hour');
+
+  // Past a day, count the viewer's calendar days: 11 PM two days back is "2 days ago", not "yesterday".
+  const days = Math.max(1, localDaysBetween(timestamp, now));
   if (days < 7) return rtf.format(-days, 'day');
 
+  const weeks = Math.floor(days / 7);
   if (weeks < 4) return rtf.format(-weeks, 'week');
 
   const date = new Date(timestamp);
@@ -218,4 +222,16 @@ export function toIconSlug(name: string): string {
  */
 export function toIconPath(subfolder: string, name: string): string {
   return `/icons/${subfolder}/${toIconSlug(name)}.svg`;
+}
+
+/** "Ada Lovelace" → "Ada L"; a single name is kept as is. */
+export function shortUserName(fullName: string | null | undefined): string {
+  const parts = (fullName ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length > 1) return `${parts[0]} ${parts[parts.length - 1][0]}`;
+  return parts[0] ?? '';
+}
+
+/** A user's name, else their email, else `null`. */
+export function userDisplayName(user: { name?: string | null; email?: string | null } | null | undefined): string | null {
+  return user?.name?.trim() || user?.email?.trim() || null;
 }

@@ -6,13 +6,16 @@ import { useTranslation } from 'react-i18next';
 import { SearchResultsExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
+import { AccessNotices, readAccessNotices } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useChatStore } from '@/chat/store';
 import { useCitationActions } from '../message-area/response-tabs/citations/use-citation-actions';
 import { SearchResultCard } from './search-result-card';
 import { searchResultToCitationData } from './search-result-to-citation';
 import { useDemoDataActive } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
-import type { SearchResultItem } from '@/chat/types';
+import { ConnectorIcon } from '@/app/components/ui';
+import type { SearchResultItem, UnindexedMatch } from '@/chat/types';
 
 /**
  * Skeleton card for loading state.
@@ -115,6 +118,16 @@ export function SearchResultsView() {
   const searchResponseMeta = useChatStore((s) => s.searchResponseMeta);
   const serverEmptyMessage =
     typeof searchResponseMeta?.message === 'string' ? searchResponseMeta.message : '';
+  const unindexedMatches =
+    (searchResponseMeta?.searchResponse as { unindexedMatches?: UnindexedMatch[] } | undefined)
+      ?.unindexedMatches ?? [];
+  const accessNotices = readAccessNotices(
+    (searchResponseMeta?.searchResponse as { accessNotices?: unknown } | undefined)?.accessNotices
+  );
+  // "Nothing to search yet" is only true of a connector that has never finished a sync; a resync gets the banner and the usual no-match text.
+  const syncing = accessNotices.find((n) => n.code === 'connector_syncing' && n.firstSync === true);
+  const showsEmptyState =
+    !isSearching && !searchError && searchResults.length === 0 && unindexedMatches.length === 0 && !!searchQuery;
   const setMode = useChatStore((s) => s.setMode);
   const { onPreview } = useCitationActions();
 
@@ -260,6 +273,15 @@ export function SearchResultsView() {
             <SearchDegradedNote />
           )}
 
+        {!isSearching && !searchError && <LimitedSourcesNote />}
+
+        {!isSearching && !searchError && (
+          <AccessNotices
+            // The empty state below already says this source is syncing; don't say it twice.
+            notices={showsEmptyState && syncing ? accessNotices.filter((n) => n !== syncing) : accessNotices}
+          />
+        )}
+
         {/* Loading state */}
         {isSearching && (
           <>
@@ -284,7 +306,7 @@ export function SearchResultsView() {
         )}
 
         {/* Empty state */}
-        {!isSearching && !searchError && searchResults.length === 0 && searchQuery && (
+        {showsEmptyState && (
           <Flex
             direction="column"
             align="center"
@@ -293,8 +315,11 @@ export function SearchResultsView() {
             style={{ padding: 'var(--space-6)' }}
           >
             <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              {serverEmptyMessage || t('chat.noResultsFor', { query: searchQuery })}
+              {syncing
+                ? t(syncing.connectorName ? 'accessNotice.emptySyncing' : 'accessNotice.emptySyncing_unnamed', { name: syncing.connectorName })
+                : serverEmptyMessage || t('chat.noResultsFor', { query: searchQuery })}
             </Text>
+            {syncing ? <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('accessNotice.noAccess.justGotAccess')}</Text> : null}
           </Flex>
         )}
 
@@ -308,6 +333,44 @@ export function SearchResultsView() {
               onPreview={handlePreview}
             />
           ))}
+        {/* Name-only matches: records whose content is not indexed yet */}
+        {!isSearching && !searchError && unindexedMatches.length > 0 && (
+          <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-3)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              {t('chat.matchedByName')}
+            </Text>
+            {unindexedMatches.map((m) => (
+              <a
+                key={m.recordId}
+                href={`/record/${encodeURIComponent(m.recordId)}/`}
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: 'none' }}
+              >
+                <Flex
+                  align="center"
+                  gap="3"
+                  style={{
+                    backgroundColor: 'var(--olive-2)',
+                    border: '1px solid var(--olive-3)',
+                    borderRadius: 'var(--radius-1)',
+                    padding: 'var(--space-3) var(--space-4)',
+                  }}
+                >
+                  <ConnectorIcon type={(m.connector ?? '').toLowerCase()} size={16} />
+                  <Flex direction="column" style={{ minWidth: 0 }}>
+                    <Text size="2" weight="medium" truncate style={{ color: 'var(--slate-12)' }}>
+                      {m.recordName}
+                    </Text>
+                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                      {t('chat.contentNotIndexedYet')}
+                    </Text>
+                  </Flex>
+                </Flex>
+              </a>
+            ))}
+          </Flex>
+        )}
       </Flex>
     </Flex>
   );

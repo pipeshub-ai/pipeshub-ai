@@ -20,9 +20,11 @@ import {
 } from '../../../../src/modules/projects/controller/project.controller'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service'
+import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../../../src/libs/errors/http.errors'
+import { classifyError } from '../../../../src/libs/utils/error-class'
 
 const VALID_OID = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const VALID_OID2 = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -138,6 +140,8 @@ describe('project.controller', () => {
   })
 
   describe('listProjects', () => {
+    const LIST_FILTER = { $and: [{ marker: 'from-guard' }] }
+
     it('paginates and returns totalPages computed from totalCount/limit', async () => {
       stubNoTeamMemberships()
       const rows = [makeProjectDoc()]
@@ -146,6 +150,7 @@ describe('project.controller', () => {
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'mine', includeArchived: false },
       })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -158,7 +163,7 @@ describe('project.controller', () => {
       expect(body.pagination).to.deep.equal({ page: 1, limit: 10, totalCount: 25, totalPages: 3 })
     })
 
-    it('passes the exact archive filter through to ProjectService.list', async () => {
+    it('passes the exact archive filter and the guard list filter through to ProjectService.list', async () => {
       stubNoTeamMemberships()
       const listStub = sinon.stub(ProjectService, 'list').resolves({
         projects: [],
@@ -174,6 +179,7 @@ describe('project.controller', () => {
           isArchived: true,
         },
       })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -183,6 +189,7 @@ describe('project.controller', () => {
       expect(listStub.firstCall.args[2]).to.deep.include({
         includeArchived: false,
         isArchived: true,
+        visibleConversations: { editionFilter: LIST_FILTER },
       })
     })
 
@@ -192,6 +199,7 @@ describe('project.controller', () => {
       sinon.stub(ProjectService, 'list').rejects(error)
 
       const req = createMockRequest({ query: { page: 1, limit: 10, scope: 'mine', includeArchived: false } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -209,6 +217,7 @@ describe('project.controller', () => {
       const req = createMockRequest({
         query: { page: 1, limit: 10, scope: 'all', includeArchived: false },
       })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: LIST_FILTER })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -688,6 +697,7 @@ describe('project.controller', () => {
       sinon.stub(ChatSession, 'countDocuments').resolves(2)
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
       const res = createMockResponse()
       await getProjectConversations(createMockAppConfig())(req, res, createMockNext())
 
@@ -705,6 +715,7 @@ describe('project.controller', () => {
       sinon.stub(ChatSession, 'countDocuments').resolves(0)
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -717,25 +728,36 @@ describe('project.controller', () => {
       expect(body.pagination).to.deep.equal({ page: 1, limit: 20, totalCount: 0, totalPages: 0 })
     })
 
-    it('scopes the query to own rows OR project-visible rows within the project', async () => {
+    it('ANDs the guard\'s list filter with the project id instead of building its own access predicate', async () => {
       stubNoTeamMemberships()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
       const findStub = sinon.stub(ChatSession, 'find').returns(makeFindChain([]) as any)
-      sinon.stub(ChatSession, 'countDocuments').resolves(0)
+      const countStub = sinon.stub(ChatSession, 'countDocuments').resolves(0)
+      const listFilter = { $and: [{ marker: 'from-guard' }] }
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
-      const res = createMockResponse()
-      const next = createMockNext()
-
-      await getProjectConversations(createMockAppConfig())(req, res, next)
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter })
+      await getProjectConversations(createMockAppConfig())(req, createMockResponse(), createMockNext())
 
       const filter = findStub.firstCall.args[0] as any
-      expect(filter.projectId.toString()).to.equal(PROJECT_ID)
-      expect(filter.isDeleted).to.equal(false)
-      expect(filter.$or).to.deep.equal([
-        { userId: new mongoose.Types.ObjectId(VALID_OID) },
-        { projectVisibility: 'project' },
-      ])
+      expect(Object.keys(filter)).to.deep.equal(['$and'])
+      expect(filter.$and[0]).to.deep.equal({ $and: [listFilter, { isTemporary: { $ne: true } }] })
+      const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
+      expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
+      expect(countStub.firstCall.args[0]).to.equal(filter)
+    })
+
+    it('fails closed when the list guard is not mounted', async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const find = sinon.stub(ChatSession, 'find')
+
+      const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      const next = createMockNext()
+      await getProjectConversations(createMockAppConfig())(req, createMockResponse(), next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+      expect(find.called).to.equal(false)
     })
 
     it('rejects with the access error when the caller has no access', async () => {
@@ -744,6 +766,7 @@ describe('project.controller', () => {
       sinon.stub(ProjectService, 'assertAccess').rejects(error)
 
       const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20 } })
+      setConversationContext(req, { caller: { userId: VALID_OID, orgId: VALID_OID2, teamIds: [] }, listFilter: { $and: [] } })
       const res = createMockResponse()
       const next = createMockNext()
 
@@ -956,8 +979,9 @@ describe('project.controller', () => {
       expect(lookupStub.calledOnceWith(VALID_OID2, [VALID_OID2])).to.be.true
     })
 
-    it('rejects a team member when the team lookup itself throws, without upserting', async () => {
-      sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('connect ECONNREFUSED'))
+    it('passes an unreachable team service on as itself, not as "Team not found", without upserting', async () => {
+      const refused = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })
+      sinon.stub(AIServiceCommand.prototype, 'execute').rejects(refused)
       const upsertStub = sinon.stub(ProjectService, 'upsertMembers')
 
       const req = createMockRequest({
@@ -969,10 +993,86 @@ describe('project.controller', () => {
 
       await upsertProjectMembers(createMockAppConfig())(req, res, next)
 
+      // the error middleware maps it to a 503 `unavailable`
       const forwarded = next.firstCall.args[0]
+      expect(forwarded).to.equal(refused)
+      expect(classifyError(forwarded)).to.equal('unavailable')
+      expect(upsertStub.called).to.be.false
+    })
+
+    const teamCheck = async (answer: () => Promise<unknown>) => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(answer as any)
+      const upsertStub = sinon.stub(ProjectService, 'upsertMembers')
+      const req = createMockRequest({
+        params: { projectId: PROJECT_ID },
+        body: { members: [{ principalId: VALID_OID2, principalType: 'team', role: 'viewer' }] },
+      })
+      const next = createMockNext()
+      await upsertProjectMembers(createMockAppConfig())(req, createMockResponse(), next)
+      expect(upsertStub.called).to.be.false
+      return next.firstCall.args[0]
+    }
+
+    it('relays a 403 from the team service (a token without team:read) in its words, not "Team not found"', async () => {
+      const forwarded = await teamCheck(async () => ({
+        statusCode: 403,
+        data: { detail: 'Insufficient scope. Required: team:read' },
+      }))
+      expect(forwarded).to.be.instanceOf(ForbiddenError)
+      expect(forwarded.statusCode).to.equal(403)
+      expect(forwarded.message).to.equal('Insufficient scope. Required: team:read')
+    })
+
+    it("relays a proxy's 401 with no JSON body as a 401, not \"Team not found\"", async () => {
+      // A non-JSON error body reaches the command's caller as no data and the status text.
+      const forwarded = await teamCheck(async () => ({ statusCode: 401, data: null, msg: 'Unauthorized' }))
+      expect(forwarded.statusCode).to.equal(401)
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('relays a 429 from the team service with its Retry-After', async () => {
+      const forwarded = await teamCheck(async () => ({
+        statusCode: 429,
+        data: { detail: 'Too many requests' },
+        headers: { 'retry-after': '3' },
+      }))
+      expect(forwarded.statusCode).to.equal(429)
+      expect(forwarded.metadata?.retryAfter).to.equal('3')
+    })
+
+    it("relays a 400 from the team service in the service's words", async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 400, data: { detail: 'Invalid team id.' } }))
+      expect(forwarded).to.be.instanceOf(BadRequestError)
+      expect(forwarded.message).to.equal('Invalid team id.')
+    })
+
+    it('does not take a 2xx other than 200 (no team in the answer) as "the team exists"', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 204, data: null }))
+      expect(forwarded).to.be.instanceOf(Error)
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('keeps "Team not found" (400) for a 404 with no JSON body', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 404, data: null, msg: 'Not Found' }))
       expect(forwarded).to.be.instanceOf(BadRequestError)
       expect(forwarded.message).to.equal(`Team not found: ${VALID_OID2}`)
-      expect(upsertStub.called).to.be.false
+    })
+
+    it('answers a team service 5xx as the outage it is (upstream_5xx), not "Team not found"', async () => {
+      const forwarded = await teamCheck(async () => ({ statusCode: 500, data: { detail: 'graph down' } }))
+      // mapped like every upstream 5xx: a 502, classed by its { status } cause
+      expect(forwarded.statusCode).to.equal(502)
+      expect(classifyError(forwarded)).to.equal('upstream_5xx')
+      expect(forwarded.message).to.not.include('Team not found')
+    })
+
+    it('answers a non-JSON body (a proxy error page) as 502, never 500, without quoting it', async () => {
+      const forwarded = await teamCheck(async () => {
+        throw new SyntaxError('Unexpected token \'<\', "<html><h1>502 Bad Gateway" is not valid JSON')
+      })
+      expect(forwarded.statusCode).to.equal(502)
+      expect(classifyError(forwarded)).to.equal('upstream_5xx')
+      expect(JSON.stringify({ message: forwarded.message, cause: forwarded.cause })).to.not.include('<html>')
     })
 
     it('upserts nobody when one member of a mixed batch fails validation', async () => {

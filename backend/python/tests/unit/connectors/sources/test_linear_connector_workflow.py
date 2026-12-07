@@ -100,6 +100,7 @@ def _make_connector():
     """Build a LinearConnector with all dependencies mocked."""
     logger = logging.getLogger("test.linear.workflow")
     data_entities_processor = MagicMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.org_id = "org-1"
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[
         MagicMock(email="alice@test.com"),
@@ -678,7 +679,7 @@ class TestSyncIssuesForTeams:
         result = await connector._sync_issues_for_teams([(team_rg, [])])
         dep.on_new_records.assert_called()
         assert result == ({"team-1"}, [])
-        assert connector.issues_sync_point.store["team_issues_team-1"]["last_sync_time"] == 1_705_400_000_000
+        assert connector.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] == 1_705_400_000_000
 
     @pytest.mark.asyncio
     async def test_sync_issues_empty_teams(self):

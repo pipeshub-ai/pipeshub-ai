@@ -36,8 +36,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     not_found_at_source,
 )
+from app.connectors.core.base.source_metadata import apply_source_metadata, held_metadata, source_metadata
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -118,6 +120,9 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
+    mail_author,
+    mail_sender,
+    mail_sent_at,
     mail_thread_ref,
     notify_sync_outcome,
     open_graph_stream,
@@ -137,6 +142,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    SourcePerson,
 )
 from app.models.permission import Permission
 from app.sources.client.microsoft.microsoft import (
@@ -151,6 +157,7 @@ from app.sources.external.microsoft.outlook.outlook import (
     OutlookCalendarContactsResponse,
     OutlookMailFoldersResponse,
 )
+from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import (
     datetime_to_epoch_ms,
@@ -163,6 +170,13 @@ from app.utils.time_conversion import (
     .with_description("Sync emails from your personal Outlook mailbox")\
     .with_categories(["Email"])\
     .with_scopes([ConnectorScope.PERSONAL.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0): the Graph SDK's retry handler retries below the pacing hook.
+        rate_limit=OutlookSyncConfig.GRAPH_RATE_LIMIT,
+        max_retries=0,
+    )\
     .with_permission_model(PermissionModel.APP_LEVEL)\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH).oauth(
@@ -195,7 +209,6 @@ from app.utils.time_conversion import (
         )
     ])\
     .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)\
-    .with_resilience_config(rate_limit=OutlookSyncConfig.GRAPH_RATE_LIMIT, max_retries=3)\
     .configure(lambda builder: builder
         .with_icon(IconPaths.connector_icon(Connectors.OUTLOOK.value))
         .add_documentation_link(DocumentationLink(
@@ -348,7 +361,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             delegated_client = MSGraphClientWithDelegatedAuth(
                 access_token=access_token,
                 tenant_id=self.credentials.tenant_id,
-                logger=self.logger
+                logger=self.logger,
+                resilience=self.resilience,
             )
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
@@ -399,6 +413,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except ConnectorInitError:
             raise
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"Connection test failed: {e}")
             return False
 
@@ -491,7 +507,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             delegated_client = MSGraphClientWithDelegatedAuth(
                 access_token=fresh_token,
                 tenant_id=self.credentials.tenant_id,
-                logger=self.logger
+                logger=self.logger,
+                resilience=self.resilience,
             )
             # The client replaced at the previous swap is closed now, not the one just replaced:
             # a preview may still be streaming through that one.
@@ -547,7 +564,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             await refresh_service.refresh_now(self.connector_id, self.connector_name.value, refresh_token)
             await self._get_fresh_graph_client()
         except Exception as e:
-            self.logger.error(f"Refreshing the access token after a 401 failed: {e}")
+            log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             self._token_renewal_failed = True
             return False
         if self._current_access_token == rejected:
@@ -589,6 +606,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self.logger.error(f"Error during Outlook Personal sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync that skipped a folder or mail after an error did not see what it
@@ -1187,6 +1206,11 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             sync_point_key = self._folder_sync_point_key(user, folder_id)
             sync_point = await self.email_delta_sync_point.read_sync_point(sync_point_key)
             delta_link = self._saved_delta_link(sync_point)
+            # A fresh read asks for source metadata when the reader names what to expand; a saved link continues the
+            # query it was started with.
+            metadata_read = bool(source_metadata().mail_expand()) and (
+                delta_link is None or bool((sync_point or {}).get(OutlookSyncPointKeys.METADATA_READ))
+            )
 
             # Each delta page is written before the next is fetched, so a large folder is
             # never held in memory. The link is saved only once every page succeeded.
@@ -1204,7 +1228,9 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     seen_ids = (seen_ids or set()) | {m.id for m in result.messages if m.id}
                 page_records = []
                 for message in result.messages:
-                    record_updates, success = await self._process_single_message(org_id, user, message, folder_id, folder_name)
+                    record_updates, success = await self._process_single_message(
+                        org_id, user, message, folder_id, folder_name, metadata_read=metadata_read
+                    )
                     if not success:
                         failed_ids.append(message.id)
                     for update in record_updates:
@@ -1221,6 +1247,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             sync_point_data = {
                 OutlookSyncPointKeys.DELTA_LINK: new_delta_link,
+                OutlookSyncPointKeys.METADATA_READ: metadata_read,
                 OutlookSyncPointKeys.LAST_SYNC_TIMESTAMP: get_epoch_timestamp_in_ms(),
                 OutlookSyncPointKeys.FOLDER_ID: folder_id,
                 OutlookSyncPointKeys.FOLDER_NAME: folder_name,
@@ -1301,6 +1328,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     continuation_url=url,
                     page_size=OutlookSyncConfig.MESSAGE_PAGE_SIZE,
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
+                    expand=list(source_metadata().mail_expand()) or None,
                     filter=filter_string,
                 ))
 
@@ -1346,7 +1374,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             raise
 
     async def _process_single_message(
-        self, org_id: str, user: AppUser, message: Message, folder_id: str, folder_name: str
+        self, org_id: str, user: AppUser, message: Message, folder_id: str, folder_name: str,
+        *, metadata_read: bool = False,
     ) -> tuple[list[RecordUpdate], bool]:
         """
         Process one message and its attachments together.
@@ -1368,7 +1397,9 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 return [removed_mail_update(message_id)], True
 
             # Process email with attachments
-            email_update = await self._process_single_email_with_folder(org_id, user.email, message, folder_id)
+            email_update = await self._process_single_email_with_folder(
+                org_id, user.email, message, folder_id, metadata_read=metadata_read
+            )
             if email_update and not email_update.is_new and not email_update.is_updated and not self._full_sync_running():
                 # Same content, same folder (a read or flag change): nothing to write and no
                 # attachment listing. A full sync still writes it, so it counts as seen.
@@ -1407,11 +1438,14 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         message: Message,
         folder_id: str,
         existing_record: Record | None = None,
+        *,
+        metadata_read: bool = False,
     ) -> RecordUpdate | None:
         """Process a single email with folder information.
 
         Args:
             existing_record: Optional existing record to skip DB lookup (used during reindex)
+            metadata_read: The read asked for the mail's source metadata; otherwise the record keeps what it holds
         """
         try:
             message_id = message.id
@@ -1453,7 +1487,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 origin=OriginTypes.CONNECTOR,
                 connector_name=Connectors.OUTLOOK_INDIVIDUAL,
                 connector_id=self.connector_id,
-                source_created_at=datetime_to_epoch_ms(message.created_date_time),
+                source_created_at=mail_sent_at(message),
                 source_updated_at=datetime_to_epoch_ms(message.last_modified_date_time),
                 weburl=message.web_link or '',
                 mime_type=MimeTypes.HTML.value,
@@ -1463,7 +1497,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 inherit_permissions=True,
                 preview_renderable=False,
                 subject=message.subject or OutlookDefaults.SUBJECT,
-                from_email=self._extract_email_from_recipient(message.from_),
+                from_email=mail_sender(message.from_),
                 to_emails=[self._extract_email_from_recipient(r) for r in (message.to_recipients or [])],
                 cc_emails=[self._extract_email_from_recipient(r) for r in (message.cc_recipients or [])],
                 bcc_emails=[self._extract_email_from_recipient(r) for r in (message.bcc_recipients or [])],
@@ -1472,6 +1506,12 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 internet_message_id=message.internet_message_id or '',
                 conversation_index=normalize_conversation_index(message.conversation_index),
             )
+
+            held = held_metadata(existing_record)
+            fields = source_metadata().mail_metadata(message, held) if metadata_read else held
+            if apply_source_metadata(email_record, existing_record, fields) and not is_new:
+                metadata_changed = True
+                is_updated = True
 
             # Apply indexing filter for mail records
             if not self.indexing_filters.is_enabled(IndexingFilterKey.MAILS, default=True):
@@ -1529,6 +1569,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         parent_node_id: str,
         existing_record: Record | None = None,
         parent_weburl: str | None = None,
+        author: SourcePerson | None = None,
     ) -> FileRecord | None:
         """Helper method to create a FileRecord from an attachment.
 
@@ -1596,6 +1637,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             extension=extension,
             is_dependent_node=True,
             parent_node_id=parent_node_id,
+            authored_by=author,
         )
 
         # Apply indexing filter for attachment records
@@ -1619,7 +1661,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         """Process email attachments with folder information.
 
         ``kept_ids`` gets the ids of listed attachments skipped this time (no content type),
-        so a stored record of theirs is not taken as removed.
+        so a stored record of theirs is not taken as removed, here or by the sweep after a
+        full sync.
         """
         attachment_updates = []
 
@@ -1658,12 +1701,16 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     parent_node_id,
                     existing_record,
                     parent_weburl,
+                    author=mail_author(mail_sender(message.from_)),
                 )
 
                 # Skip if attachment was filtered out (e.g., no content_type)
                 if not attachment_record:
-                    if kept_ids is not None and not unsynced_attachment_kind(attachment):
-                        kept_ids.add(attachment_id)
+                    if not unsynced_attachment_kind(attachment):
+                        if kept_ids is not None:
+                            kept_ids.add(attachment_id)
+                        if existing_record:
+                            self.data_entities_processor.note_kept_records(self.connector_id, [existing_record.id])
                     continue
 
                 attachment_updates.append(RecordUpdate(
@@ -2109,6 +2156,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 parent_mail.id,
                 existing_record=record,
                 parent_weburl=parent_weburl,
+                author=mail_author(mail_sender(message.from_)),
             )
 
             # Return None if attachment was filtered out
@@ -2148,99 +2196,87 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         Page 1: calls API with top=limit
         Page 2+: uses cursor from previous response's @odata.nextLink
         """
-        try:
-            if not self.external_outlook_client:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Outlook connector is not initialized"
-                )
-
-            if not self.creator_email:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=limit,
-                    has_more=False,
-                    message="Creator email not available"
-                )
-
-            # Cap limit to max 100
-            cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
-
-            # Ensure we have fresh token before folder options operations
-            await self._get_fresh_graph_client()
-
-            # Build OData filter for server-side search if provided
-            odata_filter = None
-            if search:
-                search_term = search.strip()
-                # Use startsWith for server-side filtering (contains is not supported on mailFolders)
-                safe_search_term = escape_odata_string(search_term)
-                odata_filter = f"startsWith({OutlookODataFields.DISPLAY_NAME}, '{safe_search_term}')"
-
-            # Fetch single page using API-level pagination
-            if cursor:
-                # Use cursor for page 2+
-                response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
-                    next_url=cursor
-                )
-            else:
-                # Page 1: use top parameter
-                response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
-                    includeHiddenFolders=None,
-                    filter=odata_filter,
-                    top=cap
-                )
-
-            if not response.success:
-                return FilterOptionsResponse(
-                    success=False,
-                    options=[],
-                    page=page,
-                    limit=cap,
-                    has_more=False,
-                    message=response.error or "Failed to fetch folders"
-                )
-
-            # response.data is MailFolderCollectionResponse with .value containing list[MailFolder]
-            raw_folders = response.data.value if response.data.value else []
-
-            # Build folder options from this page only
-            folder_options = []
-            for folder in raw_folders:
-                folder_id = folder.id
-                folder_name = folder.display_name or OutlookDefaults.UNKNOWN_FOLDER_OPTION
-                if folder_id:
-                    folder_options.append(FilterOption(id=folder_id, label=folder_name))
-
-            # Extract next cursor from @odata.nextLink
-            next_cursor = response.data.odata_next_link if response.data.odata_next_link else None
-            has_more = next_cursor is not None
-
-            return FilterOptionsResponse(
-                success=True,
-                options=folder_options,
-                page=page,
-                limit=cap,
-                has_more=has_more,
-                cursor=next_cursor
-            )
-
-        except Exception as e:
-            self.logger.error(f"Failed to get folder options: {e}")
+        if not self.external_outlook_client:
             return FilterOptionsResponse(
                 success=False,
                 options=[],
                 page=page,
                 limit=limit,
                 has_more=False,
-                message=f"Error fetching folders: {str(e)}"
+                message="Outlook connector is not initialized"
             )
+
+        if not self.creator_email:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=limit,
+                has_more=False,
+                message="Creator email not available"
+            )
+
+        # Cap limit to max 100
+        cap = max(1, min(limit, OutlookSyncConfig.MAX_FOLDER_PAGE_SIZE))
+
+        # Ensure we have fresh token before folder options operations
+        await self._get_fresh_graph_client()
+
+        # Build OData filter for server-side search if provided
+        odata_filter = None
+        if search:
+            search_term = search.strip()
+            # Use startsWith for server-side filtering (contains is not supported on mailFolders)
+            safe_search_term = escape_odata_string(search_term)
+            odata_filter = f"startsWith({OutlookODataFields.DISPLAY_NAME}, '{safe_search_term}')"
+
+        # Fetch single page using API-level pagination
+        if cursor:
+            # Use cursor for page 2+
+            response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
+                next_url=cursor
+            )
+        else:
+            # Page 1: use top parameter
+            response: OutlookMailFoldersResponse = await self.external_outlook_client.me_list_mail_folders(
+                includeHiddenFolders=None,
+                filter=odata_filter,
+                top=cap
+            )
+
+        if not response.success:
+            return FilterOptionsResponse(
+                success=False,
+                options=[],
+                page=page,
+                limit=cap,
+                has_more=False,
+                message=response.error or "Failed to fetch folders"
+            )
+
+        # response.data is MailFolderCollectionResponse with .value containing list[MailFolder]
+        raw_folders = response.data.value if response.data.value else []
+
+        # Build folder options from this page only
+        folder_options = []
+        for folder in raw_folders:
+            folder_id = folder.id
+            folder_name = folder.display_name or OutlookDefaults.UNKNOWN_FOLDER_OPTION
+            if folder_id:
+                folder_options.append(FilterOption(id=folder_id, label=folder_name))
+
+        # Extract next cursor from @odata.nextLink
+        next_cursor = response.data.odata_next_link if response.data.odata_next_link else None
+        has_more = next_cursor is not None
+
+        return FilterOptionsResponse(
+            success=True,
+            options=folder_options,
+            page=page,
+            limit=cap,
+            has_more=has_more,
+            cursor=next_cursor
+        )
 
     def _extract_email_from_recipient(self, recipient: Recipient | None) -> str:
         """Extract email address from a Recipient Pydantic object."""

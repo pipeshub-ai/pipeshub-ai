@@ -11,14 +11,17 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
+from app.edition import EXTRA_REQUEST_FILTER_KEYS
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.interface.graph_db_provider import (
     AGENT_BOUND_FILTER_KEYS,
     ALLOWED_FILTER_KEYS,
     CONNECTION_BOUND_FILTER_KEYS,
     CONTAINER_SCOPE_FILTER_KEYS,
+    EXTRA_BOUND_FILTER_KEYS,
     PROJECT_BOUND_FILTER_KEYS,
     SELECTION_APPS_FILTER_KEY,
     SELECTION_FILTER_KEYS,
@@ -29,9 +32,12 @@ from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
 )
+from app.utils.user_lookup import get_caller_user
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Awaitable, Iterable, Mapping
+
+_T = TypeVar("_T")
 
 # Written for the reader: the Node gateway passes a 404 or 422 message through.
 SELECTION_TOO_LARGE_MESSAGE = (
@@ -73,6 +79,38 @@ _MEMO_MAX_ENTRIES = 256
 _memo: dict[tuple, tuple[float, SelectionScope]] = {}
 
 
+def unavailable_message() -> str:
+    """What a reader is told when the graph could not answer; never the store's own text."""
+    from app.modules.retrieval.retrieval_service import (
+        PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    )
+
+    return PERMISSION_CHECK_UNAVAILABLE_MESSAGE
+
+
+async def _answered(read: Awaitable[_T]) -> _T:
+    """``read``, with a store failure raised as ``PermissionVerificationUnavailableError``.
+
+    A failed read is "could not tell", never "outside the limit" or "nothing selected".
+    The error carries a fixed reader-facing message and keeps the cause in ``__cause__``,
+    so driver or store text cannot reach a tool result. Every exception is mapped,
+    a programming error included: it surfaces as unavailable and is logged by the caller.
+    """
+    try:
+        return await read
+    except NotImplementedError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError(unavailable_message()) from exc
+
+
+async def resolve_user_key(graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> str | None:
+    """The user's graph key in ``org_id`` (a person in two orgs has a node in each); None when no such user exists.
+    Raises when the lookup fails."""
+    user = await _answered(get_caller_user(graph_provider, user_id, raise_on_error=True, org_id=org_id))
+    return (user.get("_key") or user.get("id")) if user else None
+
+
 def max_selection_nodes() -> int:
     """Nested groups plus records one selection may cover. Read per call so a
     test run can lower it without a restart of every worker."""
@@ -103,6 +141,25 @@ def selection_error(
     return "selection_not_ready", (
         AGENT_LIMIT_NOT_READY_MESSAGE if agent_limit else SELECTION_NOT_READY_MESSAGE
     )
+
+
+@dataclass(frozen=True)
+class VectorNarrowing:
+    """What an edition adds to the vector filter (``edition_services.extra_vector_narrowing``): one condition, ``key`` is any of ``values``,
+    ANDed into the filter so it can only narrow (every hit is still decided by the access check). ``values`` empty and not ``incomplete``
+    means nothing can match; ``incomplete`` means the narrowing is coarser than asked (it still applies) and the answer says it may be
+    short."""
+
+    key: str = ""
+    values: list[str] = field(default_factory=list)
+    incomplete: bool = False
+    #: Set when the values do not fit one query: the search runs once per chunk (``values`` is the first) and the results are merged. Empty: one query.
+    chunks: list[list[str]] = field(default_factory=list)
+    #: Set when a hit may match any of several conditions, each on its own key: the search runs once per alternative (the first is the first search), and the
+    #: records they found are ranked together by one more search over their virtual records. So an alternative's key must be a field every point of a virtual
+    #: record carries alike (``virtualRecordId``, or membership such as ``connectorIds``, written per virtual record). An alternative is a plain narrowing (no
+    #: chunks, no alternatives of its own); its own flag and the whole narrowing's both mark the answer. Empty: one condition.
+    alternatives: list[VectorNarrowing] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -184,13 +241,15 @@ def has_selection(filters: Mapping[str, Any] | None) -> bool:
 def limits_rows(filters: Mapping[str, Any] | None) -> bool:
     """Whether ``filters`` limit the turn to part of its apps: a selection
     below app level, or a server-set bound (present, even when empty)."""
-    return has_selection(filters) or any(key in (filters or {}) for key in ALLOWED_FILTER_KEYS)
+    return has_selection(filters) or any(
+        key in (filters or {}) for key in (*ALLOWED_FILTER_KEYS, *EXTRA_REQUEST_FILTER_KEYS)
+    )
 
 
 def row_limit_key(filters: Mapping[str, Any] | None) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """A hashable summary of what limits the turn's rows, for caching anything
     resolved from it: two turns with the same key resolve the same scopes."""
-    keys = (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS)
+    keys = (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS, *ALLOWED_FILTER_KEYS, *EXTRA_REQUEST_FILTER_KEYS)
     return tuple(
         (key, tuple(sorted(_ids(filters, key)))) for key in keys if key in (filters or {})
     )
@@ -201,8 +260,11 @@ def allowed_filters(filters: Mapping[str, Any] | None) -> list[dict[str, list[st
     project's, a connected app's), as selection filters. A bound that is
     present but lists nothing admits nothing."""
     return [
-        {target: _ids(filters, key) for key, target in keys.items()}
-        for keys in (AGENT_BOUND_FILTER_KEYS, PROJECT_BOUND_FILTER_KEYS, CONNECTION_BOUND_FILTER_KEYS)
+        {**dict.fromkeys(("apps", "recordGroups", "records"), []), **{target: _ids(filters, key) for key, target in keys.items()}}
+        for keys in (
+            AGENT_BOUND_FILTER_KEYS, PROJECT_BOUND_FILTER_KEYS, CONNECTION_BOUND_FILTER_KEYS,
+            EXTRA_BOUND_FILTER_KEYS,
+        )
         if any(key in (filters or {}) for key in keys)
     ]
 
@@ -237,9 +299,9 @@ async def resolve_selection_scope(
         return cached[1]
 
     if readable_only:
-        readable = (await graph_provider.check_access(
+        readable = (await _answered(graph_provider.check_access(
             user_key, org_id, node_ids=[*group_ids, *record_ids, *exact_ids],
-        )).node_ids
+        ))).node_ids
         group_ids = [i for i in group_ids if i in readable]
         record_ids = [i for i in record_ids if i in readable]
         exact_ids = [i for i in exact_ids if i in readable]
@@ -247,10 +309,10 @@ async def resolve_selection_scope(
     limit = max_selection_nodes()
     nodes: dict[str, list[dict[str, Any]]] = {"groups": [], "records": []}
     if group_ids or record_ids or exact_ids:
-        nodes = await graph_provider.get_selection_nodes(
+        nodes = await _answered(graph_provider.get_selection_nodes(
             org_id, group_ids=group_ids, record_ids=record_ids,
             exact_record_ids=exact_ids, limit=limit,
-        )
+        ))
     if nodes.get("truncated") or len(nodes["groups"]) + len(nodes["records"]) > limit:
         raise SelectionTooLargeError
 
@@ -269,6 +331,24 @@ async def resolve_selection_scope(
     return scope
 
 
+def selection_scopes(scopes: Iterable[Any]) -> list[SelectionScope]:
+    """The scopes among ``scopes`` that are selections of places (they have apps, groups and records to read). A scope
+    an edition adds through ``extra_request_scopes`` decides by ``admits`` alone: pass it on to ``check_access``, never
+    read these attributes from it."""
+    return [scope for scope in scopes if isinstance(scope, SelectionScope)]
+
+
+def candidate_filters(scopes: Iterable[Any]) -> list[dict[str, list[str]]] | None:
+    """How the selections among ``scopes`` narrow a scan of candidate records (None when none does). A scope that
+    decides by ``admits`` alone narrows nothing here; the access check decides each row against it."""
+    return [scope.candidate_filter() for scope in scopes if callable(getattr(scope, "candidate_filter", None))] or None
+
+
+def unreached_source_ids(scopes: Iterable[Any]) -> list[str]:
+    """The apps the selections among ``scopes`` reach only through some of their groups or records."""
+    return [c for scope in selection_scopes(scopes) for c in sorted(scope.connector_ids - scope.app_ids)]
+
+
 async def resolve_request_scopes(
     graph_provider: IGraphDBProvider,
     user_key: str,
@@ -276,15 +356,18 @@ async def resolve_request_scopes(
     filters: Mapping[str, Any] | None,
 ) -> tuple[SelectionScope | None, list[SelectionScope]]:
     """The request's selection below app level (None without one) and every
-    scope a cited record must lie in: the selection, a saved agent's sources
-    and a project's sources."""
+    scope a cited record must lie in: the selection, a saved agent's sources,
+    a project's sources, and any scope an edition adds (``extra_request_scopes``)."""
+    from app import edition_services
+
     selection = await resolve_selection_scope(graph_provider, user_key, org_id, filters)
     bounds = [
         await resolve_selection_scope(graph_provider, user_key, org_id, bound, readable_only=False)
         or SelectionScope(app_ids=frozenset(bound["apps"]))
         for bound in allowed_filters(filters)
     ]
-    return selection, [*([selection] if selection is not None else []), *bounds]
+    extra = await edition_services.extra_request_scopes(graph_provider, user_key, org_id, filters)
+    return selection, [*([selection] if selection is not None else []), *bounds, *extra]
 
 
 def connection_sources_of(filters: Mapping[str, Any] | None) -> dict[str, list[str]] | None:
@@ -331,11 +414,11 @@ async def require_membership_ready(
     filtered_by_membership = scope.app_ids | frozenset(scope.groups.values())
     if not filtered_by_membership:
         return
-    apps = await graph_provider.get_nodes_by_field_in(
+    apps = await _answered(graph_provider.get_nodes_by_field_in(
         CollectionNames.APPS.value, "id", sorted(filtered_by_membership),
         return_fields=["id", "vectorMembershipBackfilled", "vectorMembershipBackfillExhausted"],
         raise_on_error=True,
-    )
+    ))
     # Ids with no App document (a sentinel, an attachment id) are simply absent.
     for app in apps or []:
         if not app.get("vectorMembershipBackfilled") or app.get("vectorMembershipBackfillExhausted"):
@@ -385,15 +468,46 @@ async def outside_connection(
     ids = [i for i in dict.fromkeys(node_ids) if i]
     if connection_sources is None or not ids:
         return set()
-    user = await graph_provider.get_user_by_user_id(user_id=user_id)
-    user_key = (user.get("_key") or user.get("id")) if user else None
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return set(ids)
     bound: dict[str, Any] = {}
     _set_bound(bound, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
     _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
-    access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes)
+    access = await _answered(graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes))
     return set(ids) - set(access.node_ids_in_scope)
+
+
+async def groups_outside_connection(
+    graph_provider: IGraphDBProvider,
+    user_id: str,
+    org_id: str,
+    groups: Mapping[str, str],
+    connection_sources: Mapping[str, Iterable[str]] | None,
+) -> set[str]:
+    """Of ``groups`` (record group id -> its app id), those a connected app limited
+    to ``connection_sources`` does not cover; none when the app has no limit.
+
+    Judged by where a group sits, not by whether the user holds a permission on
+    the group node itself: a user with grants only on records inside a group
+    still reaches them, so the group is inside a limit that names its app.
+
+    Raises:
+        SelectionTooLargeError, PermissionVerificationUnavailableError: see
+            ``resolve_selection_scope``.
+    """
+    if connection_sources is None or not groups:
+        return set()
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
+    if not user_key:
+        return set(groups)
+    bound: dict[str, Any] = {}
+    _set_bound(bound, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
+    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
+    return {
+        group_id for group_id, app_id in groups.items()
+        if not all(scope.admits({"id": group_id, "connectorId": app_id}) for scope in scopes)
+    }
 
 
 async def connection_coverage(
@@ -410,13 +524,12 @@ async def connection_coverage(
         SelectionTooLargeError, PermissionVerificationUnavailableError: see
             ``resolve_selection_scope``.
     """
-    user = await graph_provider.get_user_by_user_id(user_id=user_id)
-    user_key = (user.get("_key") or user.get("id")) if user else None
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return frozenset(), frozenset()
     bound: dict[str, Any] = {}
     _set_bound(bound, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
-    _, (scope,) = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
+    _, (scope, *_) = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
     return scope.app_ids, scope.connector_ids - scope.app_ids
 
 
@@ -490,7 +603,7 @@ _NAMED_FIELDS = {
     ],
     CollectionNames.RECORDS.value: [
         "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
-        "indexingStatus", "sizeInBytes", "extension", *_DATES,
+        "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }
 
@@ -509,7 +622,7 @@ async def readable_named_nodes(
     ids = list(dict.fromkeys(i for node_ids in named.values() for i in node_ids))
     if not ids:
         return []
-    access = await graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=bounds)
+    access = await _answered(graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=bounds))
     readable = access.node_ids_in_scope if bounds else access.node_ids
     docs: dict[str, dict[str, Mapping[str, Any]]] = {}
     for collection in dict.fromkeys(_NAMED_COLLECTIONS.values()):
@@ -518,9 +631,10 @@ async def readable_named_nodes(
             for i in node_ids if i in readable
         ))
         if wanted:
-            rows = await graph_provider.get_nodes_by_field_in(
+            rows = await _answered(graph_provider.get_nodes_by_field_in(
                 collection, "id", wanted, return_fields=["id", *_NAMED_FIELDS[collection]],
-            )
+                raise_on_error=True,
+            ))
             docs[collection] = {(row.get("id") or row.get("_key")): row for row in rows or []}
     return [
         NamedNode(key=key, id=node_id, doc=docs[_NAMED_COLLECTIONS[key]][node_id])
@@ -544,8 +658,7 @@ async def connection_named_nodes(
         SelectionTooLargeError, PermissionVerificationUnavailableError: see
             ``resolve_selection_scope``.
     """
-    user = await graph_provider.get_user_by_user_id(user_id=user_id)
-    user_key = (user.get("_key") or user.get("id")) if user else None
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return []
     bound: dict[str, Any] = {}
@@ -564,6 +677,7 @@ async def prepare_turn_scope(
     agent_sources: Mapping[str, Iterable[str]] | None = None,
     project_sources: Mapping[str, Iterable[str]] | None = None,
     connection_sources: Mapping[str, Iterable[str]] | None = None,
+    require_vector_ready: bool = True,
 ) -> dict[str, Any]:
     """A chat turn's filters with the server-set keys in place.
 
@@ -592,17 +706,35 @@ async def prepare_turn_scope(
     # read a record by id, which no search filter narrows.
     bind(AGENT_BOUND_FILTER_KEYS, agent_sources)
     if not has_selection(turn):
+        named = frozenset(i for key in CONTAINER_SCOPE_FILTER_KEYS for i in _ids(turn, key))
+        if connection_sources is not None and names_below_apps(connection_sources) and named:
+            # Whole apps named under a limit of folders or files: record those the limit
+            # reaches, as a selection would, for the tools that work per app.
+            user_key = await resolve_user_key(graph_provider, user_id, org_id)
+            limit = await connection_bound_scope(graph_provider, user_key, org_id, turn) if user_key else None
+            turn[SELECTION_APPS_FILTER_KEY] = sorted(named & limit.connector_ids) if limit is not None else []
         return turn
     # The selection is the whole scope of the turn: where it leaves a tool
     # with no app to work on, that means nothing, never everything.
     turn[STRICT_SCOPE_FILTER_KEY] = True
     bind(PROJECT_BOUND_FILTER_KEYS, project_sources)
-    user = await graph_provider.get_user_by_user_id(user_id=user_id)
-    user_key = (user.get("_key") or user.get("id")) if user else None
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     scope = (await resolve_request_scopes(graph_provider, user_key, org_id, turn))[0] if user_key else None
     if scope is not None and not scope.is_empty:
-        await require_membership_ready(graph_provider, scope)
-        turn[SELECTION_APPS_FILTER_KEY] = sorted(scope.connector_ids - scope.app_ids)
+        if require_vector_ready:
+            await require_membership_ready(graph_provider, scope)
+        touched = scope.connector_ids - scope.app_ids
+        if connection_sources is not None:
+            # Only the apps the limit reaches: a folder the request names in
+            # another app must not send a scan there.
+            limit = await connection_bound_scope(graph_provider, user_key, org_id, turn)
+            reach = limit.connector_ids if limit is not None else frozenset()
+            touched &= reach
+            if names_below_apps(connection_sources):
+                # Tools that work per app scan only the recorded apps under such a
+                # limit, so whole apps the request names are recorded too, inside it.
+                touched |= reach & frozenset(i for key in CONTAINER_SCOPE_FILTER_KEYS for i in _ids(turn, key))
+        turn[SELECTION_APPS_FILTER_KEY] = sorted(touched)
     return turn
 
 
@@ -619,8 +751,7 @@ async def unreadable_scope_error(
     Distinct from a search that finds no hits.
     """
     if has_selection(filters):
-        user = await graph_provider.get_user_by_user_id(user_id=user_id)
-        user_key = (user.get("_key") or user.get("id")) if user else None
+        user_key = await resolve_user_key(graph_provider, user_id, org_id)
         if not user_key:
             return None
         # Memoized: prepare_turn_scope resolved the same selection a moment ago.

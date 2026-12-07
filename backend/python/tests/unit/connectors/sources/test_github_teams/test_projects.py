@@ -15,14 +15,15 @@ import pytest
 
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.sources.github_teams.projects import (
-    CollaboratorsUnavailable,
     ProjectsSync,
     _dedupe_highest_permissions,
+)
+from app.ee.permission_sync.github_teams import (
+    CollaboratorsUnavailable,
     _highest_role_from_collaborator_permissions,
     _permission_type_from_role,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -396,6 +397,8 @@ class TestRecordGroupHierarchy:
 
         assert order.index("group:org-777") < order.index("group:555")
         assert order.index("group:org-777") < order.index("issues")
+        # Indexing links a PR to the code-file records it changed; a file not walked yet has none.
+        assert order.index("code") < order.index("prs")
 
     async def test_org_group_is_not_rewritten_when_a_repo_adds_no_grant(self) -> None:
         """The per-repo flush is gated on the union actually widening, so repos

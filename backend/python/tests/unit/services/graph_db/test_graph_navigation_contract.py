@@ -84,7 +84,7 @@ class TestArangoGetKnowledgeHubNodeAccess:
             org_id="org1",
             folder_mime_types=["application/vnd.folder"],
         )
-        assert result == {**node, "userRole": None}     # a connector item carries no role
+        assert result == {**node, "userRole": None, "isPlaceholder": False}     # a connector item carries no role
         arango.check_access.assert_awaited_once_with("user1", "org1", node_ids=["rec123"], transaction=None)
         bind_vars = arango.http_client.execute_aql.call_args_list[0].kwargs["bind_vars"]
         assert bind_vars == {"node_id": "rec123", "org_id": "org1",
@@ -99,7 +99,7 @@ class TestArangoGetKnowledgeHubNodeAccess:
         arango.get_user_kb_permission = AsyncMock(return_value="WRITER")
         result = await arango.get_knowledge_hub_node_access("rec1", "user1", "org1", [])
         assert result["userRole"] == "WRITER"
-        arango.get_user_kb_permission.assert_awaited_once_with("kb1", "user1", transaction=None)
+        arango.get_user_kb_permission.assert_awaited_once_with("kb1", "user1", transaction=None, org_id="org1")
 
     @pytest.mark.asyncio
     async def test_denied_is_none_and_the_node_is_never_read(self, arango) -> None:

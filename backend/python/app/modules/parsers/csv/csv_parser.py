@@ -1,8 +1,8 @@
 import asyncio
 import io
 import json
-from datetime import datetime
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar, Union
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -27,25 +27,75 @@ from app.modules.parsers.excel.prompt_template import (
     TableHeaders,
     csv_header_generation_prompt,
     excel_header_detection_prompt,
-    row_text_prompt_for_csv,
     table_summary_prompt,
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
+from app.services.paid_cache.access import cached_model_call
+from app.services.paid_cache.keys import (
+    KIND_EXCEL_HEADERS,
+    KIND_TABLE_SUMMARY,
+)
 from app.services.parsing.interface import ParseResult
-from app.utils.aimodels import coerce_message_content_to_text
-from app.utils.concurrency import max_table_rows_for_llm
-from app.utils.indexing_helpers import format_rows_with_index, generate_simple_row_text
+from app.services.resource_governor.kinds import ParseKind
+from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
+from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
+from app.utils.error_class import log_failure
+from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_metrics import note_rows_over_budget
+from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
 from app.utils.logger import create_logger
 from app.utils.opik import get_llm_invoke_config
-from app.utils.streaming import (
-    invoke_with_row_descriptions_and_reflection,
-    invoke_with_structured_output_and_reflection,
+from app.utils.streaming import invoke_with_structured_output_and_reflection
+from app.utils.table_enrichment import (
+    MAX_KEYED_ROWS,
+    PlainRowText,
+    RetryBudget,
+    describe_row_dicts,
+    fallback_table_summary,
+    gather_or_cancel,
+    stored_row_texts,
 )
-from app.utils.table_enrichment import fallback_table_summary
+from app.utils.table_row_memory import with_row_digest
 
 logger = create_logger("csv_parser")
+
+
+def _cell_kind(value: Any) -> str:  # noqa: ANN401 - a raw cell (str) or a placeholder
+    """number, bool, date, text or empty; a blank cell arrives as the "null" placeholder."""
+    if value is None or not str(value).strip() or value == "null":
+        return "empty"
+    text = str(value).strip()
+    if text.lower() in ("true", "false"):
+        return "bool"
+    try:
+        float(text)
+        return "number"
+    except ValueError:
+        pass
+    try:
+        datetime.fromisoformat(text)
+        return "date"
+    except ValueError:
+        return "text"
+
+
+def _column_kinds(rows: list[list[Any]], width: int) -> list[str]:
+    """Each column's kind over the rows: its one non-empty kind, "mixed", or "empty"."""
+    kinds = []
+    for col in range(width):
+        seen = {_cell_kind(row[col]) for row in rows if col < len(row)} - {"empty"}
+        kinds.append(seen.pop() if len(seen) == 1 else "mixed" if seen else "empty")
+    return kinds
+
+
+def _same_kinds(a: list[str], b: list[str]) -> bool:
+    return len(a) == len(b) and all(x == y or "empty" in (x, y) for x, y in zip(a, b))
+
+
+def _same_row(a: list[Any], b: list[Any]) -> bool:
+    return len(a) == len(b) and all(str(x).strip() == str(y).strip() for x, y in zip(a, b))
 
 T = TypeVar("T")
 
@@ -57,6 +107,9 @@ MAX_HEADER_GENERATION_ROWS = 10  # Maximum number of rows to use for header gene
 MAX_SUMMARY_SAMPLE_ROWS = 10  # Maximum number of sample rows for table summary
 MIN_ROWS_FOR_HEADER_ANALYSIS = 1  # Minimum number of rows required for header analysis
 MAX_HEADER_DETECTION_ROWS = 10  # CSV uses 6 rows (vs Excel's 4)
+# Tables of a new shape per file whose headers and summary the model decides; past it they are decided
+# without the model. A file with this many differently shaped tables is rarely a table at all.
+MAX_TABLES_FOR_LLM = 10
 
 
 # Below this a table's rows are converted inline: the loop is shorter than the
@@ -104,7 +157,6 @@ class CSVParser:
             quotechar: Character used for quoting fields (default: double quote)
             encoding: File encoding (default: utf-8)
         """
-        self.row_text_prompt = row_text_prompt_for_csv
         self.delimiter = delimiter
         self.quotechar = quotechar
         self.encoding = encoding
@@ -124,7 +176,9 @@ class CSVParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-            llm, _ = await get_llm_for_role(self.config_service, "indexing", reasoning_effort="low")
+            llm, _ = await get_llm_for_role(
+                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            )
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(content, record_name)
@@ -185,7 +239,7 @@ class CSVParser:
         try:
             return await parse_pool.submit(
                 read_csv_tables, content, self.delimiter, self.quotechar,
-                label=record_name, size=len(content),
+                label=record_name, size=len(content), kind=ParseKind.CSV,
             )
         except DelimitedReadError as e:
             logger.warning("Could not read rows from CSV %s: %s", record_name, e)
@@ -385,20 +439,19 @@ class CSVParser:
         Returns:
             List of deduplicated headers with numeric suffixes
         """
-        seen = {}
+        # One name per column: a suffix that is itself a header ("Name", "Name", "Name_2") takes the next free one,
+        # or two columns share a key and the row loses one of them.
+        seen: dict[str, int] = {}
+        used: set[str] = set()
         deduplicated = []
         for header in headers:
-            # Get base name (use Column_N for empty headers)
-            base_name = header
-
-            # Handle duplicates by adding numeric suffix
-            if base_name in seen:
-                seen[base_name] += 1
-                unique_name = f"{base_name}_{seen[base_name]}"
-            else:
-                seen[base_name] = 1
-                unique_name = base_name
-
+            count = seen.get(header, 0) + 1
+            unique_name = header if count == 1 else f"{header}_{count}"
+            while unique_name in used:
+                count += 1
+                unique_name = f"{header}_{count}"
+            seen[header] = count
+            used.add(unique_name)
             deduplicated.append(unique_name)
 
         return deduplicated
@@ -573,6 +626,12 @@ class CSVParser:
             len(data_rows), self._rows_to_dicts, data_rows, headers, column_count, data_start_line
         )
 
+    def _deterministic_header_rows(self, raw_rows: list[list[Any]]) -> int:
+        """1 when the first row reads as a header without asking the model: there are rows under it, and
+        each of its cells is text (a blank cell, the "null" placeholder, a number or a date is not a header)."""
+        # shortcut: a first row of text over rows of text reads as a header too; past MAX_TABLES_FOR_LLM only.
+        return int(len(raw_rows) > 1 and all(_cell_kind(v) == "text" for v in raw_rows[0]))
+
     def _rows_to_dicts(
         self,
         data_rows: list[list[Any]],
@@ -633,8 +692,16 @@ class CSVParser:
             )
 
             # Use centralized utility with reflection
-            parsed_response = await invoke_with_structured_output_and_reflection(
-                llm, messages, CSVHeaderDetection
+            parsed_response = await cached_model_call(
+                KIND_EXCEL_HEADERS,
+                llm=llm,
+                template=self.excel_header_detection_prompt,
+                rendered=rows_text,
+                params={"flow": "csv_detect"},
+                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, CSVHeaderDetection),
+                encode=lambda detected: detected.model_dump(),
+                decode=CSVHeaderDetection.model_validate,
+                config_service=self.config_service,
             )
 
             if parsed_response is not None:
@@ -698,8 +765,17 @@ class CSVParser:
             )
 
             # Use centralized utility with reflection
-            parsed_response = await invoke_with_structured_output_and_reflection(
-                llm, messages, TableHeaders
+            parsed_response = await cached_model_call(
+                KIND_EXCEL_HEADERS,
+                llm=llm,
+                template=self.csv_header_generation_prompt,
+                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
+                params={"flow": "csv_generate", "columns": column_count},
+                call=lambda: invoke_with_structured_output_and_reflection(llm, messages, TableHeaders),
+                encode=lambda generated: generated.model_dump(),
+                decode=TableHeaders.model_validate,
+                cacheable=lambda generated: len(generated.headers) == column_count,
+                config_service=self.config_service,
             )
 
             if parsed_response is not None and parsed_response.headers:
@@ -738,65 +814,80 @@ class CSVParser:
             messages = self.table_summary_prompt.format_messages(
                 sample_data=json.dumps(sample_data, indent=2),headers=headers
             )
-            response = await self._call_llm(llm, messages)
-            # Handle response - it could be a message object with .content or a string
-            # Use getattr to safely access .content attribute
-            content = getattr(response, 'content', None)  # type: ignore
-            if content is not None:
-                # Gemini and similar return content as a list of blocks, not a string.
-                summary = coerce_message_content_to_text(content)
-                if '</think>' in summary:
-                    summary = summary.split('</think>')[-1]
-                return summary
-            elif isinstance(response, str):
-                if '</think>' in response:
-                    return response.split('</think>')[-1]
-                return response
-            else:
+            truncated = False
+
+            async def paid_summary() -> str:
+                nonlocal truncated
+                response = await self._call_llm(llm, messages)
+                truncated = is_truncated(response)
+                # Handle response - it could be a message object with .content or a string
+                # Use getattr to safely access .content attribute
+                content = getattr(response, 'content', None)  # type: ignore
+                if content is not None:
+                    # Gemini and similar return content as a list of blocks, not a string.
+                    text = coerce_message_content_to_text(content)
+                    if '</think>' in text:
+                        text = text.split('</think>')[-1]
+                    return text
+                if isinstance(response, str):
+                    if '</think>' in response:
+                        return response.split('</think>')[-1]
+                    return response
                 # Fallback for dict/list responses
                 return str(response)
+
+            summary = await cached_model_call(
+                KIND_TABLE_SUMMARY,
+                llm=llm,
+                template=self.table_summary_prompt,
+                rendered="\n".join(str(getattr(m, "content", m)) for m in messages),
+                call=paid_summary,
+                encode=lambda text: text,
+                decode=str,
+                cacheable=lambda text: bool(text.strip()) and not truncated,
+                config_service=self.config_service,
+            )
+            return summary or ""
         except NonRetryableError:
             raise
         except Exception as e:
-            logger.warning("Table summary unavailable (%s); using a plain one", e)
+            log_failure(logger, "table_summary.failed", e, include_error_text=False, parser="csv")
             return fallback_table_summary(list(rows[0].keys()) if rows else [], len(rows))
 
     async def get_rows_text(
-        self, llm, rows: List[Dict[str, Any]], table_summary: str, batch_size: int = DEFAULT_BATCH_SIZE
-    ) -> List[str]:
-        """Convert multiple rows into natural language text in batches."""
-        processed_texts = []
+        self,
+        llm,
+        rows: List[Dict[str, Any]],
+        table_summary: str,
+        batch_size: Optional[int] = None,
+        *,
+        retry_budget: Optional[RetryBudget] = None,
+    ) -> list[str]:
+        """Convert rows into natural language text in batches, addressing each row by its number.
+
+        A row the model leaves out, or a batch it does not answer, gets plain ``column: value``
+        text for that row alone (a short batch is split and retried first), never another row's
+        description.
+        """
+        batch_size = min(batch_size or table_row_batch_size(), MAX_KEYED_ROWS)
+        # The table operation hands its budget in; a direct call gets one of its own. It is never
+        # parser state: the parsing service shares one CSVParser between documents in flight.
+        budget = retry_budget or RetryBudget.for_batches(-(-len(rows) // batch_size))
+        processed_texts: list[str] = []
 
         for i in range(0, len(rows), batch_size):
-            batch = rows[i : i + batch_size]
-            # Prepare rows data
             rows_data = [
                 {
                     key: (value.isoformat() if isinstance(value, datetime) else value)
                     for key, value in row.items()
                 }
-                for row in batch
+                for row in rows[i : i + batch_size]
             ]
-
-            # Get natural language text from LLM with retry
-            messages = self.row_text_prompt.format_messages(
-                table_summary=table_summary,
-                numbered_rows_data=format_rows_with_index(rows_data),
-                row_count=len(rows_data)
+            processed_texts.extend(
+                await describe_row_dicts(
+                    llm, rows_data, table_summary, logger, budget=budget, config_service=self.config_service
+                )
             )
-
-            # Default to string representations of rows
-            descriptions = [generate_simple_row_text(row) for row in batch]
-
-            # Use centralized utility with reflection and count validation
-            parsed_response = await invoke_with_row_descriptions_and_reflection(
-                llm, messages, expected_count=len(rows_data)
-            )
-
-            if parsed_response is not None and parsed_response.descriptions:
-                descriptions = parsed_response.descriptions
-
-            processed_texts.extend(descriptions)
 
         return processed_texts
 
@@ -877,6 +968,9 @@ class CSVParser:
 
         # Track cumulative row count at record level
         cumulative_row_count = 0
+        # The last table whose headers were decided, and how many the model decided.
+        decided: dict[str, Any] | None = None
+        tables_for_llm = 0
 
         # Process each table independently
         for table_idx, table in enumerate(tables):
@@ -885,20 +979,59 @@ class CSVParser:
             if not raw_rows:
                 continue
 
-            # Prepare rows for header detection (first N rows)
-            detection_rows = raw_rows[:MAX_HEADER_DETECTION_ROWS]
-
-            # Detect headers using LLM
-            detection = await self.detect_headers_with_llm(detection_rows, llm)
-            logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
-
-            # Unified processing path - handles all three scenarios
-            csv_result, line_numbers = await self.process_table_with_header_info(
-                raw_rows,
-                detection,
-                table["start_row"],
-                llm
+            width = len(raw_rows[0])
+            shape = (table.get("start_col"), width)
+            same_place = decided is not None and decided["shape"] == shape
+            repeated_header = same_place and decided["header_row"] is not None and _same_row(raw_rows[0], decided["header_row"])
+            # A repeated header row, or rows of the same kinds in the same columns: the table before it, split by
+            # blank rows, so its headers and summary hold. Anything else is a table of its own. Kinds alone say little
+            # of text-only columns under a header of their own: such a block may be another table whose first row is
+            # its header, so it is judged afresh unless the cap leaves nothing else to do.
+            kinds_decide = same_place and (
+                decided["typed"] or decided["header_rows"] == 0 or tables_for_llm >= MAX_TABLES_FOR_LLM
             )
+            reused = repeated_header or (
+                kinds_decide and _same_kinds(_column_kinds(raw_rows[:MAX_HEADER_DETECTION_ROWS], width), decided["kinds"])
+            )
+            if reused:
+                skip = 1 if repeated_header else 0
+                csv_result, line_numbers = await _off_loop_if_many_rows(
+                    len(raw_rows), self._rows_to_dicts, raw_rows[skip:], decided["headers"], width, table["start_row"] + skip
+                )
+                logger.info(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
+            else:
+                by_model = tables_for_llm < MAX_TABLES_FOR_LLM
+                if by_model:
+                    tables_for_llm += 1
+                    detection = await self.detect_headers_with_llm(raw_rows[:MAX_HEADER_DETECTION_ROWS], llm)
+                    logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
+                    csv_result, line_numbers = await self.process_table_with_header_info(
+                        raw_rows, detection, table["start_row"], llm
+                    )
+                    header_rows = detection.num_header_rows if detection.has_headers else 0
+                else:
+                    header_rows = self._deterministic_header_rows(raw_rows)
+                    headers = (
+                        self._deduplicate_headers(list(raw_rows[0])) if header_rows
+                        else [f"Column_{i + 1}" for i in range(width)]
+                    )
+                    csv_result, line_numbers = await _off_loop_if_many_rows(
+                        len(raw_rows), self._rows_to_dicts, raw_rows[header_rows:], headers, width, table["start_row"] + header_rows
+                    )
+                    logger.info(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
+                if csv_result:
+                    kinds = _column_kinds(raw_rows[header_rows:header_rows + MAX_HEADER_DETECTION_ROWS], width)
+                    decided = {
+                        "index": table_idx,
+                        "shape": shape,
+                        "header_rows": header_rows,
+                        "header_row": raw_rows[0] if header_rows == 1 else None,
+                        "headers": list(csv_result[0].keys()),
+                        "kinds": kinds,
+                        "typed": any(k in ("number", "bool", "date") for k in kinds),
+                        "summary": None,
+                        "summary_by_model": False,
+                    }
 
             if not csv_result:
                 continue
@@ -910,8 +1043,18 @@ class CSVParser:
             # Check if cumulative count exceeds threshold
             use_llm_for_rows = cumulative_row_count <= threshold
 
-            # Get table summary (always use LLM)
-            table_summary = await self.get_table_summary(llm, csv_result)
+            if reused:
+                # A plain summary states its table's row count: written again for this block's rows.
+                table_summary = (
+                    decided["summary"] if decided["summary_by_model"]
+                    else fallback_table_summary(list(csv_result[0].keys()), table_row_count)
+                )
+            else:
+                plain = fallback_table_summary(list(csv_result[0].keys()), table_row_count)
+                table_summary = await self.get_table_summary(llm, csv_result) if by_model else plain
+                decided["summary"] = table_summary
+                # The model's own summary is reused as written; the plain one (also its answer on a failure) is not.
+                decided["summary_by_model"] = table_summary != plain
 
             # Create table BlockGroup
             table_group_index = len(block_groups)
@@ -920,50 +1063,57 @@ class CSVParser:
             column_headers = list(csv_result[0].keys())
 
             if use_llm_for_rows:
-                # Use LLM for row descriptions
-                batches = []
-                for i in range(0, len(csv_result), DEFAULT_BATCH_SIZE):
-                    batch = csv_result[i : i + DEFAULT_BATCH_SIZE]
-                    batches.append((i, batch))
+                # Use LLM for row descriptions; on an update a row the stored version had keeps its text and is not sent.
+                digests, row_texts = await stored_row_texts(csv_result)
+                pending = [i for i, text in enumerate(row_texts) if text is None]
+                row_batch_size = table_row_batch_size()
+                batches = [pending[i : i + row_batch_size] for i in range(0, len(pending), row_batch_size)]
+                table_retry_budget = RetryBudget.for_batches(len(batches))
 
-                max_concurrent_batches = min(MAX_CONCURRENT_BATCHES, len(batches))
-                batch_results = []
+                max_concurrent_batches = max(1, min(MAX_CONCURRENT_BATCHES, len(batches)))
 
                 for i in range(0, len(batches), max_concurrent_batches):
                     current_batches = batches[i:i + max_concurrent_batches]
-
-                    batch_tasks = []
-                    for start_idx, batch in current_batches:
-                        task = self.get_rows_text(llm, batch, table_summary)
-                        batch_tasks.append((start_idx, batch, task))
-
-                    task_results = await asyncio.gather(*[task for _, _, task in batch_tasks])
-
-                    for j, (start_idx, batch, _) in enumerate(batch_tasks):
-                        row_texts = task_results[j]
-                        batch_results.append((start_idx, batch, row_texts))
+                    # A stop (or any failure) in one batch cancels and awaits the others: no call completes after it.
+                    task_results = await gather_or_cancel(*[
+                        self.get_rows_text(llm, [csv_result[j] for j in batch], table_summary, retry_budget=table_retry_budget)
+                        for batch in current_batches
+                    ])
+                    for batch, texts in zip(current_batches, task_results):
+                        for j, text in zip(batch, texts):
+                            row_texts[j] = text
+                if len(pending) < len(csv_result):
+                    logger.info(
+                        "Table rows: %d kept from the stored version, %d described", len(csv_result) - len(pending), len(pending)
+                    )
+                # A row whose text is plain fallback gets no digest: the next update describes it again.
+                described = [
+                    digest if text is not None and not isinstance(text, PlainRowText) else None
+                    for digest, text in zip(digests, row_texts)
+                ]
 
                 # Create blocks for this table
-                for start_idx, batch, row_texts in batch_results:
-                    for idx, (row, row_text) in enumerate(zip(batch, row_texts), start=start_idx):
-                        block_index = len(blocks)
-                        actual_row_number = line_numbers[idx] if idx < len(line_numbers) else idx + 1
+                for idx, row_text in enumerate(row_texts):
+                    if row_text is None:
+                        continue
+                    block_index = len(blocks)
+                    actual_row_number = line_numbers[idx] if idx < len(line_numbers) else idx + 1
 
-                        blocks.append(
-                            Block(
-                                index=block_index,
-                                type=BlockType.TABLE_ROW,
-                                format=DataFormat.JSON,
-                                data={
-                                    "row_natural_language_text": row_text,
-                                    "row_number": actual_row_number,
-                                },
-                                parent_index=table_group_index,
-                            )
+                    blocks.append(
+                        Block(
+                            index=block_index,
+                            type=BlockType.TABLE_ROW,
+                            format=DataFormat.JSON,
+                            data=with_row_digest(
+                                {"row_natural_language_text": row_text, "row_number": actual_row_number}, described, idx
+                            ),
+                            parent_index=table_group_index,
                         )
-                        table_row_block_indices.append(block_index)
+                    )
+                    table_row_block_indices.append(block_index)
             else:
-                # Use simple format for rows (skip LLM)
+                # Use simple format for rows (skip LLM): configuration, counted apart from degraded rows
+                note_rows_over_budget(len(csv_result))
                 row_blocks = await _off_loop_if_many_rows(
                     len(csv_result), _simple_row_blocks,
                     csv_result, line_numbers, len(blocks), table_group_index,

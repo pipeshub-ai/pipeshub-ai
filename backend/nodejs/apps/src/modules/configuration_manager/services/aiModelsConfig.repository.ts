@@ -1,4 +1,5 @@
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { CompareAndSetExhaustedError } from '../../../libs/errors/http.errors';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
@@ -13,13 +14,27 @@ import {
 
 const MAX_CAS_RETRIES = 5;
 
-/** Thrown when every compare-and-set attempt lost to a concurrent writer. */
-export class AiModelsConfigConflictError extends Error {
+/**
+ * Writes `encrypted` only if the stored ciphertext is still `expected`;
+ * false when another writer got there first.
+ */
+export type AiModelsCommit = (
+  expected: string | null,
+  encrypted: string,
+  config: AIModelsConfig,
+) => Promise<boolean>;
+
+export const AI_MODELS_SETTINGS_CHANGED =
+  'Someone else changed the AI model settings at the same time, so your change was not saved. Reload the page and save again.';
+
+/**
+ * Thrown when every compare-and-set attempt lost to a concurrent writer. The
+ * caller's change was not applied and saving again will apply it, so it is a
+ * 409, not a plain Error that the error middleware would answer as a 500.
+ */
+export class AiModelsConfigConflictError extends CompareAndSetExhaustedError {
   constructor() {
-    super(
-      'Failed to update AI models configuration due to persistent concurrent modification. Please try again.',
-    );
-    this.name = 'AiModelsConfigConflictError';
+    super(AI_MODELS_SETTINGS_CHANGED, 'ai_models', MAX_CAS_RETRIES);
   }
 }
 
@@ -84,7 +99,21 @@ function sleep(ms: number): Promise<void> {
  * the latest document, so two adds cannot drop each other.
  */
 export class AiModelsConfigRepository {
-  constructor(private readonly keyValueStore: KeyValueStoreService) {}
+  private readonly commit: AiModelsCommit;
+
+  constructor(
+    private readonly keyValueStore: KeyValueStoreService,
+    commit?: AiModelsCommit,
+  ) {
+    this.commit =
+      commit ??
+      ((expected, encrypted) =>
+        keyValueStore.compareAndSet<string>(
+          configPaths.aiModels,
+          expected,
+          encrypted,
+        ));
+  }
 
   private cipher(): EncryptionService {
     const configManagerConfig = loadConfigurationManagerConfig();
@@ -109,11 +138,7 @@ export class AiModelsConfigRepository {
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
       const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
       const encrypted = this.cipher().encrypt(JSON.stringify(next));
-      const wrote = await this.keyValueStore.compareAndSet<string>(
-        configPaths.aiModels,
-        ciphertext,
-        encrypted,
-      );
+      const wrote = await this.commit(ciphertext, encrypted, next);
       if (wrote) return;
       await sleep(50 * (attempt + 1));
     }
@@ -133,11 +158,7 @@ export class AiModelsConfigRepository {
       ensureAiModelBuckets(config);
       mutate(config);
       const encrypted = this.cipher().encrypt(JSON.stringify(config));
-      const wrote = await this.keyValueStore.compareAndSet<string>(
-        configPaths.aiModels,
-        ciphertext,
-        encrypted,
-      );
+      const wrote = await this.commit(ciphertext, encrypted, config);
       if (wrote) return config;
       await sleep(50 * (attempt + 1));
     }

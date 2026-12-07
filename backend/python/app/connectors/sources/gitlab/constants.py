@@ -8,7 +8,7 @@ change them without reading those comments first.
 
 import re
 
-from app.config.constants.arangodb import ExtensionTypes
+from app.config import file_types
 
 # ---------------------------------------------------------------------------
 # Instance URLs
@@ -101,21 +101,13 @@ _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS = 2.0
 
 PSEUDO_USER_GROUP_PREFIX = "[Pseudo-User]"
 
-# A merge request's changed file that GitLab returns without a diff (too large
-# to show) has its contents inlined into the MR's blocks payload instead, held
-# in memory while the container is serialised, so cap what gets inlined. Same
-# cap as GitHub's ``PR_FILE_INLINE_CONTENT_MAX_BYTES``.
-MR_FILE_INLINE_CONTENT_MAX_BYTES = 256 * 1024
-
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {"png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"}
 )
 
 # Extensions for documents/media that the UI can render as a preview (i.e. not
 # raw source code).  Anything outside this set is treated as a code file.
-PREVIEW_RENDERABLE_EXTENSIONS: frozenset[str] = frozenset(
-    ext.value for ext in ExtensionTypes
-)
+PREVIEW_RENDERABLE_EXTENSIONS: frozenset[str] = file_types.preview_extensions()
 
 # Regex matching GitLab upload links embedded in Markdown.
 # Examples:

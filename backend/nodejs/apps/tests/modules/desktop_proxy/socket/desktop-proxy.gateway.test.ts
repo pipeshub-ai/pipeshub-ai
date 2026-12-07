@@ -1,5 +1,9 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import jwt from 'jsonwebtoken'
+import { Logger } from '../../../../src/libs/services/logger.service'
+import { withCause } from '../../../../src/libs/errors/base.error'
+import { UnauthorizedError } from '../../../../src/libs/errors/http.errors'
 import sinon from 'sinon'
 import { DesktopProxySocketGateway } from '../../../../src/modules/desktop_proxy/socket/desktop-proxy.gateway'
 
@@ -65,7 +69,7 @@ describe('DesktopProxySocketGateway session checks', () => {
 
   const makeGateway = (sessions: Record<string, sinon.SinonStub>) =>
     new DesktopProxySocketGateway(
-      { verifyToken: sinon.stub().resolves({ userId: USER, orgId: ORG, role: 'member', iat: 1_000, email: 'old@x.com' }) } as never,
+      { verifyToken: sinon.stub().resolves({ userId: USER, orgId: ORG, role: 'member', iat: 1_000, sst: 1_000_250, email: 'old@x.com' }) } as never,
       sessions as never,
     ) as any
 
@@ -93,10 +97,26 @@ describe('DesktopProxySocketGateway session checks', () => {
       expect(socket.data).to.deep.equal({
         userId: USER,
         orgId: ORG,
-        issuedAt: 1_000,
+        sessionStart: 1_000_250,
         email: 'old@x.com',
       })
       expect(findSessionRefusal.firstCall.args[0]).to.include({ userId: USER, orgId: ORG })
+    })
+
+    it('logs a refused token once, with why, and still answers it as an auth failure', async () => {
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const expired = withCause(new UnauthorizedError('Invalid token'), new jwt.TokenExpiredError('jwt expired', new Date(0)))
+      const gateway = new DesktopProxySocketGateway(
+        { verifyToken: sinon.stub().rejects(expired) } as never,
+        { findSessionRefusal: sinon.stub().resolves(null) } as never,
+      ) as any
+
+      const error = await gateway.authenticateHandshake(makeSocket())
+
+      expect(error.message).to.equal('Authentication token expired')
+      expect(warn.calledOnce).to.be.true
+      expect(warn.firstCall.args[0]).to.equal('socket.auth.rejected')
+      expect(warn.firstCall.args[1]).to.include({ error_class: 'auth_expired', error: expired })
     })
 
     // A user revoked before a database outage must not get in during it.
@@ -123,23 +143,23 @@ describe('DesktopProxySocketGateway session checks', () => {
 
     it('disconnects only the sockets whose session no longer holds', async () => {
       // The token's email, not the account's current one, is what gets re-checked.
-      const revoked = makeSocket({ userId: USER, orgId: ORG, issuedAt: 1_000, email: 'old@x.com' })
-      const live = makeSocket({ userId: OTHER, orgId: ORG, issuedAt: 1_000 })
+      const revoked = makeSocket({ userId: USER, orgId: ORG, sessionStart: 1_000_250, email: 'old@x.com' })
+      const live = makeSocket({ userId: OTHER, orgId: ORG, sessionStart: 1_000_300 })
       const findSessionRefusals = sinon.stub().resolves(['This account is disabled', null])
       const gateway = withSockets(makeGateway({ findSessionRefusals }), [revoked, live])
 
       await gateway.disconnectRevokedSessions()
 
       expect(findSessionRefusals.firstCall.args[0]).to.deep.equal([
-        { userId: USER, orgId: ORG, iat: 1_000, email: 'old@x.com' },
-        { userId: OTHER, orgId: ORG, iat: 1_000, email: undefined },
+        { userId: USER, orgId: ORG, sst: 1_000_250, email: 'old@x.com' },
+        { userId: OTHER, orgId: ORG, sst: 1_000_300, email: undefined },
       ])
       expect(revoked.disconnect.calledOnceWith(true)).to.equal(true)
       expect(live.disconnect.called).to.equal(false)
     })
 
     it('leaves every socket up when the re-check fails', async () => {
-      const socket = makeSocket({ userId: USER, orgId: ORG, issuedAt: 1_000 })
+      const socket = makeSocket({ userId: USER, orgId: ORG, sessionStart: 1_000_250 })
       const gateway = withSockets(
         makeGateway({ findSessionRefusals: sinon.stub().rejects(new Error('mongo down')) }),
         [socket],

@@ -22,14 +22,67 @@ async def test_no_steps_is_a_noop() -> None:
     assert await BaseConnector.link_new_users(c) is None
 
 
+def _linking(steps: tuple[str, ...]) -> MagicMock:
+    from functools import partial
+
+    c = MagicMock(user_link_steps=steps, scope="team", _user_listing=None)
+    c.drop_authenticator_link_if_listed = AsyncMock()
+    c.removing_listed_authenticator_link_on_failure = partial(
+        BaseConnector.removing_listed_authenticator_link_on_failure, c,
+    )
+    return c
+
+
 @pytest.mark.asyncio
 async def test_steps_run_in_order() -> None:
     calls: list[str] = []
-    c = MagicMock(user_link_steps=("a", "b"))
+    c = _linking(("a", "b"))
     c.a = AsyncMock(side_effect=lambda: calls.append("a"))
     c.b = AsyncMock(side_effect=lambda: calls.append("b"))
     await BaseConnector.link_new_users(c)
     assert calls == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_an_authenticator_the_steps_listed_loses_their_link() -> None:
+    # As after a full sync's user step: otherwise the link would stay until the next full sync.
+    listing = object()
+    c = _linking(("a",))
+    c.a = AsyncMock(side_effect=lambda: setattr(c, "_user_listing", listing))
+
+    await BaseConnector.link_new_users(c)
+
+    c.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_step_still_applies_what_was_listed_and_fails() -> None:
+    listing = object()
+    c = _linking(("a", "b"))
+
+    def fail() -> None:
+        c._user_listing = listing
+        raise RuntimeError("page 2 failed")
+
+    c.a = AsyncMock(side_effect=fail)
+    c.b = AsyncMock()
+
+    with pytest.raises(RuntimeError):
+        await BaseConnector.link_new_users(c)
+
+    c.b.assert_not_awaited()
+    c.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
+
+
+@pytest.mark.asyncio
+async def test_personal_connector_never_links_other_users() -> None:
+    # Jira Cloud/DC Personal inherit the team steps; their records inherit the app, so a
+    # link pass would give every matched Jira user the creator's personal records.
+    from app.connectors.core.registry.connector_builder import ConnectorScope
+    c = MagicMock(user_link_steps=("a",), scope=ConnectorScope.PERSONAL.value)
+    c.a = AsyncMock()
+    await BaseConnector.link_new_users(c)
+    c.a.assert_not_awaited()
 
 
 def test_confluence_data_center_links_with_its_user_and_group_steps() -> None:
@@ -73,6 +126,8 @@ def _jira(cls: type) -> MagicMock:
     c._sync_project_roles = AsyncMock()
     c._sync_project_lead_roles = AsyncMock()
     c.data_entities_processor.on_new_app_users = AsyncMock()
+    c._note_newly_listed = AsyncMock(return_value=[])
+    c._read_server_version = AsyncMock()
     return c
 
 
@@ -111,8 +166,41 @@ async def test_jira_cloud_pass_keeps_stored_roles_when_groups_were_unreadable() 
 @pytest.mark.asyncio
 async def test_jira_data_center_pass_keeps_the_sync_state() -> None:
     c = _jira(JiraDataCenterConnector)
+    c._fetch_users = AsyncMock(return_value=["u", "unlicensed"])
+    c._eligible_users = AsyncMock(side_effect=lambda users: [u for u in users if u == "u"])
     await JiraDataCenterConnector._link_users_and_groups(c)
+    c.data_entities_processor.on_new_app_users.assert_awaited_once_with(["u"])
     c._sync_user_groups.assert_awaited_once_with(["u"])
-    assert (c._kept_unread_access, c._user_read_unfinished) == (True, True)
+    assert (c._kept_unread_access, c._user_read_unfinished, c._app_roles_unread) == (True, True, True)
     assert c._kept_after_refusal == [("projects", "")]
     assert c._dc_name_to_source_id == {"x": "y"}
+    assert c._projects_naming_unread_roles == {"P"}
+
+
+@pytest.mark.asyncio
+async def test_personal_sync_withdraws_every_app_user_but_the_creator() -> None:
+    c = MagicMock(creator_email="Alice@x.com", connector_id="c1")
+    alice, bob = MagicMock(email="alice@x.com"), MagicMock(email="bob@x.com")
+    c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[alice, bob])
+    c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+    await BaseConnector.withdraw_app_users_except_creator(c)
+    c.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("c1", [bob])
+
+
+@pytest.mark.asyncio
+async def test_personal_cleanup_without_a_creator_email_withdraws_everyone() -> None:
+    c = MagicMock(creator_email=None, connector_id="c1")
+    bob = MagicMock(email="bob@x.com")
+    c.data_entities_processor.get_all_app_users = AsyncMock(return_value=[bob])
+    c.data_entities_processor.withdraw_app_user_access = AsyncMock()
+    await BaseConnector.withdraw_app_users_except_creator(c)
+    c.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("c1", [bob])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_personal_cleanup_stops_the_sync() -> None:
+    # Content written after it would reach the links it could not remove.
+    c = MagicMock(creator_email="alice@x.com", connector_id="c1")
+    c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=RuntimeError("graph down"))
+    with pytest.raises(RuntimeError, match="graph down"):
+        await BaseConnector.withdraw_app_users_except_creator(c)

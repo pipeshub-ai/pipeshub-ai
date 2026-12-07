@@ -6,7 +6,7 @@ viewer and grants to many groups, mixed access rules (an unknown one included)
 along the chains, seeds below seeds, link shares that must grant nothing,
 linked accounts, deleted and placeholder intermediates, record-group-level
 groups nested under each other, org grants on containers, non-member viewers
-and an intermediate node of another org.
+and an intermediate node of another org. Each app may carry an access limit (``with_access_limit``).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..model import ORG_ID, Node, World, WorldBuilder
+from .proptest import with_access_limit, with_parent_and_grant
 
 if TYPE_CHECKING:
     import random
@@ -33,7 +34,7 @@ class _Adversary:
     def node(self, app: str, name: str, is_group: bool, parent: str, chain: bool = False) -> str:
         rng = self.rng
         deleted = rng.random() < (0.03 if chain else 0.06)
-        rule = rng.choice(RULES)
+        rule = with_parent_and_grant(name, rng.choice(RULES))
         if is_group:
             n = self.b.node(Node(name, "group", app, rule, model=RGL if rng.random() < 0.2 else None, deleted=deleted))
         else:
@@ -50,7 +51,7 @@ class _Adversary:
         return n
 
 
-def adversarial_world(rng: random.Random) -> World:
+def adversarial_world(rng: random.Random, *, access_limits: bool = True) -> World:
     adv = _Adversary(rng)
     b = adv.b
     apps = [
@@ -96,6 +97,8 @@ def adversarial_world(rng: random.Random) -> World:
         f = b.node(Node(f"up{i}", "record", "no-app", "OPEN", origin="UPLOAD"))
         g = rng.choice(grantees)
         b.grant(g, f, rng.choice(["ORGANIZATION", "DOMAIN"]) if g == ORG_ID else "USER")
+    if access_limits:
+        with_access_limit(b, rng, apps, users)
     return b.build()
 
 

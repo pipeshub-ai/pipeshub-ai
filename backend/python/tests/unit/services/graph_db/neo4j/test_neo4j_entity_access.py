@@ -16,6 +16,7 @@ from app.services.graph_db.common.utils import (
     ENTITY_CANDIDATE_SCAN_CAP,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.neo4j_walk_fake import WalkClient
 
 
 def _provider(rows: list[dict] | Exception | None = None) -> Neo4jProvider:
@@ -85,7 +86,7 @@ class TestGetEntityAccessContext:
             f"INHERIT_PERMISSIONS*1..{CONTAINER_INHERIT_MAX_DEPTH}",
             # Records inherit too; the walk must not expand through them.
             # Whole path, not a slice: only this form prunes the expand.
-            "all(n IN nodes(p) WHERE n:RecordGroup)",
+            "all(n IN nodes(p) WHERE n:RecordGroup AND n.connectorId = seed.connectorId)",
             "{type: 'TEAM'}",
             "{type: 'ORG'}",
             "USER_APP_RELATION",
@@ -388,8 +389,11 @@ class TestMetadataFilterLabels:
     )
     async def test_filters_use_real_taxonomy_labels(self, method, args) -> None:
         p = _provider([])
+        if method == "_get_virtual_ids_for_connector":  # the filters sit in the statements that read each level
+            walk = WalkClient()
+            p.client.execute_query = walk.execute_query
         await getattr(p, method)(*args, _ALL_METADATA_FILTERS)
-        query = _queries(p)[0]
+        query = "\n".join(walk.queries) if method == "_get_virtual_ids_for_connector" else _queries(p)[0]
         for label in (
             ":Departments)",
             ":Categories)",
@@ -417,11 +421,12 @@ class TestFilterNodesWithPermissionRole:
         """The batch access check behind it raises one error for every failure,
         carrying the cause, so a caller can tell it from "no access"."""
         p = _provider(RuntimeError("neo4j down"))
-        with pytest.raises(PermissionVerificationUnavailableError, match="neo4j down") as raised:
+        with pytest.raises(PermissionVerificationUnavailableError) as raised:
             await p.filter_nodes_with_permission_role(
                 self._NODES, "uk1", "org1", raise_on_error=True
             )
         assert isinstance(raised.value.__cause__, RuntimeError)
+        assert str(raised.value.__cause__) == "neo4j down" and "neo4j down" not in str(raised.value)
 
     @pytest.mark.asyncio
     async def test_missing_client_raises_only_when_requested(self) -> None:

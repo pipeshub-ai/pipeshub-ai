@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { useUserStore } from '@/lib/store/user-store';
 
 // JWT token helpers are in lib/utils — re-exported for convenience
@@ -71,6 +72,7 @@ export const ProfileApi = {
     config?: { suppressErrorToast?: boolean },
   ): Promise<void> {
     await apiClient.put(`${USERS_URL}/${userId}`, payload, config);
+    revalidateSwrNamespace(SWR_NS.userDirectory);
     const store = useUserStore.getState();
     if (store.profile?.userId !== userId) return;
     store.updateProfile({
@@ -108,6 +110,7 @@ export const ProfileApi = {
     await apiClient.put(`${USERS_URL}/dp`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
+    revalidateSwrNamespace(SWR_NS.userDirectory);
     // Fetch back the processed image from server (EXIF stripped, compressed)
     return this.getAvatar();
   },
@@ -115,6 +118,7 @@ export const ProfileApi = {
   /** DELETE /api/v1/users/dp — user resolved from JWT */
   async deleteAvatar(): Promise<void> {
     await apiClient.delete(`${USERS_URL}/dp`);
+    revalidateSwrNamespace(SWR_NS.userDirectory);
   },
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -132,9 +136,12 @@ export const ProfileApi = {
     await apiClient.post(`${AUTH_URL}/password/setup/email`);
   },
 
-  /** POST /api/v1/userAccount/password/reset */
+  /**
+   * POST /api/v1/userAccount/password/reset. Quiet: the dialog shows the
+   * server's reason itself ("Current password is incorrect").
+   */
   async changePassword(payload: ChangePasswordPayload): Promise<void> {
-    await apiClient.post(`${AUTH_URL}/password/reset`, payload);
+    await apiClient.post(`${AUTH_URL}/password/reset`, payload, { suppressErrorToast: true });
   },
 
 
@@ -155,13 +162,16 @@ export const ProfileApi = {
   /**
    * PUT /api/v1/users/{userId} with `{ email }` — backend sends the verification
    * link to the new address (see users.controller `updateUser` → `emailChange`).
+   * Quiet: the dialog shows a refusal itself and stays open. Resolves with
+   * whether the mail went out; the server answers 200 even when it did not.
    */
-  async sendEmailVerificationLink(userId: string, newEmail: string): Promise<void> {
+  async sendEmailVerificationLink(
+    userId: string,
+    newEmail: string
+  ): Promise<{ mailFailed: boolean }> {
     const { data } = await apiClient.put<
       UserData & { meta?: { emailChangeMailStatus?: 'notNeeded' | 'sent' | 'failed' } }
-    >(`${USERS_URL}/${userId}`, { email: newEmail });
-    if (data.meta?.emailChangeMailStatus === 'failed') {
-      throw new Error('Failed to send verification email');
-    }
+    >(`${USERS_URL}/${userId}`, { email: newEmail }, { suppressErrorToast: true });
+    return { mailFailed: data.meta?.emailChangeMailStatus === 'failed' };
   },
 };

@@ -5,16 +5,24 @@ indexing, so an upgraded deployment starts with an empty or partial index,
 and a changed embedding model leaves vectors from the old one. This loop
 projects what the graph already holds, with no extraction or LLM call:
 
-- per connector (app document): its record groups, then its indexed records;
-- per org (org document): its canonical taxonomy nodes and departments, with
-  membership read from the graph, deleting points no record reaches;
+- per connector (app document): its record groups, then its records, indexed or not,
+  removing the points of trashed ones;
+- per org (org document): its canonical taxonomy nodes, departments and
+  people, with membership read from the graph, deleting points no record
+  reaches;
 - per org, every ``SWEEP_INTERVAL_MS``: a sweep deleting points whose node is
-  gone or belongs to another org (deleted record groups, rejected stale
-  winners).
+  gone, trashed (records) or belongs to another org (deleted records, record
+  groups and users, rejected stale winners);
+- per connector, once its projection is done: a payload-only backfill writing
+  each record and record group point's facets (``entity_facets``) onto the
+  points already there, with no embedding, until its ``entityFacetsState`` is
+  ``ENTITY_FACETS_MARKER``. Entity search filters on facets only for
+  connectors that are done.
 
 A document is done when its ``entityIndexState`` equals the current marker,
-``v<ENTITY_INDEX_VERSION>:<embedding fingerprint>``, so a model change re-runs
-every pass, and each point records the model that embedded it, so a point
+``v<version>:<embedding fingerprint>`` (``ENTITY_INDEX_VERSION`` for
+connectors, ``ORG_PASS_VERSION`` for orgs), so a model change re-runs every
+pass, and each point records the model that embedded it, so a point
 from another model is re-embedded whenever it is next written. The marker
 also carries the collection's stamp (``EntityVectorStore.collection_stamp``),
 so a collection dropped, recreated or emptied from outside is refilled the
@@ -26,28 +34,40 @@ resumable cursor on the document, bounded attempts, backoff on failure.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
+import os
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.connectors.services.entity_cleanup_intents import (
     clear_pending_entity_cleanup,
     list_pending_entity_cleanups,
     record_pending_entity_cleanup,
     reschedule_pending_entity_cleanup,
 )
-from app.models.entities import EntityRecord, EntityType
+from app.core.org_context import for_org, system
+from app.models.entities import EntityRecord, EntityType, facet_value
 from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
+from app.modules.indexing.entity_facets import (
+    ENTITY_FACETS_MARKER,
+    EntityFacetsState,
+    has_item_type,
+    item_types_of,
+)
 from app.modules.indexing.entity_projection import project_taxonomy_nodes
 from app.modules.indexing.vector_membership_backfill import (
     LeaderLock,
     VectorMembershipBackfillLeaderLock,
 )
-from app.services.graph_db.common.record_visibility import is_searchable_record
-from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.services.graph_db.entity_index_queries import (
+    APP_STATUS_DELETING,
+    ENTITY_FACETS_STATE_FIELD,
+)
+from app.services.messaging.record_titles import clean_record_title
 from app.services.messaging.utils import MessagingUtils
 from app.utils.loop_share import LoopShare
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -63,8 +83,13 @@ if TYPE_CHECKING:
     )
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-# Bump when what a pass writes changes, so every document is re-projected.
-ENTITY_INDEX_VERSION = 1
+# Bump when what a pass writes changes, so its documents are re-projected;
+# separate, so a change to one pass does not re-scan every connector.
+# 2: records that are not indexed yet get a point too, and trashed ones lose theirs.
+ENTITY_INDEX_VERSION = 2
+# Orgs carried ENTITY_INDEX_VERSION's marker before the passes split, so 2 is
+# taken. 3: people, 4: CRM accounts as organisations, 5: outsiders (person nodes).
+ORG_PASS_VERSION = 5
 
 LEADER_KEY = "entity_index_rebuild:leader"
 PAGE_SIZE = 200
@@ -87,7 +112,8 @@ IDLE_INTERVAL_SECONDS = 60.0
 # switch. The check is a cache read; a switch ends the wait, so the leader's
 # next tick recreates a collection every other store refuses until it does.
 MODEL_CHECK_SECONDS = 5.0
-SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
+# ENTITY_INDEX_SWEEP_INTERVAL_SECONDS shortens it for tests; never set in production.
+SWEEP_INTERVAL_MS = int(float(os.environ.get("ENTITY_INDEX_SWEEP_INTERVAL_SECONDS") or 24 * 60 * 60) * 1000)
 # A deleted connector's entity cleanup intent older than this, whose event
 # never cleared it, is run here; younger ones are left to the event.
 ENTITY_CLEANUP_GRACE_MS = 15 * 60 * 1000
@@ -110,6 +136,8 @@ _ORGS = CollectionNames.ORGS.value
 _RECORDS = CollectionNames.RECORDS.value
 _RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
 _DEPARTMENTS = CollectionNames.DEPARTMENTS.value
+_USERS = CollectionNames.USERS.value
+_PEOPLE = CollectionNames.PEOPLE.value
 
 CONNECTOR_SOURCES: tuple[str, ...] = (_RECORD_GROUPS, _RECORDS)
 ENTITY_INDEX_TAXONOMY_SOURCES: tuple[str, ...] = (
@@ -120,6 +148,9 @@ ENTITY_INDEX_TAXONOMY_SOURCES: tuple[str, ...] = (
     CollectionNames.SUBCATEGORIES2.value,
     CollectionNames.SUBCATEGORIES3.value,
     CollectionNames.TOPICS.value,
+    _USERS,
+    _PEOPLE,
+    _ORGS,
 )
 
 _SWEPT_TYPES: tuple[str, ...] = (
@@ -129,15 +160,27 @@ _SWEPT_TYPES: tuple[str, ...] = (
     EntityType.LANGUAGE.value,
     EntityType.DEPARTMENT.value,
     EntityType.RECORD_GROUP.value,
+    EntityType.PERSON.value,
+    EntityType.ORGANIZATION.value,
+    EntityType.RECORD.value,
 )
-# Node collection of a swept point; subcategories are resolved by level.
-_SWEPT_COLLECTIONS: dict[str, str] = {
-    EntityType.CATEGORY.value: CollectionNames.CATEGORIES.value,
-    EntityType.TOPIC.value: CollectionNames.TOPICS.value,
-    EntityType.LANGUAGE.value: CollectionNames.LANGUAGES.value,
-    EntityType.DEPARTMENT.value: _DEPARTMENTS,
-    EntityType.RECORD_GROUP.value: _RECORD_GROUPS,
+# Node collections of a swept point, any of which may hold it (a person is
+# a member or an outsider); subcategories are resolved by level.
+_SWEPT_COLLECTIONS: dict[str, tuple[str, ...]] = {
+    EntityType.CATEGORY.value: (CollectionNames.CATEGORIES.value,),
+    EntityType.TOPIC.value: (CollectionNames.TOPICS.value,),
+    EntityType.LANGUAGE.value: (CollectionNames.LANGUAGES.value,),
+    EntityType.DEPARTMENT.value: (_DEPARTMENTS,),
+    EntityType.RECORD_GROUP.value: (_RECORD_GROUPS,),
+    EntityType.PERSON.value: (_USERS, _PEOPLE),
+    EntityType.ORGANIZATION.value: (_ORGS,),
+    EntityType.RECORD.value: (_RECORDS,),
 }
+# The field naming a swept node's org, where it is not orgId.
+_SWEPT_OWNER_FIELDS: dict[str, str] = {_ORGS: "parentOrgId"}
+# A node of these collections with the field set true counts as gone: a trashed
+# record keeps its node until the purge, but must not be found by title.
+_SWEPT_GONE_FLAGS: dict[str, str] = {_RECORDS: "isDeleted"}
 _SUBCATEGORY_COLLECTIONS: dict[str, str] = {
     kind.level: collection for collection, kind in KINDS_BY_COLLECTION.items() if kind.level
 }
@@ -161,13 +204,18 @@ class EntityIndexState:
     SWEEP_FAILURES = "entityIndexSweepFailures"
 
 
-def entity_index_marker(fingerprint: str, stamp: str = "") -> str:
+def entity_index_marker(
+    fingerprint: str, stamp: str = "", *, version: int = ENTITY_INDEX_VERSION, order: str = "",
+) -> str:
     """``stamp`` is ``EntityVectorStore.collection_stamp``: a document done
-    under another stamp was projected into a collection that is gone."""
-    return f"v{ENTITY_INDEX_VERSION}{'@' + stamp if stamp else ''}:{fingerprint}"
+    under another stamp was projected into a collection that is gone.
+    ``order`` is the graph store's page order (``IGraphDBProvider.ENTITY_INDEX_PAGE_ORDER``):
+    a cursor saved under another order may skip rows, so its pass starts over.
+    Empty for a store that pages as it always has, so its marker is unchanged."""
+    return f"v{version}{'@' + stamp if stamp else ''}{'.' + order if order else ''}:{fingerprint}"
 
 
-_MARKER = re.compile(r"v\d+(?:@[0-9a-z]+)?:(.+)", re.DOTALL)
+_MARKER = re.compile(r"v\d+(?:@[0-9a-z]+)?(?:\.[0-9a-z]+)?:(.+)", re.DOTALL)
 
 
 def fingerprint_of(marker: object) -> str | None:
@@ -235,6 +283,16 @@ class _Pass:
         return _int(self._progress(EntityIndexState.ERRORS))
 
 
+def _stored_org(doc: dict[str, Any]) -> str:
+    """The org a stored node belongs to: the data being projected, not the acting org."""
+    return _text(doc.get("orgId"))
+
+
+def _in_org(org_id: str) -> contextlib.AbstractContextManager:
+    """The org a pass runs in; an app that names none keeps the caller's scope (the stores that do not need one)."""
+    return for_org(org_id, job="entity_index_rebuild") if org_id else contextlib.nullcontext()
+
+
 class EntityIndexRebuilder:
     """One tick does one unit of work: a page of a connector's pass, else a
     page of an org's taxonomy pass, else a chunk of an org's sweep."""
@@ -250,6 +308,7 @@ class EntityIndexRebuilder:
         sweep_points_per_tick: int = SWEEP_POINTS_PER_TICK,
         config_service: ConfigurationService | None = None,
         now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
+        extra_swept_collections: dict[str, str] | None = None,
     ) -> None:
         self.logger = logger
         self.graph = graph_provider
@@ -261,10 +320,18 @@ class EntityIndexRebuilder:
         self.config_service = config_service
         self.now_ms = now_ms
         self._cleanup_checked_at: int | None = None
+        if extra_swept_collections is None:
+            from app.edition_services import entity_sweep_collections
+
+            extra_swept_collections = entity_sweep_collections()
+        self._swept_collections = {
+            **_SWEPT_COLLECTIONS, **{kind: (name,) for kind, name in extra_swept_collections.items()},
+        }
+        self._swept_types = (*_SWEPT_TYPES, *(t for t in extra_swept_collections if t not in _SWEPT_TYPES))
 
     async def tick(self) -> str:
         """``not_leader``, ``idle``, ``entity_cleanup``, ``connector``,
-        ``taxonomy`` or ``sweep``."""
+        ``facets``, ``taxonomy`` or ``sweep``."""
         if not await self.lock.try_acquire():
             return "not_leader"
         if await self._reconcile_entity_cleanup():
@@ -275,23 +342,38 @@ class EntityIndexRebuilder:
         # Read every tick, after the line above may have recreated the
         # collection: a collection without its stamp gets a new one, which no
         # document has reached, so every pass runs again.
-        marker = entity_index_marker(fingerprint, await self.store.collection_stamp())
+        stamp = await self.store.collection_stamp()
+        marker = entity_index_marker(fingerprint, stamp, order=getattr(self.graph, "ENTITY_INDEX_PAGE_ORDER", ""))
 
-        app = await self.graph.get_entity_index_candidate(_APPS, marker)
+        # The candidate is read across orgs; the rest of its work runs in the org that owns it.
+        with system("entity_index_rebuild"):
+            app = await self.graph.get_entity_index_candidate(_APPS, marker)
         if app and (key := _key_of(app)):
-            await self._run_page(_Pass(_APPS, key, app, CONNECTOR_SOURCES, marker))
+            with _in_org(_stored_org(app)):      # the app's stored owner, not the pass key
+                await self._run_page(_Pass(_APPS, key, app, CONNECTOR_SOURCES, marker))
             return "connector"
+        with system("entity_index_rebuild"):
+            app = await self.graph.get_entity_index_candidate(
+                _APPS, ENTITY_FACETS_MARKER, state_field=ENTITY_FACETS_STATE_FIELD,
+            )
+        if app and (key := _key_of(app)):
+            with _in_org(_stored_org(app)):
+                await self._facets_page(key, app)
+            return "facets"
 
+        marker = entity_index_marker(fingerprint, stamp, version=ORG_PASS_VERSION)
         sweep_before = self.now_ms() - SWEEP_INTERVAL_MS
-        org = await self.graph.get_entity_index_candidate(
-            _ORGS, marker, sweep_before=sweep_before,
-        )
+        with system("entity_index_rebuild"):
+            org = await self.graph.get_entity_index_candidate(
+                _ORGS, marker, sweep_before=sweep_before,
+            )
         if not org or not (key := _key_of(org)):
             return "idle"
-        if org.get(EntityIndexState.STATE) != marker:
-            await self._run_page(_Pass(_ORGS, key, org, ENTITY_INDEX_TAXONOMY_SOURCES, marker))
-            return "taxonomy"
-        await self._sweep_chunk(key, org)
+        with _in_org(key):
+            if org.get(EntityIndexState.STATE) != marker:
+                await self._run_page(_Pass(_ORGS, key, org, ENTITY_INDEX_TAXONOMY_SOURCES, marker))
+                return "taxonomy"
+            await self._sweep_chunk(key, org)
         return "sweep"
 
     # ------------------------------------------------------------------
@@ -320,33 +402,34 @@ class EntityIndexRebuilder:
                 continue
             org_id, connector_id = str(intent["orgId"]), str(intent["connectorId"])
             try:
-                # Raised, not None: a failed read must never pass for a gone app.
-                app = await self.graph.get_document(connector_id, _APPS, raise_on_error=True)
-                if app and (
-                    app.get("status") == APP_STATUS_DELETING
-                    or int(intent.get("requestedAt") or 0) > now - ENTITY_CLEANUP_STALE_MS
-                ):
-                    continue  # its delete may still be running
-                if app is None:
-                    await self.store.delete_entities_by_connector(
-                        org_id=org_id,
-                        connector_id=connector_id,
-                        # The graph rows are gone; the store reads the
-                        # connector's groups from its own points.
-                        record_group_ids=None,
-                        membership_lookup=lambda refs, org=org_id: self.graph.get_taxonomy_entity_membership(
-                            refs, org,
-                        ),
-                    )
-                    self.logger.info(
-                        "entity_index_rebuild: entity cleanup reconciled | org=%s connector=%s",
-                        org_id, connector_id,
-                    )
-                else:
-                    # Its delete failed and was reverted: nothing to clean.
-                    self.logger.info(
-                        "entity_index_rebuild: stale cleanup intent dropped | connector=%s", connector_id,
-                    )
+                with _in_org(org_id):
+                    # Raised, not None: a failed read must never pass for a gone app.
+                    app = await self.graph.get_document(connector_id, _APPS, raise_on_error=True)
+                    if app and (
+                        app.get("status") == APP_STATUS_DELETING
+                        or int(intent.get("requestedAt") or 0) > now - ENTITY_CLEANUP_STALE_MS
+                    ):
+                        continue  # its delete may still be running
+                    if app is None:
+                        await self.store.delete_entities_by_connector(
+                            org_id=org_id,
+                            connector_id=connector_id,
+                            # The graph rows are gone; the store reads the
+                            # connector's groups from its own points.
+                            record_group_ids=None,
+                            membership_lookup=lambda refs, org=org_id: self.graph.get_taxonomy_entity_membership(
+                                refs, org,
+                            ),
+                        )
+                        self.logger.info(
+                            "entity_index_rebuild: entity cleanup reconciled | org=%s connector=%s",
+                            org_id, connector_id,
+                        )
+                    else:
+                        # Its delete failed and was reverted: nothing to clean.
+                        self.logger.info(
+                            "entity_index_rebuild: stale cleanup intent dropped | connector=%s", connector_id,
+                        )
             except Exception:
                 attempts = int(intent.get("attempts") or 0)
                 wait = min(ENTITY_CLEANUP_RETRY_MS * (2 ** attempts), ENTITY_CLEANUP_RETRY_CAP_MS)
@@ -359,8 +442,10 @@ class EntityIndexRebuilder:
                 except Exception:
                     self.logger.warning("entity_index_rebuild: cleanup intent not rescheduled", exc_info=True)
                 return False
-            if not await clear_pending_entity_cleanup(self.config_service, connector_id):
+            if not await clear_pending_entity_cleanup(self.config_service, intent):
                 self.logger.warning("entity_index_rebuild: cleanup intent not cleared | connector=%s", connector_id)
+                # Settled, but still listed: it must not be what every later check finds first.
+                continue
             return True
         return False
 
@@ -445,7 +530,7 @@ class EntityIndexRebuilder:
     @staticmethod
     def _owner_org(run: _Pass) -> str:
         # The app's stored owner, which the cleanup must name; data being cleaned up, not the acting org.
-        return _text(run.doc.get("orgId"))
+        return _stored_org(run.doc)
 
     async def _record_cleanup_intent(self, run: _Pass) -> None:
         org_id = self._owner_org(run)
@@ -574,23 +659,58 @@ class EntityIndexRebuilder:
 
     async def _project_connector_rows(self, run: _Pass, phase: str, rows: list[dict]) -> int:
         entities = []
+        trashed: dict[str, list[str]] = {}
         for row in rows:
             key, name, org_id = _key_of(row), _name(row.get("name")), _text(row.get("orgId"))
-            if not key or not name or not org_id:
+            if not key or not org_id:
+                continue
+            if phase == _RECORDS and row.get("isDeleted"):
+                # Its point, written while it was live, would keep it findable by name.
+                trashed.setdefault(org_id, []).append(key)
+                continue
+            if phase == _RECORDS:
+                # Same cut as the live title path, so both write identical text.
+                name = clean_record_title(row.get("name")) or ""
+            if not name:
+                continue
+            # The live path gives these no point.
+            if phase == _RECORDS and (
+                row.get("isInternal") or row.get("isPlaceholder") or row.get("mimeType") in FOLDER_MIME_TYPES
+            ):
                 continue
             if phase == _RECORD_GROUPS:
-                entities.append(EntityRecord.for_record_group(key, name, org_id, run.key))
+                entities.append(EntityRecord.for_record_group(
+                    key, name, org_id, run.key, group_type=row.get("groupType"),
+                ))
                 continue
-            if not is_searchable_record(row) or row.get("isDeleted"):
-                continue
+            # Every live record, indexed or not: a record is findable by name before its content is indexed.
             entities.append(EntityRecord.for_record(
                 key, name, org_id, run.key, _text(row.get("recordGroupId")) or None,
+                record_type=row.get("recordType"),
             ))
+        if phase == _RECORDS:
+            item_types = await item_types_of(
+                self.graph, (e.entity_id for e in entities if has_item_type(e.record_type)),
+            )
+            entities = [
+                e.model_copy(update={"item_type": item_types[e.entity_id]}) if e.entity_id in item_types else e
+                for e in entities
+            ]
+        failed = 0
+        for org_id, ids in trashed.items():
+            try:
+                await self.store.delete_entities(org_id, EntityType.RECORD.value, ids)
+            except Exception:
+                self.logger.warning(
+                    "entity_index_rebuild: could not remove the points of %d trashed record(s) | connector=%s",
+                    len(ids), run.key, exc_info=True,
+                )
+                failed += len(ids)
         if not entities:
-            return 0
+            return failed
         # Replace mode: a record's and a group's membership is exactly their
         # own connector and group, as on the index path.
-        return (await self.store.upsert_entities_batch(entities, merge_membership=False)).failed
+        return failed + (await self.store.upsert_entities_batch(entities, merge_membership=False)).failed
 
     async def _project_taxonomy_rows(self, run: _Pass, phase: str, rows: list[dict]) -> int:
         async def _still_leader() -> None:
@@ -603,6 +723,85 @@ class EntityIndexRebuilder:
             graph=self.graph, store=self.store, org_id=run.key, collection=phase,
             rows=rows, logger=self.logger, before_write=_still_leader,
         )
+
+    # ------------------------------------------------------------------
+    # Facet backfill
+    # ------------------------------------------------------------------
+
+    async def _facets_page(self, key: str, app: dict[str, Any]) -> None:
+        """One page of an app's facet backfill: record groups, then records,
+        keyset-paged by key from the cursor on the app document."""
+        phase = app.get(EntityFacetsState.PHASE)
+        phase = phase if phase in CONNECTOR_SOURCES else CONNECTOR_SOURCES[0]
+        after_key = app.get(EntityFacetsState.AFTER_KEY) if app.get(EntityFacetsState.PHASE) == phase else None
+        after_key = after_key if isinstance(after_key, str) and after_key else None
+        try:
+            rows = await self.graph.page_entity_index_source(phase, key, after_key, self.page_size)
+            written = await self._write_facets(phase, rows)
+            if not await self.lock.refresh():
+                raise _LostLeadership
+        except _LostLeadership:
+            self.logger.warning("entity_index_rebuild: lost leadership during facets | app=%s; state not recorded", key)
+            return
+        except Exception:
+            errors = _int(app.get(EntityFacetsState.ERRORS)) + 1
+            update: dict[str, Any] = {EntityFacetsState.ERRORS: errors}
+            if errors >= MAX_TICK_ERRORS:
+                self.logger.error(
+                    "entity_index_rebuild: facets given up after %d consecutive errors | app=%s phase=%s; "
+                    "searches of this app keep reading kinds from the graph",
+                    errors, key, phase,
+                )
+                update |= {
+                    EntityFacetsState.STATE: ENTITY_FACETS_MARKER, EntityFacetsState.EXHAUSTED: True,
+                    EntityFacetsState.PHASE: None, EntityFacetsState.AFTER_KEY: None, EntityFacetsState.ERRORS: 0,
+                }
+            try:
+                await self.graph.update_node(key, _APPS, update)
+            except Exception:
+                self.logger.warning("entity_index_rebuild: could not record the facets error | app=%s", key,
+                                    exc_info=True)
+            raise
+        self.logger.info(
+            "entity_index_rebuild: facets page done | app=%s phase=%s after=%s rows=%d writes=%d",
+            key, phase, after_key, len(rows), written,
+        )
+        last_key = _key_of(rows[-1]) if rows else None
+        if len(rows) >= self.page_size and last_key:
+            await self.graph.update_node(key, _APPS, {
+                EntityFacetsState.PHASE: phase, EntityFacetsState.AFTER_KEY: last_key, EntityFacetsState.ERRORS: 0,
+            })
+            return
+        index = CONNECTOR_SOURCES.index(phase)
+        if index + 1 < len(CONNECTOR_SOURCES):
+            await self.graph.update_node(key, _APPS, {
+                EntityFacetsState.PHASE: CONNECTOR_SOURCES[index + 1], EntityFacetsState.AFTER_KEY: None,
+                EntityFacetsState.ERRORS: 0,
+            })
+            return
+        self.logger.info("entity_index_rebuild: facets complete | app=%s marker=%s", key, ENTITY_FACETS_MARKER)
+        await self.graph.update_node(key, _APPS, {
+            EntityFacetsState.STATE: ENTITY_FACETS_MARKER, EntityFacetsState.EXHAUSTED: False,
+            EntityFacetsState.PHASE: None, EntityFacetsState.AFTER_KEY: None, EntityFacetsState.ERRORS: 0,
+        })
+
+    async def _write_facets(self, phase: str, rows: list[dict]) -> int:
+        field = "groupType" if phase == _RECORD_GROUPS else "recordType"
+        by_org: dict[str, dict[str, dict[str, str]]] = {}
+        for row in rows:
+            key, org_id, value = _key_of(row), _stored_org(row), facet_value(row.get(field))
+            if key and org_id and value:
+                by_org.setdefault(org_id, {})[key] = {field: value}
+        if phase == _RECORDS:
+            typed = {k: facets for of_org in by_org.values() for k, facets in of_org.items()
+                     if has_item_type(facets["recordType"])}
+            for record_id, item_type in (await item_types_of(self.graph, typed)).items():
+                typed[record_id]["itemType"] = item_type
+        entity_type = EntityType.RECORD_GROUP.value if phase == _RECORD_GROUPS else EntityType.RECORD.value
+        written = 0
+        for org_id, facets_by_id in sorted(by_org.items()):
+            written += await self.store.update_entity_facets(org_id, entity_type, facets_by_id)
+        return written
 
     # ------------------------------------------------------------------
     # Sweep
@@ -675,7 +874,7 @@ class EntityIndexRebuilder:
         refs: list[EntityPointRef] = []
         while len(refs) < self.sweep_points_per_tick:
             page, offset = await self.store.page_entity_points(
-                org_id, list(_SWEPT_TYPES), offset=offset,
+                org_id, list(self._swept_types), offset=offset,
                 limit=min(_SWEEP_LOOKUP_BATCH, self.sweep_points_per_tick - len(refs)),
             )
             refs.extend(page)
@@ -684,31 +883,38 @@ class EntityIndexRebuilder:
         return refs, offset
 
     async def _stale(self, org_id: str, refs: list[EntityPointRef]) -> dict[str, list[str]]:
-        """Points whose node is gone, merged into another, or belongs to
-        another org, by type.
+        """Points whose node is gone, trashed (records), merged into another,
+        or belongs to another org, by type.
 
         A node without an org is kept: departments are global, and legacy
         taxonomy nodes still carry records until they are migrated."""
-        by_collection: dict[str, list[EntityPointRef]] = {}
+        by_collections: dict[tuple[str, ...], list[EntityPointRef]] = {}
         for ref in refs:
             if ref.entity_type == EntityType.SUBCATEGORY.value:
-                collection = _SUBCATEGORY_COLLECTIONS.get(ref.level or "")
+                level = _SUBCATEGORY_COLLECTIONS.get(ref.level or "")
+                collections = (level,) if level else ()
             else:
-                collection = _SWEPT_COLLECTIONS.get(ref.entity_type)
-            if collection:
-                by_collection.setdefault(collection, []).append(ref)
+                collections = self._swept_collections.get(ref.entity_type, ())
+            if collections:
+                by_collections.setdefault(collections, []).append(ref)
 
         stale: dict[str, list[str]] = {}
-        for collection, group in by_collection.items():
+        for collections, group in by_collections.items():
             for start in range(0, len(group), _SWEEP_LOOKUP_BATCH):
                 batch = group[start:start + _SWEEP_LOOKUP_BATCH]
-                rows = await self.graph.get_nodes_by_field_in(
-                    collection, "id", sorted({r.entity_id for r in batch}),
-                    return_fields=["id", "orgId", "mergedInto"], raise_on_error=True,
-                )
-                owner = {
-                    _key_of(row): row.get("orgId") for row in rows or [] if not row.get("mergedInto")
-                }
+                owner: dict[str | None, Any] = {}
+                for collection in collections:
+                    owner_field = _SWEPT_OWNER_FIELDS.get(collection, "orgId")
+                    gone_flag = _SWEPT_GONE_FLAGS.get(collection)
+                    rows = await self.graph.get_nodes_by_field_in(
+                        collection, "id", sorted({r.entity_id for r in batch} - set(owner)),
+                        return_fields=["id", owner_field, "mergedInto", *([gone_flag] if gone_flag else [])],
+                        raise_on_error=True,
+                    )
+                    owner.update(
+                        (_key_of(row), row.get(owner_field)) for row in rows or []
+                        if not row.get("mergedInto") and not (gone_flag and row.get(gone_flag) is True)
+                    )
                 for ref in batch:
                     if ref.entity_id not in owner or owner[ref.entity_id] not in (None, org_id):
                         stale.setdefault(ref.entity_type, []).append(ref.entity_id)
@@ -820,6 +1026,7 @@ async def run_entity_index_rebuild_loop(
 __all__ = [
     "ENTITY_INDEX_TAXONOMY_SOURCES",
     "ENTITY_INDEX_VERSION",
+    "ORG_PASS_VERSION",
     "EntityIndexRebuilder",
     "EntityIndexState",
     "entity_index_marker",

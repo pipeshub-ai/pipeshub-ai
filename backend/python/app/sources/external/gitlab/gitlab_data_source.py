@@ -77,6 +77,9 @@ class GitLabDataSource:
             self.token = None
 
         self._base_url = base_url.rstrip("/")
+        # The client's address rule (False: public addresses only), for the calls made here too.
+        allow_private = getattr(client_or_sdk, "allow_private", None)
+        self._allow_private: bool | None = allow_private if isinstance(allow_private, bool) else None
         # Shared async HTTP client — created lazily, reused across all GraphQL
         # and direct HTTP calls to avoid per-request TCP+TLS setup overhead.
         # Callers must use aclose() to tear it down.
@@ -91,6 +94,7 @@ class GitLabDataSource:
         """Return the lazily-initialised shared async HTTP client."""
         if self._http_client is None or self._http_client.is_closed:
             self._http_client = guarded_async_client(
+                allow_private=self._allow_private,
                 follow_redirects=True,
                 timeout=60.0,
             )
@@ -354,6 +358,22 @@ class GitLabDataSource:
 
     # Used by:
     #   gitlab/issues.py - IssuesSync._fetch_issues_batched
+    def list_project_milestones(self, project_id: int | str) -> GitLabResponse:
+        """Every milestone the project's issues can name: its own and its groups'."""
+        try:
+            items = self._project(project_id).milestones.list(get_all=True, include_ancestors=True)
+            return GitLabResponse(success=True, data=items)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    def list_project_iterations(self, project_id: int | str) -> GitLabResponse:
+        """The iterations of the project's groups; iterations belong to groups, not projects."""
+        try:
+            items = self._project(project_id).iterations.list(get_all=True, include_ancestors=True)
+            return GitLabResponse(success=True, data=items)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
     def list_issues(
         self,
         project_id: int | str,

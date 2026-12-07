@@ -18,12 +18,8 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from kiota_abstractions.base_request_configuration import RequestConfiguration
 from msgraph import GraphServiceClient
-from msgraph.generated.drives.item.drive_item_request_builder import (
-    DriveItemRequestBuilder,
-)
 from msgraph.generated.groups.groups_request_builder import GroupsRequestBuilder
 from msgraph.generated.models.drive_item import DriveItem
-from msgraph.generated.models.group import Group
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from msgraph.generated.models.subscription import Subscription
 from msgraph.generated.users.item.drive.drive_request_builder import (
@@ -38,6 +34,12 @@ from app.config.constants.arangodb import (
     MimeTypes,
     OriginTypes,
     ProgressStatus,
+)
+from app.connectors.core.base.source_metadata import (
+    ItemMetadata,
+    apply_source_metadata,
+    held_metadata,
+    source_metadata,
 )
 from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import ActionItem, BaseConnector, ConnectionCheckResult
@@ -71,11 +73,12 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.registry.types import FileContentValidationRule, ValidationRuleType
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.common.apps import OneDriveApp
+from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
-    map_msgraph_roles_to_permission_type,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     ListUniquePermissions,
@@ -83,13 +86,19 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
     SharePointPermissionScopeReader,
     SharePointRestError,
     SharePointToken,
-    drive_item_unique_id,
-    etag_unique_id,
+)
+from app.connectors.sources.microsoft.sharepoint_online.container_tracker import ContainerTracker
+from app.ee.permission_sync.onedrive import (
+    MAX_PAGE_ATTEMPTS,
+    SHAREPOINT_HEALTH_FORBIDDEN,
+    SHAREPOINT_HEALTH_REFUSED,
+    LicenceGateUnreadable,
+    OneDrivePermissionsMixin,
+    _read_failure,
 )
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import (
     AppUser,
-    AppUserGroup,
     FileRecord,
     Record,
     RecordGroup,
@@ -97,6 +106,8 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -143,9 +154,6 @@ class DrivePageIncompleteError(Exception):
     """A change on this delta page could not be fully applied; the page must be read again."""
 
 
-# How many runs a delta page is read again for a temporary failure before its
-# unreadable items are skipped (keeping what is stored) so the rest can move on.
-MAX_PAGE_ATTEMPTS = 5
 # How a drive's stored records were written, kept per drive (``_drive_permissions_key``).
 # "mode" is INHERITANCE once every record was written knowing whether it inherits,
 # apart from the items listed in "recheck". No mode, as for a drive synced before
@@ -158,45 +166,14 @@ MAX_RECHECK_ITEMS = 1000
 # How long before a client certificate expires the instance card asks for a new one.
 CERTIFICATE_EXPIRY_WARNING = timedelta(days=30)
 CERTIFICATE_SETUP_DOCS_URL = "https://docs.pipeshub.com/connectors/microsoft-365/one-drive#switch-to-certificate-sign-in"
-# What SharePoint last said to the connector's certificate, kept so a run that never asks keeps the card as it was.
-SHAREPOINT_HEALTH_OK = "ok"
-SHAREPOINT_HEALTH_REFUSED = "refused"
-SHAREPOINT_HEALTH_FORBIDDEN = "forbidden"
 # How often a connector still signing in with a client secret reminds its admin about certificates.
 CERTIFICATE_REMINDER_INTERVAL_MS = 7 * 24 * 3600 * 1000
 # How many users the setup form's connection check tries before it finds one with a OneDrive.
 SHAREPOINT_CHECK_USERS = 10
 
-# A 403 or 404 on one item's members or access won't clear up by trying again.
-_PERMANENT_READ_STATUSES = frozenset({403, 404})
-
-
-class GraphReadFailedError(Exception):
-    """A Graph read needed to apply a change failed; ``permanent`` when retrying can't help."""
-
-    def __init__(self, message: str, *, permanent: bool) -> None:
-        super().__init__(message)
-        self.permanent = permanent
-
-
-def _read_failure(what: str, error: Exception) -> GraphReadFailedError:
-    status = error.response_status_code if isinstance(error, ODataError) else None
-    return GraphReadFailedError(f"could not read {what}: {error}", permanent=status in _PERMANENT_READ_STATUSES)
-
-
-@dataclass
-class _FolderWalk:
-    """Items below a folder whose access could not be brought up to date."""
-
-    unread_items: list[str] = field(default_factory=list)
-    unlisted_folders: list[str] = field(default_factory=list)
-    temporary: bool = False
-    # Unique items whose inherit edge was dropped because their access couldn't be read.
-    hidden_items: list[str] = field(default_factory=list[str])
-
-    @property
-    def complete(self) -> bool:
-        return not self.unread_items and not self.unlisted_folders
+# The owner of each OneDrive synced so far, as "<drive id>|<owner's user id>", so a drive that no user's sync
+# reaches any more can be checked for deletion.
+KNOWN_DRIVES_KEY = "onedrive-known-drives"
 
 
 def _drive_permissions_key(drive_id: str) -> str:
@@ -223,13 +200,6 @@ class _DeltaCursor:
         if self.state.get(self.held_field) == url:
             return int(self.state.get(self.held_attempts_field) or 0)
         return 0
-
-
-def _held_page_attempts(sync_point: Optional[dict[str, Any]], url: str) -> int:
-    """Runs that already failed on this page, when it is the page the checkpoint is held at."""
-    if sync_point and sync_point.get("heldPage") == url:
-        return int(sync_point.get("heldPageAttempts") or 0)
-    return 0
 
 
 def _decode_pem(value: object, marker: str) -> str | None:
@@ -424,6 +394,13 @@ ONEDRIVE_USER_FAILURE_NOTIFICATIONS: Dict[OneDriveUserStatus, Tuple[str, str]] =
     .with_description("Sync files and folders from OneDrive")\
     .with_categories(["Storage"])\
     .with_scopes([ConnectorScope.TEAM.value])\
+    .with_resilience_config(
+        # The vendor's quota is the org's shared budget (app.services.rate_budget.families), which this policy
+        # takes from; the rate is this process's own cap when that budget is unreachable. Retries stay the
+        # connector's own (max_retries 0), as before.
+        rate_limit=10,
+        max_retries=0,
+    )\
     .with_auth([
         AuthBuilder.type(AuthType.OAUTH_ADMIN_CONSENT).fields([
             AuthField(
@@ -548,7 +525,7 @@ ONEDRIVE_USER_FAILURE_NOTIFICATIONS: Dict[OneDriveUserStatus, Tuple[str, str]] =
         .with_agent_support(True)
     )\
     .build_decorator()
-class OneDriveConnector(BaseConnector):
+class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
     def __init__(self, logger: Logger, data_entities_processor: DataSourceEntitiesProcessor,
         data_store_provider: DataStoreProvider, config_service: ConfigurationService, connector_id: str,
         scope: str, created_by: str) -> None:
@@ -579,6 +556,11 @@ class OneDriveConnector(BaseConnector):
         self.msgraph_client: MSGraphClient | None = None
         self.scope_reader: SharePointPermissionScopeReader | None = None
         self._user_drive_ids: dict[str, str] = {}
+        self._drives_read: dict[str, str] = {}  # drive id -> owner's user id, for the drives synced in this run
+        self._full_sync_incomplete = False
+        self._unsynced_drive_owners: set[str] = set()  # source user ids whose drive this run skipped or failed
+        # Source user ids of the active users this run synced drives for; None until the run reads them.
+        self._drive_owners_in_scope: set[str] | None = None
         # Per drive, items written without knowing whether they inherit, until saved to be read again.
         # Kept across a run reset: a reindex running beside the sync may still be filling them.
         self._items_without_known_inheritance: dict[str, set[str]] = {}
@@ -623,7 +605,9 @@ class OneDriveConnector(BaseConnector):
             )
             raise ValueError(f"Failed to initialize OneDrive credential: {sanitize_azure_error(token_error)}")
 
-        self.client = GraphServiceClient(self.credential, scopes=["https://graph.microsoft.com/.default"])
+        self.client = GraphServiceClient(
+            request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
+        )
         self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
         self.scope_reader = self._build_scope_reader(auth_config)
         return True
@@ -665,43 +649,6 @@ class OneDriveConnector(BaseConnector):
         self._unreadable_drives_logged: set[str] = set()
         # What SharePoint said to the certificate this run; None when it wasn't asked.
         self._sharepoint_health: str | None = None
-
-    async def _get_drive_scope(self, drive_id: str) -> ListUniquePermissions | None:
-        """Which items of a drive carry their own permissions; None when that can't be read."""
-        if drive_id in self._drive_scopes:
-            return self._drive_scopes[drive_id]
-        if self.scope_reader is None or self._sharepoint_refusal is not None or self.client is None:
-            return None
-        scope = None
-        try:
-            query = DriveItemRequestBuilder.DriveItemRequestBuilderGetQueryParameters(select=["id", "sharePointIds"])
-            async with self.rate_limiter:
-                drive = await self.client.drives.by_drive_id(drive_id).get(
-                    request_configuration=RequestConfiguration(query_parameters=query)
-                )
-            sharepoint_ids = getattr(drive, 'share_point_ids', None)
-            list_id = getattr(sharepoint_ids, 'list_id', None)
-            web_url = getattr(sharepoint_ids, 'site_url', None)
-            if not (isinstance(list_id, str) and list_id and isinstance(web_url, str) and web_url):
-                raise ValueError("the drive has no SharePoint list id or site URL")
-            web_url = web_url.rstrip('/')
-            list_url = f"{web_url}/_api/web/lists(guid'{list_id}')"
-            item_count = await self.scope_reader.read_item_count(list_url)
-            scope = ListUniquePermissions(self.scope_reader, web_url, list_url, item_count)
-            self._sharepoint_health = SHAREPOINT_HEALTH_OK
-        except SharePointAccessError as e:
-            await self._note_sharepoint_refusal(e)
-        except Exception as e:
-            self.logger.warning(
-                f"⚠️ Could not read which items of drive {drive_id} inherit their access; this run, its items "
-                f"keep the access list OneDrive reports for each: {e}"
-            )
-            if isinstance(e, SharePointRestError) and e.status_code == HTTPStatus.FORBIDDEN:
-                if self._sharepoint_health != SHAREPOINT_HEALTH_OK:
-                    self._sharepoint_health = SHAREPOINT_HEALTH_FORBIDDEN
-                await self._notify_sharepoint_permission_missing()
-        self._drive_scopes[drive_id] = scope
-        return scope
 
     async def _collect_action_items(self) -> None:
         """Set what needs the admin's attention after this run, which the runner stores with its outcome.
@@ -828,49 +775,6 @@ class OneDriveConnector(BaseConnector):
             recipient_user_ids=[self.created_by],
         )
 
-    async def _inheritance(
-        self, drive_id: str | None, unique_id: str | None, *, is_root: bool, item_id: str | None
-    ) -> bool | None:
-        """Whether SharePoint says an item takes its parent folder's access; None when that can't be told now.
-
-        The root, and an item with no SharePoint id, never inherit: there is nothing to ask.
-        """
-        if is_root or not drive_id or unique_id is None:
-            return False
-        scope = await self._get_drive_scope(drive_id)
-        if scope is None:
-            return None
-        try:
-            inherits = not await scope.has_unique_permissions(unique_id)
-        except SharePointAccessError as e:
-            await self._note_sharepoint_refusal(e)
-            self._drive_scopes[drive_id] = None
-            return None
-        except Exception as e:
-            if not scope.unreadable:
-                # One item SharePoint can't answer for (deleted since, say) keeps its own access list.
-                self.logger.warning(f"⚠️ Could not read whether item {unique_id} of drive {drive_id} inherits its access: {e}")
-            elif drive_id not in self._unreadable_drives_logged:
-                self._unreadable_drives_logged.add(drive_id)
-                self.logger.warning(
-                    f"⚠️ Could not read which items of drive {drive_id} inherit their access; for the rest of "
-                    f"this run, its items keep the access list OneDrive reports for each: {e}"
-                )
-            return None
-        if inherits and item_id is not None and scope.read_in_full:
-            self._inheriting_from_full_read.setdefault(drive_id, {})[unique_id] = item_id
-        return inherits
-
-    async def _inherits(
-        self, drive_id: str | None, unique_id: str | None, *, is_root: bool, item_id: str | None
-    ) -> bool:
-        """``_inheritance``, with an unknown answer taken as "keeps its own access list" and queued to be asked again."""
-        inherits = await self._inheritance(drive_id, unique_id, is_root=is_root, item_id=item_id)
-        if inherits is None:
-            self._queue_unknown_inheritance(drive_id, item_id)
-            return False
-        return inherits
-
     def _queue_unknown_inheritance(self, drive_id: str | None, item_id: str | None) -> None:
         if not (drive_id and item_id):
             return
@@ -878,17 +782,6 @@ class OneDriveConnector(BaseConnector):
         # One past the limit is enough to tell the drive needs a full rewrite instead.
         if len(unknown) <= MAX_RECHECK_ITEMS:
             unknown.add(item_id)
-
-    async def _inherits_parent_access(self, item: DriveItem) -> bool | None:
-        """``_inheritance`` for a drive item: None when SharePoint couldn't say (it is then queued to ask again)."""
-        parent = item.parent_reference
-        drive_id = parent.drive_id if parent else None
-        unique_id = drive_item_unique_id(item)
-        is_root = getattr(item, 'root', None) is not None or not (parent and parent.id)
-        inherits = await self._inheritance(drive_id, unique_id, is_root=is_root, item_id=item.id)
-        if inherits is None:
-            self._queue_unknown_inheritance(drive_id, item.id)
-        return inherits
 
     async def _process_delta_item(
         self,
@@ -1015,9 +908,21 @@ class OneDriveConnector(BaseConnector):
                 crc32_hash=item.file.hashes.crc32_hash if item.file and item.file.hashes else None,
                 sha1_hash=item.file.hashes.sha1_hash if item.file and item.file.hashes else None,
                 sha256_hash=item.file.hashes.sha256_hash if item.file and item.file.hashes else None,
+                authored_by=source_person(item.created_by),
+                last_modified_by=source_person(item.last_modified_by),
             )
             if file_record.is_file and file_record.extension is None:
                 return None
+            held = held_metadata(existing_record)
+            fields = await self._metadata_reader().fields_for(
+                item.parent_reference.drive_id if item.parent_reference else "",
+                item.id,
+                held,
+                changed=file_record.is_file and (is_new or metadata_changed or content_changed),
+            )
+            if apply_source_metadata(file_record, existing_record, fields):
+                is_updated = True
+                metadata_changed = True
 
             permission_failure = None
             # An item that inherits has no grants of its own: Graph would list its parent's.
@@ -1112,70 +1017,17 @@ class OneDriveConnector(BaseConnector):
 
         except DrivePageIncompleteError:
             raise
+        except LicenceGateUnreadable as e:
+            # Not dropped with the page saved past it: the page is read again, or the run stops.
+            if hold_page_on_incomplete_walk:
+                raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
+            raise
         except Exception as ex:
             self.logger.error(f"❌ Error processing delta item {item.id}: {ex}", exc_info=True)
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
             self._queue_unknown_inheritance(item.parent_reference.drive_id if item.parent_reference else None, item.id)
+            await self._keep_stored_item(getattr(item, "id", None))
             return None
-
-    async def _convert_to_permissions(self, msgraph_permissions: List) -> List[Permission]:
-        """
-        Convert Microsoft Graph permissions to our Permission model.
-        Handles both user and group permissions.
-        """
-        permissions = []
-
-        for perm in msgraph_permissions:
-            try:
-                # Handle user permissions
-                if hasattr(perm, 'granted_to_v2') and perm.granted_to_v2:
-                    if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user:
-                        user = perm.granted_to_v2.user
-                        permissions.append(Permission(
-                            external_id=user.id,
-                            email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                            type=map_msgraph_roles_to_permission_type(perm.roles),
-                            entity_type=EntityType.USER
-                        ))
-                    if hasattr(perm.granted_to_v2, 'group') and perm.granted_to_v2.group:
-                        group = perm.granted_to_v2.group
-                        permissions.append(Permission(
-                            external_id=group.id,
-                            email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                            type=map_msgraph_roles_to_permission_type(perm.roles),
-                            entity_type=EntityType.GROUP
-                        ))
-
-
-                # Handle group permissions
-                if hasattr(perm, 'granted_to_identities_v2') and perm.granted_to_identities_v2:
-                    for identity in perm.granted_to_identities_v2:
-                        if hasattr(identity, 'group') and identity.group:
-                            group = identity.group
-                            permissions.append(Permission(
-                                external_id=group.id,
-                                email=group.additional_data.get("email", None) if hasattr(group, 'additional_data') else None,
-                                type=map_msgraph_roles_to_permission_type(perm.roles),
-                                entity_type=EntityType.GROUP
-                            ))
-                        elif hasattr(identity, 'user') and identity.user:
-                            user = identity.user
-                            permissions.append(Permission(
-                                external_id=user.id,
-                                email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                                type=map_msgraph_roles_to_permission_type(perm.roles),
-                                entity_type=EntityType.USER
-                            ))
-
-                # A link grants only the identities Graph lists on it. An organization or
-                # anonymous link opens the item only to the people who redeem it, and Graph
-                # does not list them, so they get no grant here: under-shared, never over-shared.
-
-            except Exception as e:
-                self.logger.error(f"❌ Error converting permission: {e}", exc_info=True)
-                continue
-
-        return permissions
 
     def _permissions_equal(self, old_perms: List[Permission], new_perms: List[Permission]) -> bool:
         """
@@ -1331,133 +1183,12 @@ class OneDriveConnector(BaseConnector):
                 # Allow other tasks to run
                 await asyncio.sleep(0)
 
-            except DrivePageIncompleteError:
+            except (DrivePageIncompleteError, LicenceGateUnreadable):
                 raise
             except Exception as e:
                 self.logger.error(f"❌ Error processing item in generator: {e}", exc_info=True)
+                await self._keep_stored_item(getattr(item, "id", None))
                 continue
-
-    async def _update_folder_children_permissions(
-        self,
-        drive_id: str,
-        folder_id: str,
-        inherited_permissions: Optional[List[Permission]] = None,
-        walk: Optional[_FolderWalk] = None,
-    ) -> _FolderWalk:
-        """
-        Recursively update permissions for all children of a folder.
-
-        Args:
-            drive_id: The drive ID
-            folder_id: The folder ID whose children need permission updates
-            inherited_permissions: The permissions to apply to children
-            walk: Collects the items that could not be updated, across the recursion
-
-        Returns:
-            The items whose access could not be read or saved, and the folders whose
-            children could not be listed.
-        """
-        walk = walk if walk is not None else _FolderWalk()
-        try:
-            children = await self.msgraph_client.list_folder_children(drive_id, folder_id, raise_on_error=True)
-        except Exception as ex:
-            failure = _read_failure(f"children of folder {folder_id}", ex)
-            self.logger.error(f"Error updating folder children permissions: {failure}", exc_info=True)
-            walk.unlisted_folders.append(folder_id)
-            walk.temporary = walk.temporary or not failure.permanent
-            return walk
-
-        for child in children:
-            try:
-                child_inheritance = await self._inherits_parent_access(child)
-                child_inherits = child_inheritance is True
-                child_permissions = []
-                if not child_inherits:
-                    try:
-                        child_permissions = await self.msgraph_client.get_file_permission(
-                            drive_id,
-                            child.id,
-                            raise_on_error=True,
-                        )
-                    except Exception as read_error:
-                        failure = _read_failure(f"permissions of child item {child.id}", read_error)
-                        self.logger.warning(str(failure))
-                        walk.unread_items.append(child.id)
-                        walk.temporary = walk.temporary or not failure.permanent
-                        child_permissions = None
-
-                existing_child_record = await self.data_entities_processor.get_record_by_external_id(
-                    self.connector_id, child.id
-                )
-
-                if child_permissions is None and child_inheritance is False and self.scope_reader and existing_child_record:
-                    # A stored inherit edge on an item SharePoint calls unique would pass the folder's
-                    # new sharing on to it; dropped, its stored grants alone stand until it can be read.
-                    existing_child_record.inherit_permissions = False
-                    await self.data_entities_processor.on_record_metadata_update(existing_child_record)
-                    if child.id:
-                        walk.hidden_items.append(child.id)
-
-                if child_permissions is not None and existing_child_record:
-                    converted_permissions = await self._convert_to_permissions(child_permissions)
-                    existing_child_record.inherit_permissions = child_inherits
-                    existing_child_record.rewrite_permissions = True
-                    await self.data_entities_processor.on_updated_record_permissions(
-                        record=existing_child_record,
-                        permissions=converted_permissions
-                    )
-                    self.logger.info(f"Updated permissions for child item {child.id}")
-
-                # If this child is also a folder, recurse
-                if child.folder is not None:
-                    await self._update_folder_children_permissions(drive_id=drive_id, folder_id=child.id, walk=walk)
-
-            except Exception as child_ex:
-                self.logger.error(f"Error updating child {child.id}: {child_ex}", exc_info=True)
-                if child.id not in walk.unread_items:
-                    walk.unread_items.append(child.id)
-                walk.temporary = True
-
-        return walk
-
-    async def _settle_unread_children(
-        self, walk: _FolderWalk, folder_id: str, folder_permissions: list[Permission], *, unshared: bool
-    ) -> None:
-        """Decide what items whose access couldn't be read keep once the folder is saved.
-
-        After a share, their stored access is kept: it can only be narrower than the
-        folder's. After an unshare, keeping it could leave the old share in place, and
-        stored grants don't record whether they came from the folder, so those items
-        are given the folder's current access instead. That drops any sharing of
-        their own too, until the item changes or is reindexed.
-        """
-        records: list[Record] = []
-        for external_id in walk.unread_items:
-            record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id)
-            if record:
-                records.append(record)
-        for unlisted_folder in walk.unlisted_folders:
-            records.extend(await self._stored_descendants(unlisted_folder))
-        # Whether these inherit wasn't read either; asked again, so none keeps an access it shouldn't.
-        for record in records:
-            self._queue_unknown_inheritance(record.external_record_group_id, record.external_record_id)
-
-        if not unshared:
-            self.logger.error(
-                f"❌ Folder {folder_id} was shared, but the access of {walk.unread_items + walk.unlisted_folders} "
-                "could not be read; they keep their stored access. Reindex them to pick up the new sharing."
-            )
-            return
-
-        for record in records:
-            record.inherit_permissions = False
-            record.rewrite_permissions = True
-            await self.data_entities_processor.on_updated_record_permissions(record, list(folder_permissions))
-        self.logger.error(
-            f"❌ Folder {folder_id} was unshared, but the access of {[r.external_record_id for r in records]} could not be "
-            "read; they now have the folder's current access, which also drops any sharing of their own. "
-            "Reindex them to restore that."
-        )
 
     async def _stored_descendants(self, folder_id: str) -> list[Record]:
         # get_records_by_parent returns base Records, which carry no is_file, so every
@@ -1517,503 +1248,8 @@ class OneDriveConnector(BaseConnector):
                 self._queue_unknown_inheritance(
                     record_update.record.external_record_group_id, record_update.record.external_record_id
                 )
-
-    async def _sync_user_groups(self) -> None:
-        """
-        Unified user group synchronization.
-        - First sync: Uses standard /groups API for clean current state
-        - Subsequent syncs: Uses Graph Delta API for incremental changes
-        """
-        try:
-            sync_point_key = generate_record_sync_point_key(
-                SyncDataPointType.GROUPS.value,
-                "organization",
-                self.data_entities_processor.org_id
-            )
-            sync_point = await self.user_group_sync_point.read_sync_point(sync_point_key)
-            if sync_point and sync_point.get('pendingGroupDeletes'):
-                await self._retry_pending_group_deletes(sync_point['pendingGroupDeletes'], sync_point_key)
-
-            # A run stopped mid-delta leaves only nextLink; resuming there keeps the
-            # group deletions on the remaining pages, which a full sync would not see.
-            delta_link = (sync_point.get('deltaLink') or sync_point.get('nextLink')) if sync_point else None
-
-            if delta_link is None:
-                self.logger.info("No sync point found, performing initial full sync...")
-
-                # IMPORTANT: Get delta link BEFORE full sync to avoid missing changes
-                # that occur during the sync
-                delta_link = await self._get_initial_delta_link()
-
-                all_groups_read = await self._perform_initial_full_sync()
-
-                # The link is saved even when some groups could not be read: only a delta
-                # from before the full sync reports groups deleted since. The marker makes
-                # the next run read every group again before applying it.
-                if delta_link:
-                    await self.user_group_sync_point.update_sync_point(
-                        sync_point_key,
-                        {
-                            "nextLink": None,
-                            "deltaLink": delta_link,
-                            "fullSyncIncomplete": not all_groups_read,
-                            "fullSyncAttempts": 0 if all_groups_read else 1,
-                        }
-                    )
-                    self.logger.info("Initial sync completed and delta link saved for future syncs")
-                else:
-                    self.logger.warning("Initial sync completed but no delta link was obtained")
-                if not all_groups_read:
-                    self.logger.warning("Some groups could not be read; the next run will read every group again")
-            elif sync_point.get('fullSyncIncomplete'):
-                self.logger.info("Previous full group sync was incomplete, reading every group again...")
-                all_groups_read = await self._perform_initial_full_sync()
-                attempts = int(sync_point.get('fullSyncAttempts') or 1) + 1
-                if all_groups_read:
-                    await self.user_group_sync_point.update_sync_point(
-                        sync_point_key, {"fullSyncIncomplete": False, "fullSyncAttempts": 0}
-                    )
-                elif attempts >= MAX_PAGE_ATTEMPTS:
-                    self.logger.error(
-                        f"❌ Some groups still could not be read after {attempts} full group syncs; "
-                        "they keep their stored members and are read again when they next change"
-                    )
-                    await self.user_group_sync_point.update_sync_point(
-                        sync_point_key, {"fullSyncIncomplete": False, "fullSyncAttempts": 0}
-                    )
-                else:
-                    await self.user_group_sync_point.update_sync_point(sync_point_key, {"fullSyncAttempts": attempts})
-                # Run after the marker is settled: a group the delta gives up on sets it
-                # again, and that must not be cleared by this full sync's outcome.
-                await self._perform_delta_sync(delta_link, sync_point_key)
-            else:
-                self.logger.info("Sync point found, performing incremental delta sync...")
-                await self._perform_delta_sync(delta_link, sync_point_key)
-
-        except ODataError as e:
-            self.logger.error(f"❌ Error in user group sync: {e}", exc_info=True)
-            error_code = (e.error.code or "") if e.error else ""
-            if error_code == "Authorization_RequestDenied" or e.response_status_code == 403:
-                await self.notify(
-                    type=NotificationType.CONNECTOR_AUTH_ERROR,
-                    severity=NotificationSeverity.ERROR,
-                    title="User group sync failed",
-                    message="Please check your authentication credentials are correct and has Group.Read.All API permission.",
-                    payload={
-                        "connector_id": self.connector_id,
-                        "connector_name": self.connector_name.value,
-                        "connector_scope": self.scope,
-                    },
-                    recipient_user_ids=[self.created_by],
-                )
-            raise
-        except Exception as e:
-            self.logger.error(f"❌ Error in user group sync: {e}", exc_info=True)
-            raise
-
-
-    async def _get_initial_delta_link(self) -> Optional[str]:
-        """
-        Consumes the delta API to obtain a deltaLink checkpoint.
-        Called BEFORE initial full sync to ensure no changes are missed.
-
-        Returns:
-            The deltaLink string, or None if unable to obtain one.
-        """
-        self.logger.info("Obtaining delta link checkpoint before full sync...")
-
-        url = "https://graph.microsoft.com/v1.0/groups/delta"
-
-        try:
-            while True:
-                result = await self.msgraph_client.get_groups_delta_response(url)
-
-                # We ignore the data - just consuming to get the deltaLink
-                groups_count = len(result.get('groups', []))
-                self.logger.debug(f"Delta initialization: skipping page with {groups_count} groups")
-
-                if result.get('next_link'):
-                    url = result.get('next_link')
-                elif result.get('delta_link'):
-                    self.logger.info("Delta link obtained successfully")
-                    return result.get('delta_link')
-                else:
-                    self.logger.warning("Delta initialization: no next_link or delta_link received")
-                    return None
-        except Exception as e:
-            self.logger.error(f"❌ Error obtaining initial delta link: {e}", exc_info=True)
-            return None
-
-
-    async def _perform_initial_full_sync(self) -> bool:
-        """
-        Performs initial full sync using the standard /groups API.
-        Gets current state of all groups and their members.
-
-        Returns:
-            True if every group and its members were read.
-        """
-        self.logger.info("Starting initial full user group synchronization")
-
-        groups = await self.msgraph_client.get_all_user_groups()
-
-        # Process all groups concurrently using asyncio.gather
-        results = await asyncio.gather(
-            *[self._process_single_group(group) for group in groups],
-            return_exceptions=True
-        )
-
-        group_with_members = []
-        all_groups_read = True
-        for result in results:
-            if isinstance(result, GraphReadFailedError) and result.permanent:
-                self.logger.warning(f"Skipping group: {result}; it keeps its stored members")
-            elif isinstance(result, Exception):
-                self.logger.error(f"❌ Error processing group: {result}", exc_info=True)
-                all_groups_read = False
-            elif result is None:
-                all_groups_read = False
-            else:
-                group_with_members.append(result)
-
-        if group_with_members:
-            await self.data_entities_processor.on_new_user_groups(group_with_members)
-
-        self.logger.info(f"Initial full sync completed: processed {len(groups)} user groups")
-        return all_groups_read
-
-    async def _process_single_group(self, group) -> Optional[Tuple[AppUserGroup, List[AppUser]]]:
-        """
-        Processes a single group and returns a tuple of (user_group, app_users).
-        Returns None if processing fails. A permanent member-read failure is raised
-        instead, so the full sync can skip the group without counting it as incomplete.
-        """
-        try:
-            app_users = await self._collect_group_users(group)
-            return (self._to_app_user_group(group), app_users)
-
-        except GraphReadFailedError as e:
-            if e.permanent:
-                raise
-            self.logger.error(f"❌ Error processing group {group.display_name}: {e}")
-            return None
-        except Exception as e:
-            self.logger.error(f"❌ Error processing group {group.display_name}: {e}", exc_info=True)
-            return None
-
-    def _to_app_user_group(self, group: Group) -> AppUserGroup:
-        return AppUserGroup(
-            source_user_group_id=group.id,
-            app_name=self.connector_name,
-            connector_id=self.connector_id,
-            name=group.display_name,
-            description=group.description,
-            source_created_at=group.created_date_time.timestamp() if group.created_date_time else get_epoch_timestamp_in_ms(),
-        )
-
-    async def _collect_group_users(self, group: Group) -> list[AppUser]:
-        """
-        Users in a group, including those of nested groups (one level deep).
-
-        Supported member types:
-        - User: Added directly
-        - Group (nested): Fetch its users and add them (only one level deep)
-        - Device, Service Principal, Org Contact: Ignored
-
-        Raises GraphReadFailedError when the group's members, or a nested group's,
-        can't be read: saving a partial list would replace the group's stored members.
-        """
-        try:
-            members = await self.msgraph_client.get_group_members(group.id, raise_on_error=True)
-        except Exception as e:
-            raise _read_failure(f"members of group {group.id}", e) from e
-
-        app_users = []
-        for member in members:
-            odata_type = getattr(member, 'odata_type', None) or (member.additional_data or {}).get('@odata.type', '')
-
-            if '#microsoft.graph.user' in odata_type:
-                app_user = self._create_app_user_from_member(member)
-                if app_user:
-                    app_users.append(app_user)
-            elif '#microsoft.graph.group' in odata_type:
-                app_users.extend(await self._get_users_from_nested_group(member))
-            else:
-                self.logger.debug(f"Skipping member type '{odata_type}' for member {member.id}")
-
-        return app_users
-
-
-    async def _perform_delta_sync(self, url: str, sync_point_key: str) -> None:
-        """
-        Performs incremental sync using the Graph Delta API.
-        Processes only changes since the last sync.
-        """
-
-        if not url:
-            self.logger.warning("No valid URL in sync point, falling back to full delta sync")
-            url = "https://graph.microsoft.com/v1.0/groups/delta"
-
-        self.logger.info("Starting incremental delta sync...")
-
-        while True:
-            result = await self.msgraph_client.get_groups_delta_response(url)
-            groups = result.get('groups', [])
-
-            self.logger.info(f"Fetched delta page with {len(groups)} group changes")
-
-            unapplied: list[str] = []
-            failed_deletes: list[str] = []
-            for group in groups:
-                # Handle group DELETION
-                if hasattr(group, 'additional_data') and group.additional_data and '@removed' in group.additional_data:
-                    self.logger.info(f"[DELTA] 🗑️ REMOVE Group: {group.id}")
-                    success = await self.handle_delete_group(group.id)
-                    if not success:
-                        self.logger.error(f"❌ Error handling group delete for {group.id}")
-                        unapplied.append(group.id)
-                        failed_deletes.append(group.id)
-                    continue
-
-                # Handle ADD/UPDATE
-                self.logger.info(f"[DELTA] ✅ ADD/UPDATE Group: {getattr(group, 'display_name', 'N/A')} ({group.id})")
-                saved = await self.handle_group_create(group)
-                if saved is False:
-                    self.logger.error(f"❌ Error handling group create for {group.id}")
-                    unapplied.append(group.id)
-                if saved:
-                    # The saved list replaced the group's stored members and already leaves
-                    # out anyone removed here, so there is nothing left to remove.
-                    continue
-
-                # Applied even when the member read above failed: a removal listed here needs
-                # no other read, and is lost for good once the delta link moves past this page.
-                member_changes = (group.additional_data or {}).get('members@delta', [])
-
-                if member_changes:
-                    self.logger.info(f"    -> [DELTA] 👥 Processing {len(member_changes)} member changes for group: {group.id}")
-
-                for member_change in member_changes:
-                    if not await self._process_member_change(group.id, member_change) and group.id not in unapplied:
-                        unapplied.append(group.id)
-
-            # Graph won't send this page again once the link moves past it, so a group
-            # that couldn't be applied would lose its changes for good. A page is held
-            # for a bounded number of runs so one broken group can't freeze group sync.
-            if unapplied:
-                stored = await self.user_group_sync_point.read_sync_point(sync_point_key)
-                attempts = _held_page_attempts(stored, url) + 1
-                if attempts < MAX_PAGE_ATTEMPTS:
-                    await self.user_group_sync_point.update_sync_point(
-                        sync_point_key, {"heldPage": url, "heldPageAttempts": attempts}
-                    )
-                    self.logger.warning(
-                        f"Groups {unapplied} could not be applied; this page will be read again next run "
-                        f"(attempt {attempts} of {MAX_PAGE_ATTEMPTS})"
-                    )
-                    break
-                self.logger.error(
-                    f"❌ Groups {unapplied} still could not be applied after {attempts} attempts; "
-                    "skipping them so group sync can continue. They keep their stored members, less any "
-                    "removals listed on this page"
-                )
-                # The page moves on without these groups' member changes; a full group
-                # sync reads their current members again, within its own attempt limit.
-                if any(group_id not in failed_deletes for group_id in unapplied):
-                    await self.user_group_sync_point.update_sync_point(
-                        sync_point_key, {"fullSyncIncomplete": True, "fullSyncAttempts": 1}
-                    )
-                # Graph reports a deletion once. Queue it so every later run tries it again,
-                # rather than leaving the deleted group's members with its access.
-                still_failing = [g for g in failed_deletes if not await self.handle_delete_group(g)]
-                if still_failing:
-                    queued = sorted(set(stored.get('pendingGroupDeletes') or []) | set(still_failing))
-                    await self.user_group_sync_point.update_sync_point(sync_point_key, {"pendingGroupDeletes": queued})
-                    self.logger.error(
-                        f"❌ Deleted groups {still_failing} could not be removed; their members keep the group's access "
-                        "until a later run removes them"
-                    )
-
-            # Handle pagination and completion
-            if result.get('next_link'):
-                url = result.get('next_link')
-                await self.user_group_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"nextLink": url, "deltaLink": None, "heldPage": None, "heldPageAttempts": 0}
-                )
-            elif result.get('delta_link'):
-                await self.user_group_sync_point.update_sync_point(
-                    sync_point_key,
-                    {"nextLink": None, "deltaLink": result.get('delta_link'), "heldPage": None, "heldPageAttempts": 0}
-                )
-                self.logger.info("Delta sync completed, delta link saved for next run")
-                break
-            else:
-                self.logger.warning("Received response with neither next_link nor delta_link")
-                break
-
-
-    async def _retry_pending_group_deletes(self, pending: list[str], sync_point_key: str) -> None:
-        remaining = [group_id for group_id in pending if not await self.handle_delete_group(group_id)]
-        await self.user_group_sync_point.update_sync_point(sync_point_key, {"pendingGroupDeletes": remaining})
-        if remaining:
-            self.logger.error(f"❌ Deleted groups {remaining} still could not be removed; will try again next run")
-        else:
-            self.logger.info(f"Removed previously failed group deletions: {pending}")
-
-    async def _process_member_change(self, group_id: str, member_change: dict) -> bool:
-        """
-        Processes a single member change from the delta response.
-
-        Returns False when a removal could not be applied. Additions need no work
-        here: the group's full member list is saved separately.
-        """
-        if '@removed' not in member_change:
-            return True
-
-        user_id = member_change.get('id')
-        email = await self.msgraph_client.get_user_email(user_id)
-
-        if not email:
-            self.logger.error(f"❌ Could not look up member {user_id} to remove from group {group_id}")
-            return False
-
-        self.logger.info(f"    -> [DELTA] 👤⛔ REMOVING member: {email} ({user_id}) from group {group_id}")
-        try:
-            success = await self.data_entities_processor.on_user_group_member_removed(
-                external_group_id=group_id,
-                user_email=email,
-                connector_id=self.connector_id
-            )
-        except Exception as e:
-            # Reported as not applied rather than raised, so the rest of the page is
-            # still applied and the caller holds the page for this group.
-            self.logger.error(f"❌ Error removing member {email} from group {group_id}: {e}", exc_info=True)
-            return False
-        if not success:
-            self.logger.error(f"❌ Error removing member {email} from group {group_id}")
-        return bool(success)
-
-    async def handle_group_create(self, group: Group) -> bool | None:
-        """
-        Handles the creation or update of a single user group.
-        Fetches members and sends to data processor.
-
-        Returns:
-            True once the group's current members are saved. None when they can never
-            be read (403/404): the group keeps its stored members and counts as handled.
-            False if the change should be tried again later.
-        """
-        try:
-            await self._save_group(group)
-            return True
-
-        except GraphReadFailedError as e:
-            if e.permanent:
-                self.logger.warning(f"Skipping group {group.id}: {e}; it keeps its stored members")
-                return None
-            self.logger.error(f"❌ Error handling group create for {group.id}: {e}")
-            return False
-        except Exception as e:
-            self.logger.error(f"❌ Error handling group create for {getattr(group, 'id', 'unknown')}: {e}", exc_info=True)
-            return False
-
-    async def _save_group(self, group: Group) -> None:
-        """Read a group's members and save it. Raises GraphReadFailedError if they can't be read."""
-        app_users = await self._collect_group_users(group)
-        await self.data_entities_processor.on_new_user_groups([(self._to_app_user_group(group), app_users)])
-        self.logger.info(f"Processed group creation/update for: {group.display_name} with {len(app_users)} user members")
-
-
-    async def _get_users_from_nested_group(self, nested_group) -> List[AppUser]:
-        """
-        Fetches users from a nested group (one level deep only).
-
-        Args:
-            nested_group: A group member object from Microsoft Graph API
-
-        Returns:
-            List of AppUser entities from the nested group
-
-        Raises:
-            GraphReadFailedError: if the nested group's members can't be read
-        """
-        nested_group_name = getattr(nested_group, 'display_name', nested_group.id)
-        self.logger.info(f"Processing nested group member: {nested_group_name}")
-
-        try:
-            nested_members = await self.msgraph_client.get_group_members(nested_group.id, raise_on_error=True)
-        except Exception as e:
-            raise _read_failure(f"members of nested group {nested_group_name}", e) from e
-
-        app_users = []
-        for nested_member in nested_members:
-            nested_odata_type = getattr(nested_member, 'odata_type', None) or (nested_member.additional_data or {}).get('@odata.type', '')
-
-            if '#microsoft.graph.user' in nested_odata_type:
-                app_user = self._create_app_user_from_member(nested_member)
-                if app_user:
-                    app_users.append(app_user)
-            else:
-                self.logger.debug(f"Skipping non-user member '{nested_odata_type}' in nested group {nested_group_name}")
-
-        return app_users
-
-
-    def _create_app_user_from_member(self, member) -> Optional[AppUser]:
-        """
-        Helper method to create an AppUser from a Graph API user member.
-
-        Args:
-            member: A user object from Microsoft Graph API
-
-        Returns:
-            AppUser if successful, None if user has no valid email
-        """
-        email = getattr(member, 'mail', None) or getattr(member, 'user_principal_name', None)
-
-        if not email:
-            self.logger.warning(f"User {member.id} has no email or user_principal_name, skipping")
-            return None
-
-        return AppUser(
-            app_name=self.connector_name,
-            source_user_id=member.id,
-            email=email,
-            full_name=getattr(member, 'display_name', None),
-            source_created_at=member.created_date_time.timestamp() if hasattr(member, 'created_date_time') and member.created_date_time else get_epoch_timestamp_in_ms(),
-            connector_id=self.connector_id,
-        )
-
-    async def handle_delete_group(self, group_id: str) -> bool:
-        """
-        Handles the deletion of a single user group.
-        Calls the data processor to remove it from the database.
-
-        Args:
-            group_id: The external ID of the group to be deleted.
-
-        Returns:
-            True if group deletion was successful, False otherwise.
-        """
-        try:
-            self.logger.info(f"Handling group deletion for: {group_id}")
-
-            # Call the data entities processor to handle the deletion logic
-            success = await self.data_entities_processor.on_user_group_deleted(
-                external_group_id=group_id,
-                connector_id=self.connector_id
-            )
-
-            if not success:
-                self.logger.error(f"❌ Error handling group delete for {group_id}")
-                return False
-
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error handling group delete for {group_id}: {e}", exc_info=True)
-            return False
+                if record_update.record.id:
+                    self._keep_stored_record(record_update.record.id)
 
     async def _run_sync_with_yield(self, user_id: str) -> None:
         """
@@ -2035,6 +1271,7 @@ class OneDriveConnector(BaseConnector):
 
             # Create RecordGroup if sync_point doesn't exist (first sync)
             if not sync_point:
+                drive = None
                 try:
                     # Get user drive information
                     drive = await self.msgraph_client.get_user_drive(user_id)
@@ -2072,9 +1309,11 @@ class OneDriveConnector(BaseConnector):
                         self.logger.info(f"Created RecordGroup for user {user_id} with drive ID {drive.id}")
                     else:
                         self.logger.warning(f"Could not fetch user info for {user_id}, skipping RecordGroup creation")
+                        await self._keep_stored_record_group(getattr(drive, "id", None))
                 except Exception as e:
                     self.logger.error(f"Error creating RecordGroup for user {user_id}: {e}", exc_info=True)
                     # Continue with sync even if RecordGroup creation fails
+                    await self._keep_stored_record_group(getattr(drive, "id", None) or self._user_drive_ids.get(user_id))
 
             url = sync_point.get('deltaLink') or sync_point.get('nextLink') if sync_point else None
             enumerates_drive = not url
@@ -2088,6 +1327,8 @@ class OneDriveConnector(BaseConnector):
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, {"sharingChanges": True})
 
             drive_id = await self._user_drive_id(user_id)
+            if drive_id:
+                self._drives_read[drive_id] = user_id
             permission_state: dict[str, Any] = {}
             if drive_id:
                 try:
@@ -2281,8 +1522,11 @@ class OneDriveConnector(BaseConnector):
 
         A drive whose stored records were written without SharePoint's answer (synced
         before a certificate was added) is enumerated once more, which rewrites every
-        record knowing whether it inherits.
+        record knowing whether it inherits. Not while it reads no access (``_copies_no_source_access``): what such a
+        run wrote says nothing about inheritance, and a full sync with a key starts the drive over.
         """
+        if await self._copies_no_source_access():
+            return
         permission_key = _drive_permissions_key(drive_id)
         if permission_state.get("enumerating") and not permission_state.get("migrationNextLink"):
             # A first sync, or a rewrite whose last step failed, has read every item; those it
@@ -2425,106 +1669,11 @@ class OneDriveConnector(BaseConnector):
         await self.drive_delta_sync_point.update_sync_point(key, {"recheck": recheck})
         permission_state["recheck"] = recheck
 
-    async def _reevaluate_item_access(self, drive_id: str, item_ids: list[str]) -> list[str]:
-        """Read again whether stored items inherit, and rewrite their access; returns those still unknown."""
-        remaining: list[str] = []
-        for item_id in item_ids:
-            record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, item_id)
-            if not record:
-                continue
-            unique_id = etag_unique_id(record.external_revision_id)
-            inherits = await self._inheritance(
-                drive_id, unique_id, is_root=record.parent_external_record_id is None, item_id=None
-            )
-            if inherits is None:
-                remaining.append(item_id)
-                continue
-            try:
-                await self._write_known_access(record, drive_id, inherits=inherits)
-            except Exception as ex:
-                self.logger.warning(f"Access of item {item_id} still could not be read or saved: {ex}")
-                remaining.append(item_id)
-        return remaining
-
-    async def _write_known_access(self, record: Record, drive_id: str, *, inherits: bool) -> None:
-        """Rewrite a stored record's access once SharePoint has said whether it inherits."""
-        grants: list[Permission] = []
-        if not inherits:
-            grants = await self._convert_to_permissions(
-                await self.msgraph_client.get_file_permission(drive_id, record.external_record_id, raise_on_error=True)
-            )
-        record.inherit_permissions = inherits
-        record.rewrite_permissions = True
-        await self.data_entities_processor.on_updated_record_permissions(record, grants)
-
-    async def _verify_scanned_inheritance(self, drive_id: str) -> None:
-        """Read the drive's list again and correct items that broke inheritance after the first read.
-
-        Answers from a full read can be minutes old by the time an item is written,
-        and the delta link has moved past the change, so an item that became unique in
-        between would otherwise keep its folder's access until it next changes.
-        """
-        decided = self._inheriting_from_full_read.pop(drive_id, {})
-        if not decided:
-            return
-        scope = self._drive_scopes.get(drive_id)
-        if scope is None:
-            # SharePoint stopped answering after the full read: those answers are checked next run.
-            for item_id in decided.values():
-                self._queue_unknown_inheritance(drive_id, item_id)
-            return
-        try:
-            changed = await scope.changed_to_unique_since_read(set(decided))
-        except Exception as e:
-            self.logger.warning(
-                f"⚠️ Could not check OneDrive {drive_id} again for items that broke inheritance during this run; "
-                f"they are read one by one: {e}"
-            )
-            for item_id in decided.values():
-                self._queue_unknown_inheritance(drive_id, item_id)
-            return
-        if not changed:
-            return
-        # Asked one by one from here: the full read is what went stale.
-        self._drive_scopes.pop(drive_id, None)
-        changed_items = [decided[unique_id] for unique_id in changed]
-        try:
-            remaining = await self._reevaluate_item_access(drive_id, changed_items)
-        except Exception as e:
-            self.logger.warning(f"⚠️ Could not rewrite items of OneDrive {drive_id} that broke inheritance; queued: {e}")
-            remaining = changed_items
-        for item_id in remaining:
-            self._queue_unknown_inheritance(drive_id, item_id)
-
     def _forget_drive_scope(self, drive_id: str) -> None:
         """Drop what SharePoint said about a drive; full-read answers not yet checked are queued instead."""
         self._drive_scopes.pop(drive_id, None)
         for item_id in self._inheriting_from_full_read.pop(drive_id, {}).values():
             self._queue_unknown_inheritance(drive_id, item_id)
-
-    async def _retry_pending_access_reads(self, pending: list[str], sync_point_key: str) -> list[str]:
-        """Read again the access of items saved while it couldn't be read; returns those still unread."""
-        remaining = []
-        for item_id in pending:
-            record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, item_id)
-            # Deleted, or its page never committed; a replay of that page queues it again.
-            if not record:
-                continue
-            try:
-                inherits = await self._inherits(
-                    record.external_record_group_id,
-                    etag_unique_id(record.external_revision_id),
-                    is_root=record.parent_external_record_id is None,
-                    item_id=item_id,
-                )
-                await self._write_known_access(record, record.external_record_group_id, inherits=inherits)
-            except Exception as ex:
-                self.logger.warning(f"Access of item {item_id} still could not be read or saved: {ex}")
-                remaining.append(item_id)
-        await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"pendingAccessReads": remaining})
-        if remaining:
-            self.logger.error(f"❌ The access of {remaining} still could not be read; they are tried again next run")
-        return remaining
 
     async def _process_users_in_batches(self, users: List[AppUser]) -> None:
         """
@@ -2534,7 +1683,8 @@ class OneDriveConnector(BaseConnector):
             users: List of users to process
         """
         try:
-            all_active_users = await self.data_entities_processor.get_all_active_users()
+            # A failed read raises: an empty answer would put every user out of scope.
+            all_active_users = await self.data_entities_processor.get_all_active_users(raise_on_error=True)
             active_user_emails = {active_user.email.lower() for active_user in all_active_users}
 
             # Filter users to sync (only active users)
@@ -2544,6 +1694,7 @@ class OneDriveConnector(BaseConnector):
             ]
 
             self.logger.info(f"Found {len(active_users)} active users out of {len(users)} total users")
+            self._drive_owners_in_scope = {user.source_user_id for user in active_users if user.source_user_id}
 
             users_to_sync = []
             failed_users: List[Tuple[str, OneDriveUserStatus]] = []
@@ -2553,12 +1704,15 @@ class OneDriveConnector(BaseConnector):
                 except Exception as e:
                     self.logger.error(f"❌ Error checking OneDrive for user {user.email}, skipping: {e}", exc_info=True)
                     failed_users.append((user.email, OneDriveUserStatus.UNKNOWN_ERROR))
+                    self._unsynced_drive_owners.add(user.source_user_id)
                     continue
 
                 if onedrive_status is OneDriveUserStatus.AVAILABLE:
                     users_to_sync.append(user)
                 else:
                     failed_users.append((user.email, onedrive_status))
+                    if onedrive_status is OneDriveUserStatus.LOCKED:
+                        self._unsynced_drive_owners.add(user.source_user_id)
                     self.logger.info(
                         "Skipping user %s: OneDrive status is %s",
                         user.email,
@@ -2593,7 +1747,23 @@ class OneDriveConnector(BaseConnector):
                     for user in batch
                 ]
 
-                await asyncio.gather(*sync_tasks, return_exceptions=True)
+                results = await asyncio.gather(*sync_tasks, return_exceptions=True)
+                gate_failure: LicenceGateUnreadable | None = None
+                for user, result in zip(batch, results):
+                    if not isinstance(result, BaseException):
+                        continue
+                    # Also when it held its page (a DrivePageIncompleteError raised from it): the page stays held.
+                    cause = result if isinstance(result, LicenceGateUnreadable) else result.__cause__
+                    if isinstance(cause, LicenceGateUnreadable):
+                        gate_failure = cause
+                    drive_id = self._user_drive_ids.get(user.source_user_id)
+                    if drive_id:
+                        await self._keep_stored_drive(drive_id)
+                    else:
+                        self._unsynced_drive_owners.add(user.source_user_id)
+                if gate_failure is not None:
+                    # Its drives kept above; the run fails rather than report a sync whose access limit is unknown.
+                    raise gate_failure
                 await asyncio.sleep(1)
 
             self.logger.info("Completed processing all user batches")
@@ -2601,6 +1771,91 @@ class OneDriveConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Error processing users in batches: {e}")
             raise
+
+    async def _keep_stored_drive(self, drive_id: str) -> None:
+        """Note a drive's stored record group and records as seen by a full sync in progress:
+        the drive was not read through, so what is stored stays and must survive the unlink
+        after it. Soft-deleted records too, so a restored item comes back with its edges. When
+        they cannot be noted, the run is marked incomplete so nothing is unlinked."""
+        try:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+                return
+            await self.data_entities_processor.note_kept_record_group(self.connector_id, drive_id)
+            page_size = 1000
+            after_key: str | None = None
+            while True:
+                page = await self.data_entities_processor.get_records_in_record_group(
+                    self.connector_id, drive_id, page_size, after_key, visibility=RecordVisibility.ALL,
+                )
+                self.data_entities_processor.note_kept_records(self.connector_id, [record.id for record in page])
+                if len(page) < page_size:
+                    return
+                after_key = page[-1].id
+        except Exception as e:
+            self.logger.warning(
+                "Could not keep the stored records of OneDrive %s; the full sync is incomplete: %s",
+                drive_id,
+                type(e).__name__,
+            )
+            self._full_sync_incomplete = True
+
+    async def _keep_stored_record_group(self, drive_id: str | None) -> None:
+        """Note a drive's stored record group that could not be rewritten as seen by a full sync
+        in progress: an empty drive writes no record that would note it."""
+        if not drive_id:
+            return
+        try:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+                await self.data_entities_processor.note_kept_record_group(self.connector_id, drive_id)
+        except Exception as e:
+            self.logger.warning(
+                "Could not keep the stored record group of OneDrive %s; the full sync is incomplete: %s",
+                drive_id,
+                type(e).__name__,
+            )
+            self._full_sync_incomplete = True
+
+    async def _keep_stored_item(self, item_id: str | None) -> None:
+        """Note a stored item that failed to process as seen by a full sync in progress: it is
+        still in the drive. A new item has nothing stored to keep."""
+        if not item_id:
+            return
+        try:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+                return
+            record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, item_id)
+            if record is not None:
+                self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+        except Exception as e:
+            self.logger.warning(
+                "Could not keep the stored record of OneDrive item %s; the full sync is incomplete: %s",
+                item_id,
+                type(e).__name__,
+            )
+            self._full_sync_incomplete = True
+
+    def _keep_stored_record(self, record_id: str) -> None:
+        """Note a stored record whose update failed to save as seen by a full sync in progress."""
+        try:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+                self.data_entities_processor.note_kept_records(self.connector_id, [record_id])
+        except Exception as e:
+            self.logger.warning(
+                "Could not keep stored record %s; the full sync is incomplete: %s", record_id, type(e).__name__,
+            )
+            self._full_sync_incomplete = True
+
+    async def _keep_stored_group(self, group_id: str) -> None:
+        """Note a stored user group whose members could not be read as seen by a full sync in
+        progress: it is still in the directory, so its stored members and grants stay."""
+        try:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+                await self.data_entities_processor.note_kept_user_group(self.connector_id, group_id)
+        except Exception as e:
+            self.logger.warning(
+                "Could not keep stored user group %s; the full sync is incomplete: %s", group_id, type(e).__name__,
+            )
+            self._full_sync_incomplete = True
 
     async def _notify_onedrive_user_failures(
         self,
@@ -2671,13 +1926,176 @@ class OneDriveConnector(BaseConnector):
             self.logger.error("❌ Error checking if user has OneDrive: %s", e)
             raise
     
+    def _cached_drive_owner(self, drive_id: str) -> str:
+        """The user whose drive this run's availability checks resolved to ``drive_id``, or ``""``."""
+        return next((user for user, drive in self._user_drive_ids.items() if drive == drive_id), "")
+
+    def _keeps_unreadable_drive(self, drive_id: str, owner: str) -> bool:
+        """Whether a stored drive that could not be read is kept: when this run could not verify its
+        owner's drives (an active user whose OneDrive was skipped or failed, or any owner while the active
+        users are not read) or cannot tell its owner. A drive of an owner outside the active users is not
+        synced, so it is left unseen, as when it can be read. Without a remembered owner, a drive that is
+        none of the active users' known drives is theirs only if some active user's drive is not known."""
+        scope = self._drive_owners_in_scope
+        if scope is None:
+            return True
+        owner = owner or self._cached_drive_owner(drive_id)
+        if not owner:
+            return any(user not in self._user_drive_ids for user in scope)
+        if owner in self._unsynced_drive_owners:
+            return True
+        return owner in scope and owner not in set(self._drives_read.values())
+
+    async def _remove_deleted_drives(self) -> None:
+        """Remove the OneDrives no user's sync reached this run whose owner was deleted and which Graph no longer has.
+
+        A deleted user's OneDrive is no longer synced, but what it shares stays readable until its retention period
+        ends; then it goes to the recycle bin and "users will no longer be able to access any shared content in the
+        OneDrive" (https://learn.microsoft.com/en-us/sharepoint/retention-and-deletion). Graph answers 404 for a
+        drive that doesn't exist (https://learn.microsoft.com/en-us/graph/api/drive-get), but also, in practice,
+        for one the app can no longer read. So a drive goes only when all of these agree: it answers 404, its owner
+        is gone from the directory (404 on the user: a deleted user is moved to deleted items,
+        https://learn.microsoft.com/en-us/graph/api/user-delete), and a drive synced in this run still answers, so
+        the app can read drives. Anything else keeps the drive, and it is read again on the next run. A drive kept
+        for an error is noted kept for a full sync in progress, unless its owner is outside the active users this
+        run synced: such a drive is left unseen, as when it can be read.
+        """
+        tracker = ContainerTracker(self.drive_delta_sync_point, KNOWN_DRIVES_KEY)
+        owners = {drive_id: owner for drive_id, _, owner in (entry.partition("|") for entry in await tracker.known())}
+        try:
+            # Drives stored before the tracker was kept, or whose tracker a resync deleted, are checked too.
+            stored = await self.data_entities_processor.get_nodes_by_filters(
+                CollectionNames.RECORD_GROUPS.value,
+                {"connectorId": self.connector_id, "groupType": RecordGroupType.DRIVE.value},
+                return_fields=["externalGroupId"],
+                raise_on_error=True,
+            )
+        except Exception as e:
+            self.logger.warning(f"Could not read the stored OneDrives; only the remembered ones are checked: {e}")
+            # The drives to keep cannot be found, and a full sync has already dropped the remembered ones.
+            self._full_sync_incomplete = True
+            stored = []
+        for group in stored:
+            owners.setdefault(group.get("externalGroupId") or "", "")
+        owners.pop("", None)
+        keep = dict(self._drives_read)
+        app_reads_drives: bool | None = None
+        for drive_id in sorted(set(owners) - set(keep)):
+            owner = owners[drive_id]
+            keep[drive_id] = owner
+            try:
+                async with self.msgraph_client.rate_limiter:
+                    drive = await self.msgraph_client.client.drives.by_drive_id(drive_id).get()
+                user = getattr(getattr(drive, "owner", None), "user", None)
+                keep[drive_id] = getattr(user, "id", None) or owner
+                if keep[drive_id] in self._unsynced_drive_owners:
+                    await self._keep_stored_drive(drive_id)
+                continue
+            except Exception as e:
+                if getattr(e, "response_status_code", None) != HTTPStatus.NOT_FOUND:
+                    if self._keeps_unreadable_drive(drive_id, owner):
+                        self.logger.warning(f"Could not read OneDrive {drive_id}; keeping its records this run: {e}")
+                        await self._keep_stored_drive(drive_id)
+                    continue
+            # A full sync drops the remembered owners; the drive ids this run resolved still name them.
+            owner = owner or self._cached_drive_owner(drive_id)
+            if not owner:
+                self.logger.warning(f"OneDrive {drive_id} answers 404 and its owner is not known; keeping its records")
+                continue
+            try:
+                owner_status = await self.msgraph_client.get_user_status(owner)
+            except Exception as e:
+                self.logger.warning(f"Could not read the owner of OneDrive {drive_id}; keeping its records: {e}")
+                await self._keep_stored_drive(drive_id)
+                continue
+            if owner_status != "gone":
+                self.logger.warning(
+                    f"OneDrive {drive_id} answers 404 but its owner is still in the directory; keeping its records "
+                    "(the app may have lost access to it)"
+                )
+                await self._keep_stored_drive(drive_id)
+                continue
+            if app_reads_drives is None:
+                app_reads_drives = await self._app_reads_a_drive()
+            if not app_reads_drives:
+                self.logger.warning(f"No synced OneDrive answers either; keeping OneDrive {drive_id} this run")
+                await self._keep_stored_drive(drive_id)
+                continue
+            self.logger.info(f"OneDrive {drive_id} of a deleted user is gone at the source; removing its records")
+            if await self._delete_drive_records(drive_id):
+                del keep[drive_id]
+        await tracker.remember({f"{drive_id}|{owner}" for drive_id, owner in keep.items()})
+
+    async def _app_reads_a_drive(self) -> bool:
+        """Whether some drive synced in this run answers now: a 404 on another drive is then not the app's own access.
+        False only when every synced drive fails, or none was synced."""
+        for drive_id in sorted(self._drives_read):
+            try:
+                async with self.msgraph_client.rate_limiter:
+                    await self.msgraph_client.client.drives.by_drive_id(drive_id).get()
+                return True
+            except Exception as e:
+                self.logger.warning(f"Synced OneDrive {drive_id} does not answer: {e}")
+        return False
+
+    async def _delete_drive_records(self, drive_id: str) -> bool:
+        """Delete a drive's record group with its records. True once it is gone (also when it already was); False
+        keeps it for the next run."""
+        if await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id):
+            return True
+        if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id) is None:
+            return True
+        self.logger.error(f"Deleting the records of OneDrive {drive_id} failed; it is retried on the next run")
+        return False
+
+    async def _withdraw_unlisted_app_users(self, users: list[AppUser]) -> None:
+        """Take the connector away from stored users (guest accounts included) that the
+        complete user read lists as disabled, and from those it does not list that Microsoft
+        then confirms are gone (a 404 on the user itself) or disabled; a stale listing
+        cannot withdraw anyone, nor can a failed or throttled read of the user. Only called
+        after a complete read; an empty list withdraws nobody (the directory always has
+        users), and so does a failed read of the stored users."""
+        enabled = {u.source_user_id for u in users if u.is_active is not False}
+        if not enabled:
+            return
+        listed = {u.source_user_id for u in users}
+        try:
+            stored = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        except Exception as e:
+            self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
+            return
+        gone = []
+        for u in stored:
+            if not u.source_user_id or u.source_user_id in enabled:
+                continue
+            if u.source_user_id not in listed:
+                try:
+                    if await self.msgraph_client.get_user_status(u.source_user_id) == "present":
+                        continue
+                except Exception as e:
+                    self.logger.error(f"Could not confirm user {u.source_user_id} is gone; keeping the access: {e}")
+                    continue
+            gone.append(u)
+        if gone:
+            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+
     async def _sync_users(self) -> List[AppUser]:
         """
         Syncs OneDrive users.
         """
         try:
             users = await self.msgraph_client.get_all_users()
-            await self.data_entities_processor.on_new_app_users(users)
+            # A disabled account is not saved, so it has no connector access (enabling it
+            # saves the user, and the access, again); its drive is still synced, because
+            # what it shared with others stays visible to them.
+            enabled = [u for u in users if u.is_active is not False]
+            await self.data_entities_processor.on_new_app_users(enabled)
+            if getattr(users, "complete", True):
+                await self._withdraw_unlisted_app_users(users)
+            else:
+                self.logger.warning("User listing is incomplete; no user loses access this run")
+                # The unlisted users' drives are not synced, so a full sync must not unlink them.
+                self._full_sync_incomplete = True
             self.logger.info(f"✅ Successfully synced {len(users)} users")
             return users
         except ODataError as e:
@@ -2782,11 +2200,20 @@ class OneDriveConnector(BaseConnector):
         except Exception as e:
             self.logger.error(f"❌ Error handling webhook notification: {e}")
 
+    def _metadata_reader(self) -> ItemMetadata:
+        """The source metadata reads of this connector's files, through its current Graph client."""
+        reader = getattr(self, "_item_metadata", None)
+        if reader is None:
+            reader = source_metadata().item_metadata(lambda: self.msgraph_client, self.logger)
+            self._item_metadata = reader
+        return reader
+
     async def run_sync(self) -> None:
         """
         Main entry point for the OneDrive connector.
         Implements non-blocking sync with all requested features.
         """
+        self._metadata_reader().new_sync()
         try:
             self.logger.info("Starting OneDrive connector sync")
 
@@ -2795,6 +2222,7 @@ class OneDriveConnector(BaseConnector):
             # scheduled runs that are days apart, causing the HTTP session to timeout
             await self._reinitialize_credential_if_needed()
             self.onedrive_users_synced = 0
+            self._full_sync_incomplete = False
             self._reset_permission_scopes()
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -2812,7 +2240,11 @@ class OneDriveConnector(BaseConnector):
 
             # Step 3: Process user drives with yielding for non-blocking operation
             self.logger.info("Syncing user drives...")
+            self._drives_read = {}
+            self._unsynced_drive_owners = set()
+            self._drive_owners_in_scope = None
             await self._process_users_in_batches(users)
+            await self._remove_deleted_drives()
 
             self.logger.info("OneDrive connector sync completed successfully")
             if self.onedrive_users_synced > 0:
@@ -2834,6 +2266,15 @@ class OneDriveConnector(BaseConnector):
             raise
         finally:
             await self._collect_action_items()
+
+    full_sync_deletes_unseen = True
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A full sync that skipped a stored drive, item or group it could not note kept did
+        not see it, so nothing is unlinked after it. A skipped node that could be noted kept
+        does not make the run incomplete."""
+        # No window_start_ms: what the date and extension filters exclude is meant to be unlinked.
+        return FullSyncCoverage(complete=not self._full_sync_incomplete)
 
     async def _reinitialize_credential_if_needed(self) -> None:
         """
@@ -2889,8 +2330,7 @@ class OneDriveConnector(BaseConnector):
 
         # Recreate Graph client with new credential
         self.client = GraphServiceClient(
-            self.credential,
-            scopes=["https://graph.microsoft.com/.default"]
+            request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
         )
         self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
 
@@ -2914,7 +2354,11 @@ class OneDriveConnector(BaseConnector):
 
             # Sync all active users
             users = await self.msgraph_client.get_all_users()
+            self._drives_read = {}
+            self._unsynced_drive_owners = set()
+            self._drive_owners_in_scope = None
             await self._process_users_in_batches(users)
+            await self._remove_deleted_drives()
 
             self.logger.info("Incremental sync completed")
 
