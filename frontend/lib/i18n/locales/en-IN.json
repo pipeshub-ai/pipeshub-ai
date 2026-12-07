@@ -3272,7 +3272,8 @@
         "schedules": "Schedules",
         "memories": "Memories",
         "aiSettings": "AI settings",
-        "agentActivity": "Agent activity"
+        "agentActivity": "Agent activity",
+        "license": "License"
       }
     },
     "actions": {
@@ -6453,6 +6454,63 @@
         "write": "asks the user first",
         "destructive": "blocked unless the agent's action rules allow it"
       }
+    },
+    "license": {
+      "title": "License",
+      "subtitle": "Install the license key for this installation and see what it covers.",
+      "loadFailed": "Couldn't load the license status. Refresh the page to try again.",
+      "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
+      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "statusTitle": "Status",
+      "status": {
+        "active": "Active",
+        "expiring": "Ending soon",
+        "grace": "In grace period",
+        "expired": "Expired",
+        "pending": "Starts later",
+        "none": "No license key"
+      },
+      "type": {
+        "trial": "Trial",
+        "pro": "Pro",
+        "development": "Development"
+      },
+      "notForProduction": "Not for production",
+      "unlimitedSeats": "Unlimited",
+      "fields": {
+        "type": "Type",
+        "licensee": "Licensed to",
+        "seats": "Users",
+        "endDate": "Ends on",
+        "graceEndsAt": "Grace period ends",
+        "upcoming": "Next key starts",
+        "permissionSync": "Permission sync"
+      },
+      "on": "On",
+      "off": "Off",
+      "notEnforced": "This version doesn't require a license key yet, so every feature stays on.",
+      "installTitle": "Install a license key",
+      "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
+      "keyLabel": "License key",
+      "keyPlaceholder": "Paste the license key file here",
+      "upload": "Upload file",
+      "install": "Install key",
+      "getTrial": "Get a trial key",
+      "requestExtension": "Request a 14-day extension",
+      "toasts": {
+        "installed": "License key installed",
+        "alreadyInstalled": "This license key is already installed"
+      },
+      "errors": {
+        "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
+        "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
+        "expired": "This key has already ended. Get a new key and install it.",
+        "malformed": "This isn't a license key file. Paste the whole file, including the opening and closing braces.",
+        "generic": "The license key couldn't be installed. Try again.",
+        "fileRead": "Couldn't read that file. Try again, or paste the key instead."
+      },
+      "startsOn": "This key starts on {{date}}.",
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source."
     }
   },
   "filePreview": {
@@ -7126,6 +7184,8 @@
         "SHAREPOINT_DOCUMENT_LIBRARY": "SharePoint document library",
         "LINK": "Link",
         "PROJECT": "Project",
+        "RELEASE": "Release",
+        "ITERATION": "Iteration",
         "PULL_REQUEST": "Pull request",
         "MEETING": "Meeting",
         "PRODUCT": "Product",
@@ -7805,38 +7865,6 @@
     },
     "appLimited_one": "{{appName}} can see only {{count}} item its creator picked, and only if you can see it.",
     "appLimited_other": "{{appName}} can see only {{count}} items its creator picked, and only the ones you can see."
-  },
-  "apiError": {
-    "cancelled": "Request was cancelled.",
-    "timedOut": "Request timed out. Please try again.",
-    "network": "Network error. Please check your connection.",
-    "sessionExpired": "Session expired. Please sign in again.",
-    "forbidden": "You do not have permission to perform this action.",
-    "notFound": "The requested resource was not found.",
-    "invalidRequest": "Invalid request. Please check your input.",
-    "uploadTooLarge": "The upload is too large. Try a smaller file or fewer files.",
-    "conflict": "A conflict occurred. Please try again.",
-    "busy": "PipesHub is busy right now. Please try again in a few seconds.",
-    "busyIn_one": "PipesHub is busy right now. Please try again in {{count}} second.",
-    "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
-    "serverError": "Server error. Please try again later.",
-    "unexpected": "An unexpected error occurred.",
-    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
-    "gone": "This is no longer available.",
-    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
-    "unsupportedMediaType": "This type of file or content is not supported.",
-    "notImplemented": "The server does not support this yet.",
-    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
-    "stream": {
-      "sessionExpired": "Your session has expired. Sign in again to continue.",
-      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
-      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
-      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
-      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
-      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
-      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
-      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
-    }
   },
   "errorToast": {
     "reconnecting": "Reconnecting…",
@@ -10913,6 +10941,73 @@
     "deniedTitle": "Nothing was linked",
     "deniedLine": "The link is cancelled. You can close this page.",
     "otherOrg": "This link is for another organization. Sign in to the PipesHub account of the organization whose Slack bot sent it."
+  },
+  "licenseNotices": {
+    "dismiss": "Dismiss",
+    "developmentKey": "This installation runs on a development license key. It is not for production use.",
+    "grace_one": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} day, on {{date}}. Nothing is deleted.",
+    "grace_other": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} days, on {{date}}. Nothing is deleted.",
+    "installKey": "Install a license key",
+    "limited_one": "{{count}} company-wide connector is limited to the person who created it, because no license key allows permission sync. Nothing was deleted.",
+    "limited_other": "{{count}} company-wide connectors are limited to the people who created them, because no license key allows permission sync. Nothing was deleted.",
+    "restoring": {
+      "admin_one": "Restoring access: {{count}} connector is running the full sync that brings back its access.",
+      "admin_other": "Restoring access: {{count}} connectors are running the full syncs that bring back their access.",
+      "member": "Access to some company sources is being restored. Your results may be incomplete until that finishes.",
+      "queued": "waiting to sync",
+      "syncing": "syncing",
+      "waiting": "waiting"
+    },
+    "memberLimited": "Some company sources aren't included in your results right now. Ask your administrator if you need them.",
+    "memberRestoring": "Access to some company sources is being restored, so your results may be incomplete for now.",
+    "connector": {
+      "affected": "Will be limited",
+      "affectedTooltip": "This connector copies access from its source, which needs a license key. Without one, from {{date}} only the person who created it can see its content. Nothing is deleted.",
+      "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted.",
+      "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted.",
+      "limited": "Limited",
+      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted.",
+      "restoring": "Restoring access",
+      "restoringTooltip": "A license key is in place. Access comes back when this connector's full sync finishes."
+    },
+    "graceKeyStartsLater": "Your license key starts on {{start}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. If the grace ends first, only the people who created them can see their content until the key starts.",
+    "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
+    "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
+    "openLicensePage": "Open license settings",
+    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. New users can be added until {{date}}.",
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users."
+  },
+  "apiError": {
+    "cancelled": "Request was cancelled.",
+    "timedOut": "Request timed out. Please try again.",
+    "network": "Network error. Please check your connection.",
+    "sessionExpired": "Session expired. Please sign in again.",
+    "forbidden": "You do not have permission to perform this action.",
+    "notFound": "The requested resource was not found.",
+    "invalidRequest": "Invalid request. Please check your input.",
+    "uploadTooLarge": "The upload is too large. Try a smaller file or fewer files.",
+    "conflict": "A conflict occurred. Please try again.",
+    "busy": "PipesHub is busy right now. Please try again in a few seconds.",
+    "busyIn_one": "PipesHub is busy right now. Please try again in {{count}} second.",
+    "busyIn_other": "PipesHub is busy right now. Please try again in {{count}} seconds.",
+    "serverError": "Server error. Please try again later.",
+    "unexpected": "An unexpected error occurred.",
+    "paymentRequired": "This needs a change to your plan or billing. Ask your workspace admin.",
+    "gone": "This is no longer available.",
+    "preconditionFailed": "This changed since you opened it. Refresh and try again.",
+    "unsupportedMediaType": "This type of file or content is not supported.",
+    "notImplemented": "The server does not support this yet.",
+    "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "stream": {
+      "sessionExpired": "Your session has expired. Sign in again to continue.",
+      "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
+      "offline": "Couldn't reach PipesHub. Check your internet connection, then try again.",
+      "interrupted": "The connection to PipesHub dropped before this finished. Please try again.",
+      "unavailable": "PipesHub is having trouble right now. Please try again in a minute.",
+      "chatInterrupted": "The answer was interrupted before it finished. Click Regenerate or send your message again.",
+      "chatUnavailable": "PipesHub couldn't answer right now. Please try again in a minute.",
+      "uploadStalled": "PipesHub stopped responding before this upload finished. Please upload these files again."
+    }
   },
   "dataExplorer": {
     "title": "Data explorer",

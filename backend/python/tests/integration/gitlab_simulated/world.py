@@ -75,6 +75,8 @@ ABSENT_ON_PURPOSE: dict[str, str] = {
     "public_email": "older GitLab (UserBasic without public_email); switch members_expose_public_email",
     "size": "repository file payload without size",
     "default_branch": "an empty repository has none",
+    "weight": "GitLab Free leaves weight out of an issue; Premium and Ultimate include it (docs/issues.md)",
+    "iteration": "GitLab Free leaves iteration out of an issue; Premium and Ultimate include it (docs/issues.md)",
 }
 
 _providers: dict[str, Any] = {}
@@ -188,6 +190,7 @@ class Diff:
 
 _UPLOAD_RE = re.compile(r"/api/v4/projects/(\d+)/uploads/([^/]+)/(.+)$")
 _CODE_RE = re.compile(r"^/(.+)/-/(blob|tree)/HEAD/(.+)$")
+_WORK_PERIOD_RE = re.compile(r"^gitlab-(milestone|iteration)-(\d+)(?:-p\d+)?$")
 
 
 class World:
@@ -562,6 +565,8 @@ class World:
                 return None
             return any(self._readable_item(viewer, o) and (not only_internal or self.gl.can_read_internal_note(viewer, p))
                        for o, only_internal in owners)
+        if rtype in ("RELEASE", "ITERATION"):
+            return self._work_period_truth(viewer, p, external_id)
         m = _CODE_RE.match(external_id)
         if m:
             pwn, kind, path = m.groups()
@@ -571,6 +576,20 @@ class World:
             exists = path in tree if kind == "blob" else any(f.startswith(path + "/") for f in tree)
             return self.gl.can_read_code(viewer, p) if exists else None
         return None
+
+    def _work_period_truth(self, viewer: User | None, p: Any, external_id: str) -> bool | None:  # noqa: ANN401
+        """A milestone or iteration GitLab still lists for the project (its own, or one of its groups'): it has the
+        audience of the project's ordinary issues. None once GitLab deleted it."""
+        m = _WORK_PERIOD_RE.match(external_id)
+        if m is None:
+            return None
+        kind, period_id = m.groups()
+        groups = [p.namespace, *p.namespace.ancestors()] if hasattr(p.namespace, "ancestors") else []
+        owners = ([p] if kind == "milestone" else []) + groups
+        listed = {str(x.id) for o in owners for x in getattr(o, f"{kind}s", {}).values()}
+        if period_id not in listed:
+            return None
+        return bool(p.issues_enabled) and self.gl.can_read_project(viewer, p)
 
     async def diff(self, emails: list[str] | None = None, *, check_missing: bool = True) -> Diff:
         out = Diff()

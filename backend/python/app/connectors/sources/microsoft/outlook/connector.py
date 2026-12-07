@@ -9,10 +9,6 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
-from kiota_abstractions.base_request_configuration import RequestConfiguration
-from msgraph.generated.groups.item.transitive_members.transitive_members_request_builder import (
-    TransitiveMembersRequestBuilder,
-)
 from msgraph.generated.models.attachment import Attachment  # type: ignore
 from msgraph.generated.models.conversation_thread import (
     ConversationThread,  # type: ignore
@@ -21,7 +17,6 @@ from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.mail_folder import MailFolder  # type: ignore
 from msgraph.generated.models.message import Message  # type: ignore
 from msgraph.generated.models.post import Post  # type: ignore
-from msgraph.generated.models.user import User  # type: ignore
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -97,7 +92,6 @@ from app.connectors.sources.microsoft.common.content_type_utils import (
     attachment_metadata_from_graph,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
-    EmptyGraphAnswer,
     RecordUpdate,
     UserListing,
     read_user_status,
@@ -145,6 +139,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     unsynced_attachment_kind,
 )
 from app.connectors.sources.microsoft.common.sign_in_errors import describe_sign_in_error
+from app.ee.permission_sync.outlook_team import OutlookPermissionsMixin
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -328,7 +323,7 @@ class OutlookUserListing(UserListing):
         ))
     )\
     .build_decorator()
-class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
+class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, BaseConnector):
     """Microsoft Outlook connector for syncing emails and attachments."""
 
     FOLDER_FILTER_KEYS = (SyncFilterKey.FOLDERS, SyncFilterKey.CUSTOM_FOLDERS)
@@ -954,13 +949,7 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
 
                     # Add group mailbox RecordGroup to batch with group permission
                     if group_record_group:
-                        # Create group-level permission for the Microsoft 365 group
-                        group_permission = Permission(
-                            external_id=group_id,
-                            type=PermissionType.READ,
-                            entity_type=EntityType.GROUP
-                        )
-                        group_record_groups_batch.append((group_record_group, [group_permission]))
+                        group_record_groups_batch.append((group_record_group, await self._group_mailbox_grants(group_id)))
 
                     # Process batch if size reached
                     if len(user_groups_batch) >= batch_size:
@@ -1097,53 +1086,6 @@ class OutlookConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             self.logger.error(f"Error getting Microsoft 365 groups: {e}", exc_info=True)
             raise
-
-    async def _get_group_members(self, group_id: str) -> list[User]:
-        """Every transitive member of a group, all pages. Any failed page raises: the list replaces every
-        membership edge, so a partial one would revoke the missing members' access. Read with the Graph
-        client itself, so a refusal raises Microsoft's ``ODataError`` (``GroupMemberGrace`` counts only those)."""
-        if not self.external_users_client:
-            raise Exception("External Users Groups client not initialized")
-        builder = self.external_users_client.client.groups.by_group_id(group_id).transitive_members
-        query = TransitiveMembersRequestBuilder.TransitiveMembersRequestBuilderGetQueryParameters(
-            select=OutlookAPIFields.GROUP_MEMBER_SELECT_FIELDS
-        )
-        members: list[User] = []
-        page = await builder.get(RequestConfiguration(query_parameters=query))
-        while True:
-            if page is None:
-                # Not the end of the list: a page with no body would save the members read so far as the whole group.
-                raise EmptyGraphAnswer(f"Graph answered a members page of group {group_id} with no body")
-            members.extend(page.value or [])
-            if not page.odata_next_link:
-                return members
-            page = await builder.with_url(page.odata_next_link).get()
-
-    async def _get_user_groups(self, user_id: str) -> list[Group]:
-        """Get groups that a user is a member of (cached for performance).
-
-        Returns:
-            List of Pydantic Group objects
-        """
-        try:
-            if not self.external_users_client:
-                return []
-
-            # Use the existing groups_list_member_of method
-            response = await self.external_users_client.groups_list_member_of(
-                group_id=user_id,  # Note: This method name is misleading, it actually takes user_id
-                select=OutlookAPIFields.USER_GROUP_SELECT_FIELDS
-            )
-
-            if not response.success:
-                return []
-
-            # response.data is DirectoryObjectCollectionResponse with .value containing list[Group]
-            return response.data.value if response.data.value else []
-
-        except Exception as e:
-            self.logger.error(f"Error getting user groups for {user_id}: {e}")
-            return []
 
     def _transform_group_to_record_group(self, group: Group) -> RecordGroup | None:
         """
