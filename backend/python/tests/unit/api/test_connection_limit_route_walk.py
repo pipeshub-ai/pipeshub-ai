@@ -77,7 +77,6 @@ NOT_LIMITED: dict[Key, str] = {
     ("connectors", "GET", "/api/v1/stats"): "counts only (follow-up: not bounded to the limit)",
     # Admit chat and agent-run scopes because Node calls them during a run; they return no record.
     ("entity", "GET", "/api/v1/entity/user/teams"): "the caller's own team ids",
-    ("mcp_servers", "GET", "/api/v1/mcp-servers/instances/{instance_id}/my-tool-rules"): "the caller's own tool rules",
     ("toolsets", "GET", "/api/v1/toolsets/my-toolsets"): "the caller's own toolset instances",
     # Artifacts are conversation outputs kept in the artifact store, not connector or collection records.
     # Follow-up: decide whether a connected app's limit should reach them.
