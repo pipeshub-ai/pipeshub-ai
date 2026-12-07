@@ -804,8 +804,11 @@ class ShadowCoordinator:
             moved.append("revision")
         if model.token_definition != th.TOKEN_DEFINITION:
             moved.append("token_definition")
+        if model.model_config_sha256 != th.MODEL_CONFIG_SHA256:
+            moved.append("model_config")
         if model.config_sha256 != config_hash(
-            th.MODEL_LIBRARY_VERSION, th.MODEL_MODE, th.MODEL_WEIGHTS_SHA256, th.MODEL_REVISION, th.TOKEN_DEFINITION
+            th.MODEL_LIBRARY_VERSION, th.MODEL_MODE, th.MODEL_WEIGHTS_SHA256, th.MODEL_REVISION, th.TOKEN_DEFINITION,
+            th.MODEL_CONFIG_SHA256,
         ):
             moved.append("config")
         return moved

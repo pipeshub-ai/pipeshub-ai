@@ -59,20 +59,37 @@ def test_a_response_never_carries_text_and_unknown_fields_are_ignored() -> None:
     assert "text" not in sch.TableResponse.model_fields and "text" not in sch.CellOut.model_fields
 
 
-def test_config_hash_serialises_with_sorted_keys_and_covers_every_part() -> None:
+def test_config_hash_is_the_canonical_digest_and_covers_every_part() -> None:
     base = sch.config_hash("4.0.4", "accurate", "w")
     assert base == sch.config_hash("4.0.4", "accurate", "w")
-    others = {sch.config_hash("4.0.5", "accurate", "w"), sch.config_hash("4.0.4", "fast", "w"), sch.config_hash("4.0.4", "accurate", "x"), sch.config_hash("4.0.4", "accurate", "w", "other-revision"), sch.config_hash("4.0.4", "accurate", "w", token_definition="other")}
-    assert len(others | {base}) == 6
+    others = {
+        sch.config_hash("4.0.5", "accurate", "w"), sch.config_hash("4.0.4", "fast", "w"), sch.config_hash("4.0.4", "accurate", "x"),
+        sch.config_hash("4.0.4", "accurate", "w", "other-revision"), sch.config_hash("4.0.4", "accurate", "w", token_definition="other"),
+        sch.config_hash("4.0.4", "accurate", "w", model_config_sha256="other-config"),
+    }
+    assert len(others | {base}) == 7
     import hashlib
 
-    assert base == hashlib.sha256(('{"docling_ibm_models":"4.0.4","mode":"accurate","model_revision":"' + sch.MODEL_REVISION + '","token_definition":"' + sch.TOKEN_DEFINITION + '","weights_sha256":"w"}').encode()).hexdigest()
+    assert base == hashlib.sha256((
+        '{"docling_ibm_models":"4.0.4","mode":"accurate","model_config_sha256":"' + sch.MODEL_CONFIG_SHA256
+        + '","model_revision":"' + sch.MODEL_REVISION + '","token_definition":"' + sch.TOKEN_DEFINITION + '","weights_sha256":"w"}'
+    ).encode()).hexdigest()
+
+
+def test_the_model_config_digest_follows_what_the_configuration_says_not_how_the_file_is_written() -> None:
+    cfg = {"dataset": {"image_normalization": {"mean": [0.94247851, 0.94254675], "state": True}}, "predict": {"max_steps": 1024}}
+    reordered = {"predict": {"max_steps": 1024}, "dataset": {"image_normalization": {"state": True, "mean": [0.94247851, 0.94254675]}}}
+    assert sch.model_config_digest(cfg) == sch.model_config_digest(reordered)
+    edited = {**cfg, "dataset": {"image_normalization": {"mean": [0.5, 0.94254675], "state": True}}}
+    assert sch.model_config_digest(edited) != sch.model_config_digest(cfg)
 
 
 def test_response_model_block_carries_the_three_parts_and_the_hash() -> None:
     info = sch.ModelInfo(docling_ibm_models="4.0.4", mode="accurate", weights_sha256="w", config_sha256=sch.config_hash("4.0.4", "accurate", "w"))
     resp = sch.TableResponse(tables=[], model=info)
-    assert set(resp.model_dump()["model"]) == {"docling_ibm_models", "mode", "weights_sha256", "model_revision", "token_definition", "config_sha256"}
+    assert set(resp.model_dump()["model"]) == {
+        "docling_ibm_models", "mode", "weights_sha256", "model_revision", "token_definition", "model_config_sha256", "config_sha256",
+    }
 
 
 def test_a_cell_without_header_flags_validates_and_the_flags_are_null() -> None:

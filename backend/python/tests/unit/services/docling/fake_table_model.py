@@ -1,7 +1,7 @@
 """A stand-in for the table-structure model, loaded by the child process through ``--factory``.
 
 The table id says what it does: ``sleep-<seconds>`` sleeps, ``boom`` raises, ``die`` ends the process, ``print`` writes to stdout, ``cap`` answers no
-``<end>``; anything else answers one cell per token with its id.
+``<end>``, ``flood`` answers a frame over the size limit; anything else answers one cell per token with its id.
 """
 from __future__ import annotations
 
@@ -22,9 +22,13 @@ class FakeRunner:
         if self.load_marker:
             with open(self.load_marker, "a") as f:
                 f.write(f"{os.getpid()}\n")
+        if os.environ.get("PIPESHUB_TABLE_FAKE_LOAD_SECONDS"):
+            time.sleep(float(os.environ["PIPESHUB_TABLE_FAKE_LOAD_SECONDS"]))  # a slow model load, after the marker
 
     def info(self) -> dict[str, str]:
-        return {"docling_ibm_models": "0.0-fake", "mode": self.mode, "weights_sha256": "fake"}
+        if os.environ.get("PIPESHUB_TABLE_FAKE_BAD_INFO"):
+            return {"mode": self.mode}
+        return {"docling_ibm_models": "0.0-fake", "mode": self.mode, "weights_sha256": "fake", "model_config_sha256": "fake"}
 
     def run(self, spec: dict[str, Any], image: object) -> dict[str, Any]:
         tid = spec["id"]
@@ -36,6 +40,8 @@ class FakeRunner:
             raise RuntimeError("boom")
         if tid == "die":
             os._exit(3)
+        if tid == "flood":
+            return {"status": "ok", "pad": "x" * (9 * 1024 * 1024)}  # a reply over the parent's frame limit
         if tid == "cap":
             return {"status": "cap_hit", "steps": spec["cap"], "cpu_ms": 1.0, "wall_ms": 1.0}
         cells = [{"r0": i, "r1": i + 1, "c0": 0, "c1": 1, "bbox": None, "tokens": [t["id"]]} for i, t in enumerate(spec["tokens"])]

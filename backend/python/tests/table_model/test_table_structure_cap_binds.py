@@ -38,3 +38,18 @@ def test_cells_carry_the_models_header_tags_or_null(supervisor) -> None:
     flags = [(c["column_header"], c["row_header"]) for c in result["cells"]]
     assert all(a in (True, False, None) and b in (True, False, None) for a, b in flags)
     print("header tags seen:", sorted(set(flags), key=str))
+
+
+def test_the_loaded_model_is_the_measured_one(supervisor) -> None:
+    """The identity the service reports matches the constants the shadow run compares with, configuration included."""
+    from app.modules.parsers.pdf import table_hybrid as th
+    from app.services.docling.table_structure_schema import config_hash
+
+    page_no, box, words, plan = first_table()
+    spec, png = support.product_request(str(support.FIXTURES / "tables.pdf"), page_no, words, box, plan.cap)
+    support.run_async(supervisor.run_table({k: v for k, v in spec.items() if k != "image"}, png))
+    info = supervisor.model_info
+    assert info is not None and (info.weights_sha256, info.model_config_sha256) == (th.MODEL_WEIGHTS_SHA256, th.MODEL_CONFIG_SHA256)
+    assert info.config_sha256 == config_hash(
+        th.MODEL_LIBRARY_VERSION, th.MODEL_MODE, th.MODEL_WEIGHTS_SHA256, th.MODEL_REVISION, th.TOKEN_DEFINITION, th.MODEL_CONFIG_SHA256,
+    )

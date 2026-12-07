@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import threading
 import time
 
 import cv2
@@ -11,6 +12,8 @@ import numpy as np
 import pytest
 
 from app.services.docling import table_structure as ts
+from tests.support.eventually import until
+from tests.support.settle import settle
 
 FACTORY = "tests.unit.services.docling.fake_table_model:build"
 PNG = cv2.imencode(".png", np.zeros((8, 6, 3), np.uint8))[1].tobytes()
@@ -207,13 +210,10 @@ async def test_a_child_that_ignores_terminate_is_killed_after_the_grace_period(m
     try:
         await s.run_table(spec("a"), PNG)
         pid = s.child_pid
-        t0 = time.monotonic()
-        try:
-            result = await asyncio.wait_for(s.run_table(spec("sleep-30"), PNG), 10)  # bounded: a missing kill fails here, fast
-        except TimeoutError:
-            pytest.fail("the child that ignores SIGTERM was never killed")
+        # A hang guard: without the kill after the grace, the wait outlasts the 30 s sleep.
+        result = await settle(s.run_table(spec("sleep-30"), PNG))
         assert result == {"status": "error", "err": "timeout"}
-        assert time.monotonic() - t0 < 8 and not alive(pid)  # SIGTERM is ignored: only the kill after the grace ends it
+        assert not alive(pid)  # SIGTERM is ignored: only the kill after the grace ends it
     finally:
         monkeypatch.delenv("PIPESHUB_TABLE_FAKE_IGNORE_TERM")
         await s.shutdown()
@@ -324,8 +324,11 @@ async def test_a_child_that_stops_reading_its_input_times_out_and_is_killed() ->
 async def test_the_model_starts_before_the_permit_is_taken_and_within_the_callers_deadline() -> None:
     import contextlib
 
+    downloaded = threading.Event()
+
     def slow_weights(_mode: str) -> str:
         time.sleep(3.0)  # a slow download of the weights
+        downloaded.set()
         return "unused"
 
     s = supervisor(weights_dir=slow_weights)
@@ -341,10 +344,97 @@ async def test_the_model_starts_before_the_permit_is_taken_and_within_the_caller
          "tokens": [{"id": 0, "bbox": [0, 0, 1, 1], "text": "x"}]},
     ]})
     try:
-        t0 = time.monotonic()
         results, refused = await ts.run_tables(meta, {"c0": PNG}, s, acquire, deadline=time.monotonic() + 1.0)
         assert (results, refused) == ([], "deadline")
         assert permits == []  # no permit is held while the model starts
-        assert time.monotonic() - t0 < 2.5  # the caller's deadline bounds the wait, not the download
+        assert not downloaded.is_set()  # the caller's deadline ended the wait, not the end of the download
+    finally:
+        await s.shutdown()
+
+
+async def test_a_host_that_refuses_the_child_process_fails_the_table_not_the_request(monkeypatch) -> None:
+    async def refuse(*_a, **_k):  # noqa: ANN202
+        raise BlockingIOError(11, "Resource temporarily unavailable")  # fork() at the process limit
+
+    monkeypatch.setattr(ts.asyncio, "create_subprocess_exec", refuse)
+    s = supervisor()
+    meta = ts.TableRequestMeta.model_validate({"v": 1, "tables": [
+        {"id": f"t{i}", "image": "c0", "scale_factor": 1.0, "page_w": 100.0, "page_h": 100.0, "table_bbox": [0, 0, 8, 6], "cap": 10,
+         "tokens": []} for i in range(2)
+    ]})
+    results, refused = await ts.run_tables(meta, {"c0": PNG}, s, ts.no_gate, deadline=time.monotonic() + 60.0)
+    assert refused is None and [(r.status, r.err) for r in results] == [("error", "spawn"), ("error", "spawn")]
+    assert await s.run_table(spec(), PNG) == {"status": "error", "err": "spawn"}
+
+
+async def test_a_start_cancelled_before_the_ready_frame_leaves_no_child_behind(monkeypatch, tmp_path) -> None:
+    marker = tmp_path / "pids"
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_MARKER", str(marker))
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_LOAD_SECONDS", "3")
+    s = supervisor()
+    try:
+        task = asyncio.ensure_future(s.run_table(spec("a"), PNG))
+        assert await until(lambda: marker.exists() and bool(marker.read_text().strip()), 20.0)
+        pid = int(marker.read_text().split()[0])
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert s.child_pid is None and not alive(pid)
+        monkeypatch.delenv("PIPESHUB_TABLE_FAKE_LOAD_SECONDS")
+        after = await s.run_table(spec("b"), PNG)
+        assert after["status"] == "ok" and after["pid"] != pid
+    finally:
+        await s.shutdown()
+
+
+async def test_a_ready_frame_without_the_model_block_is_a_failed_start_and_the_child_is_reaped(monkeypatch, tmp_path) -> None:
+    marker = tmp_path / "pids"
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_MARKER", str(marker))
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_BAD_INFO", "1")
+    s = supervisor()
+    try:
+        assert await s.run_table(spec(), PNG) == {"status": "error", "err": "start"}
+        assert s.child_pid is None and s.model_info is None
+        assert not alive(int(marker.read_text().split()[0]))
+    finally:
+        await s.shutdown()
+
+
+async def test_a_child_flooding_a_reply_over_the_frame_limit_is_reaped(monkeypatch) -> None:
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_IGNORE_TERM", "1")  # only the kill ends it, as in the worst case
+    s = supervisor(kill_grace_s=0.5)
+    try:
+        await s.run_table(spec("a"), PNG)
+        pid = s.child_pid
+        # A hang guard: without draining the pipe, the wait for the killed child never returns.
+        result = await settle(s.run_table(spec("flood"), PNG))
+        assert result == {"status": "error", "err": "child_exit"} and not alive(pid)
+        monkeypatch.delenv("PIPESHUB_TABLE_FAKE_IGNORE_TERM")
+        assert (await s.run_table(spec("b"), PNG))["status"] == "ok"
+    finally:
+        await s.shutdown()
+
+
+@pytest.mark.parametrize("header", [b"{not json", b"[1, 2]"])
+async def test_a_reply_header_that_is_not_a_json_object_is_a_protocol_failure(header: bytes) -> None:
+    reader = asyncio.StreamReader()
+    reader.feed_data(ts.wire._FRAME.pack(len(header), 0) + header)
+    reader.feed_eof()
+    with pytest.raises(ts._BadFrame):
+        await ts._aread_frame(reader)
+
+
+async def test_a_malformed_reply_discards_the_child(monkeypatch) -> None:
+    s = supervisor()
+    try:
+        await s.run_table(spec("a"), PNG)
+        pid = s.child_pid
+
+        async def bad(*_a, **_k):  # noqa: ANN202
+            raise ts._BadFrame
+
+        monkeypatch.setattr(s, "_exchange", bad)
+        assert await s.run_table(spec("b"), PNG) == {"status": "error", "err": "child_protocol"}
+        assert s.child_pid is None and not alive(pid)
     finally:
         await s.shutdown()

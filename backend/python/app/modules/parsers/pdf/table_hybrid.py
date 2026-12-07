@@ -762,6 +762,9 @@ TOKEN_DEFINITION = "text-layer-v2"
 MODEL_REVISION = "fc0f2d45e2218ea24bce5045f58a389aed16dc23"  # the weights commit the measured grids came from
 # Hash of the weight files the measured grids came from: the sha256 of each weight file in the mode folder (sha256 2a7d6c92...74d9 for the accurate file), combined by name (see ``weights_sha256`` in the child module).
 MODEL_WEIGHTS_SHA256 = "b7682f9ea68ca3c7e1f87a8054e4d7923789cb6e37284ea44e5c985f54004dff"
+# Hash of the model configuration (tm_config.json of the accurate mode at MODEL_REVISION) the measured grids came from: the
+# weights do not hold the input normalisation or the decoder settings (see ``model_config_digest`` in the schema module).
+MODEL_CONFIG_SHA256 = "7db3d84cb571792369d51bb631a6b9451195990ff3fcedba343314878c118d65"
 WORD_LOSS_MAX = 0.01
 
 REASONS = (

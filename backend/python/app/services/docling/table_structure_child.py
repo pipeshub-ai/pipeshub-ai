@@ -88,8 +88,11 @@ class StructureModelRunner:
             TFPredictor,
         )
 
+        from app.services.docling.table_structure_schema import model_config_digest
+
         art = os.path.join(weights_dir, mode)
         cfg = common.read_config(os.path.join(art, "tm_config.json"))
+        self._model_config_sha256 = model_config_digest(cfg)
         cfg["model"]["save_dir"] = art
         self._mode = mode
         self._weights_sha256 = weights_sha256(art)
@@ -115,6 +118,7 @@ class StructureModelRunner:
             "docling_ibm_models": version("docling-ibm-models"),
             "mode": self._mode,
             "weights_sha256": self._weights_sha256,
+            "model_config_sha256": self._model_config_sha256,
         }
 
     def run(self, spec: dict[str, Any], image: np.ndarray) -> dict[str, Any]:

@@ -80,6 +80,7 @@ async def test_a_429_is_not_retried_or_waited_on() -> None:
 
     t0 = time.monotonic()
     out = await send(c)
+    # wall-clock-ok: honouring the 30 s Retry-After would wait 15 times this bound
     assert out.kind == "service_busy" and len(seen) == 1 and time.monotonic() - t0 < 2
 
 

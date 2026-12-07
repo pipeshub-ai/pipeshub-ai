@@ -212,7 +212,10 @@ async def test_the_detached_run_does_not_carry_the_callers_context(caplog) -> No
 
 async def test_f8_a_version_mismatch_names_the_part_that_moved(caplog) -> None:
     good = measured_model_info()
-    moved = ModelInfo(docling_ibm_models="9.9.9", mode=good.mode, weights_sha256=good.weights_sha256, config_sha256="0" * 64)
+    moved = ModelInfo(
+        docling_ibm_models="9.9.9", mode=good.mode, weights_sha256=good.weights_sha256, model_revision=good.model_revision,
+        token_definition=good.token_definition, model_config_sha256=good.model_config_sha256, config_sha256="0" * 64,
+    )
     svc = Service(model_info=moved)
     await run_doc(svc, 3)
     tables, _ = parse_logs(caplog)
@@ -225,12 +228,34 @@ async def test_f8b_a_changed_weights_hash_alone_is_a_mismatch(caplog) -> None:
     from app.services.docling.table_structure_schema import config_hash
 
     good = measured_model_info()
-    moved = ModelInfo(docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256="f" * 64, config_sha256=config_hash(good.docling_ibm_models, good.mode, "f" * 64))
+    moved = ModelInfo(
+        docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256="f" * 64, model_revision=good.model_revision,
+        token_definition=good.token_definition, model_config_sha256=good.model_config_sha256,
+        config_sha256=config_hash(good.docling_ibm_models, good.mode, "f" * 64),
+    )
     svc = Service(model_info=moved)
     await run_doc(svc, 2)
     tables, _ = parse_logs(caplog)
     assert set(reasons(tables)) == {"version_mismatch"}
     assert "weights" in next(r.getMessage() for r in caplog.records if "identity differs" in r.getMessage())
+
+
+async def test_f8d_a_changed_model_configuration_alone_is_a_mismatch(caplog) -> None:
+    """The measured weights with an edited tm_config.json (another normalisation, say) give grids of another model."""
+    from app.services.docling.table_structure_schema import config_hash
+
+    good = measured_model_info()
+    edited = "e" * 64
+    moved = ModelInfo(
+        docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256=good.weights_sha256, model_revision=good.model_revision,
+        token_definition=good.token_definition, model_config_sha256=edited,
+        config_sha256=config_hash(good.docling_ibm_models, good.mode, good.weights_sha256, good.model_revision, good.token_definition, edited),
+    )
+    await run_doc(Service(model_info=moved), 2)
+    tables, _ = parse_logs(caplog)
+    assert set(reasons(tables)) == {"version_mismatch"}
+    warned = next(r.getMessage() for r in caplog.records if "identity differs" in r.getMessage())
+    assert "model_config" in warned and "weights" not in warned and "library" not in warned
 
 
 async def test_f9_fast_mode_is_recorded_and_latched(monkeypatch, caplog) -> None:
@@ -292,7 +317,8 @@ async def test_f8c_a_different_token_definition_is_a_mismatch_and_the_document_l
     good = measured_model_info()
     moved = ModelInfo(
         docling_ibm_models=good.docling_ibm_models, mode=good.mode, weights_sha256=good.weights_sha256, model_revision=good.model_revision,
-        token_definition="text-layer-v1", config_sha256=config_hash(good.docling_ibm_models, good.mode, good.weights_sha256, good.model_revision, "text-layer-v1"),
+        token_definition="text-layer-v1", model_config_sha256=good.model_config_sha256,
+        config_sha256=config_hash(good.docling_ibm_models, good.mode, good.weights_sha256, good.model_revision, "text-layer-v1"),
     )
     await run_doc(Service(model_info=moved), 2)
     tables, docs = parse_logs(caplog)

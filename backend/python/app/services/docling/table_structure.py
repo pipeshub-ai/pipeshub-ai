@@ -58,6 +58,10 @@ class _Desync(Exception):
     """The child answered a request other than the one just sent."""
 
 
+class _BadFrame(Exception):
+    """The child sent a frame whose header is not a JSON object: its stream can no longer be trusted."""
+
+
 class ChildUnavailable(Exception):
     """The child could not be started; ``reason`` is a short machine word (``memory``, ``weights``, ``start``)."""
 
@@ -124,7 +128,43 @@ async def _aread_frame(reader: asyncio.StreamReader) -> tuple[dict[str, Any], by
         return None
     import json
 
-    return json.loads(raw), blob
+    try:
+        header = json.loads(raw)
+    except ValueError as exc:
+        raise _BadFrame from exc
+    if not isinstance(header, dict):
+        raise _BadFrame
+    return header, blob
+
+
+async def _discard(reader: asyncio.StreamReader | None) -> None:
+    """Read and drop *reader* until it closes, a chunk at a time."""
+    if reader is None:
+        return
+    with contextlib.suppress(Exception):
+        while await reader.read(1 << 16):
+            pass
+
+
+def _ready_info(frame: tuple[dict[str, Any], bytes] | None) -> ModelInfo | None:
+    """The model block of a ``ready`` frame, or ``None`` when the frame is not a well-formed one."""
+    if frame is None or frame[0].get("op") != "ready":
+        return None
+    info = frame[0].get("info")
+    if not isinstance(info, dict):
+        return None
+    try:
+        lib, mode, weights = info["docling_ibm_models"], info["mode"], info["weights_sha256"]
+        model_config = info["model_config_sha256"]
+        if not all(isinstance(v, str) and v for v in (lib, mode, weights, model_config)):
+            return None
+        return ModelInfo(
+            docling_ibm_models=lib, mode=mode, weights_sha256=weights, model_config_sha256=model_config,
+            model_revision=MODEL_REVISION, token_definition=TOKEN_DEFINITION,
+            config_sha256=config_hash(lib, mode, weights, MODEL_REVISION, TOKEN_DEFINITION, model_config),
+        )
+    except Exception:
+        return None
 
 
 class TableSupervisor:
@@ -183,24 +223,30 @@ class TableSupervisor:
         ]
         if self._factory:
             argv += ["--factory", self._factory]
-        proc = await asyncio.create_subprocess_exec(
-            *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=_child_env(),
-        )
-        self._proc = proc
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=_child_env(),
+            )
+        except OSError as exc:
+            # The host refused a new process (process or memory limit): the model never ran, so no child crashed.
+            logger.warning("table model child could not be spawned: %s", type(exc).__name__)
+            raise ChildUnavailable("spawn") from exc
+        # The child is published only once its ready frame is checked: a published child that is still starting would
+        # answer the next table with its ready frame.
+        info: ModelInfo | None = None
         try:
             assert proc.stdout is not None
-            frame = await asyncio.wait_for(_aread_frame(proc.stdout), self._start_timeout_s)
-        except TimeoutError:
-            frame = None
-        if frame is None or frame[0].get("op") != "ready":
-            await self._kill()
+            try:
+                info = _ready_info(await asyncio.wait_for(_aread_frame(proc.stdout), self._start_timeout_s))
+            except (TimeoutError, _BadFrame):
+                info = None
+        finally:
+            if info is None:
+                await asyncio.shield(self._reap(proc))
+        if info is None:
             raise ChildUnavailable("start")
-        info = frame[0]["info"]
-        self._info = ModelInfo(
-            docling_ibm_models=info["docling_ibm_models"], mode=info["mode"], weights_sha256=info["weights_sha256"],
-            model_revision=MODEL_REVISION, token_definition=TOKEN_DEFINITION,
-            config_sha256=config_hash(info["docling_ibm_models"], info["mode"], info["weights_sha256"], MODEL_REVISION, TOKEN_DEFINITION),
-        )
+        self._proc = proc
+        self._info = info
         self.stats["starts"] += 1
         if self._ever_started:
             self.stats["respawns"] += 1
@@ -209,17 +255,30 @@ class TableSupervisor:
 
     async def _kill(self) -> None:
         proc, self._proc = self._proc, None
-        if proc is None or proc.returncode is not None:
+        if proc is not None:
+            await self._reap(proc)
+
+    async def _reap(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is not None:
             return
         self.stats["kills"] += 1
         with contextlib.suppress(ProcessLookupError):
             proc.terminate()
+        await self._wait_exit(proc)
+
+    async def _wait_exit(self, proc: asyncio.subprocess.Process) -> None:
+        """Wait for *proc* to end, killing it after the grace period. Its output is read and dropped meanwhile: wait()
+        returns only once the pipes close, and a pipe whose reader stopped reading (an oversized reply) never does."""
+        drain = asyncio.ensure_future(_discard(proc.stdout))
         try:
-            await asyncio.wait_for(proc.wait(), self._kill_grace_s)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            await proc.wait()
+            try:
+                await asyncio.wait_for(proc.wait(), self._kill_grace_s)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+        finally:
+            drain.cancel()
 
     async def _exchange(self, spec: dict[str, Any], png: bytes, timeout_s: float) -> dict[str, Any] | None:
         """One request and its answer; ``None`` when the child is gone."""
@@ -306,6 +365,10 @@ class TableSupervisor:
                 self.stats["desyncs"] += 1
                 await self._kill()
                 return {"status": "error", "err": "child_desync"}
+            except _BadFrame:
+                self.stats["desyncs"] += 1
+                await self._kill()
+                return {"status": "error", "err": "child_protocol"}
             except asyncio.CancelledError:
                 await asyncio.shield(self._kill())
                 raise
@@ -330,17 +393,19 @@ class TableSupervisor:
             with contextlib.suppress(Exception):
                 assert proc.stdin is not None
                 proc.stdin.close()
+            drain = asyncio.ensure_future(_discard(proc.stdout))
             try:
                 await asyncio.wait_for(proc.wait(), 2.0)
+                return
             except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.terminate()
-                try:
-                    await asyncio.wait_for(proc.wait(), self._kill_grace_s)
-                except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        proc.kill()
-                    await proc.wait()
+                pass
+            finally:
+                drain.cancel()
+                # The next drain may read only once this one has let go of the reader.
+                await asyncio.gather(drain, return_exceptions=True)
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            await self._wait_exit(proc)
 
 
 _holder: dict[str, TableSupervisor | None] = {"s": None}
