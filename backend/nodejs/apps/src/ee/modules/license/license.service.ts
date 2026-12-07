@@ -57,6 +57,12 @@ export interface UpgradeRecord {
 export interface LicenseStore {
   read(key: string): Promise<unknown>;
   write(key: string, value: unknown): Promise<void>;
+  /**
+   * Writes `next(current)` only while the key still holds `current`, reading
+   * again on a conflict; `undefined` from `next` writes nothing. A store
+   * without it is read and written in two steps.
+   */
+  update?(key: string, next: (current: unknown) => unknown): Promise<void>;
 }
 
 /**
@@ -119,8 +125,10 @@ export async function installId(store: LicenseStore): Promise<string | null> {
 
 const readMark = async (
   store: LicenseStore,
-): Promise<LicenseClockMark | null> => {
-  const stored = (await store.read(CLOCK_KEY)) as {
+): Promise<LicenseClockMark | null> => markOf(await store.read(CLOCK_KEY));
+
+function markOf(value: unknown): LicenseClockMark | null {
+  const stored = value as {
     at?: unknown;
     clock?: unknown;
   } | null;
@@ -130,11 +138,11 @@ const readMark = async (
   return Number.isNaN(at) || Number.isNaN(clock)
     ? null
     : { at: new Date(at), clock: new Date(clock) };
-};
+}
 
 /** This process's running clock (it never moves with the system clock), and the mark it last saved with its reading. */
 let runningClock: () => number = () => performance.now();
-let saved: { at: number; running: number } | null = null;
+let saved: { at: number; running: number; highest: number } | null = null;
 
 /** Test seam: use this running clock, as a freshly started process that has saved no mark, until restore runs. */
 export function useRunningClockForTesting(clock: () => number): () => void {
@@ -164,20 +172,44 @@ export async function licenseNow(
     mark?.at && last?.at === mark.at.getTime()
       ? runningClock() - last.running
       : null;
-  return licenseTime(clock, mark, [], running);
+  const time = licenseTime(clock, mark, [], running);
+  if (last === null || running === null) return time;
+  // Never earlier than any time this process already gave out since the mark: a clock read ahead and then set back
+  // within reach of the mark would otherwise move licence time back.
+  last.highest = Math.max(last.highest, time.getTime());
+  return new Date(last.highest);
 }
 
-/** Saves the mark the next check counts from. */
+/**
+ * Saves the mark the next check counts from, unless a later one is stored: another replica's check may have saved
+ * one after this check read the mark.
+ */
 async function saveMark(
   store: LicenseStore,
   at: Date,
   clock: Date,
 ): Promise<void> {
-  await store.write(CLOCK_KEY, {
-    at: at.toISOString(),
-    clock: clock.toISOString(),
+  const update =
+    store.update?.bind(store) ??
+    (async (key: string, next: (current: unknown) => unknown) => {
+      const value = next(await store.read(key));
+      if (value !== undefined) await store.write(key, value);
+    });
+  const outcome = { wrote: false };
+  await update(CLOCK_KEY, (current) => {
+    const stored = markOf(current)?.at?.getTime();
+    outcome.wrote = stored === undefined || stored <= at.getTime();
+    return outcome.wrote
+      ? { at: at.toISOString(), clock: clock.toISOString() }
+      : undefined;
   });
-  saved = { at: at.getTime(), running: runningClock() };
+  if (outcome.wrote) {
+    saved = {
+      at: at.getTime(),
+      running: runningClock(),
+      highest: at.getTime(),
+    };
+  }
 }
 
 /** A stored entry as read back: written by this module, but the store is not trusted to keep it whole. */

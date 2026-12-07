@@ -79,6 +79,8 @@ describe('pinning the licence public keys into an image build', () => {
       `${first}${second}`,
       // How the release workflow passes them: on one line.
       `${first}${second}`.replace(/\n/g, ' '),
+      // Or with literal \n between the lines.
+      `${first}${second}`.replace(/\n/g, '\\n'),
     ]) {
       writeFileSync(file, TRUST);
       const result = run({
@@ -153,11 +155,24 @@ describe('pinning the licence public keys into an image build', () => {
   it('refuses a key that is not Ed25519, and text that holds no key', () => {
     for (const [keys, why] of [
       [`${pem()}${pem('rsa')}`, 'key 2 is not an Ed25519 public key'],
-      ['not a key', 'holds no PEM public key'],
+      ['not a key', 'outside complete PEM public key blocks'],
     ] as const) {
       const result = run({ PIPESHUB_LICENSE_PUBLIC_KEYS: keys });
       expect(result.status, keys).to.equal(1);
       expect(result.stderr).to.include(why);
+      expect(readFileSync(file, 'utf8')).to.equal(TRUST);
+    }
+  });
+
+  it('refuses a second key cut short, rather than pinning only the first', () => {
+    const second = pem().replace('-----END PUBLIC KEY-----', '');
+    for (const keys of [
+      `${pem()}${second}`,
+      `${pem()}${second}`.replace(/\n/g, ' '),
+    ]) {
+      const result = run({ PIPESHUB_LICENSE_PUBLIC_KEYS: keys });
+      expect(result.status, keys).to.equal(1);
+      expect(result.stderr).to.include('is a key cut short?');
       expect(readFileSync(file, 'utf8')).to.equal(TRUST);
     }
   });

@@ -47,7 +47,7 @@ const MESSAGES: Record<LicenseErrorReason, string> = {
   WRONG_ADDRESS:
     "This license is for a different web address than this server's",
   WRONG_INSTALL:
-    'This license was issued for a different installation. Use the license PipesHub issued for this one.',
+    'This license is bound to an installation, and this installation has no install ID yet or a different one. Use the license PipesHub issued for this installation.',
 };
 
 /** A 400 whose code (`HTTP_LICENSE_<REASON>`) names the reason, so a client can word it in its own language. */

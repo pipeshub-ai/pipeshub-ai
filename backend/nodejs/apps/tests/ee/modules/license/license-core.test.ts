@@ -283,6 +283,19 @@ describe('license core', () => {
     );
   });
 
+  it('counts on by measured time alone once the clock is set back, when the process measured it', () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const mark = { at: new Date(NOW.getTime() + 48 * HOUR_MS), clock: NOW };
+    const wall = new Date(NOW.getTime() + 46 * HOUR_MS);
+    expect(licenseTime(wall, mark, [], 1000).getTime()).to.equal(
+      NOW.getTime() + 48 * HOUR_MS + 1000,
+    );
+    // After a restart nothing was measured: the wall clock's lead over the mark's reading is all there is.
+    expect(licenseTime(wall, mark, [], null).getTime()).to.equal(
+      NOW.getTime() + 94 * HOUR_MS,
+    );
+  });
+
   it('runs a license only at the web address it names', () => {
     const license = payload();
     expect(

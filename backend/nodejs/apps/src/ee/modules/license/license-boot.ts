@@ -102,18 +102,28 @@ export const LICENSE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 /** Values are encrypted like every other `/services` key, so the Python store can read them. */
 export function encryptedLicenseStore(
-  kv: Pick<KeyValueStoreService, 'get' | 'set'>,
+  kv: Pick<KeyValueStoreService, 'get' | 'set' | 'compareAndSet'>,
   encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
 ): LicenseStore {
+  const decoded = (stored: string | null): unknown =>
+    stored === null || stored === ''
+      ? null
+      : (JSON.parse(encryption.decrypt(stored)) as unknown);
+  const encoded = (value: unknown): string =>
+    encryption.encrypt(JSON.stringify(value));
   return {
-    async read(key) {
-      const stored = await kv.get<string>(key);
-      return stored === null || stored === ''
-        ? null
-        : (JSON.parse(encryption.decrypt(stored)) as unknown);
+    read: async (key) => decoded(await kv.get<string>(key)),
+    write: (key, value) => kv.set(key, encoded(value)),
+    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+    async update(key, next) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const stored = await kv.get<string>(key);
+        const value = next(decoded(stored));
+        if (value === undefined) return;
+        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+      }
+      throw new Error(`${key} kept changing while it was being updated`);
     },
-    write: (key, value) =>
-      kv.set(key, encryption.encrypt(JSON.stringify(value))),
   };
 }
 

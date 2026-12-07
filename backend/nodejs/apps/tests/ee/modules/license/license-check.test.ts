@@ -33,6 +33,7 @@ import {
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   AFFECTED_REPORT_SKEW_MS,
+  CLOCK_KEY,
   featureLicensed,
   INSTALL_AFFECTED_KEY,
   installId,
@@ -107,6 +108,19 @@ const reasonOf = async (run: () => Promise<unknown>): Promise<string> => {
   }
   return 'accepted';
 };
+
+/** A key-value store in memory with the compare-and-set the licence store needs. */
+const memoryKv = (kv: Map<string, string>) => ({
+  get: async <T>(key: string) => (kv.get(key) ?? null) as T | null,
+  set: async (key: string, value: unknown) => {
+    kv.set(key, value as string);
+  },
+  compareAndSet: async <T>(key: string, expected: T | null, next: T) => {
+    if ((kv.get(key) ?? null) !== expected) return false;
+    kv.set(key, next as string);
+    return true;
+  },
+});
 
 const reasonOfSync = (run: () => unknown): string => {
   try {
@@ -641,6 +655,54 @@ describe('license check: features, install and the permission sync answer', () =
       });
     }
 
+    it('counts only measured time once the clock is set back, never the wall clock moving forward again', async () => {
+      // The mark ends up { at: T, clock: T - 48 h }: a check, then the clock set back two days before the next.
+      const T = at(END, -DAY_MS);
+      await installLicense(store, signed(payload()), NOW);
+      await publishAt(T);
+      await publishAt(at(T, -48 * HOUR_MS));
+      // The wall clock moves 46 h forward again, and one second really passed: the key still has a day to run.
+      running += 1000;
+      const view = await licenseStatus(store, at(T, -2 * HOUR_MS));
+      expect(view.status).to.equal('expiring');
+    });
+
+    it('never moves licence time back within a process, though the clock read ahead first', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      await publishAt(at(END, -30 * 60 * 1000));
+      expect((await licenseStatus(store, at(END, 30 * 60 * 1000))).status).to.equal(
+        'grace',
+      );
+      // 70 minutes behind the mark: counted on from the mark, but never before the time already given out.
+      expect(
+        (await licenseStatus(store, at(END, -100 * 60 * 1000))).status,
+      ).to.equal('grace');
+    });
+
+    it('keeps a later mark another replica saved between this check reading it and writing', async () => {
+      const later = {
+        at: at(NOW, HOUR_MS).toISOString(),
+        clock: at(NOW, HOUR_MS).toISOString(),
+      };
+      let raced = false;
+      const racing: LicenseStore = {
+        read: (key) => store.read(key),
+        write: (key, value) => store.write(key, value),
+        async update(key, next) {
+          if (!raced) {
+            raced = true;
+            await store.write(key, later);
+          }
+          const value = next(await store.read(key));
+          if (value !== undefined) await store.write(key, value);
+        },
+      };
+      await installLicense(store, signed(payload()), NOW);
+      await publishPermissionSync(racing, () => NOW);
+      expect(raced).to.equal(true);
+      expect(await store.read(CLOCK_KEY)).to.deep.equal(later);
+    });
+
     it('does not let a restart with the clock set back bring an ended key back', async () => {
       await installLicense(store, signed(payload()), NOW);
       await publishAt(at(GRACE_END, HOUR_MS));
@@ -663,15 +725,7 @@ describe('license check: features, install and the permission sync answer', () =
         'aes-256-gcm',
         'a'.repeat(64),
       );
-      const encrypted = encryptedLicenseStore(
-        {
-          get: async (key: string) => kv.get(key) ?? null,
-          set: async (key: string, value: string) => {
-            kv.set(key, value);
-          },
-        } as never,
-        encryption,
-      );
+      const encrypted = encryptedLicenseStore(memoryKv(kv), encryption);
       await installLicense(encrypted, signed(payload()), NOW);
       const raw = kv.get(PERMISSION_SYNC_LICENCE_KEY)!;
       expect(raw).to.not.include('allowed');
@@ -679,6 +733,37 @@ describe('license check: features, install and the permission sync answer', () =
         allowed: true,
       });
       expect(await encrypted.read('/services/licence/missing')).to.equal(null);
+    });
+
+    it('never lowers the saved clock mark when another replica saved a later one first', async () => {
+      const kv = new Map<string, string>();
+      const encryption = EncryptionService.getInstance(
+        'aes-256-gcm',
+        'a'.repeat(64),
+      );
+      const later = {
+        at: at(NOW, 60 * 60 * 1000).toISOString(),
+        clock: at(NOW, 60 * 60 * 1000).toISOString(),
+      };
+      const base = memoryKv(kv);
+      let raced = false;
+      const encrypted = encryptedLicenseStore(
+        {
+          ...base,
+          // The other replica's save lands between this one reading the mark and swapping in its own.
+          async compareAndSet<T>(key: string, expected: T | null, next: T) {
+            if (key === CLOCK_KEY && !raced) {
+              raced = true;
+              kv.set(key, encryption.encrypt(JSON.stringify(later)));
+            }
+            return base.compareAndSet(key, expected, next);
+          },
+        },
+        encryption,
+      );
+      await installLicense(encrypted, signed(payload()), NOW);
+      expect(raced).to.equal(true);
+      expect(await encrypted.read(CLOCK_KEY)).to.deep.equal(later);
     });
   });
 
