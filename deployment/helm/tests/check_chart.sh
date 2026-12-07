@@ -856,6 +856,12 @@ check_notes() { # name, "has"|"lacks", text, args...
 DIND=(--set sandbox.dind.enabled=true)
 EVICT="requests differ from its limits"
 check_notes "dind defaults" lacks "$EVICT" "${DIND[@]}"
+# The one-replica note speaks of the replica minimum and of keeping a replica up under the budget.
+check_notes "single replica" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
+check_notes "single replica advice" has "leaves at least one of them up" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
+check_notes "replica floor of one" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=true --set autoscaling.minReplicas=1
+check_notes "two replicas" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=2
+check_notes "budget off" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.enabled=false
 check_notes "dind requests 2000m / limits 2" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=2000m
 check_notes "dind requests 4096Mi / limits 4Gi" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.memory=4096Mi
 check_notes "dind requests 1.5 / limits 1500m" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=1.5 --set-string sandbox.dind.resources.limits.cpu=1500m

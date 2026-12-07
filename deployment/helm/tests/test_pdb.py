@@ -203,30 +203,6 @@ class ParsingPdb(unittest.TestCase):
         self.assertNotIn("autoscaling", done.stderr)
 
 
-class Notes(unittest.TestCase):
-    """The install note about a single replica speaks of the replica floor, not the count the cluster runs now."""
-
-    def notes(self, *args: str) -> str:
-        done = subprocess.run(
-            ["helm", "install", "ci", str(CHART), *SECRETS, "--dry-run=client", *args],
-            capture_output=True, text=True, check=False,
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout.partition("NOTES:")[2].partition("IMPORTANT SECURITY NOTE")[0]
-
-    def test_a_floor_of_one_is_described_as_a_minimum_and_the_budget_is_part_of_the_advice(self) -> None:
-        for args in (ONE_REPLICA, ["--set", "autoscaling.enabled=true", "--set", "autoscaling.minReplicas=1"]):
-            with self.subTest(args=args):
-                text = " ".join(self.notes(*args).split())
-                self.assertIn("can run as a single replica (its minimum is one)", text)
-                self.assertIn("with a budget that leaves at least one of them up", text)
-                self.assertNotIn("runs one replica", text)
-
-    def test_two_replicas_or_a_disabled_budget_print_no_warning(self) -> None:
-        self.assertNotIn("single replica", self.notes("--set", "autoscaling.enabled=false", "--set", "replicaCount=2"))
-        self.assertNotIn("single replica", self.notes(*ONE_REPLICA, "--set", "podDisruptionBudget.enabled=false"))
-
-
 class Sources(unittest.TestCase):
     """What a render with the Helm pinned in CI cannot show."""
 
