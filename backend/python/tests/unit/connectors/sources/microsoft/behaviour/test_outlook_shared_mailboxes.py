@@ -242,6 +242,29 @@ class TestSharedMailboxes:
         assert mailbox_grants(db) == [(ANA, PermissionType.READ), (BO, PermissionType.READ)]
         assert connector.full_sync_coverage().complete is False
 
+    @pytest.mark.parametrize("unreadable", ["listing fails", "permission removed"])
+    async def test_a_full_sync_that_cannot_list_them_keeps_a_sign_in_enabled_one_out_of_the_users(
+        self, connector, api, db, exchange, checkpoints, monkeypatch, unreadable,  # noqa: F811
+    ) -> None:
+        grant_exchange_role(api)
+        serve_tenant(api, help_enabled=True)
+        db.add_mailbox_user(HELP_ADDRESS, "pipeshub-help")
+        await connector.run_sync()
+        # What a full sync's preparation does: only sync points stored with keepOnFullSync survive.
+        for key in [k for k, v in checkpoints.sync_points.items() if not v.get("keepOnFullSync")]:
+            del checkpoints.sync_points[key]
+        if unreadable == "listing fails":
+            exchange.mailboxes = graph_error(500, "InternalServerError")
+        else:
+            async def no_access(self: exchange_admin.ExchangeAdminClient) -> bool:
+                return False
+
+            monkeypatch.setattr(exchange_admin.ExchangeAdminClient, "has_app_access", no_access)
+
+        await connector.run_sync()
+
+        assert mailbox_grants(db) == [(ANA, PermissionType.READ), (BO, PermissionType.READ)]
+
     async def test_they_sync_even_when_every_user_mailbox_fails(self, connector, api, db, exchange) -> None:  # noqa: F811
         grant_exchange_role(api)
         serve_tenant(api)
