@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 
 import pdfplumber
 import pytest
@@ -101,3 +102,37 @@ def test_an_engine_past_its_deadline_lists_the_pages_it_did_not_read(two_page_sc
     for engine in (onnxtr_pages, rapidocr_pages):
         result = engine(two_page_scan, [1, 2], OcrLimits(), 0.0)
         assert result.pages == () and result.failed_pages == (1, 2)
+
+
+_TWELVE_PAGES = """
+import json, os, sys
+from app.modules.ocr.limits import OcrLimits
+from app.modules.ocr.{module} import {job}
+from tests.unit.modules.ocr.samples import SCAN_LINES, scan_pdf
+limits = OcrLimits()
+result = {job}(scan_pdf([SCAN_LINES] * 12, dpi=200), list(range(1, 13)), limits, 300)
+print(json.dumps({{"read": [p.page_number for p in result.pages], "unread": result.unread, "mb": limits.memory_mb}}))
+"""
+
+
+@pytest.mark.parametrize(("module", "job"), [("onnxtr_backend", "onnxtr_pages"), ("rapidocr_backend", "rapidocr_pages")])
+def test_a_twelve_page_scan_is_read_whole_under_the_default_memory_limit(module: str, job: str) -> None:
+    """OCR_MEMORY_MB's default (3072) bounds what an engine job adds in resident memory. It once bounded the address
+    space instead, which the engines' per-CPU threads reserve far past their use: on a 16-CPU host every page of this
+    document ended unread. Run in a fresh interpreter, as a parse worker runs it."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[5]
+    done = subprocess.run(
+        [sys.executable, "-c", _TWELVE_PAGES.format(module=module, job=job)],
+        capture_output=True, text=True, timeout=500, cwd=root, env={**os.environ, "PYTHONPATH": str(root)},
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out["mb"] == 3072
+    assert (out["read"], out["unread"]) == (list(range(1, 13)), [])
