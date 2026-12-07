@@ -173,3 +173,17 @@ export const METRICS_CONSENT_DEFAULT = true;
 
 /** Whether recording waits for the admin's Data Collection switch as well as the flag. */
 export const COLLECTION_NEEDS_CONSENT: boolean = false;
+
+/**
+ * Guards that run on `POST /ai-mode/preview` and `PUT /ai-mode` after the admin check, before the body is read. This
+ * build adds none.
+ */
+export const aiModeWriteGuards: import('express').RequestHandler[] = [];
+
+/**
+ * Reasons this edition refuses every AI mode card for an org, beside the model checks (`SETTINGS_LOCKED` shows the
+ * card as locked and refuses a save with `AI_MODE_SETTINGS_LOCKED`). This build has none.
+ */
+export function aiModeCardBlockers(_orgId: string): Promise<string[]> {
+  return Promise.resolve([]);
+}

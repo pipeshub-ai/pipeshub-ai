@@ -293,6 +293,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "Configura el correo para invitaciones y restablecimiento de contraseñas"
+      },
+      "aiMode": {
+        "title": "Modo de IA",
+        "description": "Elige el modo de IA"
       }
     },
     "systemConfig": "Configuración del sistema",
@@ -372,6 +376,10 @@
     "tour": {
       "dismiss": "Cerrar el recorrido",
       "completedDescription": "Ya está todo listo. Si quiere saber más, consulte la <docs>documentación</docs>."
+    },
+    "stepAiMode": {
+      "title": "Elige un modo de IA",
+      "intro": "El modo predeterminado es el de modelos en la nube, salvo que esta implementación fije un modo privado. Al elegir un modo privado, se guarda, tus asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
     }
   },
   "nav": {
@@ -3251,7 +3259,204 @@
       "checkingHint": "Cada modelo recibe una breve llamada de prueba. Suele tardar menos de un minuto.",
       "checkFailedOne": "{{model}} no superó la comprobación",
       "checkFailedMany": "{{failed}} de {{total}} modelos no superaron la comprobación",
-      "checkFailedHint": "Abre el panel para ver el motivo y reintentar."
+      "checkFailedHint": "Abre el panel para ver el motivo y reintentar.",
+      "aiMode": {
+        "title": "Modo de IA",
+        "loading": "Cargando el modo de IA…",
+        "loadFailed": "No se pudo cargar el modo de IA.",
+        "retry": "Reintentar",
+        "effective": "Modo actual: {{mode}}",
+        "degraded": "Esta versión no puede leer el modo de IA guardado. Elige un modo para sustituirlo.",
+        "degradedBadge": "Degradado",
+        "clampedFrom": "Guardado como {{mode}}; se aplica en su lugar la configuración de la implementación.",
+        "floor": "Esta implementación requiere como mínimo {{mode}}.",
+        "custom": "Personalizado",
+        "advanced": "Avanzado",
+        "use": "Usar este modo",
+        "propagation": "Se aplica a las nuevas solicitudes en 30 segundos.",
+        "privateGuarantee": "Al elegirlo se guarda el modo, las asignaciones de modelos pasan a modelos marcados como locales y se comprueba su estado. El modo todavía no restringe las llamadas a modelos.",
+        "modes": {
+          "cloud": {
+            "name": "Modelos en la nube",
+            "description": "Usa cualquier modelo que configures, alojado o local."
+          },
+          "cpu": {
+            "name": "Privado · CPU",
+            "description": "Pensado para servidores sin GPU."
+          },
+          "gpu_small": {
+            "name": "Privado · GPU pequeña",
+            "description": "Pensado para una GPU pequeña."
+          },
+          "gpu_large": {
+            "name": "Privado · GPU grande",
+            "description": "Pensado para una o varias GPU grandes."
+          },
+          "unrecognised": "Modo no reconocido ({{mode}})"
+        },
+        "states": {
+          "hidden": "Oculto",
+          "unknown": "Aún sin comprobar",
+          "locked": "Solo lectura",
+          "blocked": "Bloqueado",
+          "available": "Disponible",
+          "current": "Actual"
+        },
+        "sources": {
+          "stored": "Elegido por un administrador",
+          "env": "Definido por la implementación",
+          "default": "Predeterminado",
+          "lkg": "Último ajuste conocido"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "Añade un LLM marcado como ejecutándose en esta red.",
+          "LLM_HEALTH_UNKNOWN": "El LLM local pasa su comprobación de estado al aplicar este modo.",
+          "EMBEDDING_NOT_LOCAL": "Cambia primero el modelo de embeddings en la configuración de embeddings; esto vuelve a indexar.",
+          "CAPS_TOO_LOW": "Los servidores de modelos locales son demasiado pequeños para este modo.",
+          "SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas."
+        },
+        "liveness": {
+          "live": "Inmediato",
+          "live_per_record": "Por registro nuevo",
+          "restart": "Reinicio",
+          "reindex": "Reindexar"
+        },
+        "steps": {
+          "validating": "Comprobando la solicitud…",
+          "health_check": "Comprobando los modelos locales…",
+          "saving": "Guardando…",
+          "publishing": "Avisando a los servicios del cambio…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "Los modos privados no están activados en esta implementación.",
+          "AI_MODE_CONTRACT_MISMATCH": "La configuración de modos del servidor ha cambiado. Recarga la página e inténtalo de nuevo.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Esta implementación no permite ese modo.",
+          "AI_MODE_CARD_BLOCKED": "Este modo aún no se puede elegir.",
+          "AI_MODE_SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
+          "AI_MODE_DIFF_CHANGED": "La configuración de modelos de IA cambió desde esta vista previa. Revisa los cambios actualizados y vuelve a confirmar.",
+          "HEALTH_CHECK_FAILED": "Un modelo local no superó su comprobación de estado. No se cambió nada.",
+          "HEALTH_CHECK_FAILED_model": "{{model}} no superó su comprobación de estado. No se cambió nada.",
+          "LOCALITY_NOT_PRIVATE": "Un modelo marcado como local usa una dirección pública.",
+          "unavailable": "No se pudo cambiar el modo de IA. Inténtalo de nuevo.",
+          "AI_MODE_SAVE_FAILED": "No se sabe si el modo de IA se guardó; puede que sí. Comprueba el modo actual antes de volver a intentarlo.",
+          "AI_MODE_PUBLISH_FAILED": "El modo de IA se guardó, pero todavía no se avisó a los servicios. Vuelve a aplicar el mismo modo para terminar."
+        },
+        "values": {
+          "on": "Activado",
+          "off": "Desactivado",
+          "none": "Ninguno",
+          "default": "Predeterminado",
+          "locality": {
+            "any": "Cualquier modelo",
+            "local_only": "Solo modelos locales"
+          },
+          "agentChatMode": {
+            "agent": "Agente",
+            "quick": "Respuestas rápidas"
+          },
+          "sideCalls": {
+            "compaction": "Compactación",
+            "concept": "Conceptos",
+            "critics": "Críticos",
+            "expansion": "Expansión de consulta",
+            "grep": "Búsqueda de texto",
+            "intent": "Intención",
+            "planner": "Planificador",
+            "rewrite": "Reescritura de consulta",
+            "verifier": "Verificador"
+          },
+          "promptProfile": {
+            "standard": "Estándar",
+            "compact_plus": "Compacto plus",
+            "compact": "Compacto"
+          },
+          "rerankerClass": {
+            "admin": "Elección del administrador",
+            "none": "Ninguno",
+            "cpu_small": "Pequeño (CPU)",
+            "gpu_base": "Base (GPU)",
+            "gpu_large": "Grande (GPU)"
+          },
+          "ocrClass": {
+            "admin": "Elección del administrador",
+            "cpu": "CPU",
+            "gpu_local": "GPU local"
+          },
+          "reasoning": {
+            "admin": "Elección del administrador",
+            "off": "Desactivado",
+            "low": "Bajo",
+            "on": "Activado"
+          }
+        },
+        "dialog": {
+          "title": "Cambiar a {{mode}}",
+          "loading": "Calculando qué cambia…",
+          "roles": "Roles movidos a modelos locales",
+          "defaults": "Valores predeterminados movidos a modelos locales",
+          "blocked": "Modelos no marcados como locales (el modo todavía no impide su uso)",
+          "policy": "Ajustes que cambian con el modo",
+          "unresolved": "Roles sin modelo local (se quedan como están)",
+          "noChanges": "No cambia nada más.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "Aplicar",
+          "cancel": "Cancelar",
+          "close": "Cerrar",
+          "applying": "Aplicando…",
+          "done": "{{mode}} es ahora el modo de IA.",
+          "doneUnchanged": "Ya estaba en este modo. No cambió nada.",
+          "interrupted": "Aún no se sabe el resultado: el cambio todavía puede terminar en el servidor. Vuelve a comprobarlo en un momento.",
+          "checking": "Se perdió la conexión. Aún no se sabe el resultado; comprobando si el cambio se guardó…",
+          "checkAgain": "Comprobar de nuevo",
+          "notSaved": "Tu cambio no está en vigor: otro guardado cambió antes la configuración de los modelos de IA. El modo actual es {{mode}}. Revísalo e inténtalo de nuevo.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "Ajustes avanzados del modo",
+          "intro": "Se aplican sobre {{mode}}. Cambiar cualquiera de ellos hace que el modo sea Personalizado.",
+          "review": "Revisar cambios",
+          "reset": "Usar predeterminado",
+          "default": "Predeterminado",
+          "empty": "No hay ajustes modificables para este modo.",
+          "range": "De {{min}} a {{max}}"
+        },
+        "unavailable": "No disponible",
+        "settings": {
+          "webSearch": "Búsqueda web",
+          "webSearchDefault": "Búsqueda web por defecto",
+          "agentChatMode": "Chat con agente",
+          "rerankTopN": "Resultados para reordenar",
+          "keepMax": "Resultados conservados",
+          "promptProfile": "Tamaño del prompt",
+          "reasoning": "Razonamiento",
+          "locality": "Modelos permitidos",
+          "builtAgents": "Agentes creados",
+          "sideCalls": "Llamadas auxiliares al modelo",
+          "rerankerClass": "Reordenador",
+          "ocrClass": "Reconocimiento de texto (OCR)",
+          "indexing": {
+            "classify": "Clasificar registros al indexar",
+            "imageDescription": "Describir imágenes al indexar",
+            "knowledge": "Extraer conocimiento al indexar",
+            "ner": "Encontrar nombres y entidades al indexar",
+            "relations": "Encontrar relaciones al indexar",
+            "tableLlm": "Leer tablas con el modelo al indexar"
+          },
+          "retrieval": {
+            "rerankTopN": "Resultados para reordenar",
+            "keepMax": "Resultados conservados",
+            "sparseList": "Listas de búsqueda por palabras clave"
+          }
+        }
+      },
+      "locality": {
+        "label": "Se ejecuta en esta red (local)",
+        "hint": "Los modos de IA privados pasan las asignaciones de modelos a modelos marcados como locales. El endpoint debe ser una dirección de loopback, privada o interna.",
+        "notPrivate": "Este endpoint tiene una dirección pública, así que el modelo no se puede marcar como local. Usa un nombre de host de loopback, privado o interno.",
+        "chip": "Local",
+        "removed": "El endpoint de este modelo no está en una dirección local, así que ya no está marcado como local."
+      }
     },
     "filters": {
       "role": "Rol",
