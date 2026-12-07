@@ -18,6 +18,7 @@ import itertools
 import re
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -42,10 +43,16 @@ def collected_problems() -> list[str]:
     folder, problem = collect([SUITE, *SELECT], cwd=PYTHON)
     problems = [problem] if problem else []
     runs = {}
-    for shard, entry in shards.items():
+
+    def one(shard: int) -> tuple[list[str], str]:
+        entry = shards[shard]
         k = ["-k", entry["graph_k"]] if entry.get("graph_k") else []
-        runs[shard], problem = collect([*entry["graph_tests"].split(), *SELECT, *k], cwd=PYTHON)
-        problems += [f"shard {shard}: {problem}"] if problem else []
+        return collect([*entry["graph_tests"].split(), *SELECT, *k], cwd=PYTHON)
+
+    # each collection imports the whole suite (~30 s); one after the other they took 5-7 min
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for shard, (runs[shard], problem) in zip(shards, pool.map(one, shards)):
+            problems += [f"shard {shard}: {problem}"] if problem else []
     return problems + shard_problems(folder, runs)
 
 
