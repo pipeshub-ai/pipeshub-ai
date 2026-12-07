@@ -117,7 +117,7 @@ class TestZendeskSimAuth:
         account = small()
         account["oauth"] = {**OAUTH, "scope": "write"}
         outcome = await w.start(account)
-        assert outcome == REFUSED or not succeeded(outcome), "a token without the read scope synced"
+        assert outcome == REFUSED, f"a token without the read scope was turned on (outcome {outcome})"
         assert not await w.records()
 
     async def test_tc_zdsim_auth_007_only_the_simulator_was_called(self, zendesk_world: ZendeskWorld,

@@ -306,12 +306,12 @@ class TestZendeskSimFailure:
 
         baseline = await streams()
         assert not any(isinstance(v, tuple) for v in baseline.values()), f"the fault-free stream failed: {baseline}"
-        for name, path in {**STREAMED, **FILES}.items():
+        # A ticket's stream reads its comments too (the same endpoint the sync reads, so it is listed under SUPPORT).
+        comments = "GET /api/v2/tickets/{ticket_id}/comments"
+        for name, path in {**STREAMED, comments: SUPPORT[comments], **FILES}.items():
             for rule in (fault(path, 503, max_times=1), fault(path, 503, max_times=KEEPS_FAILING)):
                 w.faults(rule)
                 got = await streams()
-                w.faults()
-                w.sim.call("DELETE", "/_sim/faults")
-                w._fault_rules = []
+                w.clear_faults()
                 wrong = {ext: v for ext, v in got.items() if not isinstance(v, tuple) and v != baseline[ext]}
                 assert not wrong, f"{name}: a stream served part of the content as if it were all of it: {list(wrong)}"

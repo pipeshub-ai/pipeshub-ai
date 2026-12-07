@@ -53,6 +53,10 @@ async def run_case(w: ZendeskWorld, faults: list[dict[str, Any]], *, behaviours:
     if rules:
         w.faults(*rules)
     faulted = await w.sync(full=True)
+    if not rules:
+        # The clean control: the first full sync itself must remove the controls, not the retry.
+        assert succeeded(faulted), f"the clean full sync did not succeed (outcome {faulted})"
+        await w.assert_matches_source("clean full sync")
     owed = await w.pending_full_sync()
     problems = await w.differences()
     fired = w.clear_faults() if rules else 0

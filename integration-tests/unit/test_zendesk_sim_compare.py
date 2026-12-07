@@ -171,23 +171,39 @@ def test_an_address_that_passed_to_a_new_account_is_the_new_accounts() -> None:
 
 
 def test_spec_problems_the_guide_lists_are_not_hidden_and_others_are_kept() -> None:
-    known = {"op": "GET /api/v2/help_center/articles/{article_id}/comments",
-             "problems": ["query: 'sort_order' is not declared"]}
+    op = "GET /api/v2/help_center/articles/{article_id}/comments"
+    known = {"op": op, "problems": [f"{op}: query parameter 'sort_order' is not declared"]}
     other = {"op": "GET /api/v2/groups", "problems": ["response.groups[0]: 'x' is not declared"]}
-    mixed = {"op": known["op"], "problems": [*known["problems"], "something else"]}
-    assert spec_findings_only([known, other, mixed]) == [other, mixed]
+    mixed = {"op": op, "problems": [*known["problems"], "something else"]}
+    # A response problem on the same operation that names the same field is not the known request finding.
+    response = {"op": op, "problems": ["response.comments[0]: 'sort_order' is not declared"]}
+    assert spec_findings_only([known, other, mixed, response]) == [other, mixed, response]
 
 
-@pytest.mark.parametrize("fault_rule", ["no fault fired"])
-def test_a_fault_that_never_fired_fails_its_test(fault_rule: str) -> None:
-    from connectors.zendesk.sim_world import ZendeskWorld, fault  # noqa: PLC0415
+def _world_with_log(log: list[dict], *rules: dict):
+    from connectors.zendesk.sim_world import ZendeskWorld
 
     class Sim:
         def call(self, method: str, path: str, body: object = None):
-            return [] if path == "/_sim/faults/log" else None
+            return log if path == "/_sim/faults/log" else None
 
     world = ZendeskWorld.__new__(ZendeskWorld)
     world.sim = Sim()
-    world._fault_rules = [fault(r"^/api/v2/users$", 503)]
-    with pytest.raises(AssertionError, match="no injected fault fired"):
-        world.clear_faults()
+    world._fault_rules = list(rules)
+    return world
+
+
+def test_a_fault_that_never_fired_fails_its_test() -> None:
+    from connectors.zendesk.sim_world import fault
+
+    with pytest.raises(AssertionError, match="never fired"):
+        _world_with_log([], fault(r"^/api/v2/users$", 503)).clear_faults()
+
+
+def test_each_installed_fault_must_fire() -> None:
+    from connectors.zendesk.sim_world import fault
+
+    users, groups = fault(r"^/api/v2/users$", 503), fault(r"^/api/v2/groups$", 503)
+    with pytest.raises(AssertionError, match="never fired"):
+        _world_with_log([{"rule": 0}, {"rule": 0}], users, groups).clear_faults()
+    assert _world_with_log([{"rule": 0}, {"rule": 1}], users, groups).clear_faults() == 2

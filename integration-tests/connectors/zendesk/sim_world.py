@@ -109,7 +109,7 @@ KNOWN_GAPS: dict[str, str] = {
 # Requests the connector makes that the vendor's document does not declare (Zendesk ignores them): operation ->
 # parameter texts. Listed in ZENDESK_SIM_ITS.md; every other spec problem fails the test.
 KNOWN_REQUEST_FINDINGS: dict[str, tuple[str, ...]] = {
-    "GET /api/v2/help_center/articles/{article_id}/comments": ("'sort_order' is not declared",),
+    "GET /api/v2/help_center/articles/{article_id}/comments": ("query parameter 'sort_order' is not declared",),
 }
 
 
@@ -294,7 +294,8 @@ def spec_findings_only(problems: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for p in problems:
         known = KNOWN_REQUEST_FINDINGS.get(p.get("op", ""))
-        if known and all(any(x in line for x in known) for line in p.get("problems", [])):
+        # The whole request diagnostic ("<op>: query parameter ..."), so a response problem naming the same field stays.
+        if known and all(line in {f"{p['op']}: {x}" for x in known} for line in p.get("problems", [])):
             continue
         out.append(p)
     return out
@@ -402,6 +403,8 @@ class ZendeskWorld:
     async def enable(self) -> str | None:
         """Turn the connector on; the outcome of the run that starts, or REFUSED when PipesHub would not turn it on."""
         outcome = await self._run(lambda: self.client.toggle_sync(self.connector_id, enable=True), refusable=True)
+        if outcome == REFUSED:
+            return outcome  # a refusal may come before any request; the caller checks what it expects
         stats = self.sim.stats()
         assert stats["total_calls"] > 0, (
             f"the connector never called the simulator (outcome {outcome}, stats {stats}): it reached another host")
@@ -458,12 +461,14 @@ class ZendeskWorld:
         self._fault_rules = list(rules)
 
     def clear_faults(self) -> int:
-        """Remove the faults, failing when none of them fired: a test whose fault the connector never reached
+        """Remove the faults, failing when any of them never fired: a test whose fault the connector never reached
         proves nothing. Returns how many fired."""
         fired = self.sim.call("GET", "/_sim/faults/log") or []
         rules, self._fault_rules = self._fault_rules, []
         self.sim.call("DELETE", "/_sim/faults")
-        assert not rules or fired, f"no injected fault fired, so the test proves nothing: {rules}"
+        hit = {entry.get("rule") for entry in fired}  # the log names each rule by its index in the installed list
+        idle = [rule for index, rule in enumerate(rules) if index not in hit]
+        assert not idle, f"an injected fault never fired, so the test proves nothing: {idle}"
         return len(fired)
 
     def token_for(self, ticket_key: str | None = None) -> str:
@@ -524,7 +529,8 @@ class ZendeskWorld:
         rows = await self.graph.fetch_records_by_type(self.connector_id, "")
         return [{"id": r.get("id") or r.get("_key"), "externalRecordId": r.get("externalRecordId"),
                  "externalGroupId": r.get("externalGroupId"), "recordName": r.get("recordName"),
-                 "version": r.get("version"), "webUrl": r.get("webUrl")}
+                 "version": r.get("version"), "webUrl": r.get("webUrl"),
+                 "indexingStatus": r.get("indexingStatus"), "lastIndexTimestamp": r.get("lastIndexTimestamp")}
                 for r in rows or [] if not r.get("isDeleted")]
 
     async def record_for(self, external_id: str) -> dict[str, Any] | None:

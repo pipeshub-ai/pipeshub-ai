@@ -43,8 +43,27 @@ from connectors.zendesk.sim_world import (
     succeeded,
     wanted_records,
 )
+from helper.graph_provider_utils import async_poll_until
 from pipeshub_client import PipeshubClientError  # type: ignore[import-not-found]
 
+
+async def _indexed(w: ZendeskWorld, external_id: str) -> dict[str, Any]:
+    """The record once its indexing has ended: PipesHub does not reindex a record that is still being indexed."""
+    async def done() -> dict[str, Any] | None:
+        record = await w.record_for(external_id)
+        return record if record and record["indexingStatus"] == "COMPLETED" else None
+
+    return await async_poll_until(done, timeout=180, interval=2, description=f"{external_id} to be indexed")
+
+
+async def _reindexed(w: ZendeskWorld, record: dict[str, Any]) -> None:
+    """Wait for the reindex of ``record`` (taken before it) to index it again: a later index time, and done."""
+    async def done() -> bool:
+        now = await w.record_for(record["externalRecordId"])
+        return bool(now and now["indexingStatus"] == "COMPLETED"
+                    and (now["lastIndexTimestamp"] or 0) > (record["lastIndexTimestamp"] or 0))
+
+    await async_poll_until(done, timeout=180, interval=2, description="the reindex to finish")
 
 
 async def content_problems(w: ZendeskWorld) -> list[dict[str, Any]]:
@@ -130,13 +149,15 @@ class TestZendeskSimContent:
     async def test_tc_zdsim_cnt_006_reindex(self, zendesk_world: ZendeskWorld, graph_provider) -> None:
         w = zendesk_world
         assert succeeded(await w.start(it_seed()))
-        record = await w.record_for("4")
+        record = await _indexed(w, "4")
         w.client.reindex_record(record["id"])
+        await _reindexed(w, record)  # indexed again with no sync in between: the reindex's own effect
         w.ops({"op": "update_ticket", "ticket": "seed", "subject": "Seed ticket (changed)"})
         assert succeeded(await w.sync())
-        record = await w.record_for("4")
+        record = await _indexed(w, "4")
         assert record["recordName"] == "Seed ticket (changed)"
         w.client.reindex_record(record["id"])
+        await _reindexed(w, record)
         await w.assert_matches_source("after a reindex")
 
     async def test_tc_zdsim_cnt_007_reindex_of_a_gone_record(self, zendesk_world: ZendeskWorld) -> None:
@@ -260,15 +281,16 @@ class TestZendeskSimLifecycle:
         assert succeeded(await w.start(small()))
         first = w.connector_id
         held_first = {r["externalRecordId"] for r in await w.records()}
-        second = w.create_connector()
-        await w.sign_in()
-        assert succeeded(await w.enable())
-        assert {r["externalRecordId"] for r in await w.records()} == held_first
-        await w.assert_matches_source("the second connector")
-        w.connector_id = first
+        w.create_connector()
+        try:
+            await w.sign_in()
+            assert succeeded(await w.enable())
+            assert {r["externalRecordId"] for r in await w.records()} == held_first
+            await w.assert_matches_source("the second connector")
+        finally:
+            w.remove_connector()  # the second; the fixture's teardown removes the first
+            w.connector_id = first
         assert {r["externalRecordId"] for r in await w.records()} == held_first, "the first connector lost records"
-        w.client.toggle_sync(second, enable=False)
-        w.client.delete_connector(second)
 
     async def test_tc_zdsim_life_004_sync_while_one_runs(self, zendesk_world: ZendeskWorld) -> None:
         w = zendesk_world

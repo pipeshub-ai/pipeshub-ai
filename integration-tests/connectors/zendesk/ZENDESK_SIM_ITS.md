@@ -8,7 +8,18 @@ so the stack gets a TLS front that answers those names; nothing in the product i
 
 The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
 
+The simulator image is built from `connectors-simulator` at the commit CI pins (`CONNSIM_ZENDESK_REF` in
+`.github/workflows/integration-tests.yml`, a commit with `connsim/sources/zendesk`). The overlay's default tag
+(`pipeshub/connectors-simulator:it`) is not published, so build the image and name it in `ZENDESK_SIM_IMAGE`:
+
 ```bash
+[ -d ../connectors-simulator ] || git clone https://github.com/pipeshub-ai/connectors-simulator.git ../connectors-simulator
+CONNSIM_ZENDESK_REF=$(grep -oP '^\s*CONNSIM_ZENDESK_REF:\s*\K\S+' .github/workflows/integration-tests.yml)
+git -C ../connectors-simulator fetch origin "$CONNSIM_ZENDESK_REF"
+git -C ../connectors-simulator checkout --detach "$CONNSIM_ZENDESK_REF"
+docker build -t pipeshub/connectors-simulator:zendesk-it ../connectors-simulator
+export ZENDESK_SIM_IMAGE=pipeshub/connectors-simulator:zendesk-it
+export SIM_TLS_DIR="${SIM_TLS_DIR:-$(mktemp -d)}"
 deployment/docker-compose/integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
 docker compose -f deployment/docker-compose/integration/docker-compose.integration.neo4j.yml \
                -f deployment/docker-compose/integration/docker-compose.integration.zendesk-sim.yml up -d
