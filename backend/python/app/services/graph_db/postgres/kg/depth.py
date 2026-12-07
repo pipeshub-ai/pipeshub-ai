@@ -13,7 +13,9 @@ whose writes the trigger marks for that connector only, so the connector keeps t
 
 A sync keeps a ready connector ready: a row it adds gets its depth in the same statement (``kg.depth_stale()``) and an update that moves nothing changes no depth; a
 move, a hierarchy link, or a row whose depth cannot be derived clears it. The worker runs :func:`run_due` in a loop of its own (``KgWorker._depth_loop``): connectors
-whose copy is finished and that have not been ready for ``QUIET_S``, one at a time. A new install and an upgraded one fill their depths the same way.
+whose copy is finished and that have not been ready for ``QUIET_S``, one at a time. A row a sync adds while a recompute runs is marked -1 (no other write clears
+the run's token for it); the run's end derives those rows from their parents under the connector's lock before it sets ready. A new install and an upgraded one fill
+their depths the same way.
 """
 from __future__ import annotations
 

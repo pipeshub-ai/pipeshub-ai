@@ -843,7 +843,7 @@ def test_a_hierarchy_change_clears_the_depths_of_both_ends_in_the_writers_transa
         call(c, "kg.w_records_upsert", a, _rec(60, 6, None, "p6"))                 # nothing ready yet: nothing to clear
         _ready(c, a, 5, 6, 8)
         _ready(c, b, 5, 6, 8)
-        call(c, "kg.w_records_upsert", a, _rec(50, 5, 60, "c5"))                   # a new row of 5 under a row of 6
+        call(c, "kg.w_records_upsert", a, _rec(50, 5, 60, "c5"))                   # a new row of 5 under a row of 6: none derived, and 6 now reaches a row of another
         assert _depths(c) == {(a, 5): None, (a, 6): None, (a, 8): 7, (b, 5): 7, (b, 6): 7, (b, 8): 7}, _depths(c)
         _ready(c, a, 5, 6)
         call(c, "kg.w_depth_set", a, ([50], [3], ["c5"], [3], [2]))                # a depth is no hierarchy change
@@ -904,7 +904,7 @@ def test_a_sync_keeps_a_ready_connector_ready_with_the_depths_the_walk_would_giv
         call(c, "kg.w_records_upsert", a, _rec(80, 6, 6, "p6"))
         call(c, "kg.w_links_set", a, ([80], [1], [70]))                            # a hierarchy link of 6's row to a row not there yet
         _ready(c, a, 5, 6)
-        call(c, "kg.w_records_upsert", a, _rec(70, 5, 50, "r9"))                   # the link's child arrives: its depth is the link's too, and 6 reaches a row of 5
+        call(c, "kg.w_records_upsert", a, _rec(70, 5, 50, "r9"))                   # the link's child arrives: its depth may be the link's, and 6 reaches a row of 5
         assert _hd(c, a, 70) is None and _depths(c)[(a, 5)] is None and _depths(c)[(a, 6)] is None
         clean(c)
 
