@@ -11,6 +11,7 @@ import {
 } from '../../../src/modules/ai_mode/release-switch'
 import { envGuard } from '../../helpers/env-guard'
 import { FakeBackend } from '../tokens_manager/routes/connectors-http-harness'
+import { schemaErrors } from './support/spec-schemas'
 import { MemoryKvStore, call, cloudLlm, localEntry, seedModels, serve, sseEvents, storedModels, withSecretKey, type Served } from './support/ai-mode-http'
 
 // Two deployment settings decide what an admin may choose: the release switch (PIPESHUB_PRIVATE_AI_MODES, off by
@@ -81,6 +82,8 @@ describe('GET and refusals of the AI mode, by deployment setting', function () {
   const get = async () => {
     const r = await call(s, 'GET', '/ai-mode')
     expect(r.status, r.text).to.equal(200)
+    // Every answer, including a fresh install's nulls, is one the published schema admits.
+    expect(schemaErrors('AiModeState', r.json), r.text).to.equal(null)
     return r.json
   }
   const states = (body: any) => Object.fromEntries(Object.entries(body.cards).map(([mode, card]: [string, any]) => [mode, card.state]))
@@ -171,6 +174,17 @@ describe('GET and refusals of the AI mode, by deployment setting', function () {
     expect(body.effective).to.deep.equal({ mode: 'cpu', source: 'unknown', degraded: true, clampedFrom: null })
     expect(Object.values(states(body))).to.not.include('current')
     expect(body.cards.cloud.state).to.equal('available')
+  })
+
+  it('the AI model settings reads pass a stored mode this release does not know through, as the spec allows', async () => {
+    const aiMode = { mode: 'quantum', overrides: { fromTheFuture: 1 }, contractVersion: 9 }
+    seedModels(kv, { ...READY, aiMode })
+    const stored = await call(s, 'GET', '/aiModelsConfig')
+    expect(stored.json.aiMode, stored.text).to.deep.equal(aiMode)
+    expect(schemaErrors('StoredAIModelsConfig/properties/aiMode', stored.json.aiMode)).to.equal(null)
+    const listed = await call(s, 'GET', '/ai-models')
+    expect(listed.json.models.aiMode, listed.text).to.deep.equal(aiMode)
+    expect(schemaErrors('AIModelsConfig/properties/aiMode', listed.json.models.aiMode)).to.equal(null)
   })
 
   it('a damaged stored mode reads as unknown too', async () => {

@@ -2150,6 +2150,34 @@ components:
           - type: boolean
           - type: integer
           - type: string
+    AiModeCloudOverrides:
+      type: object
+      additionalProperties: false
+      description: The settings `cloud` can override. Any other key, type or value is refused with 400.
+      properties:
+        indexing.classify: { type: boolean }
+        indexing.imageDescription: { type: boolean }
+        indexing.knowledge: { type: boolean }
+        indexing.ner: { type: boolean }
+        indexing.relations: { type: boolean }
+        indexing.tableLlm: { type: boolean }
+    AiModePrivateOverrides:
+      type: object
+      additionalProperties: false
+      description: The settings a Private mode can override. Any other key, type or value is refused with 400.
+      properties:
+        webSearch: { type: boolean }
+        agentChatMode: { type: string, enum: [agent, quick] }
+        rerankTopN: { type: integer, minimum: 0, maximum: 200 }
+        keepMax: { type: integer, minimum: 1, maximum: 30 }
+        promptProfile: { type: string, enum: [standard, compact_plus, compact] }
+        reasoning: { type: string, enum: ['off', low, 'on'] }
+        indexing.classify: { type: boolean }
+        indexing.imageDescription: { type: boolean }
+        indexing.knowledge: { type: boolean }
+        indexing.ner: { type: boolean }
+        indexing.relations: { type: boolean }
+        indexing.tableLlm: { type: boolean }
     AiModeSetting:
       type: object
       readOnly: true
@@ -2168,6 +2196,34 @@ components:
         appliedPreset:
           type: object
           additionalProperties: false
+          description: The preview the last change confirmed, when, and by whom.
+          properties:
+            diffHash:
+              type: string
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: User id of the admin who applied it
+    StoredAiModeSetting:
+      type: object
+      readOnly: true
+      description: |
+        The AI mode stored with the AI model settings, returned as stored (`AiModeSetting` is what this
+        version writes). A later release may store a mode name, a setting or a field this version does not
+        know; it is passed through unchanged. Written only by `PUT /configurationManager/ai-mode`; every other
+        write of the AI model settings keeps it, and a body that sets it is refused.
+      properties:
+        mode:
+          type: string
+          description: Usually an `AiModeName`; a mode a later release stored is passed through.
+        overrides:
+          $ref: '#/components/schemas/AiModeOverrides'
+        contractVersion:
+          type: integer
+        appliedPreset:
+          type: object
           description: The preview the last change confirmed, when, and by whom.
           properties:
             diffHash:
@@ -2211,8 +2267,10 @@ components:
           description: The stored mode, or null when none is stored (or one this version cannot read).
           type: object
           nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/AiModeSetting'
+            # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+            - { type: object, nullable: true, enum: [null] }
         effective:
           type: object
           additionalProperties: false
@@ -2235,14 +2293,16 @@ components:
             clampedFrom:
               type: string
               nullable: true
-              allOf:
+              oneOf:
                 - $ref: '#/components/schemas/AiModeName'
+                - { type: string, nullable: true, enum: [null] }
         deploymentFloor:
           description: The Private mode this deployment runs at least (`PIPESHUB_AI_MODE`), or null.
           type: string
           nullable: true
-          allOf:
+          oneOf:
             - $ref: '#/components/schemas/AiModeName'
+            - { type: string, nullable: true, enum: [null] }
         privateModesAvailable:
           type: boolean
           description: Whether this deployment offers the Private modes (`PIPESHUB_PRIVATE_AI_MODES`, off by default).
@@ -2258,32 +2318,45 @@ components:
           type: boolean
           description: True when overrides are stored, or a Private mode still has a default or role on a model that is not local.
     AiModeRequest:
-      type: object
-      additionalProperties: false
-      required: [mode, contractVersion]
-      properties:
-        mode:
-          $ref: '#/components/schemas/AiModeName'
-        overrides:
-          $ref: '#/components/schemas/AiModeOverrides'
-        contractVersion:
-          type: integer
-          description: '`contractVersion` from `GET /configurationManager/ai-mode`.'
+      description: A mode and the settings it overrides; the settings a mode takes depend on the mode.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion]
+          properties:
+            mode: { type: string, enum: [cloud] }
+            overrides: { $ref: '#/components/schemas/AiModeCloudOverrides' }
+            contractVersion:
+              type: integer
+              description: '`contractVersion` from `GET /configurationManager/ai-mode`.'
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion]
+          properties:
+            mode: { type: string, enum: [cpu, gpu_small, gpu_large] }
+            overrides: { $ref: '#/components/schemas/AiModePrivateOverrides' }
+            contractVersion:
+              type: integer
+              description: '`contractVersion` from `GET /configurationManager/ai-mode`.'
     AiModeUpdateRequest:
-      type: object
-      additionalProperties: false
-      required: [mode, contractVersion, confirmDiffHash]
-      properties:
-        mode:
-          $ref: '#/components/schemas/AiModeName'
-        overrides:
-          $ref: '#/components/schemas/AiModeOverrides'
-        contractVersion:
-          type: integer
-        confirmDiffHash:
-          type: string
-          maxLength: 128
-          description: The `diffHash` of the preview being applied.
+      description: An `AiModeRequest` and the `diffHash` of the preview being applied (`confirmDiffHash`).
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion, confirmDiffHash]
+          properties:
+            mode: { type: string, enum: [cloud] }
+            overrides: { $ref: '#/components/schemas/AiModeCloudOverrides' }
+            contractVersion: { type: integer }
+            confirmDiffHash: { type: string, minLength: 1, maxLength: 128 }
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion, confirmDiffHash]
+          properties:
+            mode: { type: string, enum: [cpu, gpu_small, gpu_large] }
+            overrides: { $ref: '#/components/schemas/AiModePrivateOverrides' }
+            contractVersion: { type: integer }
+            confirmDiffHash: { type: string, minLength: 1, maxLength: 128 }
     AiModeDiff:
       type: object
       additionalProperties: false
@@ -23549,7 +23622,7 @@ components:
           items:
             $ref: '#/components/schemas/AIModelProviderConfig'
         aiMode:
-          $ref: '#/components/schemas/AiModeSetting'
+          $ref: '#/components/schemas/StoredAiModeSetting'
         modelRoles:
           type: object
           description: >-
@@ -25130,12 +25203,13 @@ components:
             it out means unknown (the platform assumes 128,000).
         locality:
           type: string
-          enum: [local]
+          # OAS 3.0: nullable does not widen an enum, so null is listed.
+          enum: [local, null]
           nullable: true
           description: |
-            `local` marks the model local (its provider must send requests to an address you set, and its
-            endpoint must name a local host, else 400 `LOCALITY_NOT_PRIVATE`); `null` removes the mark. Left
-            out, a stored mark is kept while the endpoint stays local; when this update moves the model to an endpoint that is not local, the mark
+            `local` declares the model local, under the rules for `locality` in `AddAIModelProviderRequest`
+            (they depend on the model type and provider; else 400 `LOCALITY_NOT_PRIVATE`); `null` removes the
+            mark. Left out, a stored mark is kept while the endpoint stays local; when this update moves the model to an endpoint that is not local, the mark
             is removed and the response carries the warning `LOCALITY_REMOVED`.
     AIModelProviderAddedDetails:
       type: object
@@ -30337,7 +30411,7 @@ components:
           items:
             $ref: '#/components/schemas/AIModelProviderConfig'
         aiMode:
-          $ref: '#/components/schemas/AiModeSetting'
+          $ref: '#/components/schemas/StoredAiModeSetting'
         modelRoles:
           type: object
           description: >-

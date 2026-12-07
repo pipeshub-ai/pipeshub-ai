@@ -14,6 +14,7 @@ import {
 } from '../../src/modules/ai_mode/contract';
 import { diffHash, docDigest } from '../../src/modules/ai_mode/preview';
 import { canonicalJson } from '../../src/libs/utils/canonical-json';
+import { schemaErrors, spec } from '../modules/ai_mode/support/spec-schemas';
 
 // The AI-mode contract is one file that Python and Node each ship a copy of. These checks keep the Node copy equal
 // to the source, read the way the module reads it, and the digests computed the way Python computes them.
@@ -95,6 +96,46 @@ describe('AI mode contract (Node half)', () => {
       expect(validateOverrides('cpu', { [key]: value }), key).to.deep.equal([]);
     }
     expect(validateOverrides('cpu', [])).to.have.length(1);
+  });
+
+  it('publishes request schemas that take exactly the overrides the contract allows, by mode', () => {
+    const published = (o: { type: string; min?: number; max?: number; values?: string[] }) =>
+      o.type === 'bool'
+        ? { type: 'boolean' }
+        : o.type === 'int'
+          ? { type: 'integer', minimum: o.min, maximum: o.max }
+          : { type: 'string', enum: o.values };
+    const expected = (forCloud: boolean) =>
+      Object.fromEntries(
+        Object.entries(OVERRIDES)
+          .filter(([, s]) => !forCloud || s.modes !== 'private')
+          .map(([key, s]) => [key, published(s as never)]),
+      );
+    const schemas = spec.components.schemas;
+    expect(schemas.AiModePrivateOverrides.properties).to.deep.equal(expected(false));
+    expect(schemas.AiModeCloudOverrides.properties).to.deep.equal(expected(true));
+    // The request schemas refuse what the route refuses, and take what it takes.
+    const samples: Record<string, unknown>[] = [
+      {},
+      { webSearch: false },
+      { rerankTopN: 200 },
+      { rerankTopN: 201 },
+      { keepMax: 0 },
+      { keepMax: 1.5 },
+      { reasoning: 'on' },
+      { promptProfile: 'huge' },
+      { 'indexing.ner': false },
+      { 'indexing.ner': 'no' },
+      { nope: true },
+    ];
+    for (const mode of AI_MODES) {
+      for (const overrides of samples) {
+        const body = { mode, overrides, contractVersion: CONTRACT_VERSION };
+        const accepted = validateOverrides(mode, overrides).length === 0;
+        expect(schemaErrors('AiModeRequest', body) === null, JSON.stringify(body)).to.equal(accepted);
+        expect(schemaErrors('AiModeUpdateRequest', { ...body, confirmDiffHash: 'sha256:x' }) === null, JSON.stringify(body)).to.equal(accepted);
+      }
+    }
   });
 
   it('gives each override the liveness the contract declares', () => {
