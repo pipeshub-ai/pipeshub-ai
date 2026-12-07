@@ -76,6 +76,8 @@ USER_GRAPH_TIMEOUT_SEC = 120
 REFUSED = "refused"
 
 SYNC_ACCOUNT = "svc-pipeshub-sync"
+# The ``holdings()`` key of the ids held by more than one live record.
+COPIES = "copies"
 # The simulator's strict password for basic sign-in (jira-dc-sim compose overlay: CONNSIM_JIRADC_PASSWORD).
 PASSWORD = "jira-dc-sim-password"
 # The PipesHub test user creates every connector; the connector maps the source account it signs in as to the creator
@@ -345,6 +347,8 @@ class JiraDcSim:
 class JiraDcWorld:
     """One test's site, its connector, and the comparison between them."""
 
+    sync_user: str = SYNC_ACCOUNT  # the account the connector signs in as (``start(user=...)``)
+
     def __init__(self, sim: JiraDcSim, client: PipeshubClient, graph_provider: GraphProviderProtocol,
                  people: dict[str, str], users_client: Any = None) -> None:
         self.users_client = users_client
@@ -380,6 +384,7 @@ class JiraDcWorld:
         if prepare:
             self.sim.mutate(*prepare)
         self.switches_on = dict(switches or {})
+        self.sync_user = user
         self.scope = Scope()
         self.scope.projects_in, self.scope.projects_out = _project_scope(filters)
         self.filters = filters
@@ -545,18 +550,22 @@ class JiraDcWorld:
         return {email: set(found) for email, found in zip(emails, seen, strict=True)}
 
     async def holdings(self) -> dict[str, set[str]]:
-        """What PipesHub holds and grants: the live external ids, and for each e-mail the external ids they read."""
+        """What PipesHub holds and grants: the live external ids, for each e-mail the external ids they read, and under
+        ``COPIES`` ``<id>x<n>`` for each id held by n > 1 live records (a sets of ids alone hides a second copy)."""
         records = await self.records()
         ext = {r["id"]: str(r["externalRecordId"]) for r in records}
         readable = await self.readable(records)
-        return {"records": set(ext.values()), **{email: {ext[i] for i in seen} for email, seen in readable.items()}}
+        copies = {f"{e}x{n}" for e, n in Counter(ext.values()).items() if n > 1}
+        return {"records": set(ext.values()), COPIES: copies,
+                **{email: {ext[i] for i in seen} for email, seen in readable.items()}}
 
     async def assert_holdings_kept(self, before: dict[str, set[str]], label: str, *, allow_gains: bool = False) -> None:
         """Nothing was removed and nobody lost access: what a sync that could not read must leave behind. Unless
         ``allow_gains`` (the run read part of a change), nothing was added and nobody gained access either."""
         after = await self.holdings()
         lost = {who: sorted(before[who] - after.get(who, set())) for who in before}
-        gained = {} if allow_gains else {who: sorted(after.get(who, set()) - before[who]) for who in before}
+        # A new copy of a record is never a gain a partial read may make.
+        gained = {who: sorted(after.get(who, set()) - before[who]) for who in before if not allow_gains or who == COPIES}
         lost = {who: v for who, v in lost.items() if v}
         gained = {who: v for who, v in gained.items() if v}
         assert not lost and not gained, f"{label}: PipesHub changed what it holds; lost {lost}, gained {gained}"
@@ -564,9 +573,9 @@ class JiraDcWorld:
     # ---- the comparison --------------------------------------------------------------------------------
 
     def probes(self) -> dict[str, dict[str, Any]]:
-        """Jira's answer for each probed e-mail (the creator is the sync account: the connector maps it to them)."""
+        """Jira's answer for each probed e-mail (the creator is the account the connector signs in as: it maps it to them)."""
         users = {u["email"].lower(): u for u in self.sim.users()}
-        sa_email = next(u["email"] for u in users.values() if u["username"] == SYNC_ACCOUNT)
+        sa_email = next(u["email"] for u in users.values() if u["username"] == self.sync_user)
         out: dict[str, dict[str, Any]] = {}
         for email in self.people:
             asked = sa_email if email.lower() == CREATOR_EMAIL.lower() else email
@@ -576,8 +585,8 @@ class JiraDcWorld:
 
     async def differences(self) -> list[dict[str, Any]]:
         expected = self.sim.expected()
-        # The creator is the sync account to the connector: where a scheme names the account, it names the creator.
-        sa_email = next((u["email"] for u in self.sim.users() if u["username"] == SYNC_ACCOUNT), None)
+        # The creator is the signed-in account to the connector: where a scheme names the account, it names the creator.
+        sa_email = next((u["email"] for u in self.sim.users() if u["username"] == self.sync_user), None)
         expected["browse_user_holders"] = {
             pid: [*emails, CREATOR_EMAIL] if sa_email in emails else emails
             for pid, emails in (expected.get("browse_user_holders") or {}).items()}

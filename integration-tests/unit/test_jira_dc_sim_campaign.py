@@ -165,3 +165,12 @@ def test_access_lost_in_a_listed_fail_closed_pair_is_excused_but_a_lost_record_n
     with pytest.raises(AssertionError, match="lost records or access"):
         asyncio.run(go(_World({**closed, "records": {"1"}}, "succeeded", []), *pair))
     assert c
+
+
+def test_a_leak_or_copy_left_by_a_listed_fail_closed_pair_fails_before_the_clean_sync_repairs_it() -> None:
+    from connectors.jira_data_center.sim_campaign import FAILS_CLOSED
+
+    pair = next(iter(FAILS_CLOSED))
+    for problem in ({"type": "LEAK:other", "record": "2", "user": "b@x.test"}, {"type": "DUPLICATE", "record": "1"}):
+        with pytest.raises(AssertionError, match="a refused run gave access"):
+            asyncio.run(Campaign(_World(BASE, "failed", [problem])).case(*pair, fault(r"^/x$", 401)))

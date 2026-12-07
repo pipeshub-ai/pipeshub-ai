@@ -5257,3 +5257,37 @@ async def test_a_new_issue_is_not_checked_for_removed_attachments() -> None:
     conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     await conn._build_issue_records([issue], "pid", [], is_new_project=True)
     conn.data_entities_processor.get_records_by_parent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_reindexed_issue_queues_the_attachments_it_no_longer_lists() -> None:
+    """A reindex stores the issue's new ``updated``, so the next sync skips it: the dropped file is found here."""
+    conn, issue = _build_connector([{"id": "1", "filename": "kept.png", "size": 1, "created": "2024-01-01T00:00:00.000+0000"}])
+    conn.indexing_filters = MagicMock()
+    rec = _ticket_record()
+    rec.external_record_id = issue["id"]
+    rec.source_updated_at = 100
+    rec.version = 1
+    fresh = MagicMock(status=HttpStatusCode.OK.value, json=MagicMock(return_value=issue))
+    ds = MagicMock(get_issue_v2=AsyncMock(return_value=fresh))
+    with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+        await conn._check_and_fetch_updated_issue(rec)
+    assert conn._stale_attachment_ids == ["gone"]
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_deletes_removed_attachments_before_writing_and_writes_nothing_when_that_fails() -> None:
+    conn = _make_connector()
+    conn.data_source = MagicMock()
+    conn.data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value={"success": False})
+
+    async def changed(*_args: object, **_kwargs: object) -> tuple[TicketRecord, list]:
+        conn._stale_attachment_ids.append("gone")
+        return (_ticket_record(), [])
+
+    with patch.object(conn, "_check_and_fetch_updated_record", side_effect=changed):
+        with pytest.raises(RuntimeError, match="could not be deleted"):
+            await conn.reindex_records([_ticket_record()])
+    conn.data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
+        ["gone"], conn.connector_id, cascade_children=False)
+    conn.data_entities_processor.on_new_records.assert_not_awaited()

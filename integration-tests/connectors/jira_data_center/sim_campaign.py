@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from connectors.jira_data_center.sim_world import JiraDcWorld, succeeded
+from connectors.jira_data_center.sim_world import COPIES, JiraDcWorld, succeeded
 
 logger = logging.getLogger("jira-dc-sim-campaign")
 
@@ -120,13 +120,18 @@ class Campaign:
         # SAFETY 1: nothing lost, in any outcome. A listed fail-closed pair may lose access, never a record.
         after = await w.holdings()
         closed = (endpoint, kind) in FAILS_CLOSED
-        lost_all = {who: sorted(self.before[who] - after.get(who, set()) - self.gone) for who in self.before}
+        # Copies are checked as DUPLICATE differences below (a deleted issue drops its ``COPIES`` entry too).
+        lost_all = {who: sorted(self.before[who] - after.get(who, set()) - self.gone) for who in self.before if who != COPIES}
         lost_all = {who: v for who, v in lost_all.items() if v}
         lost = {who: v for who, v in lost_all.items() if not (closed and who != "records")}
         assert not lost, f"{label}: a run lost records or access it could not have seen gone: {lost}"
         if closed:
             if lost_all:
                 self.closed_seen.add((endpoint, kind))
+            # Checked before the clean sync, which would repair it: a refusal may withdraw access, never grant or copy.
+            bad = [p for p in await w.differences() if str(p["type"]).startswith(("LEAK", "DUPLICATE"))
+                   and p["record"] not in self.gone]
+            assert not bad, f"{label}: a refused run gave access Jira does not give or stored a record twice: {bad[:10]}"
             assert succeeded(await w.sync()), f"{label}: the next clean sync did not succeed"
             await w.assert_matches_source(f"{label}: after the refusal ended")
             self.before, self.unread = None, False

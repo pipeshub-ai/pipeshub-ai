@@ -254,3 +254,36 @@ def test_a_request_the_simulator_does_not_model_is_a_difference_that_fails_the_c
     assert {"type": "SIM_UNMODELED", "method": "GET", "path": "/rest/api/2/dashboard", "hits": 1} in problems
     with pytest.raises(AssertionError, match="SIM_UNMODELED"):
         asyncio.run(w.assert_matches_source("a sync that called an unmodelled route"))
+
+
+@pytest.mark.parametrize(("before", "after"), [(["101"], ["101", "101"]), (["101", "101"], ["101"])])
+def test_a_second_copy_of_a_record_or_the_loss_of_one_changes_the_holdings(monkeypatch, before, after) -> None:
+    """Sets of external ids alone read one copy and two copies the same; even a run that may gain must not copy."""
+    w = _world(_FakeSim(fired=[], unmodeled=[]))
+
+    def held(ids: list[str]):
+        async def records() -> list:
+            return [{"id": f"r{i}", "externalRecordId": e} for i, e in enumerate(ids)]
+        return records
+
+    monkeypatch.setattr(w, "records", held(before))
+    snapshot = asyncio.run(w.holdings())
+    monkeypatch.setattr(w, "records", held(after))
+    with pytest.raises(AssertionError, match="PipesHub changed what it holds"):
+        asyncio.run(w.assert_holdings_kept(snapshot, "a run", allow_gains=True))
+
+
+def test_the_creator_reads_what_the_account_the_connector_signed_in_as_reads() -> None:
+    from connectors.jira_data_center.sim_world import CREATOR_EMAIL
+
+    class _Sim(_FakeSim):
+        def users(self) -> list:
+            return [{"username": "svc-pipeshub-sync", "email": "svc@x.test"}, {"username": "alice", "email": "alice@x.test"}]
+
+        def access(self, email: str) -> dict:
+            return {"email": email}
+
+    w = JiraDcWorld(_Sim([], []), _FakeClient(), _FakeGraph(), {CREATOR_EMAIL: "u1"})
+    assert w.probes()[CREATOR_EMAIL] == {"email": "svc@x.test"}
+    w.sync_user = "alice"
+    assert w.probes()[CREATOR_EMAIL] == {"email": "alice@x.test"}

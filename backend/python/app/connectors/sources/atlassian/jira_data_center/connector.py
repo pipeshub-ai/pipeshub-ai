@@ -7364,6 +7364,8 @@ class JiraDataCenterConnector(BaseConnector):
                     self.logger.error(f"Error checking record {record.id} at source: {e}")
                     continue
 
+            # Raises before any write, so a failed deletion leaves the issues to be read again.
+            await self._delete_removed_attachments()
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
@@ -7468,6 +7470,10 @@ class JiraDataCenterConnector(BaseConnector):
                 return None
 
             self.logger.info(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
+            # As in a sync: once written with its new ``updated`` the issue is skipped as unchanged, so the files it
+            # dropped are queued here and deleted (by ``reindex_records``) before it is written.
+            if isinstance(fields.get("attachment"), list):
+                await self._note_removed_attachments(str(issue_id), fields["attachment"])
             # Build user lookup from emailAddress if available (for _extract_issue_data).
             # Legacy DC issues expose only ``key``/``name`` on user references (no
             # ``accountId``); ``_fetch_users`` keys ``source_user_id`` by
