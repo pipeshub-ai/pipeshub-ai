@@ -265,6 +265,10 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
         return await real(self, sql, *args)
     p = prov(pg_db)
     by_size: dict[int, int] = {}
+    # Where a new row lands depends on the free space earlier tests left in these tables (deleted organisations): a viewer's grants placed in
+    # freed pages all over the table cost a block each, where placed at the end they share blocks. Start from tables rewritten compact, so the
+    # blocks measured are those of the reads and not of the tests that ran before this one.
+    await _admin("VACUUM (FULL, ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links")
     for n in (500, 5000):
         org = new_org()
         await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "L1")])
@@ -272,8 +276,8 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
             await p.batch_upsert_nodes([{**kgg._rec(f"B{i:05d}", "app2"), "orgId": org} for i in range(n)], "records")
             await p.batch_create_edges([kgg._perm("u1", "users", f"B{i:05d}") for i in range(n)], "permission")
         await drain_org(pg_db, org)
-        # the blocks a read touches depend on which pages autovacuum has marked all-visible and what it has analysed by now, which follows the
-        # tests that ran before this one: judge the reads on tables vacuumed and analysed here, as the seek gate of test_kg_read.py does
+        # which pages autovacuum has marked all-visible and what it has analysed by now also follows the tests that ran before this one:
+        # judge the reads on tables vacuumed and analysed here, as the seek gate of test_kg_read.py does
         await _admin("VACUUM (ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links")
         monkeypatch.setattr(uow.Tx, "fetch", fetch)
         blocks.clear()
