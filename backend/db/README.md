@@ -105,8 +105,14 @@ Exit codes: 0 done, 1 a migration failed, 2 configuration, 3 lock wait timed out
 (`PG_MIGRATE_LOCK_TIMEOUT_S`, default 600; a waiting run polls the lock instead of waiting in a statement, so it holds no snapshot that a running
 `CREATE INDEX CONCURRENTLY` would wait for), 4 `kernel.rls_violations` not empty.
 
-An upgrade of an installed database runs in this order: the lock, then the **online index step**, then one transaction (revisions, epochs, checks),
-then the **retired-index drops**. The online step builds the `ONLINE_INDEXES` of every pending revision (a revision `<branch>_<NNNN>` is pending
+An upgrade of an installed database runs in this order: the lock, then the **online column step**, then the **online index step**, then one transaction
+(revisions, epochs, checks), then the **retired-index drops**. The online column step adds the `ONLINE_COLUMNS` of every pending revision,
+`[{"table": ..., "name": ..., "type": ...}]`: a nullable column with no default (any other key, or a type that carries a default, `NOT NULL`, a constraint,
+a collation or a generation expression, is refused with exit 2 before anything is added), so each `ALTER TABLE ... ADD COLUMN` changes the catalog only,
+under a 2 s `lock_timeout` with retries. A column that exists, or a table a pending revision creates, is skipped; the revision's own
+`ADD COLUMN IF NOT EXISTS` then does nothing. It is what lets an `ONLINE_INDEXES` entry key on a column its revision adds (`kg_0035`'s
+`records_depth_name` on `kg.records.hdepth`). If the upgrade does not commit, the step's columns are dropped again after its indexes (they are
+surface lines too). The online index step builds the `ONLINE_INDEXES` of every pending revision (a revision `<branch>_<NNNN>` is pending
 while the branch's epoch is below NNNN) on its own autocommit session as the owner role: `ON ONLY` the parent, `CREATE INDEX CONCURRENTLY` per leaf
 that holds rows (a plain build on an empty leaf), then `ATTACH`, one leaf at a time; writers and readers keep working. The session has no
 `statement_timeout` and no `lock_timeout` for the concurrent build (its lock admits readers and writers; it waits for older transactions); the
@@ -163,7 +169,7 @@ writers, and a `DROP INDEX` every reader, waiting until the commit (on `graph.no
 `ONLINE_INDEXES = [{"table": ..., "name": ..., "cols": ..., "where": ..., "using": ...}]` (the keyword arguments of `ensure_partitioned_index`), and
 its `upgrade()` still calls `ensure_partitioned_index(op.get_bind(), **ix, blocking=True)` for each: after the online step that call finds the index
 valid and issues nothing on the table; on a new install it builds it on empty leaves. An index on a column the same revision adds cannot be built
-ahead (`kg_0019`, `platform_data_0005` build theirs in the transaction). `graph_0019` builds its index in the transaction; `graph_0020` lists the same index in its `ONLINE_INDEXES`, so an upgrade with both pending builds it online first. On a database several revisions behind, an index whose column, function
+ahead unless the column is an `ONLINE_COLUMNS` entry (`kg_0019`, `platform_data_0005`, `kg_0027` build theirs in the transaction; `kg_0035` adds its column online). `graph_0019` builds its index in the transaction; `graph_0020` lists the same index in its `ONLINE_INDEXES`, so an upgrade with both pending builds it online first. On a database several revisions behind, an index whose column, function
 or operator class an earlier pending revision adds fails at its first statement, before anything is built: the step logs it and leaves it to its
 revision's transaction, as before the step existed. A changed definition is a new name (`CREATE INDEX IF NOT EXISTS` does not
 compare definitions; the surface check does, by hash). The old index is retired by a later revision: `ONLINE_DROPS = ["schema.index"]`, and `db.lint` requires the
