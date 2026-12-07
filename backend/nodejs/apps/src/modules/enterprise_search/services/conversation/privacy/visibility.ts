@@ -360,6 +360,14 @@ export interface VisibilityDeps {
     orgId: string,
     ids: readonly string[],
   ): Promise<ReadonlyMap<string, ReaderSession>>;
+  /**
+   * Where `reader`'s view of `session` starts, when they were added to read it only from then on (`JoinCut`); none when
+   * they read the whole chat. This edition has no such add: unset, everyone reads the whole chat.
+   */
+  joinCut?(
+    reader: Reader,
+    session: ReaderSession,
+  ): Promise<JoinCut | undefined>;
   /** A chat's rows up to place `seq`, newest first, at most `limit`, with their sources: an earlier answer's turn. */
   rowsUpTo(
     orgId: string,
@@ -379,6 +387,15 @@ export interface VisibilityDeps {
       appConfig?: AppConfig;
     },
   ): Promise<ReaderRow[]>;
+}
+
+/**
+ * Where a reader's view of a chat starts: `from` (epoch ms), before which no row is theirs (`markBeforeJoin`) but their
+ * own, the line that added them, and `keep`: rows shared with them since, and their turns' questions, by id.
+ */
+export interface JoinCut {
+  from: number;
+  keep: ReadonlySet<string>;
 }
 
 // ---- configuration -------------------------------------------------------------------------------------
@@ -914,10 +931,18 @@ export function memberSinceOf(
   return `direct:${at === undefined ? '' : new Date(at).toISOString()}`;
 }
 
+/**
+ * A share with someone in the chat through a team (or its project) alone, who has no row of their own to name
+ * (`memberSinceOf` says none): it covers them while they read the chat that way, and no longer once they are added by
+ * name (another membership).
+ */
+export const TEAM_MEMBERSHIP = 'team';
+
 const sameMembership = (
   stored: unknown,
   current: string | undefined,
 ): boolean => {
+  if (stored === TEAM_MEMBERSHIP) return current === undefined;
   if (current === undefined) return false;
   if (typeof stored === 'string' && stored === current) return true;
   // A share that recorded the membership's start as a time names the reader's own share row.
@@ -928,6 +953,7 @@ const sameMembership = (
 
 interface ConsentRecord {
   ver?: unknown;
+  at?: unknown;
   scope?: unknown;
   by?: unknown;
   /** The agents it stays with, and the earlier shares it counts on (`AnswerConsent`). */
@@ -1087,6 +1113,23 @@ export function consentCovers(
       isPlain(entry) &&
       idOf(entry.userId) === viewer.userId &&
       sameMembership(entry.memberSince, viewer.memberSince),
+  );
+}
+
+/**
+ * Whether `row`'s current share reaches a reader whose view of the chat starts at `from` (`JoinCut`): one that covers
+ * them, made with everyone at or after `from`, or with people (it names them in the membership that began then).
+ */
+export function sharedSince(
+  row: ReaderRow,
+  reader: Reader,
+  from: number,
+): boolean {
+  const ver = versionOf(row);
+  const consent = consentAt(row, ver);
+  if (!consent || !consentCovers(row, ver, reader)) return false;
+  return (
+    consent.scope === 'people' || (timeOf(consent.at) ?? -Infinity) >= from
   );
 }
 
@@ -3986,6 +4029,96 @@ async function markAbsent(
     });
 }
 
+/** A line that added people, naming `userId` among them. */
+const addsReader = (
+  row: ReaderRow & { systemEvent?: unknown },
+  userId: string,
+): boolean => {
+  const event = row.messageType === 'system' ? row.systemEvent : undefined;
+  return (
+    isPlain(event) &&
+    event.kind === 'member_added' &&
+    listOf<unknown>(event.principals).some((p) => idOf(p) === userId)
+  );
+};
+
+/**
+ * The rows from before the reader's view of the chat starts (`VisibilityDeps.joinCut`): not theirs at all (`absent`).
+ * Never a row the reader wrote or asked, nor the line that added them, nor an answer shared with them since that start
+ * (`sharedSince`), or one the cut keeps, with its turn's question; a share with everyone made before they came is for
+ * the people who were there. A row of the turn of an absent row goes with it. The one that stands for every member
+ * is not cut. A cut that can't be read hides every row but the reader's own.
+ */
+async function markBeforeJoin(
+  reader: Reader,
+  deps: VisibilityDeps,
+  session: ReaderSession | undefined,
+  rows: readonly ReaderRow[],
+  stored: ReadonlyMap<string, ReaderRow>,
+  out: Map<string, RowVerdict>,
+  ownerId: string | undefined,
+): Promise<void> {
+  if (
+    reader.everyMember === true ||
+    session === undefined ||
+    deps.joinCut === undefined ||
+    rows.length === 0
+  )
+    return;
+  const cut = await deps
+    .joinCut(reader, session)
+    .catch((): JoinCut => ({ from: Infinity, keep: new Set() }));
+  if (!cut) return;
+  const own = (row: ReaderRow): boolean =>
+    rowAuthorOf(row, ownerId) === reader.userId;
+  const keep = new Set(cut.keep);
+  for (const row of rows) {
+    const id = idOf(row._id);
+    if (id === undefined) continue;
+    if (sharedSince(stored.get(id) ?? row, reader, cut.from)) {
+      keep.add(id);
+      const question = idOf(row.inReplyTo);
+      if (question !== undefined) keep.add(question);
+    }
+  }
+  const absent = new Set<string>();
+  for (const row of rows) {
+    const id = idOf(row._id);
+    const createdAt =
+      timeOf(row.createdAt) ?? timeOf(stored.get(id ?? '')?.createdAt);
+    if (
+      id === undefined ||
+      keep.has(id) ||
+      own(row) ||
+      addsReader(row, reader.userId) ||
+      createdAt === undefined ||
+      createdAt >= cut.from
+    )
+      continue;
+    absent.add(id);
+  }
+  for (const row of rows) {
+    const id = idOf(row._id);
+    const turn = idOf(row.inReplyTo);
+    if (
+      id !== undefined &&
+      turn !== undefined &&
+      absent.has(turn) &&
+      !keep.has(id) &&
+      !own(row)
+    )
+      absent.add(id);
+  }
+  const validUntil = deps.now() + VERDICT_TTL_MS;
+  for (const id of absent)
+    out.set(id, {
+      verdict: 'hidden',
+      reason: 'sources',
+      absent: true,
+      validUntil,
+    });
+}
+
 async function judgeRows(
   viewer: Reader,
   session: ReaderSession | undefined,
@@ -4011,6 +4144,15 @@ async function judgeRows(
       judged.verdicts,
       opts.ownerId ?? idOf(session?.userId),
       opts.usableAgents,
+    );
+    await markBeforeJoin(
+      reader,
+      deps,
+      session,
+      rows,
+      new Map(),
+      judged.verdicts,
+      opts.ownerId ?? idOf(session?.userId),
     );
     return judged;
   }
@@ -4280,21 +4422,31 @@ async function judgeRows(
       validUntil: shown?.validUntil ?? forever,
     });
   });
-  // Last: a row kept to an agent's users is no one else's, whatever its label says. Its mark as stored, for the rows
-  // whose stored fields were read.
+  // Last: a row kept to an agent's users is no one else's, whatever its label says, and nor is a row from before the
+  // reader's view of the chat starts. Its fields as stored, for the rows whose stored fields were read.
+  const storedRows = new Map(
+    [...given, ...copies.values()].map((row) => [
+      idOf(row._id) as string,
+      judge.rows.get(idOf(row._id) as string) ?? row,
+    ]),
+  );
   await markAbsent(
     reader,
     deps,
     rows,
-    new Map(
-      [...given, ...copies.values()].map((row) => [
-        idOf(row._id) as string,
-        judge.rows.get(idOf(row._id) as string) ?? row,
-      ]),
-    ),
+    storedRows,
     out,
     rowsOwnerId,
     opts.usableAgents,
+  );
+  await markBeforeJoin(
+    reader,
+    deps,
+    session,
+    rows,
+    storedRows,
+    out,
+    rowsOwnerId,
   );
   return {
     verdicts: out,
@@ -6521,17 +6673,29 @@ async function replyVerdicts(
     return out;
   }
   const absent = new Map<string, RowVerdict>();
+  const unpaged = quoted.flatMap((id) => {
+    const target = targets.get(id);
+    return page.has(id) || target === undefined ? [] : [target];
+  });
+  const member = asMember(viewer, session, opts.member);
   await markAbsent(
-    asMember(viewer, session, opts.member),
+    member,
     depsFor(viewer, deps),
-    quoted.flatMap((id) => {
-      const target = targets.get(id);
-      return page.has(id) || target === undefined ? [] : [target];
-    }),
+    unpaged,
     new Map(),
     absent,
     opts.ownerId ?? idOf(session?.userId),
     opts.usableAgents,
+  );
+  // A row from before the reader's view of the chat starts is quoted to them by no word either.
+  await markBeforeJoin(
+    member,
+    depsFor(viewer, deps),
+    session,
+    unpaged,
+    new Map(),
+    absent,
+    opts.ownerId ?? idOf(session?.userId),
   );
   for (const id of quoted) {
     if (page.get(id)?.absent === true || absent.has(id))
