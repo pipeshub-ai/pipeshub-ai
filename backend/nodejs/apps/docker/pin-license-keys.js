@@ -32,8 +32,11 @@ function pemKeys(text) {
   const bodies = [...text.matchAll(PEM_BLOCK)].map((match) =>
     match[1].replace(/\\[nr]|\s/g, ''),
   );
-  if (bodies.length === 0 && text.trim() !== '') {
-    throw new Error('PIPESHUB_LICENSE_PUBLIC_KEYS holds no PEM public key');
+  // Only separators may sit between the blocks: a key cut short (no END line) would otherwise be dropped unseen.
+  if (text.replace(PEM_BLOCK, '').replace(/\\[nr]|\s/g, '') !== '') {
+    throw new Error(
+      'PIPESHUB_LICENSE_PUBLIC_KEYS holds text outside complete PEM public key blocks: is a key cut short?',
+    );
   }
   return bodies.map((body, index) => {
     const pem = `-----BEGIN PUBLIC KEY-----\n${(body.match(/.{1,64}/g) ?? []).join('\n')}\n-----END PUBLIC KEY-----\n`;
