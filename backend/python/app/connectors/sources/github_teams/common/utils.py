@@ -142,6 +142,7 @@ _RESUME_FIELDS = (
     GitHubLiterals.RESUME_PAGE.value, GitHubLiterals.RESUME_CURSOR.value,
     GitHubLiterals.RESUME_SINCE.value, GitHubLiterals.RESUME_WATERMARK.value,
     GitHubLiterals.RESUME_CREATED.value, GitHubLiterals.RESUME_WINDOW.value,
+    GitHubLiterals.RESUME_TOP.value,
 )
 # GitHub's answers when a saved listing place no longer reads: a cursor it has
 # forgotten, or a page number past what it will page to.
