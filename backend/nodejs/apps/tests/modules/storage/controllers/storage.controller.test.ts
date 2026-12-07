@@ -1861,7 +1861,7 @@ describe('StorageController.moveTree collision handling', () => {
   it('answers a move onto the same path with nothing moved, without touching storage', async () => {
     // The body arrives trimmed: a computed path ending in a space reaches here equal to its stored twin.
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any)
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 'test-secret')
     const find = sinon.stub(DocumentModel, 'find')
     const init = sinon.stub(controller, 'initializeStorageAdapter')
     const res = makeRes()
