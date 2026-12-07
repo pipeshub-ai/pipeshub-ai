@@ -92,6 +92,7 @@ from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
     SHAREPOINT_HEALTH_FORBIDDEN,
     SHAREPOINT_HEALTH_REFUSED,
+    LicenceGateUnreadable,
     OneDrivePermissionsMixin,
     _read_failure,
 )
@@ -1016,6 +1017,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
         except DrivePageIncompleteError:
             raise
+        except LicenceGateUnreadable as e:
+            # Not dropped with the page saved past it: the page is read again, or the run stops.
+            if hold_page_on_incomplete_walk:
+                raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
+            raise
         except Exception as ex:
             self.logger.error(f"❌ Error processing delta item {item.id}: {ex}", exc_info=True)
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
@@ -1177,7 +1183,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # Allow other tasks to run
                 await asyncio.sleep(0)
 
-            except DrivePageIncompleteError:
+            except (DrivePageIncompleteError, LicenceGateUnreadable):
                 raise
             except Exception as e:
                 self.logger.error(f"❌ Error processing item in generator: {e}", exc_info=True)
@@ -1742,14 +1748,22 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 ]
 
                 results = await asyncio.gather(*sync_tasks, return_exceptions=True)
+                gate_failure: LicenceGateUnreadable | None = None
                 for user, result in zip(batch, results):
                     if not isinstance(result, BaseException):
                         continue
+                    # Also when it held its page (a DrivePageIncompleteError raised from it): the page stays held.
+                    cause = result if isinstance(result, LicenceGateUnreadable) else result.__cause__
+                    if isinstance(cause, LicenceGateUnreadable):
+                        gate_failure = cause
                     drive_id = self._user_drive_ids.get(user.source_user_id)
                     if drive_id:
                         await self._keep_stored_drive(drive_id)
                     else:
                         self._unsynced_drive_owners.add(user.source_user_id)
+                if gate_failure is not None:
+                    # Its drives kept above; the run fails rather than report a sync whose access limit is unknown.
+                    raise gate_failure
                 await asyncio.sleep(1)
 
             self.logger.info("Completed processing all user batches")

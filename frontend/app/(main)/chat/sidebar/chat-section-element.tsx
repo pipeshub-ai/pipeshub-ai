@@ -270,7 +270,10 @@ export function ChatSectionElement({
   }, [isRenaming]);
 
   const handleStartRename = () => {
-    if (convStreamingBlocksSidebarMutation()) return;
+    if (convStreamingBlocksSidebarMutation()) {
+      toast.error(t('chat.answerInProgressSidebar'));
+      return;
+    }
     setRenameValue(shownTitle);
     setIsRenaming(true);
   };
@@ -278,6 +281,7 @@ export function ChatSectionElement({
   const handleRenameBlur = async () => {
     if (!isRenaming || isSavingRename) return;
     if (convStreamingBlocksSidebarMutation()) {
+      toast.error(t('chat.answerInProgressSidebar'));
       setRenameValue(shownTitle);
       setIsRenaming(false);
       return;
@@ -362,7 +366,10 @@ export function ChatSectionElement({
   };
 
   const handleConfirmDelete = async () => {
-    if (convStreamingBlocksSidebarMutation()) return;
+    if (convStreamingBlocksSidebarMutation()) {
+      toast.error(t('chat.answerInProgressSidebar'));
+      return;
+    }
     const wasOpen = openConversationId() === conversation.id;
     setIsDeleting(true);
     try {
@@ -420,7 +427,11 @@ export function ChatSectionElement({
   };
 
   const handleArchive = async () => {
-    if (convStreamingBlocksSidebarMutation() || isArchiving.current) return;
+    if (isArchiving.current) return;
+    if (convStreamingBlocksSidebarMutation()) {
+      toast.error(t('chat.answerInProgressSidebar'));
+      return;
+    }
     isArchiving.current = true;
     const wasOpen = openConversationId() === conversation.id;
     // The row goes at once, its places kept for a refusal and for Undo.
@@ -493,7 +504,10 @@ export function ChatSectionElement({
   };
 
   const handleRemoveFromProject = async () => {
-    if (convStreamingBlocksSidebarMutation()) return;
+    if (convStreamingBlocksSidebarMutation()) {
+      toast.error(t('chat.answerInProgressSidebar'));
+      return;
+    }
     if (row.interceptProjectChange(null)) return;
     try {
       await moveToProject(null);

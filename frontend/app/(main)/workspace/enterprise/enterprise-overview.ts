@@ -56,6 +56,7 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
     items: [
       { key: 'sso', icon: 'key', highlight: true, inCommunity: true },
       fromFeature('auditLogs', 'auditLogs', { highlight: true }),
+      fromFeature('agentActivity', 'agentActivity'),
     ],
   },
   {

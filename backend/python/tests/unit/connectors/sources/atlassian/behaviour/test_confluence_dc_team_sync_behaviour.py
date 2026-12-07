@@ -673,6 +673,38 @@ class TestPlaceholderSweep:
             "an ancestor the source no longer returns fails closed"
         )
 
+    async def test_a_filled_in_parent_that_did_not_change_keeps_its_grants(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        with_directory(atlassian_api, [user("alice", "alice@example.com")], {})
+        await connector._sync_users()
+        db.records["5"] = page_stub("5")
+        restriction = f"{API}/content/5/restriction/relevantViewRestrictions"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+        atlassian_api.on("GET", restriction, restricted_to(users=[{"userKey": "alice"}]))
+        db.get_placeholder_records = AsyncMock(side_effect=lambda _cid: [db.records["5"]])
+        await connector._sweep_placeholder_records("org-1")
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"]
+        reads_before = len(atlassian_api.calls("GET", restriction))
+        version, revision = db.records["5"].version, db.records["5"].external_revision_id
+
+        await connector._sweep_placeholder_records("org-1")
+
+        assert len(atlassian_api.calls("GET", restriction)) > reads_before, "its restrictions are read again"
+        assert [p.email for p in db.record_permissions["5"]] == ["alice@example.com"], "its grants stay"
+        assert (db.records["5"].version, db.records["5"].external_revision_id) == (version, revision), (
+            "an unchanged page keeps its version and revision"
+        )
+
+    async def test_a_reindexed_placeholder_stays_a_placeholder(self, atlassian_api, db, store) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        stub = page_stub("5")
+        stub.external_revision_id = "3"
+        atlassian_api.on("GET", f"{API}/content/5", content("5", version=3))
+
+        result = await connector._check_and_fetch_updated_record("org-1", stub)
+
+        assert result is not None and result[0].is_placeholder is True, "a filtered ancestor is never indexed"
+
     async def test_a_full_sync_ends_with_the_sweep(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)
         db.records["10"] = page_stub("10")
@@ -1990,6 +2022,11 @@ class TestWithoutALicenceKey:
         assert db.record_group_permissions == {"10": []}, "the space carries no grant of its own"
         assert db.user_groups == []
         assert _access_reads(atlassian_api, "/permissions", "/restriction", "/group", AUDIT) == []
+        # The space listing must not ask for the spaces' permissions either: the path alone does not show that.
+        space_lists = atlassian_api.calls("GET", f"{API}/space")
+        assert space_lists, "the spaces were listed"
+        expanded = [AtlassianApiStub.query(r).get("expand", "").split(",") for r in space_lists]
+        assert all("permissions" not in fields for fields in expanded), expanded
 
 
 ANA = user("ana", "ana@example.com")
