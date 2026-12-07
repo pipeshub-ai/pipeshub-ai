@@ -188,6 +188,18 @@ class Issue:
 
 
 @dataclass
+class Milestone:
+    number: int  # numbered per repository, apart from issues
+    id: int
+    title: str
+    created_at: int
+    updated_at: int
+    state: str = "open"
+    due_on: int | None = None
+    closed_at: int | None = None
+
+
+@dataclass
 class PullRequest:
     number: int
     id: int
@@ -236,7 +248,9 @@ class Repo:
     commits: dict[str, Commit] = field(default_factory=dict)
     branches: dict[str, str] = field(default_factory=dict)
     old_names: list[str] = field(default_factory=list)  # (owner_login/name) that redirect here
+    milestones: dict[int, Milestone] = field(default_factory=dict)
     _number: int = 0
+    _milestone_number: int = 0
 
     @property
     def full_name(self) -> str:
@@ -447,6 +461,19 @@ class World:
 
     def delete_issue(self, issue: Issue) -> None:
         issue.deleted = True
+
+    def add_milestone(self, repo: Repo, title: str, *, state: str = "open", due_on: int | None = None) -> Milestone:
+        self.tick(1)
+        now = self.clock.now()
+        repo._milestone_number += 1
+        milestone = Milestone(repo._milestone_number, next_id(), title, now, now, state=state, due_on=due_on,
+                              closed_at=now if state == "closed" else None)
+        repo.milestones[milestone.number] = milestone
+        return milestone
+
+    def delete_milestone(self, repo: Repo, milestone: Milestone) -> None:
+        """GitHub deletes a milestone outright: it leaves the listing and its issues lose it."""
+        repo.milestones.pop(milestone.number, None)
 
     def transfer_issue(self, issue: Issue, target: Repo) -> Issue:
         self.tick(1)

@@ -287,9 +287,12 @@ describe('license notice: what every signed-in user may read', () => {
         keyIncludesSync: true,
       });
       const [warning] = startupWarnings(view, NOW);
-      expect(warning).to.contain(`starts at ${at(3)}`);
-      expect(warning).to.contain(at(UPGRADE_GRACE_DAYS - 5));
-      expect(warning).not.to.contain('No license key is installed');
+      expect(warning?.message).to.contain('starts later');
+      expect(warning?.message).not.to.contain('No license key is installed');
+      expect(warning?.fields).to.deep.equal({
+        graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
+        keyStartsAt: at(3),
+      });
     });
 
     it('a key dated ahead: connectors are marked affected only if the grace ends before it starts', async () => {
@@ -321,11 +324,11 @@ describe('license notice: what every signed-in user may read', () => {
         await licenseStatus(store, NOW),
         NOW,
       );
-      expect(noSyncWarning).to.contain(
+      expect(noSyncWarning?.message).to.contain(
         'does not include copying access from sources',
       );
-      expect(noSyncWarning).to.contain('even once the key starts');
-      expect(noSyncWarning).not.to.contain('until the key starts');
+      expect(noSyncWarning?.message).to.contain('even once the key starts');
+      expect(noSyncWarning?.message).not.to.contain('until the key starts');
       install({
         startDate: at(UPGRADE_GRACE_DAYS),
         issuedAt: at(-1),
@@ -340,9 +343,12 @@ describe('license notice: what every signed-in user may read', () => {
       upgradedDaysAgo(5);
       install({ startDate: at(-30), issuedAt: at(-30), endDate: at(-10) });
       const [warning] = startupWarnings(await licenseStatus(store, NOW), NOW);
-      expect(warning).to.contain(`ended at ${at(-10)}`);
-      expect(warning).to.contain(at(UPGRADE_GRACE_DAYS - 5));
-      expect(warning).not.to.contain('No license key is installed');
+      expect(warning?.message).to.contain('has ended');
+      expect(warning?.message).not.to.contain('No license key is installed');
+      expect(warning?.fields).to.deep.equal({
+        graceEndsAt: at(UPGRADE_GRACE_DAYS - 5),
+        keyEndedAt: at(-10),
+      });
     });
   });
 
@@ -354,13 +360,18 @@ describe('license notice: what every signed-in user may read', () => {
       upgradedDaysAgo(1);
       const grace = startupWarnings(await licenseStatus(store, NOW), NOW);
       expect(grace).to.have.length(1);
-      expect(grace[0]).to.contain(at(UPGRADE_GRACE_DAYS - 1));
-      expect(grace[0]).to.contain('No license key is installed');
+      expect(grace[0]?.message).to.contain('No license key is installed');
+      expect(grace[0]?.fields).to.deep.equal({ graceEndsAt: at(UPGRADE_GRACE_DAYS - 1) });
+      // The message is fixed: the dates are only in the fields.
+      expect(grace[0]?.message).not.to.contain(at(UPGRADE_GRACE_DAYS - 1));
       install({ type: 'development' });
       expect(
         startupWarnings(await licenseStatus(store, NOW), NOW),
       ).to.deep.equal([
-        'A development license key is in force: this installation is not for production use.',
+        {
+          message: 'A development license key is in force: this installation is not for production use.',
+          fields: {},
+        },
       ]);
     });
   });

@@ -215,7 +215,7 @@ async def test_a_stub_the_check_opens_is_listed_only_where_the_check_admits_a_re
         provider.check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset(admitted)))
         page = await provider._kh_v3_page_rows(
             _Visible(nodes=[]), "app1", "org1", limit=10, sort_field="name", sort_dir="asc", after=None, direction="next", filters={},
-            lists_placeholders=True, exact_arrows=True, row_ctx={"granted": {}, "kh_scope": {}, "kh_from_app": True, "kh_seeded": []},
+            lists_placeholders=True, exact_arrows=True, row_ctx={"granted": {}, "kh_scope": {}, "kh_seed_scope": {}, "kh_from_app": True, "kh_seeded": []},
             transaction=None, access={"grantee_ids": []}, start_handle="recordGroups/d")
         assert provider.http_client.execute_aql.await_args.kwargs["bind_vars"]["kh_open_stubs"] == ["records/s"]
         assert page["total"] == len(listed) and provider._kh_v3_frontiers.await_args.args[0] == ["records/s"]
@@ -234,12 +234,12 @@ async def test_a_page_whose_start_has_no_stub_child_asks_nothing_about_open_stub
     provider._kh_v3_open_stubs = AsyncMock(return_value=[])
     await provider._kh_v3_page_rows(
         _Visible(nodes=["records/a"]), "app1", "org1", limit=10, sort_field="name", sort_dir="asc", after=None, direction="next", filters={},
-        lists_placeholders=True, exact_arrows=True, row_ctx={"granted": {}, "kh_scope": {}, "kh_from_app": True, "kh_seeded": []},
+        lists_placeholders=True, exact_arrows=True, row_ctx={"granted": {}, "kh_scope": {}, "kh_seed_scope": {}, "kh_from_app": True, "kh_seeded": []},
         transaction=None, access={"grantee_ids": []}, start_handle="recordGroups/d", start_has_stubs=False)
     assert provider._kh_v3_open_stubs.await_count == 0
     assert provider.http_client.execute_aql.await_args.kwargs["bind_vars"]["kh_open_stubs"] == []
 
-    ctx = {"granted": {}, "kh_scope": {}}
+    ctx = {"granted": {}, "kh_scope": {}, "kh_seed_scope": {}}
     provider._kh_v3_run = AsyncMock(return_value=[{"h": "records/a", "kids": ["k"], "stubs": False}, {"h": "records/b", "kids": [], "stubs": False}])
     assert await provider._kh_v3_frontiers(["records/a", "records/b"], "app1", "org1", ctx, None, access={"x": 1}) == {"records/a": ["k"], "records/b": []}
     assert provider._kh_v3_run.await_count == 1 and provider._kh_v3_open_stubs.await_count == 0

@@ -626,6 +626,28 @@ class TestBuildCredentialRecord:
             _build_credential_record(instance, payload, "user-1", "org-1")
         assert exc.value.status_code == 400
 
+    @pytest.mark.parametrize(
+        ("auth_mode", "payload", "field"),
+        [
+            (MCPAuthMode.API_TOKEN.value, {"apiToken": "k9z"}, "apiToken"),
+            (MCPAuthMode.API_TOKEN.value, {"apiToken": "   "}, "apiToken"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "abc"}, "headerValue"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "Token a"}, "The last word of headerValue"),
+        ],
+    )
+    def test_a_credential_under_four_characters_is_refused(self, auth_mode: str, payload: dict, field: str) -> None:
+        """A server can echo the credential in an error; one this short can't be masked inside words."""
+        instance = {"_id": "inst-1", "authMode": auth_mode}
+        with pytest.raises(HTTPException) as exc:
+            _build_credential_record(instance, AuthenticateRequest(**payload), "user-1", "org-1")
+        assert exc.value.status_code == 400
+        assert exc.value.detail == f"{field} must be at least 4 characters."
+
+    def test_a_credential_of_four_characters_is_accepted(self) -> None:
+        instance = {"_id": "inst-1", "authMode": MCPAuthMode.HEADERS.value}
+        record = _build_credential_record(instance, AuthenticateRequest(headerValue="Token abcd"), "user-1", "org-1")
+        assert record["credentials"]["headerValue"] == "Token abcd"
+
 
 # ---------------------------------------------------------------------------
 # _resolve_effective_user_auth

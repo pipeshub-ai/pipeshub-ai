@@ -84,6 +84,7 @@ class NodeItem(BaseModel):
     recordGroupType: Optional[str] = Field(None, description="Record group type (only when nodeType is recordGroup, e.g. SLACK_CHANNEL, CONFLUENCE_SPACES)")
     indexingStatus: Optional[str] = Field(None, description="Indexing status (only when nodeType is record)")
     reason: Optional[str] = Field(None, description="Reason for current indexing status (e.g. failure reason)")
+    uploadedBy: Optional[str] = Field(None, description="User id of the person who added a collection item; null when the item records none (connector items, apps)")
     embedDone: Optional[int] = Field(None, description="Vector points written so far (one per chunk or image); set only while indexingStatus is IN_PROGRESS and the record is embedding")
     embedTotal: Optional[int] = Field(None, description="Distinct vector points the record needs (one per chunk or image); set only while indexingStatus is IN_PROGRESS and the record is embedding")
     createdAt: int = Field(..., description="Creation timestamp (epoch ms)")

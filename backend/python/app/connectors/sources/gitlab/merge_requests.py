@@ -29,6 +29,7 @@ from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.core.base.error.stream_errors import raise_for_stream_fetch
 from app.connectors.core.base.sync_point.sync_point import FailedItems
 from app.models.entities import Record, RecordGroupType, RecordType, PullRequestRecord
+from app.models.work_state import StateCategory
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -49,6 +50,15 @@ from app.models.blocks import wire_block_group_parent_children
 from .common.utils import parse_item_id_from_url
 from .issues import count_failed_work_item
 from .models import GitlabLiterals, RecordUpdate
+
+# A draft is an opened merge request; a locked one is still open, its
+# discussion frozen. Closed means dropped without merging.
+_MR_CATEGORY = {
+    "opened": StateCategory.OPEN,
+    "locked": StateCategory.OPEN,
+    "merged": StateCategory.DONE,
+    "closed": StateCategory.CANCELLED,
+}
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -229,6 +239,7 @@ class MergeRequestsSync:
                 mime_type=MimeTypes.BLOCKS.value,
                 weburl=pr.web_url,
                 status=pr.state,
+                state_category=_MR_CATEGORY.get(pr.state),
                 external_revision_id=str(parse_timestamp(pr.updated_at)),
                 preview_renderable=False,
                 mergeable=pr.merge_status,

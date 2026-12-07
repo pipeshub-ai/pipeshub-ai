@@ -1,12 +1,21 @@
-import type { ClientSession } from 'mongoose';
-import { spawnDetached } from '../../context/orgContext';
+import {
+  forOrg,
+  orgContextStorage,
+  spawnDetached,
+} from '../../context/orgContext';
+import { signEnabled } from '../../context/envelope';
 import { Logger } from '../logger.service';
 import { IMessageProducer, StreamMessage } from '../../types/messaging.types';
 import { getOutboxRepository } from '../../repositories/outbox';
-import type { OutboxEventRow, OutboxStatus } from '../../repositories/outbox';
+import type {
+  OutboxEventRow,
+  OutboxInsertStream,
+  OutboxStatus,
+} from '../../repositories/outbox';
 import { mongoStoreMoving } from '../../repositories/fence';
-import { OutboxEvent } from '../../repositories/outbox/schema/outbox.schema';
+import { openOutboxInserts } from '../../repositories/outbox/mongo';
 import { isReplicaSet } from '../../utils/replica-set';
+import { docStore, fallbackList } from '../../repositories/store-select';
 
 /**
  * The safety net, not the usual path: a row is normally picked up as soon as
@@ -64,6 +73,39 @@ const CANDIDATE_BATCH = 20;
  */
 const MAX_CANDIDATE_SCAN = 500;
 
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+
+/**
+ * With `ENVELOPE_SIGN` on, the stored event as an object and the org to sign it under: the top-level `payload.orgId`
+ * of its `{eventType, payload}` envelope, and nothing else (an `orgId` nested deeper is data about something else, and
+ * the ordering key is not the event). The producer signs only an object published with an org bound, and a consumer
+ * that enforces the envelope drops anything unsigned, so an event stored as text would never arrive there. The outbox
+ * row id becomes the event id, so a row published again (the broker took it, the mark did not land) is recognised.
+ * Null when signing is off or the event names no org: it is sent as stored, as before.
+ */
+function signedValueOf(
+  event: OutboxEventRow,
+): { value: Record<string, unknown>; orgId: string } | null {
+  if (!signEnabled()) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(event.value);
+  } catch {
+    return null;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return null;
+  const payload = (value as { payload?: unknown }).payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  const orgId = (payload as { orgId?: unknown }).orgId;
+  if (typeof orgId !== 'string' || !OBJECT_ID.test(orgId)) return null;
+  return {
+    value: { ...(value as Record<string, unknown>), eventId: event._id },
+    orgId,
+  };
+}
+
 /** The started dispatchers, for {@link kickOutbox} and {@link wakeOutbox}. */
 const started = new Set<OutboxDispatcher>();
 
@@ -72,31 +114,10 @@ function backoffFor(attempts: number): Date {
   return new Date(Date.now() + delay);
 }
 
-/** What the dispatcher needs of a MongoDB change stream. */
-export interface OutboxInsertStream {
-  on(event: 'change' | 'close', listener: () => void): unknown;
-  on(event: 'error', listener: (error: unknown) => void): unknown;
-  close(): Promise<void>;
-}
+export type { OutboxInsertStream };
+export { openOutboxInserts };
 
 export type OutboxInsertStreamOpener = () => OutboxInsertStream;
-
-/** Only that a row was inserted, never the row: the claim reads it, as it would on a tick. */
-const INSERTS = [
-  { $match: { operationType: 'insert' } },
-  { $project: { _id: 1 } },
-];
-
-/**
- * New outbox rows, from every application instance. A change stream only
- * carries committed writes, so a row written in a transaction arrives once it
- * can be claimed.
- */
-export const openOutboxInserts: OutboxInsertStreamOpener = () => {
-  const db = OutboxEvent.db.db;
-  if (!db) throw new Error('MongoDB is not connected');
-  return db.collection(OutboxEvent.collection.collectionName).watch(INSERTS);
-};
 
 export interface OutboxDispatcherOptions {
   /**
@@ -107,8 +128,13 @@ export interface OutboxDispatcherOptions {
   inserts?: OutboxInsertStreamOpener | null;
 }
 
+/** What a wake needs of a store session: to hear when it ends. */
+interface EndingSession {
+  once(event: 'ended', listener: () => void): unknown;
+}
+
 /** Sessions already waiting to wake them, so a transaction writing several rows wakes them once. */
-const waitingSessions = new WeakSet<ClientSession>();
+const waitingSessions = new WeakSet<EndingSession>();
 
 /**
  * Tells this process's dispatchers that a row was just written, so it goes
@@ -118,7 +144,7 @@ const waitingSessions = new WeakSet<ClientSession>();
  * the wake waits for the session to end, which the callers do right after
  * committing. A session never ended leaves the row to the tick.
  */
-export function wakeOutbox(session?: ClientSession | null): void {
+export function wakeOutbox(session?: EndingSession | null): void {
   if (!session) {
     for (const dispatcher of started) dispatcher.wake();
     return;
@@ -159,7 +185,9 @@ export class OutboxDispatcher {
   ) {
     this.openInserts =
       options.inserts === undefined
-        ? isReplicaSet()
+        ? // Only a MongoDB outbox has an insert stream; on PostgreSQL the in-process wake and the poll deliver.
+          isReplicaSet() &&
+          (docStore() === 'mongo' || fallbackList().has('outbox'))
           ? openOutboxInserts
           : undefined
         : (options.inserts ?? undefined);
@@ -339,9 +367,10 @@ export class OutboxDispatcher {
   }
 
   private async deliver(event: OutboxEventRow): Promise<boolean> {
-    const message: StreamMessage<string> = {
+    const signed = signedValueOf(event);
+    const message: StreamMessage<string | Record<string, unknown>> = {
       key: event.key,
-      value: event.value,
+      value: signed ? signed.value : event.value,
       headers: event.headers,
     };
 
@@ -349,7 +378,14 @@ export class OutboxDispatcher {
       if (!this.producer.isConnected()) {
         await this.producer.connect();
       }
-      await this.producer.publish(event.topic, message);
+      const publish = (): Promise<void> =>
+        this.producer.publish(event.topic, message);
+      // Bound to the event's own org, and to nothing around it, so the producer signs it under that org alone.
+      await (signed
+        ? orgContextStorage.exit(() =>
+            forOrg(signed.orgId, 'outbox-dispatcher', publish),
+          )
+        : publish());
     } catch (error) {
       await this.recordFailure(event, error);
       return false;

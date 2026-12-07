@@ -67,6 +67,15 @@ class TestTheStubs:
         schema = jira.to_schema()
         assert schema.input_schema.get("properties", {}) == {}
 
+    def test_someone_elses_personal_action_says_only_its_owner_can_connect_it(self) -> None:
+        # Neither the person asking nor an admin can connect another user's personal action.
+        theirs = {**_JIRA, "userCanConnect": False, "scope": "personal"}
+        registry, _, (name,) = _stubs([theirs])
+        description = registry.resolve_by_name(name).description
+        assert "only its owner can connect it" in description
+        assert "admin" not in description and "the user can connect it" not in description
+        assert len(json.dumps(registry.resolve_by_name(name).to_schema().model_dump())) < 400
+
     def test_nothing_unconnected_adds_no_tool(self) -> None:
         for items in (None, []):
             registry, _, names = _stubs(items)
@@ -109,6 +118,28 @@ class TestACall:
         assert "admin" in str(admin.data)
         assert again.data == out.data
         assert context.tool_state[NEEDED_TOOLS_STATE_KEY] == [{**_JIRA, "needed": True}, {**_WIKI, "needed": True}]
+
+    async def test_a_call_says_the_same_as_the_description_for_each_scope(self) -> None:
+        """What a call tells the model to relay matches the stub's description: someone else's personal action
+        sends the user to its owner, an action whose owner couldn't be read says to try again, and only an org
+        action nobody here can connect names an admin. A group chat and a 1:1 build the stubs alike."""
+        theirs = {**_JIRA, "userCanConnect": False, "scope": "personal"}
+        unknown = {**_JIRA, "instanceId": "i-unk", "displayName": "Confluence", "name": "confluence",
+                   "userCanConnect": False, "scope": "unknown"}
+        org = {**_JIRA, "instanceId": "i-org", "displayName": "Slack", "name": "slack",
+               "userCanConnect": False, "scope": "org"}
+        registry, _, (n_theirs, n_unknown, n_org) = _stubs([theirs, unknown, org])
+        said = {
+            label: (registry.resolve_by_name(n).description, str((await registry.resolve_by_name(n)()).data))
+            for label, n in (("theirs", n_theirs), ("unknown", n_unknown), ("org", n_org))
+        }
+        for text in said["theirs"]:
+            assert "owner" in text and "admin" not in text
+        for text in said["unknown"]:
+            assert "try again" in text and "admin" not in text and "owner" not in text
+        for text in said["org"]:
+            assert "admin" in text
+        assert "Connect button" not in "".join(t for pair in said.values() for t in pair)
 
     async def test_runs_nothing_whatever_it_is_given(self) -> None:
         registry, context, (jira,) = _stubs([_JIRA])

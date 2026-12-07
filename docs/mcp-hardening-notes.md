@@ -146,7 +146,7 @@ and the agent stays. That flow is kept. On top of it:
 - **Failures:** each one has one reason code (`auth_expired`, `unauthorized`,
   `needs_permission`, `blocked`, `timeout`, `unreachable`), so the model and the UI say what is
   wrong and what fixes it. A server's own error reaches the model whole (every line, up to
-  4,000 characters, URLs reduced), so it can correct a bad argument.
+  4,000 characters, URLs reduced, credentials masked), so it can correct a bad argument.
 - **Repeats:** the same MCP read with the same arguments is refused once it ran twice in the last
   two turns, so a reply can't loop on one call.
 - **Tool budget:** a request never carries more than 128 tools, the strictest provider limit in
@@ -1495,23 +1495,25 @@ project is installed editable from this worktree. All round-2 tests run with it.
     empty list when it was really read.
 
 ### 4 — DATA-3: an unconfirmed role creates nothing
-- **What:**
-  - `_check_user_is_admin(..., require_known=True)` raises 503 ("We couldn't confirm your role
-    right now, so nothing was created.") when Node can't confirm the caller's role (unknown or
-    rejected).
-  - Create uses it whenever the result could be an org server. A request for a personal server
+- **What (as it stands now):**
+  - When Node gives no answer about the caller's role, `_check_user_is_admin` raises the
+    sign-in 503 ("We couldn't confirm your sign-in just now. Please try again in a few
+    seconds.", `Retry-After: 5`) through `confirmed_role` in `app/api/middlewares/auth.py`.
+    That holds for every MCP admin gate, not only create.
+  - Create asks whenever the result could be an org server. A request for a personal server
     skips the role lookup entirely.
-  - Every other admin gate keeps "unconfirmed means not an administrator".
 - **Why:** if Node was unreachable, an administrator's new server was quietly created as
   personal, and a server's scope can't change afterwards.
 - **Decisions:**
   - The agreed design stays as it was: a confirmed member who asks for an org server still
     gets a personal one. I briefly made that a 403, then reverted it, because it contradicted
     the documented rule ("non-admins always get personal") and its existing test.
-  - REJECTED is treated like UNKNOWN (503), never as a sign-out. Python has already accepted
-    the request's own authentication.
+  - Superseded: create first had its own `require_known=True` 503 ("We couldn't confirm your
+    role right now, so nothing was created.") that also covered REJECTED. It was removed when
+    every admin check after sign-in moved to `confirmed_role`: a token Node refuses is not an
+    administrator's, so its server is personal, which needs no role.
 - **Tests:** `test_mcp_servers_personal.py::TestAnUnconfirmedRoleCreatesNothing`:
-  - unknown and rejected roles give 503 and store nothing;
+  - no answer gives the sign-in 503 and stores nothing; a refused token gets a personal server;
   - a personal request needs no lookup;
   - a confirmed admin gets an org server and a confirmed member a personal one.
   The class restores the real admin check that the module's fixture otherwise fakes.
@@ -1805,9 +1807,10 @@ project is installed editable from this worktree. All round-2 tests run with it.
     old one fails, and the user signs in again.
 - **Sign-in to an OAuth MCP server** fails with 503 ("The server's public address couldn't be
   read") when the configuration store doesn't answer, instead of using a default address.
-- **Creating an MCP server** answers 503 ("We couldn't confirm your role right now, so nothing
-  was created.") when the role service can't confirm the caller's role. It used to quietly
-  create a personal server.
+- **Creating an MCP server** answers the sign-in 503 ("We couldn't confirm your sign-in just
+  now. Please try again in a few seconds.") when the role service gives no answer, and creates
+  nothing. It used to quietly create a personal server. A token the role service refuses gets
+  a personal server.
 - **Agents:**
   - **Attachment limits.** An agent can have up to 50 MCP servers and up to 500 tools per
     server. Names, descriptions and header values are length-capped, and control characters

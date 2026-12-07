@@ -27,11 +27,14 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.entity_index_queries import (
     APP_STATUS_DELETING,
+    ENTITY_FACETS_STATE_FIELD,
     ENTITY_INDEX_CANDIDATE_COLLECTIONS,
     ENTITY_INDEX_STATE_FIELD,
+    ENTITY_INDEX_STATE_FIELDS,
     ENTITY_INDEX_SWEPT_AT_FIELD,
     entity_index_source,
 )
+from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 
 if TYPE_CHECKING:
@@ -213,9 +216,13 @@ class EntityAccessMixin(PgBase):
                     JOIN graph.edges g ON g.org_id = p.org_id AND g.coll = 'permission' AND g.from_coll = 'teams' AND g.from_id = tm.id AND g.to_coll = 'apps' AND g.doc->>'type' = 'TEAM'
                     JOIN graph.nodes kb ON kb.org_id = g.org_id AND kb.coll = 'apps' AND kb.id = g.to_id AND kb.doc->>'type' = $4 AND kb.doc->>'orgId' = $3
                     WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2 AND p.to_coll = 'teams' AND p.doc->>'type' = 'USER'
-                  UNION SELECT unnest($7::text[]))
-                AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""",
-                                  org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, cid in principals if cid], want, skip)
+                  UNION SELECT unnest($7::text[])
+                  UNION SELECT l.id FROM graph.nodes l WHERE l.org_id = $1 AND l.coll = 'apps' AND __L_OF_ORG__ AND l.doc->>'accessLimit' IS NOT NULL)
+                AND __A_OF_ORG__ AND (a.doc->>'accessLimit' IS NULL OR __LIMIT_ADMITS__)
+                AND ((cardinality($8::text[]) = 0 AND NOT coalesce((a.doc->>'isHidden')::boolean, false)) OR a.id = ANY($8::text[])) AND NOT a.id = ANY($9::text[]) ORDER BY a.id""".replace(
+                                      "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace(       # a limited app: whom its limit admits, whatever edges exist
+                                      "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
+                                  org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, cid in principals if cid], want, skip, user_id)
             apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel")}} for r in rows]
             levels = [a["id"] for a in apps if (a["type"] or "") != _KB and (a["permissionModel"] or "") != PermissionModel.APP_LEVEL.value]
             seeds = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_seeds */ WITH pr AS (SELECT * FROM unnest($3::text[], $4::text[]) AS p(uid, cid)),
@@ -251,11 +258,14 @@ class EntityAccessMixin(PgBase):
         return await self._q(go, transaction)
 
     # ---- the entity index --------------------------------------------------------------------------------------
-    async def get_entity_index_candidate(self, collection: str, marker: str, *, sweep_before: int | None = None, transaction: str | None = None) -> dict | None:
+    async def get_entity_index_candidate(self, collection: str, marker: str, *, sweep_before: int | None = None, transaction: str | None = None,
+                                         state_field: str = ENTITY_INDEX_STATE_FIELD) -> dict | None:
         """One app (or organization) whose entity index is not at ``marker`` (an organization also when it was swept before ``sweep_before``); an app being deleted,
         and an external organization, never. The ambient org, or every org under a system context, in order."""
         if collection not in ENTITY_INDEX_CANDIDATE_COLLECTIONS:
             raise ValueError(f"{collection!r} does not carry entity index state")
+        if state_field not in ENTITY_INDEX_STATE_FIELDS or (state_field == ENTITY_FACETS_STATE_FIELD and collection != "apps"):
+            raise ValueError(f"{collection!r} does not carry {state_field!r}")
         errors: list[tuple[str, Exception]] = []
         for org_id in [None] if transaction else await self._sweep_orgs():
             with self._sweep(org_id, errors):
@@ -263,7 +273,7 @@ class EntityAccessMixin(PgBase):
                 row = await self._q(lambda tx, org=org: tx.fetchrow("""/* pipeshub:graph.get_entity_index_candidate */ SELECT n.doc FROM graph.nodes n
                     WHERE n.org_id = $1 AND n.coll = $2 AND (coalesce(n.doc->>$3, '') <> $4 OR ($5::bigint IS NOT NULL AND (n.doc->>$6 IS NULL OR n.doc->$6 < to_jsonb($5::bigint))))
                       AND (CASE WHEN $2 = 'apps' THEN coalesce(n.doc->>'status', '') <> $7 ELSE coalesce(n.doc->>'isExternal', 'false') <> 'true' END) ORDER BY n.id LIMIT 1""",
-                                                              org, collection, ENTITY_INDEX_STATE_FIELD, marker, sweep_before, ENTITY_INDEX_SWEPT_AT_FIELD, APP_STATUS_DELETING), transaction)
+                                                              org, collection, state_field, marker, sweep_before, ENTITY_INDEX_SWEPT_AT_FIELD, APP_STATUS_DELETING), transaction)
                 if row:
                     doc = _arango(_doc(row["doc"]), collection)
                     return {**doc, "orgId": org} if collection == "apps" else doc      # a legacy app with no orgId still names its org: the partition

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, fake, fileOfId, openExplorer, tableLabels, urlParams, waitForNodes, FOCUS_BADGE } from './helpers';
+import { cyNodeIds, fake, fileOfId, openExplorer, tableLabels, urlParams, waitForNodes, FOCUS_BADGE, UI, rowName } from './helpers';
 
 /** Files whose functions Bob cannot read: file % 5 == 3. */
 const hiddenFromBob = (id: string) => fileOfId(id) % 5 === 3;
@@ -26,7 +26,7 @@ test.describe('access', () => {
     const after = await cyNodeIds(page);
     for (const id of victims) expect(after).not.toContain(id);
     expect(after.length).toBe(before.length - victims.length - (await orphans(page, before, victims)));
-    await page.getByRole('button', { name: 'Show as table' }).click();
+    await page.getByRole('button', { name: UI.showList }).click();
     const text = await page.locator('body').innerText();
     for (const id of victims) expect(text).not.toMatch(new RegExp(`\\b${label(id)}\\b`));
     expect(urlParams(page).get('node')).toBe('block:b0001');
@@ -43,10 +43,19 @@ test.describe('access', () => {
 
   test('a selected node that is revoked leaves the panel with the planned sentence and no trace of its name', async ({ page }) => {
     await openWithClock(page);
-    await page.getByRole('button', { name: 'Show as table' }).click();
-    const row = page.getByRole('row').filter({ hasNotText: FOCUS_BADGE }).nth(1);
-    const name = (await row.getByRole('rowheader').innerText()).trim();
-    const id = `block:b${String(Number(name.replace(/\D/g, ''))).padStart(4, '0')}`;
+    await page.getByRole('button', { name: UI.showList }).click();
+    // A row from another file than the centre's, so revoking its file leaves the view standing.
+    const rows = page.getByRole('row').filter({ hasNot: page.getByText(FOCUS_BADGE, { exact: true }) });
+    const idOf = (name: string) => `block:b${String(Number(name.replace(/\D/g, ''))).padStart(4, '0')}`;
+    let row = rows.nth(1);
+    for (let i = 1; i < (await rows.count()); i++) {
+      if (fileOfId(idOf(await rowName(rows.nth(i)))) !== fileOfId('block:b0001')) {
+        row = rows.nth(i);
+        break;
+      }
+    }
+    const name = await rowName(row);
+    const id = idOf(name);
     expect(fileOfId(id)).not.toBe(fileOfId('block:b0001'));
     await row.click();
     await expect(page.getByRole('heading', { level: 2, name })).toBeVisible();
@@ -64,7 +73,7 @@ test.describe('access', () => {
     const expected = await fake(page, (f) => f.visibleNeighbours('block:b0000', 'any', false));
     // First page: every one of them is a node Bob may read.
     expect(drawn.slice(1).every((id) => expected.includes(id))).toBe(true);
-    await page.getByRole('button', { name: 'Show as table' }).click();
+    await page.getByRole('button', { name: UI.showList }).click();
     expect((await tableLabels(page)).length).toBe(drawn.length);
     const text = await page.locator('body').innerText();
     expect(text).not.toMatch(/hidden|restricted|private|no access|more items|missing/i);
@@ -79,13 +88,17 @@ test.describe('access', () => {
     expect(await page.locator('.graph-explorer').innerText()).toBe(hidden);
   });
 
-  test('Bob fills his page with nodes he may read, so the page size says nothing about what he may not', async ({ page }) => {
+  test('Bob fills each group with nodes he may read, so a group\'s size says nothing about what he may not', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0001', { persona: 'bob' });
     await waitForNodes(page, 2);
     const drawn = (await cyNodeIds(page)).filter((id) => id !== 'block:b0001');
     const readable = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'any', false));
+    const callers = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'inbound', false));
+    const callees = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'outbound', false));
     expect(drawn.every((id) => readable.includes(id))).toBe(true);
-    expect(drawn.length).toBe(Math.min(50, readable.length));
+    // Every group fills its page of 10 from what Bob may read.
+    expect(drawn.filter((id) => callers.includes(id)).length).toBe(Math.min(10, callers.length));
+    expect(drawn.filter((id) => callees.includes(id)).length).toBeGreaterThanOrEqual(Math.min(10, callees.length));
   });
 });
 

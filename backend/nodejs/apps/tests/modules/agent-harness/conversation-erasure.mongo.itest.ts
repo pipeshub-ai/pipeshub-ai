@@ -121,7 +121,7 @@ describe('Conversation erasure ports on a MongoDB replica set', function () {
     };
   });
 
-  it('QA15G-8: the other conversation, read as the conversation route reads it, shows the erased upload as removed', async () => {
+  it('QA15G-8: an upload another live conversation still carries is kept, and that conversation, read as the conversation route reads it, shows it as before', async () => {
     await empty();
     await ChatSessionMessage.createIndexes();
     const [org, erased, sibling, owner] = [hex(), hex(), hex(), hex()];
@@ -147,7 +147,7 @@ describe('Conversation erasure ports on a MongoDB replica set', function () {
     );
     const chips = response.messages.flatMap((message) => message.attachments ?? []);
     expect(chips.map(({ recordId, removed }) => ({ recordId, removed }))).to.deep.equal([
-      { recordId: shared, removed: true },
+      { recordId: shared, removed: undefined },
       { recordId: kept, removed: undefined },
     ]);
   });

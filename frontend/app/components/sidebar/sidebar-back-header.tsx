@@ -35,7 +35,14 @@ export function SidebarBackHeader({ title, onBack, backgroundColor, actions }: S
       onClick={onBack}
     >
       <MaterialIcon name="chevron_left" size={24} color="var(--slate-11)" />
-      <Text size="2" weight="medium" style={{ flex: 1, minWidth: 0, color: 'var(--slate-12)' }}>
+      {/* One line: a long app or collection name ends in "…", and shows whole on hover. */}
+      <Text
+        size="2"
+        weight="medium"
+        truncate
+        title={typeof title === 'string' ? title : undefined}
+        style={{ flex: 1, minWidth: 0, color: 'var(--slate-12)' }}
+      >
         {title}
       </Text>
       {actions && (

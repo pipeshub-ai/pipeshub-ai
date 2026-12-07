@@ -84,3 +84,21 @@ async def test_an_arango_connect_that_fails_logs_no_driver_text(records) -> None
     assert await client.connect() is False
 
     assert _event(records, "db.connect.failed").get("error_type") == "ConnectionError"
+
+
+async def test_a_neo4j_result_summary_that_cannot_be_read_logs_no_driver_text(records) -> None:
+    """The rows are in hand, so the call carries on; the swallowed failure is one `graph.provider.step_failed` without the text."""
+    from app.utils import graph_call_metrics
+
+    result = MagicMock()
+    result.data = AsyncMock(return_value=[{"a": 1}])
+    result.consume = AsyncMock(side_effect=ServiceUnavailable(SENTINEL))
+    runner = MagicMock()
+    runner.run = AsyncMock(return_value=result)
+
+    with graph_call_metrics.GraphCall("neo4j", "run", ()):
+        rows = await _neo4j()._run_and_read(runner, "RETURN 1", {}, plain=False)
+
+    assert rows == [{"a": 1}]
+    fields = _event(records, "graph.provider.step_failed")
+    assert fields["op"] == "result_summary" and fields["backend"] == "neo4j"

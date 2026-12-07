@@ -26,7 +26,7 @@ function visibleFilter(
   userId: string,
   q: SearchQuery,
   id?: string,
-  archived?: boolean,
+  archived?: boolean | 'any',
 ): Record<string, unknown> {
   const owned = q.owned ?? true;
   const shared = q.shared ?? true;
@@ -65,7 +65,9 @@ function visibleFilter(
   }
 
   // Callers that read archived rows replaced the flag after building the filter.
-  if (archived !== undefined) {
+  if (archived === 'any') {
+    delete filter.isArchived;
+  } else if (archived !== undefined) {
     filter.isArchived = archived;
   }
   return filter;
@@ -101,7 +103,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     viewerId: string,
     id: string,
     opts: {
-      archived?: boolean;
+      archived?: boolean | 'any';
       populateCitations?: boolean;
       query?: SearchQuery;
     } = {},
@@ -228,7 +230,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     tx?: Tx,
   ): Promise<SemanticSearchDto | null> {
     const session = sessionOf(tx);
-    const filter = visibleFilter(orgId, viewerId, query ?? {}, id);
+    const filter = visibleFilter(orgId, viewerId, query ?? {}, id, 'any');
     const doc = await EnterpriseSemanticSearch.findOneAndDelete(filter, {
       session,
     });
@@ -244,7 +246,7 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     tx?: Tx,
   ): Promise<number> {
     const session = sessionOf(tx);
-    const filter = visibleFilter(orgId, viewerId, q);
+    const filter = visibleFilter(orgId, viewerId, q, undefined, 'any');
     let query = EnterpriseSemanticSearch.find(filter);
     if (session) query = query.session(session);
     const searches = await query.lean().exec();

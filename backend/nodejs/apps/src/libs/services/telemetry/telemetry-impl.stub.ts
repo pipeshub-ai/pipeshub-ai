@@ -61,3 +61,10 @@ export const recordAuthAttempt = (
 export const refusalOutcome = (_error: unknown): AuthAttemptOutcome => 'error';
 
 export const signInMethod = (_raw: unknown): AuthAttemptMethod => 'other';
+
+export const janitorMetrics = {
+  run(_task: string, _outcome: string): void {},
+  items(_task: string, _result: string, _n: number, _dryRun: boolean): void {},
+  batch(_task: string, _seconds: number): void {},
+  backlog(_task: string, _n: number): void {},
+};
