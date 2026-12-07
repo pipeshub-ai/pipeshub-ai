@@ -9872,6 +9872,7 @@ class _Site:
         self.calls.attach_mock(AsyncMock(side_effect=self._link), "link")
         self.calls.attach_mock(AsyncMock(), "groups")
         self.calls.attach_mock(AsyncMock(), "migrate")
+        self.calls.attach_mock(AsyncMock(side_effect=self._withdraw), "withdraw")
 
     async def _link(self, users: list[AppUser]) -> None:
         for u in users:
@@ -9881,6 +9882,10 @@ class _Site:
                     break
             else:
                 self.links[f"node-{u.source_user_id}"] = [u.source_user_id, u.email]
+
+    async def _withdraw(self, _connector_id: str, node: str) -> int:
+        self.links.pop(node, None)
+        return 2
 
     def stored(self) -> list[AppUser]:
         return [AppUser(app_name=Connectors.CONFLUENCE, connector_id="conn-cov-1", source_user_id=sid, org_id="org",
@@ -9907,10 +9912,13 @@ class _Site:
         dep.get_user_by_source_id = AsyncMock(side_effect=self.user_by_source_id)
         dep.get_user_group_by_external_id = AsyncMock(return_value=None)
         dep.withdraw_app_user_access = AsyncMock()
+        dep.withdraw_user_from_connector = self.calls.withdraw
         ds = MagicMock()
 
         async def search_users(start: int = 0, **_: object) -> MagicMock:
-            page = start // 100 if self.search else 0
+            # The page that starts at this offset; past the last one, an empty page ends the search.
+            offsets = [sum(len(p) for p in self.search[:i]) for i in range(len(self.search) + 1)]
+            page = offsets.index(start) if start in offsets else len(self.search)
             if self.search_fails_after_first_page and page > 0:
                 return _resp(500)
             rows = self.search[page] if page < len(self.search) else []
@@ -10064,6 +10072,120 @@ class TestAnAddressGivenToANewAccount:
         site.calls.remove.assert_not_awaited()
         linked = {u.source_user_id for call_ in site.calls.link.await_args_list for u in call_.args[0]}
         assert linked == {r["accountId"] for r in listed}
+
+
+class TestAnAccountWhoseAddressChanged:
+    """An account keeps its accountId when its email changes: after a complete user search and group read, the user
+    still linked at the old address, which no account is shown with, holds nothing of the connector any more."""
+
+    @pytest.mark.asyncio
+    async def test_the_user_search_shows_the_account_at_a_new_address(self) -> None:
+        site = _Site([("node-c", "acc-c", "c@t.com"), *NEAR])
+        site.search = [[_row("acc-c", "c2@t.com"), *(_row(sid, e) for _, sid, e in NEAR)]]
+        c = site.connector()
+
+        await c._sync_users()
+        site.calls.withdraw.assert_not_awaited()  # waits for the group read
+        await c._sync_user_groups()
+
+        site.calls.withdraw.assert_awaited_once_with("conn-cov-1", "node-c")
+        site.calls.remove.assert_not_awaited()
+        assert "node-c" not in site.links and c._linked_users["c@t.com"] == []
+        assert ["acc-c", "c2@t.com"] in site.links.values()
+        assert {node: link for node, link in site.links.items() if node in {n for n, _, _ in NEAR}} == {
+            node: [sid, e] for node, sid, e in NEAR}, "unrelated users keep their links"
+
+    @pytest.mark.asyncio
+    async def test_a_complete_group_read_shows_the_account_at_a_new_address(self) -> None:
+        site = _Site([("node-c", "acc-c", "c@t.com"), *NEAR])
+        site.search = [[_row("acc-c"), *(_row(sid) for _, sid, _ in NEAR)]]  # emails hidden
+        site.members = [_member("acc-c", "c2@t.com"), *(_member(sid, e) for _, sid, e in NEAR)]
+        c = site.connector()
+
+        await _sync(c)
+
+        site.calls.withdraw.assert_awaited_once_with("conn-cov-1", "node-c")
+        assert _writes(site)[-1] == "groups" and "node-c" not in site.links
+
+    @pytest.mark.asyncio
+    async def test_a_guest_at_the_old_address_is_withdrawn_the_same_way(self) -> None:
+        """A guest or external collaborator is linked with no org membership, so only the store's links show it."""
+        site = _Site([("node-g", "acc-c", "c@partner.com"), *NEAR], guests=("node-g",))
+        site.search = [[_row("acc-c", "c2@partner.com"), *(_row(sid, e) for _, sid, e in NEAR)]]
+        c = site.connector()
+
+        await _sync(c)
+
+        site.calls.withdraw.assert_awaited_once_with("conn-cov-1", "node-g")
+        assert "node-g" not in site.links
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cut_short", ["user search", "group read"])
+    async def test_a_read_cut_short_withdraws_nothing(self, cut_short: str) -> None:
+        site = _Site([("node-c", "acc-c", "c@t.com")])
+        site.search = [[_row("acc-c", "c2@t.com")], [_row("acc-x", "x@t.com")]]
+        site.members = [_member("acc-c", "c2@t.com")]
+        site.search_fails_after_first_page = cut_short == "user search"
+        site.members_fail = cut_short == "group read"
+        c = site.connector()
+
+        await _sync(c)
+
+        site.calls.withdraw.assert_not_awaited()
+        assert site.links["node-c"] == ["acc-c", "c@t.com"]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_withdrawal_raises_keeps_the_link_and_the_next_sync_withdraws(self) -> None:
+        from app.exceptions.graph_db_exceptions import GraphQueryError
+
+        site = _Site([("node-c", "acc-c", "c@t.com")])
+        site.search = [[_row("acc-c", "c2@t.com")]]
+        site.calls.withdraw.side_effect = GraphQueryError("graph down")
+        c = site.connector()
+
+        with pytest.raises(GraphQueryError):
+            await _sync(c)
+        assert site.links["node-c"] == ["acc-c", "c@t.com"]
+
+        site.calls.withdraw.side_effect = site._withdraw
+        await _sync(c)
+        assert site.calls.withdraw.await_count == 2 and "node-c" not in site.links
+
+    @pytest.mark.asyncio
+    async def test_later_syncs_withdraw_nothing(self) -> None:
+        site = _Site([("node-c", "acc-c", "c@t.com"), *NEAR])
+        site.search = [[_row("acc-c", "c2@t.com"), *(_row(sid, e) for _, sid, e in NEAR)]]
+        c = site.connector()
+        await _sync(c)
+        site.calls.reset_mock()
+
+        for _ in range(2):
+            await _sync(c)
+
+        site.calls.withdraw.assert_not_awaited()
+        site.calls.remove.assert_not_awaited()
+
+    # (search rows, group members, extra stored links): shapes left as on main.
+    KEPT = {
+        "old_address_shown_with_another_account": ([_row("acc-n", "c@t.com"), _row("acc-c", "c2@t.com")], [], []),
+        "account_shown_at_two_addresses": ([_row("acc-c", "c2@t.com")], [_member("acc-c", "c3@t.com")], []),
+        "account_not_shown": ([_row("acc-z", "z@t.com")], [], []),
+        "account_shown_without_an_email": ([_row("acc-c")], [], []),
+        "old_address_held_by_two_users": ([_row("acc-c", "c2@t.com")], [], [("node-t", "acc-t", "C@t.com")]),
+    }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shape", list(KEPT))
+    async def test_no_withdrawal_unless_the_account_moved_and_its_old_address_is_nobodys(self, shape: str) -> None:
+        rows, members, extra = self.KEPT[shape]
+        site = _Site([("node-c", "acc-c", "c@t.com"), *extra])
+        site.search, site.members = [rows], members
+        c = site.connector()
+
+        for _ in range(2):
+            await _sync(c)
+
+        site.calls.withdraw.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shown_by", ["user search", "group member list"])
