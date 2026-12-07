@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,7 @@ import pytest
 from app.services.resource_governor import shape_scan
 from app.services.resource_governor.shape_estimate import Basis, estimate
 from app.services.resource_governor.shape_scan import ScanResult, scan_file, scan_spool
+from tests.support.log_capture import assert_not_logged
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
@@ -84,15 +86,24 @@ def test_a_reader_that_is_not_scanned_says_so(tmp_path: Path) -> None:
     assert scan_file(_write(tmp_path, b"x"), "pdf") == ScanResult(None, "unsupported")
 
 
-async def test_the_async_scan_runs_in_a_thread_and_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_async_scan_runs_in_a_thread_and_never_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     path = _write(tmp_path, b"a\nb\n")
     assert (await settle(scan_spool(path, "csv"))).density == 0.5
 
     def boom(*_a: object, **_k: object) -> ScanResult:
         raise RuntimeError("disk")
 
+    # The reasons already reported are process-wide: a fresh set, so this test neither inherits nor leaves one.
+    monkeypatch.setattr(shape_scan, "_reported", set())
     monkeypatch.setattr(shape_scan, "scan_file", boom)
-    assert await settle(scan_spool(path, "csv")) == ScanResult(None, "error")
+    with caplog.at_level(logging.WARNING, logger=shape_scan._logger.name):
+        assert await settle(scan_spool(path, "csv")) == ScanResult(None, "error")
+        assert await settle(scan_spool(path, "csv")) == ScanResult(None, "error")
+    said = [r for r in caplog.records if r.getMessage() == "shape_scan.unavailable"]
+    assert len(said) == 1, "a reason is reported once per process"
+    assert_not_logged(said, str(path), "disk")
 
 
 # -- json lists: the density counts a quarter of every `[` next to the colons, so shapes with no key-value

@@ -21,8 +21,8 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 from tests.support.eventually import until
 from tests.support.settle import settle
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
+from tests.unit.services.messaging.record_spool_support import build
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
-from tests.unit.services.messaging.test_record_spool_lifecycle import build
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
