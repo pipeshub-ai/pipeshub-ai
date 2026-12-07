@@ -31,6 +31,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imports
+from app.ai_mode.prefetch import (
+    PREFETCH_COMMAND,
+    missing_model_message,
+    pinned_revision,
+)
 from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.validation_errors import input_free_422
 from app.capacity.admission import parse_class, reserve_or_adopt
@@ -1135,6 +1140,8 @@ class ModelManager:
                 }
                 if trust_remote_code:
                     load_kwargs["trust_remote_code"] = True
+                if revision := pinned_revision(model_name):
+                    load_kwargs["revision"] = revision
 
                 # Prefer cached weights: loading with local_files_only avoids the
                 # Hub round-trip that can hang for a long time on a slow/blocked
@@ -1151,7 +1158,16 @@ class ModelManager:
                         status.progress = 100.0
                         status.updated_at = time.time()
                     return model
-                except Exception:
+                except Exception as local_exc:
+                    if hf_hub_offline():
+                        # Never a download attempt: on an air-gapped host it can only fail, after a timeout.
+                        logger.error("ai_mode.model_missing", extra={"model": model_name, "fetch_command": PREFETCH_COMMAND})
+                        message = missing_model_message(model_name)
+                        with self._download_status_lock:
+                            status.status = "failed"
+                            status.error = message
+                            status.updated_at = time.time()
+                        raise RuntimeError(message) from local_exc
                     logger.info(
                         "Model '%s' not found in local cache; downloading from Hub",
                         model_name,
@@ -1165,14 +1181,6 @@ class ModelManager:
                             model_name, status, self._download_status_lock
                         )
                     except Exception as download_exc:
-                        if hf_hub_offline():
-                            err = RuntimeError(
-                                "HuggingFace offline mode is on (HF_HUB_OFFLINE=1), so "
-                                f"'{model_name}' cannot be downloaded. Set HF_HUB_OFFLINE=0 "
-                                "to allow the download, or use a model already in the image."
-                            )
-                            err.__cause__ = download_exc
-                            download_exc = err
                         with self._download_status_lock:
                             status.status = "failed"
                             status.error = str(download_exc)

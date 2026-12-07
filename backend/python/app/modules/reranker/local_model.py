@@ -13,7 +13,9 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from app.ai_mode.prefetch import PREFETCH_COMMAND, missing_model_message
 from app.services.resource_governor.probe import effective_cpu_count
+from app.utils.env_utils import hf_hub_offline
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -74,7 +76,10 @@ class LocalReranker:
         kwargs: dict[str, Any] = {"device": "cpu", "revision": CPU_RERANKER_REVISION, "model_kwargs": {"dtype": torch.float32}}
         try:
             model = CrossEncoder(model_name, local_files_only=True, **kwargs)
-        except Exception:
+        except Exception as exc:
+            if hf_hub_offline():
+                logger.error("ai_mode.model_missing", extra={"model": model_name, "fetch_command": PREFETCH_COMMAND})
+                raise RuntimeError(missing_model_message(model_name)) from exc
             logger.info("reranker.download", extra={"model": model_name})
             model = CrossEncoder(model_name, **kwargs)
         model.max_length = RERANK_MAX_TOKENS

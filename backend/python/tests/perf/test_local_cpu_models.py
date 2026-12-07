@@ -150,3 +150,37 @@ async def test_the_cpu_first_stage_is_reranked_within_the_time_budget_the_eviden
     assert p95 <= rerank_time_budget_s(n, ceiling_s=cpu.rerank_timeout_s)
     # The cut's per-passage cost, with its allowance for a busy host, still covers this runner.
     assert statistics.median(timings) * 1000 / n <= RERANK_MS_PER_DOCUMENT * RERANK_HEADROOM
+
+
+_REPO = Path(__file__).resolve().parents[4]
+_PDF = Path(__file__).resolve().parents[1] / "unit/agents/agent_loop/skills/fixtures/layout/ipl_fixed.pdf"
+
+
+def private_mode_env() -> dict[str, str]:
+    """The environment process_monitor.sh gives every Python service in a Private mode, read from the script."""
+    import re
+
+    line = re.search(r"export (HF_HUB_OFFLINE=1[^\n]*)", (_REPO / "deployment/process_monitor.sh").read_text())
+    assert line, "process_monitor.sh no longer turns the hub clients offline"
+    return dict(pair.split("=", 1) for pair in line.group(1).split())
+
+
+def test_private_mode_start_and_first_use_call_no_public_host() -> None:
+    """With the models in the cache: embed, rerank and a Docling parse attempt no lookup or connection off this machine."""
+    import subprocess
+    import sys
+
+    env = {
+        **os.environ, **private_mode_env(), "PIPESHUB_AI_MODE": "cpu", "EMBEDDING_SERVER_RUNTIME": "openvino",
+        "EMBEDDING_SERVER_MAX_SEQ_LENGTH": "384", "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
+    }
+    run = subprocess.run(  # our own probe
+        [sys.executable, str(Path(__file__).with_name("hub_call_probe.py")), str(_PDF)],
+        env=env, cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=1500, check=False,
+    )
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-4000:]
+    result = json.loads(run.stdout.strip().splitlines()[-1])
+    assert result["outbound"] == []
+    assert result["steps"]["embed_dims"] == [1024, 1024]
+    assert result["steps"]["reranker_runtime"] == "openvino-int8w"
+    assert result["steps"]["docling_chars"] > 0

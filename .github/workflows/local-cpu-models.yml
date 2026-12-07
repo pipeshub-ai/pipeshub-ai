@@ -1,7 +1,8 @@
 name: Local CPU models
 
 # The CPU tier's local models on their shipped runtime (OpenVINO, int8 weights), against their float originals:
-# the bge-m3 parity gate, the small reranker's best passage, and its latency for 24 passages of 320 tokens.
+# the bge-m3 parity gate, the small reranker's best passage, and its latency for 24 passages of 320 tokens; and that a
+# Private mode's start and first use (embed, rerank, a Docling parse) attempt no connection off the machine.
 # backend/python/tests/perf/test_local_cpu_models.py; the models are downloaded at their pinned revisions first, and
 # with PIPESHUB_LOCAL_MODEL_TESTS=1 a missing model fails the job instead of skipping.
 on:
@@ -13,6 +14,10 @@ on:
       - 'backend/python/app/utils/embedding_precision.py'
       - 'backend/python/app/modules/retrieval/context/evidence_floors.json'
       - 'backend/python/tests/perf/test_local_cpu_models.py'
+      - 'backend/python/tests/perf/hub_call_probe.py'
+      - 'backend/python/app/ai_mode/prefetch.py'
+      - 'backend/python/app/modules/parsers/pdf/docling_processor.py'
+      - 'deployment/process_monitor.sh'
       - 'backend/python/tests/perf/data/local_models_sample.json'
       - '.github/workflows/local-cpu-models.yml'
   schedule:
@@ -46,18 +51,11 @@ jobs:
         working-directory: backend/python
         run: requirements/install.sh dev --project . --editable
 
+      # The command a Private-mode install runs (app/ai_mode/prefetch.py): the embedder and reranker at their pinned
+      # revisions, and Docling's layout and table models.
       - name: Download the models at their pinned revisions
         working-directory: backend/python
-        run: |
-          python - <<'PY'
-          from huggingface_hub import snapshot_download
-
-          from app.modules.reranker.local_model import CPU_RERANKER_MODEL, CPU_RERANKER_REVISION
-          from tests.perf.test_local_cpu_models import EMBEDDER, EMBEDDER_REVISION
-
-          snapshot_download(EMBEDDER, revision=EMBEDDER_REVISION, allow_patterns=["*.json", "*.bin", "*.model", "1_Pooling/*"])
-          snapshot_download(CPU_RERANKER_MODEL, revision=CPU_RERANKER_REVISION)
-          PY
+        run: python -m app.ai_mode.prefetch
         env:
           PIPESHUB_LOCAL_MODEL_TESTS: '0'
 

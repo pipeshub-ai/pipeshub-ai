@@ -55,6 +55,15 @@ while IFS= read -r capacity_line; do
 done <<< "$capacity_facts"
 unset capacity_facts capacity_line capacity_value
 
+# A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
+# the model volume) and a missing one fails with the command that fetches it (app/ai_mode/prefetch.py).
+# Cloud mode keeps download on first use.
+ai_mode=$(printf '%s' "${PIPESHUB_AI_MODE:-}" | tr -d '[:space:]')
+if [ -n "$ai_mode" ] && [ "$ai_mode" != cloud ]; then
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_OPTOUT=1
+fi
+unset ai_mode
+
 # Startup limits. A service is waited on while it is alive and using CPU, because on a slow machine
 # importing the Python services takes minutes and a fixed window kills them half way through. It is
 # given up on when it died, when it used no CPU for STARTUP_STALL_SECONDS (hung), or when

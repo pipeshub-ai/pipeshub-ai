@@ -508,13 +508,32 @@ class TestModelManager:
             with patch(
                 "app.embedding_main._download_with_progress",
                 side_effect=OSError("hub unreachable"),
-            ):
+            ) as mock_download:
                 with patch(
                     "app.embedding_main.asyncio.to_thread",
                     side_effect=_passthrough_to_thread,
                 ):
-                    with pytest.raises(RuntimeError, match="HF_HUB_OFFLINE=0"):
+                    with pytest.raises(RuntimeError, match=r"python -m app\.ai_mode\.prefetch remote-model$"):
                         await manager.get_model("remote-model")
+        # Offline means no download attempt at all, not one that fails.
+        mock_download.assert_not_called()
+        assert manager.get_download_status("remote-model").status == "failed"
+
+    @pytest.mark.asyncio
+    async def test_a_private_mode_loads_the_pinned_revision_from_the_cache_only(self, monkeypatch) -> None:
+        from app.config.constants.ai_models import (
+            PRIVATE_MODE_EMBEDDING_MODEL,
+            PRIVATE_MODE_EMBEDDING_REVISION,
+        )
+
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        manager = ModelManager(device="cpu")
+        loaded = MagicMock(name="bge-m3")
+        with patch("sentence_transformers.SentenceTransformer", return_value=loaded) as mock_st:
+            with patch("app.embedding_main.asyncio.to_thread", side_effect=_passthrough_to_thread):
+                assert await manager.get_model(PRIVATE_MODE_EMBEDDING_MODEL) is loaded
+        assert mock_st.call_args.kwargs["revision"] == PRIVATE_MODE_EMBEDDING_REVISION
+        assert mock_st.call_args.kwargs["local_files_only"] is True
 
     @pytest.mark.asyncio
     async def test_get_model_passes_trust_remote_code_to_loader(self):

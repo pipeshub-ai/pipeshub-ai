@@ -5,6 +5,8 @@ DEFAULT_EMBEDDING_MODEL = "BAAI/bge-large-en-v1.5"
 # What the built-in embedding service offers a new install set up in a Private mode (PIPESHUB_AI_MODE): multilingual,
 # and int8 on a CPU within cosine 0.99 of its float vectors. Installs keep the model they were set up with.
 PRIVATE_MODE_EMBEDDING_MODEL = "BAAI/bge-m3"
+# Pinned in Private modes (app/ai_mode/prefetch.py): the revision the int8 parity gate was measured on.
+PRIVATE_MODE_EMBEDDING_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 EMBEDDING_SERVER_PORT = 8002
 DEFAULT_EMBEDDING_SERVER_URL = f"http://localhost:{EMBEDDING_SERVER_PORT}"
 EMBEDDING_SERVER_MAX_RETRIES = 5
