@@ -35,7 +35,7 @@ async def client() -> AsyncIterator[object]:
     try:
         if not await neo4j.connect():
             pytest.skip(f"Neo4j not available at {uri}")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         pytest.skip(f"Neo4j not available at {uri}: {type(exc).__name__}")
     yield neo4j
     await neo4j.disconnect()
