@@ -2133,18 +2133,18 @@ components:
     AiModeName:
       type: string
       description: |
-        An AI mode: `cloud`, or a Private mode (`cpu`, `gpu_small`, `gpu_large`) that keeps every model
-        call on local models. Later versions may add modes.
+        An AI mode: `cloud`, or a Private mode (`cpu`, `gpu_small`, `gpu_large`) for models that run on this
+        machine or a private network. Choosing a Private mode saves the mode and its settings, and moves model
+        defaults and roles to models marked local after a health check. Model calls are not yet restricted by
+        the mode: a default or role left on a model that is not local is still called. Later versions may add
+        modes.
       enum: [cloud, cpu, gpu_small, gpu_large]
     AiModeOverrides:
       type: object
       description: |
-        Settings that change one part of a mode's defaults. Keys: `webSearch` (boolean),
-        `agentChatMode` (`agent` or `quick`, Private modes only), `rerankTopN` (0-200), `keepMax` (1-30),
-        `promptProfile` (`standard`, `compact_plus`, `compact`), `reasoning` (`off`, `low`, `on`, Private
-        modes only), and `indexing.classify`, `indexing.imageDescription`, `indexing.knowledge`,
-        `indexing.ner`, `indexing.relations`, `indexing.tableLlm` (booleans). Any other key, type or range
-        is refused with 400.
+        Stored settings that change one part of a mode's defaults, as stored. A request sets them through
+        `AiModeCloudOverrides` or `AiModePrivateOverrides`; a key or value a later release stored is returned
+        as is.
       additionalProperties:
         oneOf:
           - type: boolean
@@ -2386,7 +2386,7 @@ components:
               to: { type: string }
         blocked:
           type: array
-          description: Models that are not local. They stay configured, and calls to them are refused in the mode.
+          description: Models that are not local. They stay configured; the mode does not yet stop calls to them.
           items:
             type: object
             additionalProperties: false
@@ -2434,7 +2434,9 @@ components:
                   More values may be added.
         unresolved:
           type: array
-          description: Defaults and roles left on a model that is not local; calls to them are refused in the mode.
+          description: |
+            Defaults and roles left on a model that is not local. The mode does not yet stop calls to them: they
+            still go to that model.
           items:
             type: object
             additionalProperties: false
@@ -23537,16 +23539,26 @@ components:
           type: string
           enum: [local]
           description: |
-            `local` when calls to this model stay on this machine or a private network. Its provider must send
-            requests to an address you set (a self-hosted provider such as Ollama, LM Studio, LiteLLM proxy or
-            an OpenAI-compatible server, or OpenAI with a custom base URL; a provider that calls its own fixed
-            service, such as Anthropic, Gemini, Groq or Mistral, is never local), and its
-            `configuration.endpoint` must name a local host (loopback, a private or CGNAT range, a single-label
-            name, or a `.internal`, `.local`, `.lan`, `.home.arpa` or `.localhost` name; never a cloud metadata
-            address); otherwise the write is refused with 400 `LOCALITY_NOT_PRIVATE`. A declaration only: the
-            address a connection reaches is checked when it is made. A model PipesHub runs itself (the default,
-            Hugging Face and Sentence Transformers embedders, and Whisper speech-to-text) counts as local without
-            this mark while it names no `configuration.endpoint`; given one, it is judged by that endpoint.
+            `local` declares that calls to this model stay on this machine or a private network. Whether a model
+            can be declared depends on its model type and provider, because the client that serves the type
+            decides where requests go:
+
+            - A provider whose client for this type sends requests to `configuration.endpoint` (a self-hosted
+              provider such as Ollama, LM Studio, LiteLLM proxy or an OpenAI-compatible server, or OpenAI, Azure
+              or Together with an endpoint you set) can be declared when that endpoint names a local host:
+              loopback, a private or CGNAT range, a single-label name, or a `.internal`, `.local`, `.lan`,
+              `.home.arpa` or `.localhost` name, never a cloud metadata address.
+            - A provider whose client for this type calls its own fixed service is never local, whatever
+              `endpoint` says: for example Anthropic, Bedrock, Groq, Mistral or Vertex AI, and Gemini for chat,
+              embedding and image generation (Gemini speech-to-text and text-to-speech are sent to
+              `configuration.endpoint`, so the rule above applies). An `ocr` model is never local.
+            - A model PipesHub runs itself counts as local without this mark while it names no
+              `configuration.endpoint`: Whisper speech-to-text, which runs in process, and the default, Hugging
+              Face and Sentence Transformers embedders while PipesHub's embedding server
+              (`EMBEDDING_SERVER_URL`) is at a local address. Given an endpoint, it is judged by that endpoint.
+
+            A declaration these rules do not allow is refused with 400 `LOCALITY_NOT_PRIVATE`. The endpoint is
+            judged from its text; no name is resolved.
         modelKey:
           type: string
           description: Unique identifier for this model configuration
@@ -25139,16 +25151,26 @@ components:
           type: string
           enum: [local]
           description: |
-            `local` when calls to this model stay on this machine or a private network. Its provider must send
-            requests to an address you set (a self-hosted provider such as Ollama, LM Studio, LiteLLM proxy or
-            an OpenAI-compatible server, or OpenAI with a custom base URL; a provider that calls its own fixed
-            service, such as Anthropic, Gemini, Groq or Mistral, is never local), and its
-            `configuration.endpoint` must name a local host (loopback, a private or CGNAT range, a single-label
-            name, or a `.internal`, `.local`, `.lan`, `.home.arpa` or `.localhost` name; never a cloud metadata
-            address); otherwise the write is refused with 400 `LOCALITY_NOT_PRIVATE`. A declaration only: the
-            address a connection reaches is checked when it is made. A model PipesHub runs itself (the default,
-            Hugging Face and Sentence Transformers embedders, and Whisper speech-to-text) counts as local without
-            this mark while it names no `configuration.endpoint`; given one, it is judged by that endpoint.
+            `local` declares that calls to this model stay on this machine or a private network. Whether a model
+            can be declared depends on its model type and provider, because the client that serves the type
+            decides where requests go:
+
+            - A provider whose client for this type sends requests to `configuration.endpoint` (a self-hosted
+              provider such as Ollama, LM Studio, LiteLLM proxy or an OpenAI-compatible server, or OpenAI, Azure
+              or Together with an endpoint you set) can be declared when that endpoint names a local host:
+              loopback, a private or CGNAT range, a single-label name, or a `.internal`, `.local`, `.lan`,
+              `.home.arpa` or `.localhost` name, never a cloud metadata address.
+            - A provider whose client for this type calls its own fixed service is never local, whatever
+              `endpoint` says: for example Anthropic, Bedrock, Groq, Mistral or Vertex AI, and Gemini for chat,
+              embedding and image generation (Gemini speech-to-text and text-to-speech are sent to
+              `configuration.endpoint`, so the rule above applies). An `ocr` model is never local.
+            - A model PipesHub runs itself counts as local without this mark while it names no
+              `configuration.endpoint`: Whisper speech-to-text, which runs in process, and the default, Hugging
+              Face and Sentence Transformers embedders while PipesHub's embedding server
+              (`EMBEDDING_SERVER_URL`) is at a local address. Given an endpoint, it is judged by that endpoint.
+
+            A declaration these rules do not allow is refused with 400 `LOCALITY_NOT_PRIVATE`. The endpoint is
+            judged from its text; no name is resolved.
     UpdateAIModelProviderRequest:
       type: object
       description: |
@@ -83509,8 +83531,10 @@ paths:
       description: |
         The organization's AI mode (admin-only): the mode stored, the mode in effect and why, the
         deployment's settings, and what each mode's card shows. `cloud` sends model calls wherever the
-        configured models are; the Private modes (`cpu`, `gpu_small`, `gpu_large`) keep every model call
-        on local models and set lighter defaults for slower hardware.
+        configured models are. Choosing a Private mode (`cpu`, `gpu_small`, `gpu_large`) saves the mode and
+        its settings (lighter defaults for slower hardware), and moves model defaults and roles to models
+        marked local after a health check. Model calls are not yet restricted by the mode: a default or role
+        left on a model that is not local is still called.
 
         A mode change applies to new requests within 30 seconds (5 seconds on a key-value store without
         change notifications).
@@ -83652,7 +83676,8 @@ paths:
         not on a local model to that type's first local model (by `modelKey`), and each role the same way
         by its model type. The embedding model is never moved. A type with no local model, and a
         non-local default or role of `slm`, `ocr`, `reasoning` or `multiModal`, is listed in `unresolved`:
-        calls to it will be refused in that mode. Every model that is not local is listed in `blocked`.
+        it stays where it is, and the mode does not yet stop calls to it. Every model that is not local is
+        listed in `blocked`.
         Choosing `cloud` re-points nothing.
 
         `diffHash` names this diff against the stored settings; pass it as `confirmDiffHash` to
@@ -83759,9 +83784,9 @@ paths:
                   type: string
                   enum: [local]
                   description: |
-                    Mark every model added `local`. The provider must send requests to an address you set and
-                    the shared `configuration.endpoint` must name a local host, else 400 `LOCALITY_NOT_PRIVATE`
-                    before any model is checked.
+                    Declare every model added `local`, under the rules for `locality` in
+                    `AddAIModelProviderRequest` for this `modelType` and `provider` (judged on the shared
+                    `configuration`), else 400 `LOCALITY_NOT_PRIVATE` before any model is checked.
                 models:
                   type: array
                   minItems: 1
