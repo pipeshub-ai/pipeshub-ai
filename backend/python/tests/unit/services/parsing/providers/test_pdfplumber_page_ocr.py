@@ -371,3 +371,32 @@ async def test_a_vlm_ocr_provider_with_no_multimodal_model_is_counted_as_no_mode
     assert read.ocr_pages == [] and read.unread_pages == [3, 5, 8, 10]
     assert [c.args for c in counter.inc.call_args_list] == [("no_model",)] * 4
     assert not [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_first_worker_death_while_extracting_pages_keeps_the_records_retry(small_12: bytes) -> None:
+    """As at detection: a retrying death re-raises (the record is retried), it is not an ordinary extraction failure."""
+    retrying = parse_pool.ParseWorkerError("killed", "crashed", retrying=True)
+    real_submit = parse_pool.submit
+
+    async def submit(*args: object, **kwargs: object) -> object:
+        if kwargs.get("label") == "page-ocr-extract":
+            raise retrying
+        return await real_submit(*args, **kwargs)
+
+    with _model(), patch.object(page_ocr.parse_pool, "submit", side_effect=submit), \
+         pytest.raises(parse_pool.ParseWorkerError) as raised:
+        await _processor(_config()).parse_document_with_page_ocr("x.pdf", small_12)
+    assert raised.value.retrying_worker_death is True
+
+    # A death that is not a retry is contained: the pages stay as parsed and are listed.
+    plain = parse_pool.ParseWorkerError("killed", "crashed")
+
+    async def submit_plain(*args: object, **kwargs: object) -> object:
+        if kwargs.get("label") == "page-ocr-extract":
+            raise plain
+        return await real_submit(*args, **kwargs)
+
+    with _model(), patch.object(page_ocr.parse_pool, "submit", side_effect=submit_plain):
+        read = await _processor(_config()).parse_document_with_page_ocr("x.pdf", small_12)
+    assert read.ocr_pages == [] and read.unread_pages == [3, 5, 8, 10]

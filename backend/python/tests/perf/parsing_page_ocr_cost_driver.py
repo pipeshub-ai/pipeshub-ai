@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -45,10 +46,13 @@ async def _client() -> Any:  # noqa: ANN401
     return ParsingClient(service_url=f"http://localhost:{PORT}", config_service=container.config_service())
 
 
-async def _parse_once(client: object, path: Path) -> dict:
+async def _parse_once(client: object, path: Path, org_id: str | None) -> dict:
+    from app.services.parsing.interface import ParserProvider
+
     started = time.monotonic()
     result = await client.parse(  # type: ignore[attr-defined]
         file_content=path.read_bytes(), record_name=path.name, mime_type="application/pdf", extension="pdf",
+        org_id=org_id, provider=ParserProvider.DEFAULT,
     )
     metadata = result.metadata or {}
     return {
@@ -62,13 +66,14 @@ async def _parse_once(client: object, path: Path) -> dict:
 
 async def main(directory: Path, concurrency: int) -> dict:
     client = await _client()
+    org_id = os.environ.get("PAGE_OCR_COST_ORG_ID") or None
     out: dict = {"memory_max": _read_int(CGROUP_MAX), "cases": {}}
     for name in ("image_100", "long_3000", "many_candidates_400"):
         path = directory / f"{name}.pdf"
         _reset_peak()
         started = time.monotonic()
         n = concurrency if name == "image_100" else 1
-        runs = await asyncio.gather(*[_parse_once(client, path) for _ in range(n)])
+        runs = await asyncio.gather(*[_parse_once(client, path, org_id) for _ in range(n)])
         out["cases"][name] = {
             "parses": n,
             "wall_seconds": time.monotonic() - started,

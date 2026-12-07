@@ -17,10 +17,17 @@ for path in (_HERE, _HERE.parent):
         sys.path.insert(0, str(path))
 
 
-def main(endpoint: str) -> int:
+def _load() -> tuple[object, object]:
+    """``(PipeshubClient, bench_costclass)``. The benchmark module puts ``helper/`` on the path that holds the client, so it is
+    imported first."""
+    import bench_costclass as bench
     from pipeshub_client import PipeshubClient
 
-    import bench_costclass as bench
+    return PipeshubClient, bench
+
+
+def main(endpoint: str) -> int:
+    PipeshubClient, bench = _load()
 
     base_url = os.environ["PIPESHUB_BASE_URL"].rstrip("/")
     os.environ["PIPESHUB_BASE_URL"] = base_url

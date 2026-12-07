@@ -89,7 +89,7 @@ jobs:
           PDFS: ${{ runner.temp }}/page-ocr-pdfs
         run: |
           set -eu
-          FILES="-f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.fake-ai.yml -f docker-compose.parsing.yml"
+          FILES="-f integration/docker-compose.integration.neo4j.yml -f integration/docker-compose.integration.fake-ai.yml -f integration/docker-compose.integration.parsing.yml"
           mkdir -p "$RUNNER_TEMP/cost"
           for arm in branch baseline; do
             if [ "$arm" = baseline ]; then export PDF_PAGE_OCR_MAX_PAGES=0; else export PDF_PAGE_OCR_MAX_PAGES=25; fi
@@ -109,13 +109,16 @@ jobs:
                 -H "x-session-token: ${SESSION_TOKEN}" --data-binary @- | jq -r '.accessToken')
             curl -sf -X PUT "$PIPESHUB_BASE_URL/api/v1/org/onboarding-status" -H "Content-Type: application/json" \
               -H "Authorization: Bearer ${ACCESS_TOKEN}" -d '{"status": "configured"}' >/dev/null
+            # The parse route admits a service token for one organisation, and the driver must name it.
+            ORG_ID=$(curl -sf "$PIPESHUB_BASE_URL/api/v1/org" -H "Authorization: Bearer ${ACCESS_TOKEN}" | jq -r '._id')
+            test -n "$ORG_ID" && test "$ORG_ID" != null
             # The fake provider is the multimodal model of this run (the cost-class benchmark's seeding).
             ( cd "$GITHUB_WORKSPACE/integration-tests" && uv run python perf/seed_fake_ai.py http://fake-ai:8080/v1 )
             docker compose $FILES exec -T parsing mkdir -p /tmp/cost
             docker compose $FILES cp "$PDFS/." parsing:/tmp/cost/
             docker compose $FILES cp "$GITHUB_WORKSPACE/backend/python/tests/perf/parsing_page_ocr_cost_driver.py" parsing:/tmp/cost/driver.py
             for _ in 1 2 3; do
-              docker compose $FILES exec -T parsing python /tmp/cost/driver.py /tmp/cost 3 | tail -n 1 >> "$RUNNER_TEMP/cost/$arm.jsonl"
+              docker compose $FILES exec -T -e PAGE_OCR_COST_ORG_ID="$ORG_ID" parsing python /tmp/cost/driver.py /tmp/cost 3 | tail -n 1 >> "$RUNNER_TEMP/cost/$arm.jsonl"
             done
             docker compose $FILES down -v
           done

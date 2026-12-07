@@ -876,11 +876,16 @@ jobs:
       # The page OCR shard reads pages with a vision model, and the deployment-wide AI settings are the shard's own: the
       # fake provider on the integration network stands in for the model and the embeddings, so no provider key is needed.
       - name: Use the fake model provider
-        if: matrix.shard == 'parsing_page_ocr' || matrix.shard == 'parsing_page_ocr_container'
+        if: >-
+          matrix.shard == 'parsing_page_ocr' || matrix.shard == 'parsing_page_ocr_container' ||
+          (matrix.shard == 'dispatch' && startsWith(github.event.inputs.connectors, 'parsing_page_ocr'))
         run: |
+          # A one-marker dispatch runs as the "dispatch" job: the variant is what it was asked for.
+          variant="${{ matrix.shard }}"
+          if [ "$variant" = dispatch ]; then variant="$CONNECTORS_INPUT"; fi
           {
             echo "FAKE_AI_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.fake-ai.yml"
-            if [ "${{ matrix.shard }}" = parsing_page_ocr_container ]; then
+            if [ "$variant" = parsing_page_ocr_container ]; then
               # Variant B: parsing in its own container, read through the same fake model.
               echo "PARSING_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.parsing.yml"
             fi
@@ -1121,7 +1126,8 @@ jobs:
           # one place. The single "dispatch" job (a one-marker workflow_dispatch)
           # runs exactly the selected marker.
           case "$SHARD" in
-            dispatch)     MARKERS="$CONNECTORS_INPUT" ;;
+            # The container variant of the page OCR suite runs the same tests as the plain one; only its stack differs.
+            dispatch)     MARKERS="${CONNECTORS_INPUT/parsing_page_ocr_container/parsing_page_ocr}" ;;
             connectors-1) MARKERS="$CONN_SHARD_1" ;;
             connectors-2) MARKERS="$CONN_SHARD_2" ;;
             connectors-3) MARKERS="$CONN_SHARD_3" ;;
@@ -1332,7 +1338,8 @@ jobs:
           # one place. The single "dispatch" job (a one-marker workflow_dispatch)
           # runs exactly the selected marker.
           case "$SHARD" in
-            dispatch)     MARKERS="$CONNECTORS_INPUT" ;;
+            # The container variant of the page OCR suite runs the same tests as the plain one; only its stack differs.
+            dispatch)     MARKERS="${CONNECTORS_INPUT/parsing_page_ocr_container/parsing_page_ocr}" ;;
             connectors-1) MARKERS="$CONN_SHARD_1" ;;
             connectors-2) MARKERS="$CONN_SHARD_2" ;;
             connectors-3) MARKERS="$CONN_SHARD_3" ;;

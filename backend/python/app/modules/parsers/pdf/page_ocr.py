@@ -220,7 +220,8 @@ class PageOcrPlan:
                     )
                     result = await self.handler.process_document(subset)
                 except Exception as e:
-                    if must_propagate(e):
+                    # A first death of the parse worker keeps the record's one retry, here as at detection.
+                    if must_propagate(e) or worker_deaths.is_retrying_death(e):
                         raise
                     raised = e
                     result = None

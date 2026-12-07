@@ -411,6 +411,23 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertIn('"core","demo","parsing_page_ocr","parsing_page_ocr_container","ai_agents"]', text)
         self.assertNotIn('"core","demo","parsing_page_ocr","parsing_page_ocr_container"]', text, "not an it-all shard")
 
+    def test_the_page_ocr_dispatch_choices_run_the_suite_on_the_right_stack(self) -> None:
+        """A one-marker dispatch of either page OCR choice selects the suite's own marker, with the fake model and, for
+        the container choice, the parsing overlay; and the cost workflow uses the overlay the integration stack can start."""
+        text = (ROOT / ".github" / "workflows" / "integration-tests.yml").read_text()
+        self.assertEqual(
+            text.count('dispatch)     MARKERS="${CONNECTORS_INPUT/parsing_page_ocr_container/parsing_page_ocr}" ;;'), 2
+        )
+        wf = yaml.safe_load(text)
+        step = next(s for s in wf["jobs"]["integration-tests"]["steps"] if s.get("name") == "Use the fake model provider")
+        self.assertIn("matrix.shard == 'dispatch'", step["if"])
+        self.assertIn("startsWith(github.event.inputs.connectors, 'parsing_page_ocr')", step["if"])
+        self.assertIn('variant="$CONNECTORS_INPUT"', step["run"])
+        self.assertIn('[ "$variant" = parsing_page_ocr_container ]', step["run"])
+        cost = (ROOT / ".github" / "workflows" / "parsing-page-ocr-cost.yml").read_text()
+        self.assertIn("-f integration/docker-compose.integration.parsing.yml", cost)
+        self.assertNotIn("-f docker-compose.parsing.yml", cost)
+
     def test_a_connectors_tests_run_its_shard(self) -> None:
         self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
