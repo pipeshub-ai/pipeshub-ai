@@ -75,12 +75,30 @@ def size_class(estimated_tokens: int) -> str:
 
 INSTALL_HMAC_KEY_PATH = "/services/indexing/spendGuard/hmacKey"
 _install_secret: bytes = b"unbound-install-secret"  # only a process that never bound one (a unit test) uses this
+_install_secret_bound = False
 
 
 def bind_install_secret(secret: str | bytes) -> None:
     """Set the install secret every process of the install shares (see ``load_install_secret``)."""
-    global _install_secret  # noqa: PLW0603 - one secret per install, bound at start-up
+    global _install_secret, _install_secret_bound  # noqa: PLW0603 - one secret per install, bound at start-up
     _install_secret = secret.encode() if isinstance(secret, str) else secret
+    _install_secret_bound = True
+
+
+def install_secret_bound() -> bool:
+    """Whether this process bound the install's secret (a process that did not derives key digests no other process shares)."""
+    return _install_secret_bound
+
+
+async def read_install_secret(config_service: Any) -> bool:  # noqa: ANN401 - ConfigurationService
+    """Read the install secret and bind it, **never creating it** (the query service reads what the indexing service made).
+
+    Returns False when the secret is absent or malformed. Raises when the store cannot be read: the caller decides how to retry."""
+    value = await config_service.get_config(INSTALL_HMAC_KEY_PATH, use_cache=False, raise_on_error=True)
+    if not isinstance(value, str) or len(value) < 32:
+        return False
+    bind_install_secret(value)
+    return True
 
 
 async def load_install_secret(config_service: Any) -> None:  # noqa: ANN401 - ConfigurationService
