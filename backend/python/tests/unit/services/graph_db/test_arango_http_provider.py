@@ -234,7 +234,7 @@ class TestConnect:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("exists", [True, False])
-    async def test_a_process_that_serves_reads_only_never_creates_the_database(self, provider, mock_config_service, exists):
+    async def test_a_process_that_serves_reads_only_never_creates_the_database(self, provider, mock_config_service, exists) -> None:
         from app.core.db.uow import reads_only
 
         with patch(

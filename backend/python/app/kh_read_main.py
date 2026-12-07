@@ -41,8 +41,8 @@ from app.services.permissions.wiring import (  # noqa: E402
     register_permission_epochs,
     register_viewer_scope_version,
 )
-from app.utils.process_hardening import mark_process_non_dumpable  # noqa: E402
 from app.utils import error_class  # noqa: E402
+from app.utils.process_hardening import mark_process_non_dumpable  # noqa: E402
 from app.utils.time_conversion import get_epoch_timestamp_in_ms  # noqa: E402
 from app.utils.uvicorn_launcher import run_uvicorn, worker_count  # noqa: E402
 from app.utils.worker_scaling import set_process_worker_count  # noqa: E402
