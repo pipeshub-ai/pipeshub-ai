@@ -57,6 +57,20 @@ class _Added:
         return False  # would write SKIPPED, if anything were written
 
 
+class _After:
+    """A stage after the added one, on for every org."""
+
+    name: ClassVar[str] = "after"
+    version: ClassVar[int] = 1
+    requires: ClassVar[frozenset[str]] = frozenset({"added"})
+    workload: ClassVar[Workload] = Workload.LLM
+    headline: ClassVar[HeadlineField | None] = None
+    budget_s: ClassVar[float] = 30.0
+
+    def applies(self, view: RecordView, policy: PipelinePolicy) -> bool:
+        return True
+
+
 def _io(job, deadline, resources):  # noqa: ANN202
     return ("added-io", job.stage, resources)
 
@@ -84,7 +98,7 @@ def _job(org: str, stage: str = "added") -> StageJob:
 
 
 class _World:
-    def __init__(self, spec: StageSpec) -> None:
+    def __init__(self, spec: StageSpec, *more: StageSpec) -> None:
         self.clock = Clock()
         self.states = InMemoryStageStateStore(self.clock)
         self.headlines = RecordingHeadlines()
@@ -92,7 +106,7 @@ class _World:
         self.registry = StageRegistry()
         self.registry.register_external("embed")
         limits: dict[str, int] = {}
-        self.enabled = enabled_check(register_extra_stages(self.registry, limits, (spec,)), logging.getLogger("t"))
+        self.enabled = enabled_check(register_extra_stages(self.registry, limits, (spec, *more)), logging.getLogger("t"))
         self.coordinator = Coordinator(
             self.registry, self.states, self.headlines, self.producer,  # type: ignore[arg-type]
             policy_for=lambda _org: DEFAULT_POLICY, logger=logging.getLogger("t"), clock_ms=self.clock,
@@ -146,6 +160,19 @@ class TestRegistration:
         with pytest.raises(ValueError, match=r"\['added'\] have no concurrency limit"):
             register_extra_stages(registry, {}, ())
 
+    @pytest.mark.parametrize("headline", list(HeadlineField))
+    def test_a_stage_that_writes_a_record_field_is_refused_by_name(self, headline: HeadlineField) -> None:
+        class _Writes(_Added):
+            pass
+
+        _Writes.headline = headline
+        spec = StageSpec(stage=_Writes(), io_factory=_io, concurrency_limit=1)
+        registry = StageRegistry()
+        registry.register_external("embed")
+        with pytest.raises(ValueError, match=f"'added' may not write the record field '{headline.value}'"):
+            register_extra_stages(registry, {}, (spec,))
+        assert not registry.has("added")
+
     def test_only_stage_specs_are_accepted(self) -> None:
         registry = StageRegistry()
         registry.register_external("embed")
@@ -184,6 +211,24 @@ class TestOffForAnOrg:
         world.states.put(StageState.from_job(_job(ON, "embed"), ProgressStatus.COMPLETED, world.clock()))
         assert await world.coordinator.on_external_done("embed", _view(ON), priority=Priority.BULK, trigger="t") == []
         assert world.writes() == {} and world.producer.sent == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("finished", [ProgressStatus.COMPLETED, ProgressStatus.SKIPPED])
+    async def test_a_stage_after_it_that_its_finished_state_satisfies_is_dispatched(self, finished: ProgressStatus) -> None:
+        """Turned off after it finished for the revision, the stage is not run again, but what it finished still lets
+        the stage after it run, as it would have when it finished."""
+        world = _World(_spec(), StageSpec(stage=_After(), io_factory=_io, concurrency_limit=1))
+        world.states.put(StageState.from_job(_job(OFF, "embed"), ProgressStatus.COMPLETED, world.clock()))
+        world.states.put(StageState.from_job(_job(OFF, "added"), finished, world.clock()))
+        published = await world.coordinator.on_external_done("embed", _view(OFF), priority=Priority.BULK, trigger="t")
+        assert [job["stage"] for job in world.producer.jobs()] == ["after"], published
+        assert world.writes()[f"{VRID}:{REV}:added"] is finished
+
+    @pytest.mark.asyncio
+    async def test_a_stage_after_it_waits_while_it_has_not_finished(self) -> None:
+        world = _World(_spec(), StageSpec(stage=_After(), io_factory=_io, concurrency_limit=1))
+        assert await world.coordinator.on_external_done("embed", _view(OFF), priority=Priority.BULK, trigger="t") == []
+        assert world.producer.sent == []
 
     @pytest.mark.asyncio
     async def test_redrive_and_redrive_revision_write_nothing(self) -> None:

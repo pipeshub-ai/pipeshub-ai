@@ -229,6 +229,11 @@ def register_extra_stages(
     for spec in specs:
         if not isinstance(spec, StageSpec):
             raise TypeError(f"an added pipeline stage must be a StageSpec, not {type(spec).__name__}")
+        if spec.stage.headline is not None:
+            # Each record status field has one built-in writer; a second would report it done while the first runs.
+            raise ValueError(
+                f"added pipeline stage {spec.stage.name!r} may not write the record field {spec.stage.headline.value!r}"
+            )
         registry.register(spec.stage)
         added[spec.stage.name] = spec
         stage_limits[spec.stage.name] = spec.concurrency_limit

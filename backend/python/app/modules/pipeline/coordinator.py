@@ -410,6 +410,9 @@ class Coordinator:
                 # Asked after the read, so a stage turned off while it ran is not recorded SKIPPED for the org.
                 if not self._stage_enabled(stage.name, view.org_id):
                     evaluated.add(stage.name)
+                    # Not run while off, but what it already finished for the revision still lets the stages after it run.
+                    if stage.name in states and states[stage.name].status in _DONE:
+                        frontier.append(stage.name)
                     continue
                 if not all(req in states and states[req].status in _DONE for req in stage.requires):
                     # The last prerequisite to finish dispatches it.
