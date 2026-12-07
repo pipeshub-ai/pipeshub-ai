@@ -217,6 +217,7 @@ async def _analyse() -> None:
         await admin.close()
 
 
+@pytest.mark.pg_table_lock           # analyses the shared edges and nodes tables
 async def test_the_gate_reads_the_users_own_app_edges_not_every_grant_on_the_apps(w: World, pg_db, org_ctx) -> None:  # noqa: F811
     """The apps the grantees reach are read from the grantees' edges. Read from each app, every grant edge into it was read to keep the viewer's few (10k buffers per
     gate at 3k users), so the gate's cost grew with the org's users. Other users' grants on every app, and grants on records held by the viewer, its group and its
