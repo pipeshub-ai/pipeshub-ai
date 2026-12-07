@@ -381,6 +381,12 @@ def _children(obj: object) -> Iterator[object]:
         yield from list(obj.values())
 
 
+def _hops(obj: object) -> int:
+    """Depth one step from ``obj`` costs. A transparent wrapper (a rate-limiting embeddings client) only forwards to what it
+    wraps, so looking through it is free: a client reached unwrapped is still reached once it is wrapped."""
+    return 0 if getattr(type(obj), "wire_transparent", False) else 1
+
+
 def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.Client | httpx.AsyncClient]:
     """Every httpx client reachable from ``model`` within ``max_depth`` attribute hops.
 
@@ -404,8 +410,9 @@ def find_http_clients(model: object, max_depth: int = _MAX_DEPTH) -> list[httpx.
             return
         if depth >= max_depth:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -429,8 +436,9 @@ def _boto_clients(model: object) -> list[Any]:
             return
         if depth >= 2:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
@@ -454,8 +462,9 @@ def _genai_api_clients(model: object) -> list[Any]:
             return
         if depth >= 3:
             return
+        hop = _hops(obj)
         for child in _children(obj):
-            walk(child, depth + 1)
+            walk(child, depth + hop)
 
     walk(model, 0)
     return found
