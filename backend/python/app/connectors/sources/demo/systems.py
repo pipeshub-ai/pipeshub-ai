@@ -40,6 +40,10 @@ Evidence for each row is the real connector's record construction:
   ``reporter_email``, creator as ``creator_email``).
 - Knowledge base upload: ``localKB/handlers/kb_service.py::_uploader`` (the
   uploader as ``created_by``, by email).
+- Linear project: ``linear/connector.py::_transform_to_project_record`` (the
+  lead as ``lead_id``, ``lead_name`` and ``lead_email``), filed under its team.
+- Releases and iterations (Jira versions and sprints, GitHub milestones, Linear
+  cycles): ``connectors/core/work_periods.py`` writes them with no people.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ ADDRESSED_TO = "ADDRESSED_TO"
 CREATED_BY = "CREATED_BY"
 INVOLVED_IN = "INVOLVED_IN"
 LAST_MODIFIED_BY = "LAST_MODIFIED_BY"
+LEAD_BY = "LEAD_BY"
 OWNED_BY = "OWNED_BY"
 REPORTED_BY = "REPORTED_BY"
 REVIEWED_BY = "REVIEWED_BY"
@@ -64,7 +69,7 @@ REVIEWED_BY = "REVIEWED_BY"
 # Every fixture field that holds person ids; the plural ones hold lists.
 PERSON_FIELDS = frozenset({
     "author", "assignee", "assignees", "reviewers", "reporter", "owner", "owners",
-    "last_modified_by", "from", "to", "cc",
+    "last_modified_by", "from", "to", "cc", "lead",
 })
 _LIST_FIELDS = frozenset({"assignees", "reviewers", "owners", "to", "cc"})
 
@@ -133,6 +138,11 @@ _REPORTED_TICKET = RecordShape(
 )
 
 
+# A release or iteration names nobody: the connectors fill no person field on one.
+def _work_period(label: str) -> RecordShape:
+    return RecordShape(label, frozenset(), lambda r: {}, {})
+
+
 SYSTEMS: dict[str, SystemSpec] = {
     "GITHUB": SystemSpec("GitHub", frozenset({"repository"}), {
         "PULL_REQUEST": RecordShape(
@@ -147,8 +157,12 @@ SYSTEMS: dict[str, SystemSpec] = {
             {"reporter": REPORTED_BY, "assignees": ASSIGNED_TO},
         ),
         "COMMENT": _COMMENT,
+        "RELEASE": _work_period("Milestone"),
     }),
-    "JIRA": SystemSpec("Jira", frozenset({"project"}), {"TICKET": _REPORTED_TICKET, "COMMENT": _COMMENT}),
+    "JIRA": SystemSpec("Jira", frozenset({"project"}), {
+        "TICKET": _REPORTED_TICKET, "COMMENT": _COMMENT,
+        "RELEASE": _work_period("Version"), "ITERATION": _work_period("Sprint"),
+    }),
     "SERVICENOW": SystemSpec("ServiceNow", frozenset({"desk"}), {
         "TICKET": RecordShape("Ticket", frozenset({"author"}), lambda r: {}, {}),
     }),
@@ -191,6 +205,12 @@ SYSTEMS: dict[str, SystemSpec] = {
                        "reporter": people_in(r, "reporter")},
             {"creator": CREATED_BY, "assignee": ASSIGNED_TO, "reporter": REPORTED_BY},
         ),
+    }),
+    "LINEAR": SystemSpec("Linear", frozenset({"team"}), {
+        "PROJECT": RecordShape(
+            "Project", frozenset({"lead"}), lambda r: {"lead": people_in(r, "lead")}, {"lead": LEAD_BY},
+        ),
+        "ITERATION": _work_period("Cycle"),
     }),
     "KB": SystemSpec("Knowledge base", frozenset({"collection"}), {
         "KB_FILE": RecordShape(

@@ -671,6 +671,16 @@ class GraphTransactionStore(TransactionStore):
         self._memo_put(key, value)
         return value
 
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
+        found = await self.graph_provider.get_records_by_connector_external_ids(
+            connector_id, list(external_ids), transaction=self.txn, visibility=visibility,
+        )
+        for external_id in dict.fromkeys(external_ids):
+            self._memo_put(("record", connector_id, external_id, visibility), found.get(external_id))
+        return found
+
     async def get_record_by_external_revision_id(self, connector_id: str, external_revision_id: str) -> Optional[Record]:
         return await self.graph_provider.get_record_by_external_revision_id(connector_id, external_revision_id, transaction=self.txn)
 
