@@ -257,7 +257,8 @@
       "outOfMemory": "Této úloze došla paměť a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
       "outOfMemoryLimit": "Této úloze došla paměť (limit {{limit}}) a byla zastavena. Zkuste menší úlohu nebo se zeptejte správce na paměť programovacího enginu.",
       "engineNotSetUp": "Programovací enginy ještě nejsou nastavené. Váš admin může nastavení dokončit v Nastavení AI.",
-      "aiModeAgentsOff": "V režimu AI tohoto pracovního prostoru jsou agenti vypnutí. Zeptejte se raději v asistentovi nebo požádejte správce, aby zvolil režim, který agenty povoluje."
+      "aiModeAgentsOff": "V režimu AI tohoto pracovního prostoru jsou agenti vypnutí. Zeptejte se raději v asistentovi nebo požádejte správce, aby zvolil režim, který agenty povoluje.",
+      "aiModePlacementRefused": "Soukromý režim AI tohoto pracovního prostoru vybraný model nepovoluje, takže mu nebylo nic odesláno. Vyberte model, který běží v této síti, nebo se obraťte na správce."
     },
     "toolFailure": {
       "unavailable": "{{tool}} není dostupný.",

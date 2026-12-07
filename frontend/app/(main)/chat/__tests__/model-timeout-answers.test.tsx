@@ -23,6 +23,7 @@ import { answerErrorText, isCutOffAnswer, nextActionKind, runErrorText } from '.
 import { loadHistoricalMessages } from '../runtime';
 import type { ConversationMessage } from '../types';
 import { ChatResponse } from '../components/message-area/chat-response';
+import { buildConversationMarkdown } from '../utils/export-conversation';
 
 const CODES = [
   'model_timeout',
@@ -170,5 +171,77 @@ describe('an answer the model stopped mid-way', () => {
     );
     expect(screen.queryByTestId('answer-cut-off')).toBeNull();
     expect(screen.getByTestId('answer-failed').textContent).toContain('took too long to start answering');
+  });
+});
+
+describe('a refusal of a Private AI mode', () => {
+  it.each(['AI_MODE_AGENTS_OFF', 'AI_MODE_PLACEMENT_REFUSED'])('%s offers no Try again: the same turn is refused again', async (code) => {
+    await i18n.changeLanguage('en-US');
+    renderInTheme(
+      <ChatResponse
+        question="q"
+        answer={runErrorText(code) ?? ''}
+        failed
+        isLastMessage
+        onRetry={vi.fn()}
+        messageId="e1"
+        streamError={{ code, source: 'run' }}
+      />,
+    );
+    expect(screen.getByTestId('answer-failed').textContent).toContain(runErrorText(code) as string);
+    expect(screen.queryByTestId('answer-failed-retry')).toBeNull();
+  });
+
+  it.each(LOCALES)('%s: AI_MODE_PLACEMENT_REFUSED is worded, never as the key', async (locale) => {
+    await i18n.changeLanguage(locale);
+    const text = runErrorText('AI_MODE_PLACEMENT_REFUSED');
+    expect(text).toBeTruthy();
+    expect(text).not.toMatch(/chatStream\./);
+  });
+});
+
+describe('a cut-off answer outside the live chat', () => {
+  const rows = [
+    { _id: 'u', messageType: 'user_query', content: 'Why?', createdAt: '2026-12-06T10:00:00Z' },
+    {
+      _id: 'e',
+      messageType: 'error',
+      content: `${PARTIAL} [1]`,
+      errorCode: 'answer_cut_off',
+      citations: [{ citationId: 'c1', citationData: { _id: 'c1', content: 'migration log', chunkIndex: 1, citationType: 'vectordb|document', metadata: { recordName: 'Deploy log', recordId: 'r1' } } }],
+      createdAt: '2026-12-06T10:01:00Z',
+    },
+  ] as unknown as ConversationMessage[];
+
+  it('exports the partial answer with its notice, never as if it were complete', async () => {
+    await i18n.changeLanguage('en-US');
+    const { messages } = loadHistoricalMessages(rows);
+    const md = buildConversationMarkdown('T', messages, { you: 'You', assistant: 'Assistant', sources: 'Sources' } as never);
+    expect(md).toContain(PARTIAL);
+    expect(md).toContain(`> ${answerErrorText('answer_cut_off')}`);
+  });
+
+  it('keeps the citations its partial text numbers after a reload', () => {
+    const { messages } = loadHistoricalMessages(rows);
+    const maps = messages[1]?.metadata?.custom?.citationMaps as { citationsOrder: Record<number, string> };
+    expect(Object.keys(maps.citationsOrder).length).toBeGreaterThan(0);
+  });
+
+  it('live: the final frame keeps the citations of the partial text, and none for a notice-only failure', async () => {
+    await i18n.changeLanguage('en-US');
+    const seen: unknown[][] = [];
+    const handle = createAGUIEventHandler({
+      onChunk: (c: { citations: unknown[] }) => seen.push(c.citations),
+    } as unknown as StreamMessageCallbacks);
+    const cited = [{ citationId: 'c1', content: 'migration log' }];
+    const frame = (errorCode: string) =>
+      handle({
+        event: 'STATE_SNAPSHOT',
+        data: { type: 'STATE_SNAPSHOT', snapshot: { final: true, answerMatchType: 'Error', errorCode, answer: `${PARTIAL} [1]`, citations: cited } },
+      } as unknown as SSEEvent);
+    frame('answer_cut_off');
+    frame('model_timeout');
+    expect(seen[0]).toEqual(cited);
+    expect(seen[1]).toEqual([]);
   });
 });

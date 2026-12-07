@@ -148,7 +148,8 @@
       "outOfMemory": "Esta tarea se quedó sin memoria y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
       "outOfMemoryLimit": "Esta tarea se quedó sin memoria (límite {{limit}}) y se detuvo. Prueba con una tarea más pequeña o pregunta a tu administrador por la memoria del motor de código.",
       "engineNotSetUp": "Los motores de código aún no están configurados. Tu administrador puede terminar la configuración en Ajustes de IA.",
-      "aiModeAgentsOff": "Los agentes están desactivados en el modo de IA de este espacio de trabajo. Pregunta en el asistente o pide a un administrador que elija un modo que permita agentes."
+      "aiModeAgentsOff": "Los agentes están desactivados en el modo de IA de este espacio de trabajo. Pregunta en el asistente o pide a un administrador que elija un modo que permita agentes.",
+      "aiModePlacementRefused": "El modo de IA privado de este espacio de trabajo no permite el modelo seleccionado, así que no se le envió nada. Elige un modelo que funcione en esta red o consulta a un administrador."
     },
     "toolFailure": {
       "unavailable": "No se pudo conectar con {{tool}}.",

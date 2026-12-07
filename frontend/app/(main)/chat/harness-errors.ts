@@ -223,6 +223,8 @@ export function runErrorText(
     // A Private AI mode turns built agents off: Node relays the refusal's code with general words, so it is worded here.
     case 'AI_MODE_AGENTS_OFF':
       return i18n.t('chatStream.runError.aiModeAgentsOff');
+    case 'AI_MODE_PLACEMENT_REFUSED':
+      return i18n.t('chatStream.runError.aiModePlacementRefused');
     // WP-79/WP-84: a server that answers without a tool the run was using will not bring it back by waiting.
     case 'mcp_tool_withdrawn': {
       const named = (servers ?? []).filter((label) => typeof label === 'string' && label.trim() !== '');

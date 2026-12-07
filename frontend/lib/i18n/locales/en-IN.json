@@ -146,7 +146,8 @@
       "outOfMemory": "This task ran out of memory and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
       "outOfMemoryLimit": "This task ran out of memory (limit {{limit}}) and was stopped. Send a smaller task, or ask your admin about the coding engine's memory.",
       "engineNotSetUp": "Coding engines aren't set up yet. Your admin can finish setup in AI settings.",
-      "aiModeAgentsOff": "Agents are turned off in this workspace's AI mode. Ask in the assistant instead, or ask an admin to choose a mode that allows agents."
+      "aiModeAgentsOff": "Agents are turned off in this workspace's AI mode. Ask in the assistant instead, or ask an admin to choose a mode that allows agents.",
+      "aiModePlacementRefused": "This workspace's private AI mode doesn't allow the selected model, so nothing was sent to it. Pick a model that runs on this network, or ask an admin."
     },
     "toolFailure": {
       "unavailable": "{{tool}} could not be reached.",

@@ -859,7 +859,8 @@ export function loadHistoricalMessages(
       const streamError: ChatStreamErrorInfo | null =
         code === null ? null : { code, source: answerWords !== null ? 'answer' : 'run' };
       const failedCustom = {
-        citationMaps: buildCitationMapsFromApi([]),
+        // A cut-off answer keeps the citations its partial text numbers; the row is checked per record as any answer.
+        citationMaps: buildCitationMapsFromApi(isCutOffAnswer(code) ? msg.citations || [] : []),
         // A hidden answer shows the server's notice, not a failure card: someone else's failed run looks like any
         // other hidden answer.
         ...(msg.answerHidden

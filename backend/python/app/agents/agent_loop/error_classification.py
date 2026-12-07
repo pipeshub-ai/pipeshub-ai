@@ -405,28 +405,52 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     return classify_error(str(exc), strict_gateway_body=True)
 
 
-# What a failed model call's text says when the connection to the model's server never opened (as opposed to a
-# server that answered with an error): the SDK's connection error, httpx's ConnectError, a refused or unknown host.
-_UNREACHABLE_HINTS = (
-    "apiconnectionerror",
-    "connecterror",
-    "connection refused",
-    "connection error",
-    "all connection attempts failed",
-    "name or service not known",
-    "nodename nor servname",
-)
-_MODEL_BUSY = "model_busy"
+MODEL_BUSY = "model_busy"
+MODEL_TIMEOUT = "model_timeout"
+MODEL_UNREACHABLE = "model_unreachable"
+# Connection failures before any answer: a refused port, an unknown host, a connect that never completed.
+_CONNECT_FAILURE_NAMES = frozenset({"ConnectError", "ConnectTimeout", "ClientConnectorError", "gaierror"})
 
 
-def model_failure_answer(
-    error_text: str, *, error_code: str | None, cut_off_text: str, cpu: bool,
-) -> tuple[str, str] | None:
+def _answered_status(link: BaseException) -> int | None:
+    for status in (
+        getattr(link, "status_code", None), getattr(link, "status", None),
+        getattr(getattr(link, "response", None), "status_code", None),
+    ):
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 100:
+            return status
+    return None
+
+
+def model_call_failure_kind(exc: BaseException) -> str | None:
+    """What a failed model call's exception chain says by its types (never its text): ``model_busy`` (the local
+    wire's slot wait, ``local_wire.ModelSlotsBusy``), ``model_unreachable`` (the connection never opened),
+    ``model_timeout`` (it ran out of time), or None. A chain that carries an HTTP status was answered by a server,
+    so it is none of these. The chat model's transport sets it as the failure's code (``AgentResult.error_code``)."""
+    import httpx
+
+    from app.utils.error_class import _chain
+
+    links = list(_chain(exc))
+    if any(getattr(link, "code", None) == MODEL_BUSY for link in links):
+        return MODEL_BUSY
+    if any(_answered_status(link) is not None for link in links):
+        return None
+    if any(isinstance(link, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionRefusedError))
+           or type(link).__name__ in _CONNECT_FAILURE_NAMES for link in links):
+        return MODEL_UNREACHABLE
+    if any(isinstance(link, (TimeoutError, httpx.TimeoutException)) or type(link).__name__ == "APITimeoutError"
+           for link in links):
+        return MODEL_TIMEOUT
+    return None
+
+
+def model_failure_answer(*, error_code: str | None, cut_off_text: str, cpu: bool) -> tuple[str, str] | None:
     """The error answer for a model call that ran out of time or never reached the model, or None for any other
     failure (``classify_error`` words those).
 
-    ``error_text`` is the run's raw error, ``error_code`` its machine code (``AgentResult.error_code``; the local
-    model's wire names a wait for a slot ``model_busy``), ``cut_off_text`` what the failed call had already shown
+    ``error_code`` is the run's machine code (``AgentResult.error_code``, set from ``model_call_failure_kind`` by
+    the chat model's transport), ``cut_off_text`` what the failed call had already shown
     (``TerminalAnswerStreamer.cut_off_answer``), ``cpu`` whether the turn ran in the Private CPU mode.
 
     - ``model_busy``: every slot of the local model stayed busy past the call's time limit;
@@ -436,13 +460,12 @@ def model_failure_answer(
 
     The first three get a ``_cpu`` form in the CPU mode, whose words point at a GPU deployment.
     """
-    code, _ = classify_error(error_text, strict_gateway_body=True)
-    if error_code == _MODEL_BUSY:
-        kind = _MODEL_BUSY
-    elif code == "timeout":
-        kind = "answer_cut_off" if cut_off_text.strip() else "model_timeout"
-    elif code == "server_error" and any(hint in error_text.lower() for hint in _UNREACHABLE_HINTS):
-        return "model_unreachable", _USER_MESSAGES["model_unreachable"]
+    if error_code == MODEL_UNREACHABLE:
+        return MODEL_UNREACHABLE, _USER_MESSAGES[MODEL_UNREACHABLE]
+    if error_code == MODEL_BUSY:
+        kind = MODEL_BUSY
+    elif error_code == MODEL_TIMEOUT:
+        kind = "answer_cut_off" if cut_off_text.strip() else MODEL_TIMEOUT
     else:
         return None
     if cpu:
@@ -547,6 +570,7 @@ __all__ = [
     "classify_exception",
     "classify_model_exception",
     "model_call_failure_message",
+    "model_call_failure_kind",
     "model_failure_answer",
     "register_error_classifier",
     "run_error_text",

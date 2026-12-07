@@ -1167,7 +1167,8 @@ export function createAGUIEventHandler(
             notice !== null && isCutOffAnswer(snapshot.errorCode) && partial ? `${partial}\n\n${notice}` : notice;
           if (localized !== null) {
             textBuffer = localized;
-            callbacks.onChunk?.({ chunk: '', accumulated: localized, citations: [] });
+            const kept = localized !== notice && Array.isArray(snapshot.citations) ? snapshot.citations : [];
+            callbacks.onChunk?.({ chunk: '', accumulated: localized, citations: kept as typeof state.citations });
           }
           callbacks.onAnswerFinal?.();
           break;

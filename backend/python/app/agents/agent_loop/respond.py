@@ -69,7 +69,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
-from app.agents.agent_loop.error_classification import classify_error, model_failure_answer
+from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
 from app.agents.agent_loop.hooks.flow_guard import request_label
@@ -667,8 +667,11 @@ class AnswerFinalizer:
 
         profile = turn_profile(self._context)
         cpu = profile.private and profile.resolved is not None and profile.resolved.mode == "cpu"
-        timed_out = model_failure_answer(error_msg, error_code=error_code, cut_off_text=cut_off_text, cpu=cpu)
+        timed_out = model_failure_answer(error_code=error_code, cut_off_text=cut_off_text, cpu=cpu)
         error_code, user_message = timed_out or classify_error(error_msg)
+        if timed_out is None and error_code == "timeout":
+            # Something other than the model call timed out (a tool, an MCP server): no words that blame the model.
+            error_code, user_message = "unknown", _USER_MESSAGES["unknown"]
         answer, citations = user_message, []
         if error_code.startswith("answer_cut_off"):
             # The answer keeps what the model had shown before it stopped; the web app words the cut-off notice from
@@ -683,6 +686,9 @@ class AnswerFinalizer:
         }
         error_response.update(_tool_names_from_state(self._context.tool_state))
         self._attach_parts(error_response, final_text=answer)
+        from app.utils.streaming import strip_llm_authored_markers_in_parts
+
+        strip_llm_authored_markers_in_parts(error_response.get("parts"))
         # Never streamed as answer text: the reason is the asker's (A2-22), and the chat's other readers follow every
         # streamed frame live. It goes whole in the final frame, and the row saved from it is projected per reader.
         await self._emit_ask_user_question_fallback(self._context.tool_state, event_sink)
@@ -699,8 +705,15 @@ class AnswerFinalizer:
 
     def _cut_off_answer(self, text: str) -> tuple[str, list[dict[str, Any]]]:
         """The text a failed model call had shown, with its citations numbered as a stopped answer's are."""
+        from app.utils.streaming import (
+            _strip_llm_authored_markers,
+            strip_partial_confidence_trailer,
+        )
+
         ref_mapper = self._collector.citation_ref_mapper
         clean, _ = parse_confidence_from_answer(text)
+        # As a finished answer is: no marker the model wrote, no half-written confidence trailer.
+        clean = _strip_llm_authored_markers(strip_partial_confidence_trailer(clean)).rstrip()
         return normalize_citations_and_chunks(
             _keep_turn_citations(clean, ref_mapper, self._context), self._collector.final_results,
             self._collector.tool_records,

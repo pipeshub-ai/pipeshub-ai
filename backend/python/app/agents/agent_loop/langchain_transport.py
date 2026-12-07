@@ -582,12 +582,16 @@ class LangChainTransport(LLMTransport):
         # The class name keeps the cause classifiable when the provider
         # raised with an empty message (a bare `TimeoutError()` read as an
         # unknown failure).
+        from app.agents.agent_loop.error_classification import model_call_failure_kind
+
         return TransportError(
             f"LangChain transport error ({context}): {type(exc).__name__}: {exc}",
             # A stream's opening 200 is not the failure's status; with None the retry wrapper uses `retryable`.
             status_code=status_code if http_failed else None,
             retryable=retryable,
             partial_output=partial_output,
+            # Timed out, slots busy or never connected, by the exception's types: the chat answer names which.
+            code=model_call_failure_kind(exc),
         )
 
     def _api_shape_fallback(self, exc: Exception) -> tuple[BaseChatModel, str] | None:

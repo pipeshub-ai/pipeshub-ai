@@ -319,6 +319,62 @@ async def test_a_call_that_waited_out_its_time_for_a_slot_says_the_model_was_bus
     assert server.bodies == []
 
 
+async def test_a_first_send_that_waited_out_its_slot_is_busy_without_any_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client that does not retry (`max_retries=0`) still says busy: the first send's own error carries the code."""
+    import openai
+
+    from app.ai_mode.slots import lease_for
+    from app.utils.error_class import provider_code
+
+    async def short_budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, 0.05)
+
+    monkeypatch.setattr(local_wire, "budget_for", short_budget)
+    _, client = await _world("cpu", FakeLlama(total_slots=1))
+    pool = lease_for("http://llm.internal:8080", 1, ttl_s=60)
+    held = await pool.acquire("other", interactive=True, timeout_s=0)
+    sdk = openai.AsyncOpenAI(base_url=ENDPOINT, api_key="server-key", http_client=client, max_retries=0)
+    try:
+        with bind_call_context(_ctx("u1", "x")), pytest.raises(openai.APITimeoutError) as raised:
+            await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q"}])
+    finally:
+        pool.release(held)
+    assert provider_code(raised.value) == "model_busy"
+
+
+async def test_the_busy_mark_does_not_carry_into_the_next_call_in_the_same_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Call 1 waits out its slot (busy). Call 2 in the same task gets a slot and times out on the model: a plain
+    timeout, not busy (the mark is reset on every first send)."""
+    import openai
+
+    from app.ai_mode.slots import lease_for
+    from app.utils.error_class import provider_code
+
+    async def short_budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, 0.1)
+
+    monkeypatch.setattr(local_wire, "budget_for", short_budget)
+    _, client = await _world("cpu", FakeLlama(total_slots=1))
+    sdk = _sdk_client(client, monkeypatch)
+    pool = lease_for("http://llm.internal:8080", 1, ttl_s=60)
+    held = await pool.acquire("other", interactive=True, timeout_s=0)
+    try:
+        with bind_call_context(_ctx("u1", "x")), pytest.raises(openai.APITimeoutError) as first:
+            await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q"}])
+    finally:
+        pool.release(held)
+    assert provider_code(first.value) == "model_busy"
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={})
+
+    client._transport._inner = httpx.MockTransport(slow)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(openai.APITimeoutError) as second:
+        await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q2"}])
+    assert provider_code(second.value) is None
+
+
 async def test_a_call_that_ran_out_of_time_on_the_model_is_not_called_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     import openai
 

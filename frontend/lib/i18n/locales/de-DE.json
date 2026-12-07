@@ -146,7 +146,8 @@
       "outOfMemory": "Dieser Auftrag hatte nicht genug Arbeitsspeicher und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
       "outOfMemoryLimit": "Dieser Auftrag hatte nicht genug Arbeitsspeicher (Limit {{limit}}) und wurde beendet. Versuchen Sie einen kleineren Auftrag oder fragen Sie Ihren Administrator nach dem Speicher der Coding-Engine.",
       "engineNotSetUp": "Coding-Engines sind noch nicht eingerichtet. Ihr Admin kann die Einrichtung in den KI-Einstellungen abschließen.",
-      "aiModeAgentsOff": "Agenten sind im KI-Modus dieses Workspaces ausgeschaltet. Fragen Sie stattdessen im Assistenten oder bitten Sie einen Administrator, einen Modus zu wählen, der Agenten erlaubt."
+      "aiModeAgentsOff": "Agenten sind im KI-Modus dieses Workspaces ausgeschaltet. Fragen Sie stattdessen im Assistenten oder bitten Sie einen Administrator, einen Modus zu wählen, der Agenten erlaubt.",
+      "aiModePlacementRefused": "Der private KI-Modus dieses Workspaces erlaubt das ausgewählte Modell nicht, daher wurde nichts an es gesendet. Wählen Sie ein Modell, das in diesem Netzwerk läuft, oder wenden Sie sich an einen Administrator."
     },
     "toolFailure": {
       "unavailable": "{{tool}} war nicht erreichbar.",
