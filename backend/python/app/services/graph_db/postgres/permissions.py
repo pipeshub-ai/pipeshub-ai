@@ -69,7 +69,7 @@ def _timeout_ms(timeout: float | None) -> int | None:
 
 
 # The connector gate in one statement (single-table seeks by key, as before; no plan depends on table statistics). ``ap`` reads each grantee's own edges to
-# apps on the primary key, one equality per key column (edge kind, grantee, principal collection), then each app by its key. The key puts to_coll after to_id,
+# apps on the primary key, with equalities on its prefix (edge kind, grantee, principal collection), then each app by its key. The key puts to_coll after to_id,
 # so a grantee's key range also holds its grants on records (an organization's holds every record shared with the whole org): a grantee holding fewer than
 # _GATE_RANGE_MAX edges of the kind is read by its range, one holding more by one seek per app of the org (``deg`` counts, at most that many; the bound stays
 # small because each counted entry may cost a heap visit where the visibility map is not set). Either side alone gives every edge to an app of the org.
