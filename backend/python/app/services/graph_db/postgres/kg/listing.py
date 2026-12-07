@@ -270,7 +270,8 @@ def page_cols(field_: str) -> str:
 def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: list[str] | None, admit: str | None = None, scopes: list[tuple[str, str]] | None = None,
              *, mark: str | None = None, held_twice: bool = False) -> str:
     """The window of the sort order past the boundary, ``$3`` rows; ``where`` is the connector's conditions and the filters (``$1`` the org, ``$2`` the connector). ``admit``, when given, is a condition
-    on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok`` of every row of the window, in the window's order. ``scopes`` replaces the connector's live
+    on the rows of the window (alias ``w``: what the viewer's classes open), answered as the column ``ok``: only the rows it opens (within ``mark``, if given) and the window's
+    last row are returned, in the window's order, each with ``window_rows``, the rows the window read (:func:`window_size`). ``scopes`` replaces the connector's live
     rows with other row sets (each the rows and a condition on ``r``, read in its own range: :func:`browse_scopes`): a browse's children. ``mark``, when given, is a condition on
     ``r`` answered as the column ``hit`` of every row read, not a condition of the read (``kgl.within_sql``)."""
     o = order(field_, sort_dir, direction)
@@ -286,7 +287,16 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
     if admit is None:
         return f"/* pipeshub:kg.listing_page */ {inner}"
     ow = order(field_, sort_dir, direction, "w")
-    return f"/* pipeshub:kg.listing_page_admitted */ SELECT w.*, ({admit}) AS ok FROM ({inner}) w ORDER BY {ow}"
+    # Only the rows the classes open (and within ``mark``) are returned, with the window's last row (its boundary) and, on every row, how many rows the window read
+    # (``window_rows``): the caller decodes each row on the event loop, and most of a window is rows the viewer may not see.
+    keep = "w.ok AND w.hit" if mark is not None else "w.ok"
+    return (f"/* pipeshub:kg.listing_page_admitted */ SELECT w.* FROM (SELECT w.*, ({admit}) AS ok, count(*) OVER () AS window_rows, row_number() OVER (ORDER BY {ow}) AS window_at "
+            f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {ow}")
+
+
+def window_size(got: list[Any], *, admitted: bool) -> int:
+    """The rows a window of :func:`page_sql` read: its rows, or for an admitted window (``admit`` given) the count it carries."""
+    return got[0]["window_rows"] if admitted and got else len(got)
 
 
 def scan_sql(where: str, last: str) -> str:

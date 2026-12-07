@@ -7,6 +7,7 @@ import { SearchResultsExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
 import { AccessNotices, readAccessNotices } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { useChatStore } from '@/chat/store';
 import { useCitationActions } from '../message-area/response-tabs/citations/use-citation-actions';
@@ -411,6 +412,8 @@ export function SearchResultsView() {
         {!isSearching && !searchError && responseNow?.searchDegraded === true && (
             <SearchDegradedNote />
           )}
+
+        {!isSearching && !searchError && <LimitedSourcesNote />}
 
         {!isSearching && !searchError && (
           <AccessNotices

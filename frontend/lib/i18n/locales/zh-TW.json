@@ -7753,37 +7753,6 @@
     },
     "appLimited_other": "{{appName}} 只能查看其建立者選擇的 {{count}} 個項目，且僅限您可見的部分。"
   },
-  "apiError": {
-    "cancelled": "請求已取消。",
-    "timedOut": "請求逾時。請再試一次。",
-    "network": "網路錯誤。請檢查網路連線。",
-    "sessionExpired": "工作階段已過期。請重新登入。",
-    "forbidden": "你沒有執行此操作的權限。",
-    "notFound": "找不到要求的資源。",
-    "invalidRequest": "無效的請求。請檢查你的輸入。",
-    "uploadTooLarge": "上傳內容過大。請嘗試較小的檔案或減少檔案數量。",
-    "conflict": "發生衝突。請再試一次。",
-    "busy": "PipesHub 目前忙碌中。請幾秒後再試。",
-    "busyIn_other": "PipesHub 目前忙碌中。請在 {{count}} 秒後再試。",
-    "serverError": "伺服器錯誤。請稍後再試。",
-    "unexpected": "發生未預期的錯誤。",
-    "paymentRequired": "需要變更你的方案或帳單設定。請聯絡工作區管理員。",
-    "gone": "此內容已無法使用。",
-    "preconditionFailed": "自你開啟後它已被變更。請重新整理後再試一次。",
-    "unsupportedMediaType": "不支援此類型的檔案或內容。",
-    "notImplemented": "伺服器目前尚不支援此操作。",
-    "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。",
-    "stream": {
-      "sessionExpired": "你的工作階段已過期。請重新登入以繼續。",
-      "forbidden": "你無權存取此內容。如有需要，請聯絡工作區管理員。",
-      "offline": "無法連線到 PipesHub。請檢查你的網路連線，然後再試一次。",
-      "interrupted": "在此操作完成前，與 PipesHub 的連線已中斷。請再試一次。",
-      "unavailable": "PipesHub 目前遇到問題。請一分鐘後再試。",
-      "chatInterrupted": "回答在完成前被中斷。請點選「重新產生」或重新傳送你的訊息。",
-      "chatUnavailable": "PipesHub 目前無法回答。請一分鐘後再試。",
-      "uploadStalled": "在此次上傳完成前，PipesHub 停止了回應。請重新上傳這些檔案。"
-    }
-  },
   "errorToast": {
     "reconnecting": "正在重新連線…",
     "reconnectingDescription": "目前無法檢查您的工作階段。您仍保持登入狀態。我們會在幾分鐘內重試，之後會在您返回或重新連線時再次嘗試。",
@@ -10954,6 +10923,67 @@
       "hiddenNoAuthor_other": "{{count}} 個來源沒有記錄作者，因此已隱藏",
       "hiddenNoModifier_other": "{{count}} 個來源沒有記錄最後修改者，因此已隱藏",
       "hiddenNoPerson_other": "{{count}} 個來源沒有記錄作者或最後修改者，因此已隱藏"
+    }
+  },
+  "licenseNotices": {
+    "dismiss": "關閉",
+    "developmentKey": "此安裝執行個體使用開發授權金鑰執行，不可用於正式環境。",
+    "grace_other": "從資料來源複製存取權限的全公司連接器需要授權金鑰。如果沒有金鑰，它們將在 {{count}} 天後（{{date}}）僅限其建立者使用。不會刪除任何內容。",
+    "installKey": "安裝授權金鑰",
+    "limited_other": "由於沒有授權金鑰允許權限同步，{{count}} 個全公司連接器僅限其建立者使用。沒有刪除任何內容。",
+    "restoring": {
+      "admin_other": "正在恢復存取權限：{{count}} 個連接器正在執行恢復其存取權限的完整同步。",
+      "member": "正在恢復部分公司資料來源的存取權限。完成之前，您的結果可能不完整。",
+      "queued": "等待同步",
+      "syncing": "正在同步",
+      "waiting": "等待中"
+    },
+    "memberLimited": "部分公司資料來源目前未包含在您的結果中。如有需要，請聯絡管理員。",
+    "memberRestoring": "正在恢復部分公司資料來源的存取權限，因此您的結果暫時可能不完整。",
+    "connector": {
+      "affected": "將受限",
+      "affectedTooltip": "此連接器會從資料來源複製存取權限，這需要授權金鑰。如果沒有金鑰，從 {{date}} 起只有其建立者能查看其內容。不會刪除任何內容。",
+      "affectedTooltipKeyLater": "您的授權金鑰將於 {{start}} 生效，晚於升級寬限期結束的 {{date}}。在這兩個日期之間，只有此連接器的建立者能查看其內容。不會刪除任何內容。",
+      "affectedTooltipKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。從升級寬限期結束的 {{date}} 起，只有此連接器的建立者能查看其內容。不會刪除任何內容。",
+      "limited": "受限",
+      "limitedTooltip": "沒有授權金鑰允許權限同步，因此只有此連接器的建立者能查看其內容。安裝金鑰即可恢復存取權限。沒有刪除任何內容。",
+      "restoring": "正在恢復存取權限",
+      "restoringTooltip": "已安裝授權金鑰。此連接器的完整同步完成後，存取權限就會恢復。"
+    },
+    "graceKeyStartsLater": "您的授權金鑰將於 {{start}} 生效。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。如果寬限期先結束，在金鑰生效之前只有其建立者能查看其內容。",
+    "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
+    "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
+    "openLicensePage": "開啟授權設定"
+  },
+  "apiError": {
+    "cancelled": "請求已取消。",
+    "timedOut": "請求逾時。請再試一次。",
+    "network": "網路錯誤。請檢查網路連線。",
+    "sessionExpired": "工作階段已過期。請重新登入。",
+    "forbidden": "你沒有執行此操作的權限。",
+    "notFound": "找不到要求的資源。",
+    "invalidRequest": "無效的請求。請檢查你的輸入。",
+    "uploadTooLarge": "上傳內容過大。請嘗試較小的檔案或減少檔案數量。",
+    "conflict": "發生衝突。請再試一次。",
+    "busy": "PipesHub 目前忙碌中。請幾秒後再試。",
+    "busyIn_other": "PipesHub 目前忙碌中。請在 {{count}} 秒後再試。",
+    "serverError": "伺服器錯誤。請稍後再試。",
+    "unexpected": "發生未預期的錯誤。",
+    "paymentRequired": "需要變更你的方案或帳單設定。請聯絡工作區管理員。",
+    "gone": "此內容已無法使用。",
+    "preconditionFailed": "自你開啟後它已被變更。請重新整理後再試一次。",
+    "unsupportedMediaType": "不支援此類型的檔案或內容。",
+    "notImplemented": "伺服器目前尚不支援此操作。",
+    "uploadFailed": "上傳未成功。請再試一次；如果仍然失敗，請聯絡你的管理員。",
+    "stream": {
+      "sessionExpired": "你的工作階段已過期。請重新登入以繼續。",
+      "forbidden": "你無權存取此內容。如有需要，請聯絡工作區管理員。",
+      "offline": "無法連線到 PipesHub。請檢查你的網路連線，然後再試一次。",
+      "interrupted": "在此操作完成前，與 PipesHub 的連線已中斷。請再試一次。",
+      "unavailable": "PipesHub 目前遇到問題。請一分鐘後再試。",
+      "chatInterrupted": "回答在完成前被中斷。請點選「重新產生」或重新傳送你的訊息。",
+      "chatUnavailable": "PipesHub 目前無法回答。請一分鐘後再試。",
+      "uploadStalled": "在此次上傳完成前，PipesHub 停止了回應。請重新上傳這些檔案。"
     }
   },
   "dataExplorer": {
