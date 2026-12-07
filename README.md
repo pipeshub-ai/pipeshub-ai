@@ -50,7 +50,7 @@
 
 <strong>[PipesHub](https://www.pipeshub.com/)</strong> is an open-source platform for connecting AI applications to the knowledge stored across your company's business systems.
 
-Connect 30+ sources, among them Slack, Google Drive, GitHub, Microsoft 365 and Notion, and let agents act in about 20 apps through built-in integrations and in any app with an MCP server: 40+ are in the [catalog](https://docs.pipeshub.com/agent-guide/mcp-servers), including Zapier's, which reaches thousands of apps. Search across them and get answers with citations, filtered by what each person is allowed to see — or give that same context to your own agents, workflows and MCP clients.
+Connect 30+ sources, among them Slack, Google Drive, GitHub, Microsoft 365 and Notion, and let agents act in about 20 apps through built-in integrations and in any app with an MCP server: 35+ are in the [catalog](https://docs.pipeshub.com/agent-guide/mcp-servers), including Zapier's, which reaches thousands of apps. Search across them and get answers with citations, filtered by what each person is allowed to see — or give that same context to your own agents, workflows and MCP clients.
 
 > [!TIP]
 > Deploy with a single command:
@@ -168,7 +168,7 @@ Want the same retrieval inside your own code, or behind a search box for your te
 
 **Connected to your systems**
 
-- 🔌 **Enterprise Connectors:** 30+ indexed sources with scheduled incremental sync, plus file upload to knowledge bases; agent actions in about 20 apps, plus any app with an MCP server ([40+ in the catalog](https://docs.pipeshub.com/agent-guide/mcp-servers), including Zapier).
+- 🔌 **Enterprise Connectors:** 30+ indexed sources with scheduled incremental sync, plus file upload to knowledge bases; agent actions in about 20 apps, plus any app with an MCP server ([35+ in the catalog](https://docs.pipeshub.com/agent-guide/mcp-servers), including Zapier).
 - 🕸️ **Knowledge Graph Retrieval:** Graph-backed retrieval that captures relationships across enterprise data.
 - 🎙️ **Multimodal Support:** Image, diagram, and scanned-file understanding plus voice-based interaction.
 
