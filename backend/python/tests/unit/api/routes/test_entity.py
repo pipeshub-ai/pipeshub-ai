@@ -1890,7 +1890,7 @@ class TestGetUserTeams:
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
         gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None)
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
 
         kwargs = gp.get_user_teams.await_args.kwargs
         assert kwargs["is_org_admin"] is True
@@ -1913,11 +1913,29 @@ class TestGetUserTeams:
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
         gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None)
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
 
         kwargs = gp.get_user_teams.await_args.kwargs
         assert kwargs["is_org_admin"] is all_teams
         assert kwargs["include_service_accounts"] is all_teams
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, ["team:read"], ["team:read", "project:read"]])
+    async def test_members_only_gives_an_admin_only_their_own_teams(self, _caller_is_a_member, token: list[str] | None) -> None:
+        # Node's project, conversation and agent checks ask for membersOnly: a session or a team:read token included.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        if token is not None:
+            req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": token}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+        gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
+
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+
+        kwargs = gp.get_user_teams.await_args.kwargs
+        assert kwargs["is_org_admin"] is False
+        assert kwargs["include_service_accounts"] is False
 
     @pytest.mark.asyncio
     async def test_empty_results(self):

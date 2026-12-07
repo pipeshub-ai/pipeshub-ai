@@ -74,7 +74,7 @@ describe('resolveCallerTeamIds', () => {
     await resolveCallerTeamIds(makeRequest({ authorization: 'Bearer caller-token' }), appConfig);
 
     const command = executeStub.firstCall.thisValue as any;
-    expect(command.uri).to.equal('http://localhost:8088/api/v1/entity/user/teams?page=1&limit=100');
+    expect(command.uri).to.equal('http://localhost:8088/api/v1/entity/user/teams?page=1&limit=100&membersOnly=true');
     expect(command.method).to.equal('GET');
     expect(command.headers.authorization).to.equal('Bearer caller-token');
   });

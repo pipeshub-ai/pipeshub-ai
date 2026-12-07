@@ -809,7 +809,9 @@ async def get_user_teams(
     limit: int = Query(100, ge=1, le=100, description="Number of items per page"),
     created_by: Optional[str] = Query(None, description="Filter by creator Mongo userId"),
     created_after: Optional[int] = Query(None, description="Filter teams created after this timestamp (ms)"),
-    created_before: Optional[int] = Query(None, description="Filter teams created before this timestamp (ms)")
+    created_before: Optional[int] = Query(None, description="Filter teams created before this timestamp (ms)"),
+    *,
+    members_only: bool = Query(False, alias="membersOnly", description="Only the teams the caller is in, even for an administrator"),
 ) -> JSONResponse:
     """The teams the current user is a member of; every team in the org for an administrator"""
     services = await get_services(request)
@@ -842,11 +844,13 @@ async def get_user_teams(
             graph_created_by = creator_user["_key"]
 
         # An administrator manages every team in the org, so sees them all;
-        # anyone else sees the teams they are in. A token without team:read is here for
-        # Node's membership check (project, conversation, agent access), so it gets only
-        # the teams the caller is in, whatever the caller's role.
+        # anyone else sees the teams they are in. Node's access checks (project,
+        # conversation, agent) ask for membersOnly, and a token without team:read is only
+        # here for those checks: both get the teams the caller is in, whatever their role.
         caller = request.state.user
-        membership_only = caller.get("isOAuth", False) and OAuthScopes.TEAM_READ.value not in caller.get("oauthScopes", [])
+        membership_only = members_only or (
+            caller.get("isOAuth", False) and OAuthScopes.TEAM_READ.value not in caller.get("oauthScopes", [])
+        )
         is_org_admin = not membership_only and await _caller_is_an_administrator(request)
         result_list, total_count = await graph_provider.get_user_teams(
             user_key=user['_key'],

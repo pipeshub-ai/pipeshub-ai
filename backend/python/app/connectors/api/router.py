@@ -4266,11 +4266,19 @@ async def _active_connectors_of_every_org(
         for connector_id, (doc, read_by) in no_org.items():
             try:
                 stored = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                # As the lookup by id: a legacy app's org is on its org-app edge before the first org.
+                edge_org = None if _app_org(stored, None) else await org_id_from_app_edge(
+                    graph_provider, connector_id, raise_on_error=True,
+                )
             except Exception as exc:
                 logger.warning("connector schedule listing: lookup of %s failed error=%s", connector_id, type(exc).__name__)
                 failed += [read_by] if read_by not in failed else []
                 continue
-            org_id = _app_org(stored, visited[0] if visited and visited[0] not in failed else None)
+            if edge_org:
+                # Only a live org read in this pass gets a schedule; a failed one waits for the next listing.
+                org_id = edge_org if edge_org in visited and edge_org not in failed else None
+            else:
+                org_id = _app_org(stored, visited[0] if visited and visited[0] not in failed else None)
             if org_id:
                 found.setdefault((connector_id, org_id), candidate(doc, connector_id, org_id))
     return [found[k] for k in sorted(found)], failed
