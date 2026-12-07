@@ -25,7 +25,9 @@ import {
   DEFAULT_GRACE_DAYS,
   DEVELOPMENT_SEATS,
   LICENSE_ENFORCED,
+  grantedFeatures,
   licenseGrants,
+  SSO_FEATURE,
   PERMISSION_SYNC_FEATURE,
   UPGRADE_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
@@ -182,18 +184,21 @@ describe('license check: features, install and the permission sync answer', () =
       }
     });
 
-    it('grants permission sync to a license without a list, and otherwise only when named', () => {
-      expect(licenseGrants({}, PERMISSION_SYNC_FEATURE)).to.equal(true);
-      expect(licenseGrants({}, 'laterFeature')).to.equal(false);
-      expect(licenseGrants({ features: [] }, PERMISSION_SYNC_FEATURE)).to.equal(
-        false,
-      );
+    it("grants the plan's features to a key without a list, and exactly its list otherwise", () => {
+      for (const type of ['trial', 'pro', 'development']) {
+        // The plan decides for a key that names nothing, SSO among its features.
+        expect(licenseGrants({ type }, PERMISSION_SYNC_FEATURE)).to.equal(true);
+        expect(licenseGrants({ type }, SSO_FEATURE)).to.equal(true);
+      }
+      // A special deal names its own: it can add a feature or leave one out.
+      expect(licenseGrants({ type: 'pro', features: ['permissionSync'] }, SSO_FEATURE)).to.equal(false);
+      expect(licenseGrants({ type: 'pro', features: [] }, PERMISSION_SYNC_FEATURE)).to.equal(false);
+      expect(licenseGrants({ type: 'pro' }, 'laterFeature')).to.equal(false);
       expect(
-        licenseGrants(
-          { features: ['permissionSync'] },
-          PERMISSION_SYNC_FEATURE,
-        ),
+        licenseGrants({ type: 'pro', features: ['sso', 'laterFeature'] }, 'laterFeature'),
       ).to.equal(true);
+      expect(grantedFeatures({ type: 'pro' })).to.deep.equal([PERMISSION_SYNC_FEATURE, SSO_FEATURE]);
+      expect(licenseGrants({ type: 'other' }, PERMISSION_SYNC_FEATURE)).to.equal(false);
     });
   });
 
@@ -625,7 +630,7 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
-    const trial = (startOffsetMs: number) =>
+    const trial = (startOffsetMs: number, graceDays?: number) =>
       signed(
         payload({
           licenseId: `lic_trial_${String(startOffsetMs)}`,
@@ -633,21 +638,24 @@ describe('license check: features, install and the permission sync answer', () =
           startDate: at(NOW, startOffsetMs).toISOString(),
           issuedAt: at(NOW, startOffsetMs).toISOString(),
           endDate: at(NOW, startOffsetMs + 14 * DAY_MS).toISOString(),
+          ...(graceDays === undefined ? {} : { graceDays }),
         }),
       );
 
     it('when on, keeps the upgrade grace when a trial installed early in it ends first', async () => {
       await reportAffected(true);
       await enforcedAt(NOW);
-      await installLicense(store, trial(DAY_MS), at(NOW, DAY_MS));
-      // The trial (14 days and its grace) ends before the 21-day upgrade grace: the grace end wins.
+      // A trial with a short grace of its own: the 14 days and that grace end before the
+      // 21-day upgrade grace, so the grace end wins.
+      const trialGraceDays = 3;
+      await installLicense(store, trial(DAY_MS, trialGraceDays), at(NOW, DAY_MS));
       expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.equal({
         allowed: true,
         until: GRACE_END.toISOString(),
         status: 'active',
       });
       // The trial has lapsed inside the upgrade grace: still allowed until the grace end.
-      const afterTrial = at(NOW, (1 + 14 + DEFAULT_GRACE_DAYS + 1) * DAY_MS);
+      const afterTrial = at(NOW, (1 + 14 + trialGraceDays + 1) * DAY_MS);
       expect(afterTrial.getTime()).to.be.lessThan(GRACE_END.getTime());
       expect(await enforcedAt(afterTrial)).to.deep.equal({
         allowed: true,
@@ -742,7 +750,7 @@ describe('license check: features, install and the permission sync answer', () =
         seats: DEVELOPMENT_SEATS,
         url: null,
         notForProduction: true,
-        features: ['permissionSync'],
+        features: ['permissionSync', 'sso'],
       });
     });
 
