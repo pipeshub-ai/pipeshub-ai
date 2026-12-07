@@ -42,8 +42,8 @@ export const isClientSafeError = (error: Error): boolean =>
 const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // backend/python/app/api/routes/mcp_servers.py — the MCP routes' fixed 502
   // sentences, which the MCP proxy passes on with the 502.
-  "Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.",
-  "Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
+  'Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.',
+  'Failed to refresh the OAuth token. Please try again or reconnect this MCP server.',
   "We couldn't load this MCP server's tools. Please try again; if it keeps failing, contact your admin.",
   "The server's sign-in address is not a web address, so it can't be opened.",
   "The server's sign-in provider doesn't support PKCE with S256, which PipesHub requires, so it can't be used.",
