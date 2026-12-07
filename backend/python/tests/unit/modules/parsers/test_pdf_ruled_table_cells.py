@@ -527,6 +527,28 @@ def test_one_line_records_in_every_column_split_into_rows() -> None:
     assert grid == expected
 
 
+def test_each_record_split_out_of_a_ruled_row_carries_its_own_row_span() -> None:
+    """A citation of one record highlights that record's lines, not the whole ruled band it came from."""
+    recs = [
+        [["Rega"], ["Accumulate the stalled cycles"], ["Short"]],
+        [["Regb"], ["Accumulate the cycles in", "the idle state"], ["Short"]],
+        [["Regc"], ["One line"], ["Wrapped over", "two lines"]],
+    ]
+    pdf, page, fx = make_page(lambda c: [draw_band_table(c, recs)])
+    try:
+        (table,) = tables_with_model(page, [model_box(fx[0].bbox, 1.0)])
+        spans = table.table_row_spans
+        assert spans is not None and len(spans) == len(table.table_grid) == 4
+        words = page.extract_words()
+        for (top, bottom), row in zip(spans[1:], table.table_grid[1:]):
+            key = next(w for w in words if w["text"] == row[0])
+            assert top <= float(key["top"]) and float(key["bottom"]) <= bottom
+        bodies = spans[1:]
+        assert all(a[1] <= b[0] for a, b in zip(bodies, bodies[1:]))  # records never share a span
+    finally:
+        pdf.close()
+
+
 def test_records_with_wrapped_cells_in_other_columns_split_at_the_key_lines() -> None:
     recs = [
         [["Rega"], ["Accumulate the stalled cycles"], ["Short"]],
