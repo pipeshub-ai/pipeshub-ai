@@ -38,6 +38,11 @@ const SIGNED_EXAMPLE = {
 };
 
 describe('readAiModeStatus', () => {
+  it('keeps the document digest the server names, and leaves it out when an older server sends none', () => {
+    expect(readAiModeStatus({ ...SIGNED_EXAMPLE, docDigest: 'sha256:abc' }).docDigest).toBe('sha256:abc');
+    expect(readAiModeStatus(SIGNED_EXAMPLE)).not.toHaveProperty('docDigest');
+  });
+
   it('reads the signed shape and orders the known cards', () => {
     const status = readAiModeStatus(SIGNED_EXAMPLE);
     expect(status.stored).toEqual({ mode: 'cpu', overrides: { webSearch: false }, contractVersion: 1 });

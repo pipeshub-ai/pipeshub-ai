@@ -239,7 +239,8 @@ describe('ModeDiffDialog', () => {
  */
 describe('ModeDiffDialog after a lost connection', () => {
   const CLOUD = { stored: { mode: 'cloud', overrides: {}, contractVersion: 1 }, effective: { mode: 'cloud' } };
-  const CPU = { stored: { mode: 'cpu', overrides: {}, contractVersion: 1 }, effective: { mode: 'cpu' } };
+  /** The stored document after our save, named as the preview names it. */
+  const CPU = { stored: { mode: 'cpu', overrides: {}, contractVersion: 1 }, effective: { mode: 'cpu' }, docDigest: 'digest-after-our-save' };
   /** What a preview of the same request shows once the save has landed: nothing left to move. */
   const LANDED: AiModePreview = {
     diffHash: 'h-after',
@@ -373,6 +374,37 @@ describe('ModeDiffDialog after a lost connection', () => {
     await flush(AI_MODE_RECHECK_INTERVAL_MS);
     expect(screen.getByText(/Private · CPU is now the AI mode\./)).toBeTruthy();
     expect(onApplied).toHaveBeenCalledWith({ kind: 'done', changed: true, mode: 'cpu', reconciled: true });
+  });
+
+  it('does not pair a mode read with a preview of a later document: another admin switching to Cloud is not CPU saved', async () => {
+    // The mode read still shows CPU with a remote default; then another admin picks Cloud and makes the default local,
+    // so a CPU preview of that later document has nothing left to move.
+    aiModeApi.getStatus
+      .mockResolvedValueOnce({ ...CPU, docDigest: 'digest-before-the-other-save' })
+      .mockResolvedValue({ ...CLOUD, docDigest: 'digest-other-admin' });
+    aiModeApi.preview.mockResolvedValueOnce(preview('h1')).mockResolvedValue({ ...LANDED, docDigest: 'digest-other-admin' });
+    aiModeApi.apply.mockResolvedValue({ kind: 'interrupted', cause: 'dropped', message: null });
+    const { onApplied } = renderDialog();
+    await flush();
+    fireEvent.click(confirmButton());
+    await flush();
+
+    expect(onApplied).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Private · CPU is now the AI mode\./)).toBeNull();
+    expect(screen.getByText(M.dialog.notSaved.replace('{{mode}}', 'Cloud models'))).toBeTruthy();
+  });
+
+  it('does not pair a preview with a mode read of a later document either', async () => {
+    // The preview (nothing left to move) and the second mode read (CPU) come from two different documents.
+    aiModeApi.getStatus
+      .mockResolvedValueOnce(CLOUD)
+      .mockResolvedValue({ ...CPU, docDigest: 'digest-later-still' });
+    const { onApplied } = await applyAndLoseTheStream();
+    aiModeApi.preview.mockResolvedValue({ ...LANDED, docDigest: 'digest-in-between' });
+    await flush(AI_MODE_RECHECK_INTERVAL_MS);
+
+    expect(onApplied).not.toHaveBeenCalled();
+    expect(screen.getByText(M.dialog.checking)).toBeTruthy();
   });
 
   it('stops checking when the dialog is unmounted', async () => {

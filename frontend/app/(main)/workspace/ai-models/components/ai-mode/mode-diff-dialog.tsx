@@ -145,8 +145,8 @@ export function ModeDiffDialog({
 
   /**
    * One look at what is stored. Saved: the stored mode is the request and, when the confirmed preview
-   * moved roles or defaults, a fresh preview has none left to move (the mode alone may have been
-   * stored before this save). Not saved: the document is no longer the one the save was pinned to
+   * moved roles or defaults, a fresh preview of the same document (equal digests) has none left to move
+   * (the mode alone may have been stored before this save). Not saved: the document is no longer the one the save was pinned to
    * (its compare-and-set can never land) and it does not hold the request. Anything else, including
    * a failed read, is not known yet: the server keeps working after the client leaves, so the save
    * may still land.
@@ -155,8 +155,11 @@ export function ModeDiffDialog({
     async (pinned: AiModePreview | null): Promise<Recheck> => {
       const pinnedDigest = pinned?.docDigest ?? '';
       const needsMoves = !!pinned && movesModels(pinned.diff);
+      // The mode and the moves count only when both reads saw one document: another save between them could
+      // otherwise pair this request's mode with another change's moves.
       const landed = (status: AiModeStatus | null, now: AiModePreview | null) =>
-        isTarget(status) && (!needsMoves || (!!now && !movesModels(now.diff)));
+        isTarget(status) &&
+        (!needsMoves || (!!now && !movesModels(now.diff) && !!status?.docDigest && status.docDigest === now.docDigest));
       const status = await AiModeApi.getStatus().catch(() => null);
       if (landed(status, null)) return { kind: 'saved' };
       if (!pinnedDigest && !isTarget(status)) return { kind: 'pending' };
