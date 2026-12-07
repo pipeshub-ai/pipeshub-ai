@@ -75,6 +75,28 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.false
     })
 
+    // Spaces alone started a blank chat.
+    it('should reject a query of whitespace only, with the missing-query message', () => {
+      for (const query of ['   ', '\n\t ']) {
+        const result = enterpriseSearchCreateSchema.safeParse({ body: { query } })
+        expect(result.success).to.be.false
+        expect(result.error?.issues[0]?.message).to.equal('Query is required')
+      }
+      const streamResult = enterpriseSearchStreamCreateSchema.safeParse({
+        body: { query: '  ', chatMode: 'internal_search' },
+      })
+      expect(streamResult.success).to.be.false
+      expect(streamResult.error?.issues).to.have.length(1)
+      expect(streamResult.error?.issues[0]?.path).to.deep.equal(['body', 'query'])
+      expect(streamResult.error?.issues[0]?.message).to.equal('Query is required')
+    })
+
+    it('should keep the query as typed, surrounding spaces included', () => {
+      const result = enterpriseSearchCreateSchema.safeParse({ body: { query: '  hello ' } })
+      expect(result.success).to.be.true
+      expect(result.data?.body.query).to.equal('  hello ')
+    })
+
     it('should accept optional filters', () => {
       const data = {
         body: {
@@ -272,6 +294,58 @@ describe('enterprise_search/validators/es_validators', () => {
       if (absent.success) expect(absent.data.body.keywordSearchBudget).to.equal(undefined)
       expect(parse({ keywordSearchBudget: 'full' }).success).to.be.true
       expect(parse({ keywordSearchBudget: 'off' }).success).to.be.false
+    })
+  })
+
+  describe('codeVectorScope', () => {
+    // Undeclared, Zod strips it and a summary-only search never reaches Python: all four stream routes take it.
+    const valid = '507f1f77bcf86cd799439011'
+    const routes = [
+      ['new conversation', () => enterpriseSearchStreamCreateSchema, { chatMode: 'agent' }, {}],
+      ['follow-up', () => addMessageStreamParamsSchema, { chatMode: 'agent' }, { conversationId: valid }],
+      ['new agent conversation', () => agentStreamCreateSchema, { chatMode: 'quick' }, { agentKey: 'a1' }],
+      ['agent follow-up', () => agentAddMessageParamsSchema, { chatMode: 'quick' }, { agentKey: 'a1', conversationId: valid }],
+    ] as const
+
+    for (const [name, schema, body, params] of routes) {
+      it(`survives parsing on the ${name} route`, () => {
+        const result = (schema() as z.ZodTypeAny).safeParse({
+          params,
+          body: { query: 'hello', ...body, codeVectorScope: 'summary' },
+        })
+        expect(result.success, JSON.stringify(result.error?.issues)).to.be.true
+        expect((result as { data: { body: { codeVectorScope?: string } } }).data.body.codeVectorScope).to.equal('summary')
+      })
+    }
+
+    it('is optional on chat and search, and rejects anything but units or summary', () => {
+      const chat = (extra: object) => enterpriseSearchStreamCreateSchema.safeParse({
+        body: { query: 'hello', chatMode: 'agent', ...extra },
+      })
+      const search = (extra: object) => enterpriseSearchSearchSchema.safeParse({ body: { query: 'hello', ...extra } })
+      for (const parse of [chat, search]) {
+        const absent = parse({})
+        expect(absent.success).to.be.true
+        if (absent.success) expect(absent.data.body.codeVectorScope).to.equal(undefined)
+        expect(parse({ codeVectorScope: 'units' }).success).to.be.true
+        expect(parse({ codeVectorScope: 'summary' }).success).to.be.true
+        expect(parse({ codeVectorScope: 'all' }).success).to.be.false
+        expect(parse({ codeVectorScope: 'SUMMARY' }).success).to.be.false
+      }
+    })
+
+    it('is documented on the chat, agent chat, search and retrieve requests of the spec', () => {
+      const spec: any = yaml.load(
+        fs.readFileSync(path.resolve(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8'),
+      )
+      for (const name of [
+        'CreateConversationRequest', 'AddMessageRequest', 'AgentCreateConversationRequest',
+        'AgentAddMessageRequest', 'SemanticSearchRequest', 'RetrieveRequest',
+      ]) {
+        const field = spec.components.schemas[name].properties.codeVectorScope
+        expect(field, name).to.include({ type: 'string', default: 'units' })
+        expect(field.enum, name).to.deep.equal(['units', 'summary'])
+      }
     })
   })
 
@@ -2230,6 +2304,16 @@ describe('enterprise_search/validators/es_validators', () => {
       modelName: 'mn1',
       isReasoning: true,
     }
+
+    it('should accept a leading @ and omit the handle when absent', () => {
+      const withAt = createAgentSchema.safeParse({
+        body: { name: 'My Agent', handle: '@my-agent' },
+      })
+      const without = createAgentSchema.safeParse({ body: { name: 'My Agent' } })
+      expect(withAt.success).to.be.true
+      expect(without.success).to.be.true
+      if (without.success) expect(without.data.body).to.not.have.property('handle')
+    })
 
     it('should accept minimal valid body', () => {
       const result = createAgentSchema.safeParse({

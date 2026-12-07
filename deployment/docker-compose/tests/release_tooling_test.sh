@@ -298,7 +298,9 @@ check "refuses without PROBE_URL" "$out" "PROBE_URL is not set"
 if [[ $rc -eq 2 ]]; then pass "exits 2 on a configuration error"; else fail "exits 2 on a configuration error (got $rc)"; fi
 
 # A port nothing listens on: must fail, and must say so rather than hanging.
-out="$(PROBE_URL=http://127.0.0.1:59997 PROBE_RETRIES=1 PROBE_TIMEOUT=3 bash "$PROBE" 2>&1)"; rc=$?
+# A port nothing listens on: the kernel hands out a free one, which is released at once.
+DEAD_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+out="$(PROBE_URL=http://127.0.0.1:${DEAD_PORT} PROBE_RETRIES=1 PROBE_TIMEOUT=3 bash "$PROBE" 2>&1)"; rc=$?
 check "reports an unreachable deployment" "$out" "unreachable"
 check_not "does not emit a doubled status code" "$out" "000000"
 if [[ $rc -eq 1 ]]; then pass "exits 1 when the deployment is down"; else fail "exits 1 when the deployment is down (got $rc)"; fi
@@ -326,14 +328,18 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-srv = http.server.HTTPServer(("127.0.0.1", port), H)
+srv = http.server.HTTPServer(("127.0.0.1", port), H)   # port 0: the kernel picks a free one
+with open(os.path.join(root, "port"), "w") as f:       # the shell reads it once the socket is listening
+    f.write(str(srv.server_port))
 srv.serve_forever()
 PY
 
-STUB_PORT=59321
 printf '%s' '{"services":{"query":"healthy","connector":"healthy","indexing":"healthy","docling":"healthy","embedding":"unhealthy"}}' >"$PROBE_DIR/health.json"
-python3 "$PROBE_DIR/stub.py" "$PROBE_DIR" "$STUB_PORT" &
+rm -f "$PROBE_DIR/port"
+python3 "$PROBE_DIR/stub.py" "$PROBE_DIR" 0 &
 STUB_PID=$!
+for _ in $(seq 1 50); do [[ -s "$PROBE_DIR/port" ]] && break; sleep 0.1; done
+STUB_PORT="$(cat "$PROBE_DIR/port")"
 for _ in $(seq 1 30); do
   curl -sf --max-time 1 "http://127.0.0.1:${STUB_PORT}/" >/dev/null 2>&1 && break
   sleep 0.2
@@ -405,6 +411,38 @@ echo "== install variants: deploy type and graph database choices =="
 # docker is the stub from the rollback section, so these stop at input checks.
 SMOKE="$SCRIPT_DIR/published_hub_smoke.sh"
 if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else fail "published_hub_smoke.sh parses"; fi
+
+# The smoke stands in for the root install.sh, which downloads beside docker-compose.yml only what its own ``compose_download_files`` names. The smoke
+# stages exactly that set, read from install.sh, so a file the compose file needs that install.sh does not download is missing in the smoke as in a real
+# install (and fails it). Run the smoke's staging step against a temporary directory.
+ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
+STAGE_FN="$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SMOKE")"
+stage() { bash -c "$STAGE_FN; stage_install_downloads '$ROOT_INSTALLER' '$1' '$2' '$3'" 2>&1; }
+listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p' "$ROOT_INSTALLER"); compose_download_files '$1'"; }
+
+STAGE_WORK="$(mktemp -d)"
+if [[ -n "$STAGE_FN" ]] && stage "$COMPOSE_DIR" "$COMPOSE_DIR/docker-compose.yml" "$STAGE_WORK" >/dev/null; then
+  staged="$(cd "$STAGE_WORK" && find . -type f | sed 's|^\./||' | sort)"
+  want="$(listed "$COMPOSE_DIR/docker-compose.yml")"
+  if [[ -n "$want" && "$staged" == "$want" ]]; then pass "the smoke stages exactly what install.sh downloads ($(echo "$want" | wc -l) file(s))"; else fail "the smoke stages exactly what install.sh downloads (staged: $(echo $staged), install.sh: $(echo $want))"; fi
+else
+  fail "the smoke stages exactly what install.sh downloads (the staging step is missing or failed)"
+fi
+# a bind-mounted file the compose file names that install.sh does not download is not staged: the smoke sees what a real install sees
+EXTRA_SRC="$(mktemp -d)"; mkdir -p "$EXTRA_SRC/seccomp" "$EXTRA_SRC/x"; : > "$EXTRA_SRC/seccomp/p.json"; : > "$EXTRA_SRC/x/y.conf"
+printf 'services:\n  a:\n    security_opt:\n      - seccomp=./seccomp/p.json\n    volumes:\n      - ./x/y.conf:/etc/y.conf:ro\n' > "$EXTRA_SRC/compose.yml"
+EXTRA_WORK="$(mktemp -d)"
+stage "$EXTRA_SRC" "$EXTRA_SRC/compose.yml" "$EXTRA_WORK" >/dev/null
+if [[ -e "$EXTRA_WORK/seccomp/p.json" && ! -e "$EXTRA_WORK/x/y.conf" ]]; then pass "a bind mount install.sh does not download is not staged by the smoke"; else fail "a bind mount install.sh does not download is not staged by the smoke"; fi
+# a file install.sh does download that is missing beside the compose file stops the smoke with a clear message
+rm "$EXTRA_SRC/seccomp/p.json"
+out="$(stage "$EXTRA_SRC" "$EXTRA_SRC/compose.yml" "$EXTRA_WORK" || true)"
+check "the smoke refuses a downloaded file that is not beside the compose file" "$out" "which is not beside the compose file"
+# a path that leaves the install directory is refused
+printf 'services:\n  a:\n    security_opt:\n      - seccomp=./../outside.json\n' > "$EXTRA_SRC/escape.yml"
+out="$(stage "$EXTRA_SRC" "$EXTRA_SRC/escape.yml" "$EXTRA_WORK" || true)"
+check "the smoke refuses a path that leaves the install directory" "$out" "leaves the install directory"
+rm -rf "$STAGE_WORK" "$EXTRA_SRC" "$EXTRA_WORK"
 
 out="$(PIPESHUB_DEPLOY_TYPE=medium bash "$SMOKE" 2>&1)"
 check "first-run smoke rejects an unknown deploy type" "$out" "must be slim, full or eval"

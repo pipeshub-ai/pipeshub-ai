@@ -6,7 +6,18 @@ operational knowledge about real-world GitHub REST/Search API limits. Do not
 change them without reading those comments first.
 """
 
+from enum import Enum
+
 from app.config import file_types
+
+
+class ReindexSkip(Enum):
+    """A reindex check's answer for a record that must not be re-queued this round."""
+
+    SKIP = "skip"
+
+
+REINDEX_SKIP = ReindexSkip.SKIP
 
 # ---------------------------------------------------------------------------
 # Rate limiting
@@ -21,7 +32,8 @@ from app.config import file_types
 # stop sending once a reserve of it is left (github_async._check_reserve); a
 # person opening a file does not, and stops only when the pool is spent. A
 # rate limit that resets within _GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS is waited
-# out in ds_call; a longer one fails fast: the sync aborts with its checkpoint
+# out in ds_call; a sync run waits up to _GITHUB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS
+# and then reads on. A longer one fails fast: the sync aborts with its checkpoint
 # withheld and the scheduler retries later, and a stream answers 429 with
 # Retry-After, on which indexing puts the record back in line until then.
 # (The timestamp backfill runs on GraphQL's separate point budget.)
@@ -92,17 +104,7 @@ CODE_FILE_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 PR_PAGE_SIZE = 100
 ISSUE_PAGE_SIZE = 100
 
-# A changed file GitHub returns without a diff (too large to show) has its
-# contents inlined into the PR's blocks payload instead, held in memory while
-# the container is serialised, so cap what gets inlined.
-PR_FILE_INLINE_CONTENT_MAX_BYTES = 256 * 1024
-
-# Each inlined file costs one Contents API call, every time the PR is indexed. A PR
-# of 300 binary or too-large files would cost ~300 calls per update, so ~16 updates
-# of one such PR spend a whole hourly budget. Past this many, nothing more is inlined.
-PR_FILE_INLINE_MAX_FILES = 30
-
-# Diff and inlined file text kept per pull request. Parsing turns diff text into
+# Diff text kept per pull request. Parsing turns diff text into
 # blocks whose stored JSON is about ten times its size, and storage refuses a
 # record over 100 MB, so a PR whose diff deletes or re-adds the whole repository
 # (GitHub lists up to 3,000 files) failed outright. Past this, a file's change is
@@ -176,6 +178,7 @@ _AUTH_ERROR_MARKERS: tuple[str, ...] = (
 HTTP_UNAUTHORIZED = 401
 HTTP_NOT_FOUND = 404
 HTTP_TOO_MANY_REQUESTS = 429
+HTTP_SERVER_ERROR = 500
 
 # Transient statuses worth retrying. 403 is excluded: it is a genuine
 # permission denial by the time it gets here, because the data source reports
@@ -196,7 +199,14 @@ _GITHUB_RETRY_MAX_DELAY_SECONDS = 30.0
 # the indexing service's HTTP timeout (aiohttp's 300s default), so a primary
 # reset up to an hour away is left to the caller's retry instead.
 _GITHUB_RATE_LIMIT_MAX_WAIT_SECONDS = 90
-# GitHub's documented wait for a secondary limit that sends no Retry-After.
+# Inside a sync run nobody waits on the call, so it waits for the reset: the
+# primary window is one hour ("5,000 requests per hour",
+# https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api),
+# plus a minute for clock skew. A longer wait stops the sync; the next one resumes.
+_GITHUB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660
+# GitHub's documented wait for a secondary limit that sends no Retry-After ("wait
+# for at least one minute before retrying"), doubled on each further limit ("wait
+# for an exponentially increasing amount of time between retries").
 _GITHUB_SECONDARY_RATE_LIMIT_WAIT_SECONDS = 60
 
 # GitHub collaborator "affiliation" values, used to enumerate collaborators

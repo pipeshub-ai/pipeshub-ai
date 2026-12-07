@@ -12,11 +12,11 @@ from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
     OriginTypes,
-    ProgressStatus,
 )
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.core.org_context import current_or_system, current_org_id
 from app.modules.code_graph.edge_build_trigger import is_code_record
+from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.utils import (
     TRASH_LIST_OTHER_ROOT_NAMES,
     TRASH_STATE_FIELDS,
@@ -217,7 +217,8 @@ class TrashMixin(PgBase):
             SELECT count(*) FROM (SELECT DISTINCT batch FROM roots LIMIT $5::bigint) b""", org, connector_id, org_id, single_file_batches_only, cap)
             return [dict(r) for r in rows], total
         got = await kg_hier.answer(self, "trash", transaction, lambda tx: kg_trash.page(tx, org, connector_id, org_id, files_only=single_file_batches_only,
-                                                                                       skip=max(skip, 0), limit=limit, after=after, count_cap=count_cap), walk=walk)
+                                                                                       skip=max(skip, 0), limit=limit, after=after, count_cap=count_cap), walk=walk,
+                                   raise_timeout=True)
         if got is None:
             # The page and its total in one snapshot: a caller's transaction is one already; otherwise one repeatable-read unit, with the role _q would choose.
             got = await (self._q(walk, transaction) if transaction else
@@ -243,27 +244,32 @@ class TrashMixin(PgBase):
         """A page of the org's trash due for the purge, in (deletedAtTimestamp, id) order after the cursor ``after``."""
         org = current_org_id()
         if limit <= 0:
-            return {"records": [], "held": 0, "next": None}
-        after_ts, after_key = after if after else (None, None)
-        lower = after_ts if after_ts is not None else -1
+            return {"records": [], "held": 0, "liveHeld": [], "next": None}
+        after_ts, after_key = after if after else (-1, "")
+        # One keyset seek on the trash index (org, deletedAtTimestamp, id), read in its order and cut at the page: an OR of "the rest of the cursor's
+        # timestamp" and "later ones" made the planner read and sort every trashed record of the org per page.
         rows = await self._qrows("""/* pipeshub:graph.get_purgeable_trashed_records */ WITH c AS (
-              SELECT r.id, r.doc, (r.doc->>'deletedAtTimestamp')::bigint AS ts, r.doc->>'connectorId' AS cid FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) AND (r.doc->>'isDeleted') = 'true'
-                AND coalesce((r.doc->>'purgeAttempts')::int, 0) < $3 AND r.doc->>'deletedAtTimestamp' IS NOT NULL
-                AND (((r.doc->>'deletedAtTimestamp')::bigint = $4 AND r.id > $5) OR ((r.doc->>'deletedAtTimestamp')::bigint > $6 AND (r.doc->>'deletedAtTimestamp')::bigint <= $7))
-              ORDER BY (r.doc->>'deletedAtTimestamp')::bigint, r.id LIMIT $8)
-            SELECT c.doc AS rec, ty.doc AS typ, coalesce(app.doc->>'status', '') = $9 AS skip,
-                   EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = 'records' AND e.from_id = c.id
+              SELECT r.id, r.doc, (r.doc->>'deletedAtTimestamp')::bigint AS ts, r.doc->>'connectorId' AS cid FROM graph.nodes r
+              WHERE r.org_id = $1 AND r.coll = 'records' AND (r.doc->>'isDeleted') = 'true' AND r.doc->>'orgId' = $2
+                AND coalesce((r.doc->>'purgeAttempts')::int, 0) < $3
+                AND ((r.doc->>'deletedAtTimestamp')::bigint, r.id) > ($4::bigint, $5::text)
+                AND (r.doc->>'deletedAtTimestamp')::bigint BETWEEN 0 AND $6
+              ORDER BY (r.doc->>'deletedAtTimestamp')::bigint, r.id LIMIT $7)
+            SELECT c.doc AS rec, ty.doc AS typ, coalesce(app.doc->>'status', '') = $8 AS skip,
+                   EXISTS (SELECT 1 FROM graph.edges e JOIN graph.nodes ch ON ch.org_id = e.org_id AND ch.coll = 'records' AND ch.id = e.to_id
+                           WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = 'records' AND e.from_id = c.id
                            AND e.to_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) AS held
             FROM c LEFT JOIN graph.nodes app ON app.org_id = $1 AND app.coll = 'apps' AND app.id = c.cid
             LEFT JOIN LATERAL (SELECT t.doc FROM graph.edges e JOIN graph.nodes t ON t.org_id = e.org_id AND t.coll = e.to_coll AND t.id = e.to_id
               WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = c.id ORDER BY e.to_id LIMIT 1) ty ON true
-            ORDER BY c.ts, c.id""", org, org_id, max_attempts, after_ts if after_ts is not None else lower - 1, after_key or "", lower, deleted_before,
-                                limit, APP_STATUS_DELETING, transaction=transaction)
+            ORDER BY c.ts, c.id""", org, org_id, max_attempts, after_ts, after_key, deleted_before, limit, APP_STATUS_DELETING,
+                                transaction=transaction)
         listed = [r for r in rows if not r["skip"] and not r["held"]]
         refs = await deleted_record_taxonomy_refs(self, [_doc(r["rec"]) for r in listed], self.logger)
         records = [await self._trash_purge_row(_doc(r["rec"]), _doc(r["typ"]) if r["typ"] else None, refs.get(_doc(r["rec"])["id"])) for r in listed]
         last = _doc(rows[-1]["rec"]) if len(rows) >= limit else None
-        return {"records": records, "held": sum(1 for r in rows if r["held"] and not r["skip"]),
+        held = [_doc(r["rec"])["id"] for r in rows if r["held"] and not r["skip"]]
+        return {"records": records, "held": len(held), "liveHeld": await live_held_records(self, held),
                 "next": (last["deletedAtTimestamp"], last["id"]) if last else None}
 
     async def is_trash_walk_index_ready(self) -> bool:
@@ -278,21 +284,24 @@ class TrashMixin(PgBase):
         row = rows[0] if rows else {}
         return {"trashed": int(row.get("trashed") or 0), "stuck": int(row.get("stuck") or 0), "oldestDeletedAt": row.get("oldest")}
 
-    async def record_purge_failure(self, record_ids: list[str], org_id: str, error: str, transaction: str | None = None) -> int:
+    async def record_purge_failure(self, record_ids: list[str], org_id: str, error: str, transaction: str | None = None, *,
+                                   failed_at: int | None = None) -> int:
         if not record_ids:
             return 0
         org = current_org_id()
-        _VALIDATOR.validate_node_update("records", {"purgeLastError": error})
+        failed_at = get_epoch_timestamp_in_ms() if failed_at is None else failed_at
+        _VALIDATOR.validate_node_update("records", {"purgeLastError": error, "purgeLastFailedAt": failed_at})
         rows = await self._qrows("""/* pipeshub:graph.record_purge_failure */ UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object(
-              'purgeAttempts', coalesce((n.doc->>'purgeAttempts')::int, 0) + 1, 'purgeLastError', $4::text)
+              'purgeAttempts', coalesce((n.doc->>'purgeAttempts')::int, 0) + 1, 'purgeLastError', $4::text, 'purgeLastFailedAt', $5::bigint)
             WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'orgId' = $3 AND coalesce((n.doc->>'isDeleted')::boolean, false) RETURNING n.id""",
-                                org, _uniq(record_ids), org_id, error, transaction=transaction, write=True)
+                                org, _uniq(record_ids), org_id, error, failed_at, transaction=transaction, write=True)
         return len(rows)
 
     async def purge_trashed_records(self, record_ids: list[str], org_id: str, deleted_before: int, *, max_attempts: int = 5,
                                     transaction: str | None = None) -> dict[str, Any]:
         """Delete the trashed records that are due; the rest are ``kept``. The rows are locked first, so a restore that commits meanwhile is seen
-        and one still running is waited for; a record with any child, trashed or not, is kept."""
+        and one still running is waited for; a record with any child, trashed or not, is kept (a containment edge to a record that is gone holds
+        nothing, as in the walk)."""
         if not record_ids:
             return {"purged": [], "kept": []}
         keys = _uniq(record_ids)
@@ -303,9 +312,11 @@ class TrashMixin(PgBase):
             await tx.fetch("""/* pipeshub:graph.purge_trashed_records_lock */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
                 AND doc->>'orgId' = $3 ORDER BY id FOR UPDATE""", org, keys, org_id)
             rows = await tx.fetch("""/* pipeshub:graph.purge_trashed_records_due */ SELECT r.id, r.doc AS rec, ty.doc AS typ, (
-                  coalesce((r.doc->>'isDeleted')::boolean, false) AND r.doc->>'deletedAtTimestamp' IS NOT NULL AND (r.doc->>'deletedAtTimestamp')::bigint <= $4 AND coalesce((r.doc->>'purgeAttempts')::int, 0) < $5
+                  (r.doc->>'isDeleted') = 'true' AND jsonb_typeof(r.doc->'deletedAtTimestamp') = 'number'
+                  AND (r.doc->'deletedAtTimestamp')::numeric BETWEEN 0 AND $4 AND coalesce((r.doc->>'purgeAttempts')::int, 0) < $5
                   AND coalesce(app.doc->>'status', '') <> $6
-                  AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = 'records' AND e.from_id = r.id
+                  AND NOT EXISTS (SELECT 1 FROM graph.edges e JOIN graph.nodes ch ON ch.org_id = e.org_id AND ch.coll = 'records' AND ch.id = e.to_id
+                                  WHERE e.org_id = $1 AND e.coll = 'nodeRelations' AND e.from_coll = 'records' AND e.from_id = r.id
                                   AND e.to_coll = 'records' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT'))) AS due
                 FROM (SELECT x.org_id, x.id, x.doc, x.doc->>'connectorId' AS cid FROM graph.nodes x
                   WHERE x.org_id = $1 AND x.coll = 'records' AND x.id = ANY($2::text[]) AND x.doc->>'orgId' = $3 OFFSET 0) r
@@ -642,11 +653,8 @@ class TrashMixin(PgBase):
                         "topic": "record-events",
                         "payload": payload
                     }
-                    # Clear any terminal status so the consumer's COMPLETED gate does not
-                    # skip the event. The router promotes this to QUEUED once it publishes.
-                    await self.update_indexing_status_for_record_ids(
-                        [record_id], ProgressStatus.NOT_STARTED.value
-                    )
+                    # The router clears the status to NOT_STARTED (so the consumer's COMPLETED gate does not
+                    # skip the event) once its own checks admit the reindex: a refused one changes nothing.
                 else:
                     # For connector records, use sync-events with connector reindex event
                     connector_for_event = connector_name.replace(" ", "").lower() if connector_name else "unknown"

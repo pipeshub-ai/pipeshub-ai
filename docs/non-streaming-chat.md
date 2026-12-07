@@ -114,8 +114,6 @@ classDiagram
     }
     class scoped_request {
       +hydrateScopedRequestAsUser(req, appConfig)
-      +checkServiceAccountAccess(req, appConfig)
-      +stableObjectIdHexForExternalEmail(email)
     }
     class utils {
       +saveCompleteConversation()
@@ -254,17 +252,21 @@ sequenceDiagram
     C->>N: POST /agents/k/conversations {query}
     N->>DB: Phase 1 commits (conversation + question)
     N->>P: POST /api/v1/agent/k/chat
-    alt Python returns 4xx (e.g. 424 llm_not_configured)
+    alt the run ended on an error answer (e.g. the provider's 429 partway)
+        P-->>N: 429 {the whole error answer, code, message}
+        N->>DB: saved as a 200 error answer is: error row with errorCode and parts, status Failed
+        N-->>C: 429 {error.message = the answer's words} + X-Conversation-Id (a 5xx answer: generic message unless allowlisted)
+    else Python returns 4xx (e.g. 424 llm_not_configured)
         P-->>N: 424 {code, message}
         N->>DB: error message + status Failed + conversationErrors[code]
         N-->>C: 424 {error.message = Python's user-facing message} + X-Conversation-Id
     else Python returns 5xx
         P-->>N: 500 {...}
-        N->>DB: Failed with the generic "Something went wrong" reason
-        N-->>C: 500 generic message (upstream text never shown)
+        N->>DB: Failed with the generic reason ("Something went wrong"; "couldn't answer right now" when Python sent 502/503/504)
+        N-->>C: 502 generic message (upstream text never shown); 501, 503 and 504 kept
     else unreachable (ECONNREFUSED) or timed out
-        N->>DB: Failed ("couldn't answer right now" / "interrupted")
-        N-->>C: 500 "trouble reaching one of its services" (no retry)
+        N->>DB: Failed ("couldn't answer right now" / "interrupted"), errorType internal_error
+        N-->>C: 503 "trouble reaching one of its services" (504 on a timeout; no retry)
     else 200 without an answer
         N->>DB: Failed, errorType no_response
         N-->>C: 500
@@ -308,25 +310,50 @@ crashed streaming turn leaves, and the next follow-up moves it on.
 
 ## 5. Error contract
 
+The scoped-token twins `/conversations/internal/create` and `/conversations/internal/:conversationId/messages`
+run the same handler, so this contract holds for them too.
+
 | Python outcome | Python HTTP | Node → client | Persisted `errorType` |
 | --- | --- | --- | --- |
 | `RUN_FINISHED` | 200 | 201 / 200 with the conversation | — |
+| `RUN_FINISHED` with an empty answer (and not `stopped`) | 200 | 500, `failed` | `no_response` |
+| `RUN_FINISHED` with an error answer (`answerMatchType: "Error"`, `errorCode`) | the code's status below (`budget_exceeded` / `budget_exhausted` / `budget_insufficient` 429, `model_access_denied` 403, `needs_reconciliation` 409, unmapped 500), body = the whole answer + `code`, `message` | saved as the streaming route saves it, then that status (a 500 becomes 502): a 4xx with the answer's words, a 5xx with the generic message for Python's status (`unavailable` for 502 / 503 / 504, else `failed`, so an unmapped 500 answers 502 with `failed`) unless the words pass `isReaderWritten` (then the words) | the answer's `errorCode` |
 | `RUN_ERROR` `invalid_request` / `request_failed` | 400 | 400, message kept | same code |
+| `model_access_denied` | 403 | 403, message kept | same |
+| `needs_reconciliation` | 409 | 409, message kept | same |
 | `request_too_large` | 413 | 413, message kept | same |
-| `content_filter` | 422 | 422, message kept | same |
-| `llm_not_configured` / `llm_initialization_failed` | 424 | 424, message kept | same |
-| `toolset_config_missing` / `mcp_server_config_missing` | 424 | 424, message kept ("connect your actions in Workspace → Actions") | same |
-| `rate_limit` / `quota_exceeded` | 429 | 429, message kept | same |
-| `auth_error` / `server_error` (provider) | 502 | 500, generic message | same |
-| `timeout` | 504 | 500, "unavailable" | same |
-| unknown code / no terminal frame | 500 | 500, generic message | code / `no_response` |
-| agent not found / no access (raised before the stream) | 404 / 403 | 404 / 403, message kept | `ai_service_error` |
-| Node cannot reach Python | — | 500 `SERVICE_UNAVAILABLE_MESSAGE` | `internal_error` |
+| `content_filter` / `selection_too_large` / `selection_not_ready` / `selection_empty` / `accessible_records_not_found` | 422 | 422, message kept | same |
+| `llm_not_configured` / `llm_initialization_failed` / `model_not_found` | 424 | 424, message kept | same |
+| `toolset_config_missing` / `mcp_server_config_missing` (service-account agents only; `details.items` names the tools) | 424 | 424, message kept ("ask an admin to connect them in Agent Builder") | same |
+| `rate_limit` / `quota_exceeded` / `budget_exceeded` / `budget_exhausted` / `budget_insufficient` | 429 | 429, message kept | same |
+| `auth_error` (provider) | 424 | 424, message kept | same |
+| `server_error` (provider) | 502 | 502, `unavailable` | same |
+| `timeout` | 504 | 504, `unavailable` | same |
+| unknown code / no terminal frame | 500, body `code` = that code / `no_response` | 502, `failed` (Python's 500 picks the message) | the body's `code`: that code / `no_response` |
+| agent not found / no access (raised before the stream) | 404 / 403, body `{detail}` with no `code` | 404 / 403, message kept | `ai_service_error` |
+| a coded refusal (raised before the stream: `detail.code` in upper case) | 400 | 502 with that code, `failed` (as the streaming route) | that code |
+| any other non-200 whose body has no `code` (for example a proxy's error page) | 4xx / 5xx | a 4xx kept with the body's message; a 5xx is 502 (501, 503, 504 kept), `unavailable` when Python's status is 502 / 503 / 504, else `failed` | `ai_service_error` |
+| Node cannot reach Python (refused, DNS failure, no response) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE` | `internal_error` |
+| Node's call to Python times out | — | 504 "This took longer than expected to respond." plus a retry hint | `internal_error` |
+| any other error thrown by the call | — | 500 with the user-facing reason (`userFacingChatError`) | `internal_error` |
+| the answer cannot be saved | 200 (or an error answer's status) | 500, `saveFailed` | `save_error` |
 
-Node only surfaces the text of a sub-500 reply (`userFacingStatusError`). That is why
-Python maps codes whose message tells the user what to do (configure a model, slow
-down, shorten the input) below 500, and keeps provider and infrastructure failures at
-5xx, so their text never reaches the user.
+`failed`, `unavailable` and `saveFailed` are the `CHAT_ERROR_MESSAGES` texts (`chat-error-messages.ts`). The generic
+5xx message follows Python's status, not the one Node answers (`userFacingStatusError` runs before `rejectionFor`): a
+Python 500 becomes a 502 that says `failed`, and only a Python 502, 503 or 504 says `unavailable`. A non-200 saves the body's `code` (`errorCodeOf` in `non-streaming-chat.ts`), or `ai_service_error` when the body has
+none. Every row after the first marks the conversation `Failed` with the client's message as its `failReason`, except
+two: a saved error answer keeps its own words, and a thrown call saves the reason `userFacingChatError` gives
+("couldn't answer right now" / "interrupted").
+
+Node surfaces the text of a sub-500 reply (`userFacingStatusError`), including the
+words of a 4xx error answer, which Python wrote for the reader (`classify_error`). Of a
+5xx reply, only an error answer's words can reach the client, and only when they are on
+the reader-safety allowlist (`isReaderWritten`, messages PipesHub wrote for the reader);
+otherwise the client gets the generic message and the words stay in the saved
+conversation. That is why Python maps codes whose message tells the user what to do
+(configure a model, slow down, shorten the input) below 500, and keeps provider and
+infrastructure failures at 5xx, so their text does not reach the user unless it is an
+allowlisted message.
 
 Every response after phase 1, success or failure, carries `X-Conversation-Id`. A
 caller whose *first* turn failed can still `GET` or continue that conversation.

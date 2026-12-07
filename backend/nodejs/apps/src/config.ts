@@ -101,8 +101,14 @@ export { createOAuthAppsRouter } from './modules/oauth_apps/routes/oauth_apps.ro
 export { resolvePlatformAdminRecipients } from './modules/notification/utils/platform-admin-recipients';
 export type { PlatformRecipientOrg } from './modules/notification/utils/platform-admin-recipients';
 
+// --- Instance-wide admin routes: who may read figures that cover the whole instance (this build: any admin of the org) ---
+export { userAdminCheck as platformAdminCheck } from './modules/user_management/middlewares/userAdminCheck';
+
+// --- Conversation edition (guards, turn extensions and extra routes) ---
+export { defaultConversationEdition as conversationEdition } from './modules/enterprise_search/services/conversation/conversation-edition';
+
 // --- Edition boot hooks ---
-export { noopEditionBoot as editionBoot } from './libs/edition/edition-boot';
+export { licenseEditionBoot as editionBoot } from './ee/modules/license/license-boot';
 
 // --- Agent harness extension point: binders, admin and internal routes, index migrations (this build: none) ---
 export { noopHarnessEdition as harnessEdition } from './modules/agent-harness/edition';
@@ -112,3 +118,6 @@ export {
   noOrgLifecycleHook as orgLifecycleHook,
   defaultScopedTokenGuard as scopedTokenGuard,
 } from './libs/org-lifecycle';
+
+// --- Data explorer: who may use it, after sign-in and its scope (this build: any admin of the request's org) ---
+export { userAdminCheck as dataExplorerAccess } from './modules/user_management/middlewares/userAdminCheck';

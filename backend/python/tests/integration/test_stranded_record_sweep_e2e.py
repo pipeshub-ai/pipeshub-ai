@@ -18,8 +18,8 @@ nothing is recovered.
 
 Needs Docker services, and skips each one whose variable is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.messaging.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml \
     up -d --wait neo4j-graph-it arango-graph-it redis-messaging-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 REDIS_IT_HOST=localhost \
     pytest tests/integration/test_stranded_record_sweep_e2e.py -m integration
@@ -143,6 +143,10 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
     provider = Neo4jProvider(logger, MagicMock())
     if not await asyncio.wait_for(provider.connect(), timeout=60):
         raise ConnectionError("Neo4jProvider.connect returned False")
+    # The sweep's page read is a recovery scan: it skips the pass while the index it seeks is missing or populating, so a fresh database has its
+    # schema made, and the indexes online, before the first sweep.
+    await provider.ensure_schema()
+    await provider.client.execute_query("CALL db.awaitIndexes(300)")
     return provider
 
 
@@ -200,7 +204,7 @@ async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
         try:
             await asyncio.wait_for(redis.ping(), timeout=10)
         except Exception as exc:
-            pytest.skip(f"Redis not available at {redis_host}:{REDIS_PORT}: {exc}")
+            it_backends.unavailable("REDIS_IT_HOST", exc)      # fails when the variable is set (the integration lane), skips when it is not
 
         suffix = uuid.uuid4().hex[:10]
         connector_id = f"jira-it-{suffix}"
@@ -227,6 +231,7 @@ async def _seeded_env(
             "type": "Jira",
             "appGroup": "Atlassian",
             "scope": "team",
+            "orgId": ORG_ID,      # an app that names no org and has no org link is nobody's: the sweep reads only the org's connectors (and the legacy ones it is handed)
             "isActive": True,
             "createdAtTimestamp": now,
             "updatedAtTimestamp": now,

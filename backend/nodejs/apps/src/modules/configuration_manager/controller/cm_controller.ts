@@ -6,15 +6,19 @@ import {
 } from '../../../libs/middlewares/types';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { readJanitorStatus } from '../../../libs/services/janitor/status';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 import { configPaths } from '../paths/paths';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
+  BadGatewayError,
+  GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
@@ -34,9 +38,15 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
 import {
+  COLLECTION_NEEDS_CONSENT,
+  RENAMED_SIGN_IN_METHODS,
+} from '../../../edition';
+import {
+  isCollecting,
+  isTelemetryEnabled,
   normalizeOrgId,
+  setCollectionConsent,
   setMetricCollectionEnabled,
 } from '../../../libs/services/telemetry/telemetry-impl';
 import { TelemetryService } from '../../../libs/services/telemetry/telemetry-runtime';
@@ -55,6 +65,7 @@ import {
   orgHarnessTurnedOn,
 } from '../../agent-harness/config';
 import { engineRunsServed } from '../../../libs/repositories/agent-harness/engine-runs-probe';
+import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
@@ -121,15 +132,27 @@ import {
   WebSearchProviderConfiguration,
   canSearch,
 } from '../types/web-search.types';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
 import { localStorageReplicaProblem } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
   SMTP_SECRET_KEYS,
+  ATLASSIAN_CONNECTOR_SECRET_KEYS,
+  GOOGLE_WORKSPACE_CONNECTOR_SECRET_KEYS,
+  GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS,
+  MICROSOFT_CONNECTOR_SECRET_KEYS,
+  maskConnectorSecrets,
   maskSmtpConfig,
   mergeSmtpConfigPlaceholders,
   stripAiModelsStoredConfig,
   stripAiModelSecrets,
   mergeAiModelCredentials,
+  AI_MODEL_DESTINATION_KEYS,
+  aiModelDestinationChanged,
+  aiModelDestinationsDiffer,
+  hasForwardingCredentials,
+  reusesSavedAiModelCredentials,
+  withoutForwardingCredentials,
   maskWebSearchProvider,
   maskWebSearchProviderForMember,
   mergeWebSearchProviderPlaceholders,
@@ -143,6 +166,7 @@ import {
 } from '../utils/maskConfigSecrets';
 import {
   canRevealSecrets,
+  isDelegatedClient,
   isSecretRevealAvailable,
 } from '../utils/secretReveal';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
@@ -151,6 +175,7 @@ import {
   smtpSettingsProblem,
 } from '../../mail/utils/smtp-transport';
 import { SmtpConfig } from '../../mail/middlewares/types';
+import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
 import {
   buildS3HealthCheckErrorMessage,
   validateS3Capabilities,
@@ -160,6 +185,7 @@ import {
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
+import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 
 const logger = Logger.getInstance({
@@ -180,9 +206,9 @@ type SlackBotStore = {
 };
 
 
-/** Returns true when the HIDE_SECRET_CONFIG env var is set to "true". */
+/** Hides secrets unless HIDE_SECRET_CONFIG is explicitly "false", so an install that never sets it fails closed. */
 function shouldHideSecrets(): boolean {
-  return process.env.HIDE_SECRET_CONFIG === 'true';
+  return process.env.HIDE_SECRET_CONFIG !== 'false';
 }
 
 async function requesterIsOrgAdmin(
@@ -311,10 +337,19 @@ export const createStorageConfig =
           });
 
           if (!s3HealthCheck.success) {
-            throw new BadRequestError(
-              buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
-              { s3HealthCheck: s3HealthCheck.checks },
-            );
+            // Answered here, not by the error middleware, which would log the
+            // vendor's text the checks quote for the admin (IAM user, bucket, object path).
+            // The check's own WARN lines record which operation failed, with the
+            // status and code when the failure has them.
+            markRequestError(res, 'bad_request');
+            res.status(400).json({
+              error: {
+                code: 'HTTP_BAD_REQUEST',
+                message: buildS3HealthCheckErrorMessage(s3HealthCheck.checks),
+                requestId: req.context?.requestId,
+              },
+            });
+            return;
           }
 
           const encryptedS3Config = EncryptionService.getInstance(
@@ -746,6 +781,16 @@ export const setSmtpConfigEnabled =
   };
 
 const SLACK_BOT_CAS_MAX_RETRIES = 5;
+
+// A save that lost every compare-and-set attempt to another save is a 409: the
+// caller's change was not applied, and saving again will apply it. It is thrown
+// as CompareAndSetExhaustedError, which the error middleware logs at error.
+export const SLACK_BOT_SETTINGS_CHANGED =
+  'Someone else changed the Slack bot settings at the same time, so your change was not saved. Reload the page and save again.';
+export const SYSTEM_PROMPTS_CHANGED =
+  'Someone else changed the custom system prompts at the same time, so your change was not saved. Reload the page and save again.';
+export const WEB_SEARCH_SETTINGS_CHANGED =
+  'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
 export const SLACK_BOT_SETTINGS_UNREADABLE =
   "The saved Slack bot settings couldn't be read, so nothing was shown or changed. This usually means the server's encryption key (the SECRET_KEY setting) changed after the bots were saved. Ask whoever runs your PipesHub server to restore the original key, then try again.";
 
@@ -799,7 +844,7 @@ const assertSlackAppNotAlreadyConfigured = (
         entry.botToken === credentials.botToken),
   );
   if (duplicate) {
-    throw new BadRequestError(
+    throw new ConflictError(
       'This Slack app is already connected to another bot in this organization',
     );
   }
@@ -831,16 +876,39 @@ const updateSlackBotStoreWithCAS = async <T>(
       return result;
     }
 
-    if (attempt === SLACK_BOT_CAS_MAX_RETRIES - 1) {
-      throw new Error(
-        'Failed to update Slack bot config due to concurrent modification. Please try again.',
-      );
+    if (attempt < SLACK_BOT_CAS_MAX_RETRIES - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
   }
 
-  throw new Error('Failed to update Slack bot config.');
+  // Every attempt lost to another save: the caller's change is not applied.
+  throw new CompareAndSetExhaustedError(
+    SLACK_BOT_SETTINGS_CHANGED,
+    'slack_bot',
+    SLACK_BOT_CAS_MAX_RETRIES,
+  );
+};
+
+/**
+ * A purged agent leaves no Slack bot answering as it: its bots answer as one saved with no agent does. Writes only
+ * when a bot names the agent; how many bots it changed.
+ */
+export const detachAgentFromSlackBots = async (
+  keyValueStoreService: KeyValueStoreService,
+  agentKey: string,
+): Promise<number> => {
+  const names = (store: SlackBotStore): SlackBotStore['configs'] =>
+    store.configs.filter((config) => config.agentId === agentKey);
+  if (names(await getSlackBotStore(keyValueStoreService)).length === 0)
+    return 0;
+  return updateSlackBotStoreWithCAS(keyValueStoreService, (store) => {
+    const bots = names(store);
+    for (const config of bots) {
+      delete config.agentId;
+      config.updatedAt = new Date().toISOString();
+    }
+    return bots.length;
+  });
 };
 
 /** Admin-facing shape. Credentials are masked; an edit re-submitting the
@@ -927,7 +995,7 @@ export const createSlackBotConfig =
               (configItem) => configItem.agentId === normalizedAgentId,
             );
             if (duplicate) {
-              throw new BadRequestError(
+              throw new ConflictError(
                 'Selected agent is already linked to another Slack Bot configuration',
               );
             }
@@ -986,7 +1054,7 @@ export const updateSlackBotConfig =
                 configItem.agentId === normalizedAgentId && configItem.id !== configId,
             );
             if (duplicate) {
-              throw new BadRequestError(
+              throw new ConflictError(
                 'Selected agent is already linked to another Slack Bot configuration',
               );
             }
@@ -994,7 +1062,7 @@ export const updateSlackBotConfig =
 
           const previousConfig = store.configs[configIndex];
           if (!previousConfig) {
-            throw new Error("Config not found");
+            throw new NotFoundError('Slack Bot configuration not found');
           }
           const credentials = mergeSlackBotConfigPlaceholders(
             { botToken, signingSecret },
@@ -1076,6 +1144,8 @@ const labsDecision = (save: {
   featureFlags?: Record<string, unknown>;
   notices?: unknown;
   agentHarness?: unknown;
+  dataRetention?: unknown;
+  responseLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1106,6 +1176,8 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
+        responseLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1145,6 +1217,8 @@ export const setPlatformSettings =
         featureFlags,
         notices,
         agentHarness,
+        dataRetention,
+        responseLanguage,
       });
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
@@ -1157,6 +1231,8 @@ export const setPlatformSettings =
                 featureFlags,
                 notices,
                 agentHarness,
+                dataRetention,
+                responseLanguage,
                 expected,
               }),
             ),
@@ -1234,6 +1310,29 @@ export const getPlatformSettings =
     }
   };
 
+/** Each janitor task's last run (both services), read from the saved task states. */
+export const getJanitorStatus =
+  (
+    keyValueStoreService: Pick<
+      KeyValueStoreService,
+      'get' | 'listKeysInDirectory'
+    >,
+  ) =>
+  async (
+    _req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      res
+        .status(200)
+        .json(await readJanitorStatus(keyValueStoreService))
+        .end();
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+
 export const getAvailablePlatformFeatureFlags =
   (env: EnvFlagEnvironment = process.env) =>
   async (
@@ -1284,6 +1383,7 @@ export const getEffectivePlatformFeatureFlags =
             harnessReconcile: false,
             continuePrivately: false,
             engineRuns: false,
+            dataExplorer: dataExplorerEnabled(env),
           })
           .end();
         return;
@@ -1314,6 +1414,8 @@ export const getEffectivePlatformFeatureFlags =
           harnessReconcile,
           continuePrivately,
           engineRuns: engineRunsOn,
+          // The server switch only: the page and the routes still check that the caller is an admin.
+          dataExplorer: dataExplorerEnabled(env),
         })
         .end();
     } catch (error: any) {
@@ -1351,35 +1453,51 @@ async function restoreStoredAuthSecrets<T extends Record<string, unknown>>(
   return config;
 }
 
+/**
+ * The Microsoft sign-in settings and the record they come from. Azure AD sign-in became Microsoft sign-in; until the
+ * startup migration copies its settings over, those are served, and a save restores its placeholders from them too.
+ */
+async function readMicrosoftAuthConfig(
+  keyValueStoreService: KeyValueStoreService,
+): Promise<{ path: string; config: Record<string, unknown> | null }> {
+  const configManagerConfig = loadConfigurationManagerConfig();
+  const read = async (
+    path: string,
+  ): Promise<Record<string, unknown> | null> => {
+    const encrypted = await keyValueStoreService.get<string>(path);
+    if (!encrypted) return null;
+    return JSON.parse(
+      EncryptionService.getInstance(
+        configManagerConfig.algorithm,
+        configManagerConfig.secretKey,
+      ).decrypt(encrypted),
+    ) as Record<string, unknown>;
+  };
+  const microsoft = await read(configPaths.auth.microsoft);
+  if (!microsoft?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
+    const azureAd = await read(configPaths.auth.azureAD);
+    if (azureAd?.clientId)
+      return { path: configPaths.auth.azureAD, config: azureAd };
+  }
+  return { path: configPaths.auth.microsoft, config: microsoft };
+}
+
 export const getMicrosoftAuthConfig =
   (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const readAuthConfig = async (
-        path: string,
-      ): Promise<Record<string, unknown> | null> => {
-        const encrypted = await keyValueStoreService.get<string>(path);
-        if (!encrypted) return null;
-        return JSON.parse(
-          EncryptionService.getInstance(
-            configManagerConfig.algorithm,
-            configManagerConfig.secretKey,
-          ).decrypt(encrypted),
-        ) as Record<string, unknown>;
-      };
-
-      let authConfig = await readAuthConfig(configPaths.auth.microsoft);
-      // Azure AD sign-in became Microsoft sign-in; until the startup migration
-      // copies its settings over, serve those.
-      if (!authConfig?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
-        const azureAd = await readAuthConfig(configPaths.auth.azureAD);
-        if (azureAd?.clientId) authConfig = azureAd;
-      }
+      const { config: authConfig } =
+        await readMicrosoftAuthConfig(keyValueStoreService);
 
       if (authConfig) {
-        const hideSecrets = applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
-        res.status(200).json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig).end();
+        const hideSecrets =
+          applyMasking &&
+          (shouldHideSecrets() || isDelegatedClient(req)) &&
+          !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(hideSecrets ? maskMicrosoftAuthConfig(authConfig) : authConfig)
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -1394,9 +1512,19 @@ export const setMicrosoftAuthConfig =
     try {
       const configManagerConfig = loadConfigurationManagerConfig();
 
+      // Placeholders come back for what the read showed, so they are restored from the record it read. With none,
+      // nothing stored is read: a record that cannot be decrypted can still be replaced.
+      const masked = MICROSOFT_AUTH_SECRET_KEYS.some(
+        (key) =>
+          (req.body as Record<string, unknown> | undefined)?.[key] ===
+          CONFIG_SECRET_PLACEHOLDER,
+      );
+      const source = masked
+        ? (await readMicrosoftAuthConfig(keyValueStoreService)).path
+        : configPaths.auth.microsoft;
       const { clientId, tenantId, enableJit } = await restoreStoredAuthSecrets(
         keyValueStoreService,
-        configPaths.auth.microsoft,
+        source,
         req.body,
         MICROSOFT_AUTH_SECRET_KEYS,
       );
@@ -1438,8 +1566,14 @@ export const getGoogleAuthConfig =
             configManagerConfig.secretKey,
           ).decrypt(encryptedAuthConfig),
         );
-        const hideSecrets = applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
-        res.status(200).json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig).end();
+        const hideSecrets =
+          applyMasking &&
+          (shouldHideSecrets() || isDelegatedClient(req)) &&
+          !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(hideSecrets ? maskGoogleAuthConfig(authConfig) : authConfig)
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -1699,7 +1833,15 @@ export const createGoogleWorkspaceCredentials =
       switch (userType.toLowerCase()) {
         case googleWorkspaceTypes.INDIVIDUAL.toLowerCase():
           {
-            configData = req.body;
+            // The read masks the tokens; a client saving what it read sends the placeholder for the stored one.
+            // Only the keys this record stores: the client id and secret the read also shows live in the OAuth
+            // config, and the schema drops them here.
+            configData = await restoreStoredAuthSecrets(
+              keyValueStoreService,
+              `${configPaths.connectors.googleWorkspace.credentials.individual}/${userId}`,
+              req.body,
+              ['access_token', 'refresh_token'],
+            );
 
             // validate config schema
 
@@ -1948,8 +2090,19 @@ export const createGoogleWorkspaceCredentials =
   };
 
 export const getGoogleWorkspaceCredentials =
-  (keyValueStoreService: KeyValueStoreService, userId: string, orgId: string) =>
-  async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+  (
+    keyValueStoreService: KeyValueStoreService,
+    userId: string,
+    orgId: string,
+    applyMasking = true,
+  ) =>
+  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+    const hideSecrets =
+      applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+    const shown = (config: Record<string, unknown>): Record<string, unknown> =>
+      hideSecrets
+        ? maskConnectorSecrets(config, GOOGLE_WORKSPACE_CREDENTIAL_SECRET_KEYS)
+        : config;
     try {
       const org = await findActiveOrgById(orgId);
       if (!org) {
@@ -1990,7 +2143,13 @@ export const getGoogleWorkspaceCredentials =
                 ...googleWorkspaceOauthConfig,
               };
 
-              res.status(200).json(combinedResponse).end();
+              res
+
+                .status(200)
+
+                .json(shown(combinedResponse as Record<string, unknown>))
+
+                .end();
             } else {
               res.status(200).json({}).end();
             }
@@ -2011,7 +2170,12 @@ export const getGoogleWorkspaceCredentials =
                 configManagerConfig.secretKey,
               ).decrypt(encryptedGoogleWorkspaceCredentials),
             );
-            res.status(200).json(googleWorkspaceCredentials).end();
+            res
+              .status(200)
+              .json(
+                shown(googleWorkspaceCredentials as Record<string, unknown>),
+              )
+              .end();
           } else {
             res.status(200).json({}).end();
           }
@@ -2094,7 +2258,14 @@ export const setGoogleWorkspaceOauthConfig =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { clientId, clientSecret, enableRealTimeUpdates } = req.body;
+      // A client that read the masked config may send the placeholder back.
+      const { clientId, clientSecret, enableRealTimeUpdates } =
+        await restoreStoredAuthSecrets(
+          keyValueStoreService,
+          configPaths.connectors.googleWorkspace.config,
+          req.body,
+          GOOGLE_WORKSPACE_CONNECTOR_SECRET_KEYS,
+        );
       let topicName = '';
       const realTimeUpdatesEnabled =
         enableRealTimeUpdates === undefined
@@ -2193,8 +2364,8 @@ export const setGoogleWorkspaceOauthConfig =
   };
 
 export const getGoogleWorkspaceOauthConfig =
-  (keyValueStoreService: KeyValueStoreService) =>
-  async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
+  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const configManagerConfig = loadConfigurationManagerConfig();
       const encryptedGoogleWorkSpaceConfig =
@@ -2208,7 +2379,19 @@ export const getGoogleWorkspaceOauthConfig =
             configManagerConfig.secretKey,
           ).decrypt(encryptedGoogleWorkSpaceConfig),
         );
-        res.status(200).json(googleWorkSpaceConfig).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  googleWorkSpaceConfig,
+                  GOOGLE_WORKSPACE_CONNECTOR_SECRET_KEYS,
+                )
+              : googleWorkSpaceConfig,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2218,7 +2401,7 @@ export const getGoogleWorkspaceOauthConfig =
   };
 
 export const getAtlassianOauthConfig =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2240,7 +2423,19 @@ export const getAtlassianOauthConfig =
             configManagerConfig.secretKey,
           ).decrypt(encryptedAtlassianConfig),
         );
-        res.status(200).json(atlassianConfig).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  atlassianConfig,
+                  ATLASSIAN_CONNECTOR_SECRET_KEYS,
+                )
+              : atlassianConfig,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2257,11 +2452,17 @@ export const setAtlassianOauthConfig =
     next: NextFunction,
   ) => {
     try {
-      const oauthConfig = req.body;
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const oauthConfig = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.atlassian.config}/${orgId}`,
+        req.body,
+        ATLASSIAN_CONNECTOR_SECRET_KEYS,
+      );
       const configManagerConfig = loadConfigurationManagerConfig();
       const encryptedAtlassianConfig = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2280,7 +2481,7 @@ export const setAtlassianOauthConfig =
   };
 
 export const getAtlassianCredentials =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2303,7 +2504,19 @@ export const getAtlassianCredentials =
             configManagerConfig.secretKey,
           ).decrypt(encryptedAtlassianCredentials),
         );
-        res.status(200).json(atlassianCredentials).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  atlassianCredentials,
+                  ATLASSIAN_CONNECTOR_SECRET_KEYS,
+                )
+              : atlassianCredentials,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2320,12 +2533,18 @@ export const setAtlassianCredentials =
     next: NextFunction,
   ) => {
     try {
-      const credentials = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const credentials = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.atlassian.credentials}/${orgId}`,
+        req.body,
+        ATLASSIAN_CONNECTOR_SECRET_KEYS,
+      );
       // Todo: Do a health check for the credentials
       const encryptedAtlassianCredentials = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2344,7 +2563,7 @@ export const setAtlassianCredentials =
   };
 
 export const getOneDriveCredentials =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2367,7 +2586,19 @@ export const getOneDriveCredentials =
             configManagerConfig.secretKey,
           ).decrypt(encryptedOneDriveCredentials),
         );
-        res.status(200).json(oneDriveCredentials).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  oneDriveCredentials,
+                  MICROSOFT_CONNECTOR_SECRET_KEYS,
+                )
+              : oneDriveCredentials,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2384,12 +2615,18 @@ export const setOneDriveCredentials =
     next: NextFunction,
   ) => {
     try {
-      const credentials = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const credentials = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.onedrive.config}/${orgId}`,
+        req.body,
+        MICROSOFT_CONNECTOR_SECRET_KEYS,
+      );
       // Todo: Do a health check for the credentials
       const encryptedOneDriveCredentials = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2408,7 +2645,7 @@ export const setOneDriveCredentials =
   };
 
 export const getSharePointCredentials =
-  (keyValueStoreService: KeyValueStoreService) =>
+  (keyValueStoreService: KeyValueStoreService, applyMasking = true) =>
   async (
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
     res: Response,
@@ -2431,7 +2668,19 @@ export const getSharePointCredentials =
             configManagerConfig.secretKey,
           ).decrypt(encryptedSharePointCredentials),
         );
-        res.status(200).json(sharePointCredentials).end();
+        const hideSecrets =
+          applyMasking && shouldHideSecrets() && !canRevealSecrets(req);
+        res
+          .status(200)
+          .json(
+            hideSecrets
+              ? maskConnectorSecrets(
+                  sharePointCredentials,
+                  MICROSOFT_CONNECTOR_SECRET_KEYS,
+                )
+              : sharePointCredentials,
+          )
+          .end();
       } else {
         res.status(200).json({}).end();
       }
@@ -2448,12 +2697,18 @@ export const setSharePointCredentials =
     next: NextFunction,
   ) => {
     try {
-      const credentials = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
       const orgId = getOrgIdFromRequest(req);
       if (!orgId) {
         throw new BadRequestError('Organisation not found');
       }
+      // A client that read the masked config may send the placeholder back.
+      const credentials = await restoreStoredAuthSecrets(
+        keyValueStoreService,
+        `${configPaths.connectors.sharepoint.config}/${orgId}`,
+        req.body,
+        MICROSOFT_CONNECTOR_SECRET_KEYS,
+      );
       // Todo: Do a health check for the credentials
       const encryptedSharePointCredentials = EncryptionService.getInstance(
         configManagerConfig.algorithm,
@@ -2770,15 +3025,29 @@ export const toggleMetricsCollection =
       const enabled = !(
         enableMetricCollection === false || enableMetricCollection === 'false'
       );
-      setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
-
-      if (!enabled) {
-        await TelemetryService.current()?.flush();
+      if (!COLLECTION_NEEDS_CONSENT) {
+        // Recording does not wait for consent: every toggle sets this org's gauge, and an opt-out ships what was
+        // gathered, the opt-out included, before the push stops.
+        setMetricCollectionEnabled(normalizeOrgId(req.user?.orgId), enabled);
+        if (!enabled) {
+          await TelemetryService.current()?.flush();
+        }
+      } else if (!enabled) {
+        // Opting out sends nothing: stop recording and drop what was gathered, where recording waits for consent.
+        setCollectionConsent(false);
+        if (!isCollecting()) TelemetryService.current()?.discardCollected();
       }
 
       if (enableMetricCollection !== metricsCollection.enableMetricCollection) {
         metricsCollection.enableMetricCollection = enableMetricCollection;
         await setMetricsCollectionConfig(keyValueStoreService, metricsCollection);
+      }
+
+      if (COLLECTION_NEEDS_CONSENT && enabled) {
+        // Consent first: the gauge is dropped while consent is still off. The same single series as the one the
+        // service writes at start-up, so a restart followed by an opt-in leaves one series, not two.
+        setCollectionConsent(true);
+        setMetricCollectionEnabled('', true);
       }
 
       res
@@ -2796,7 +3065,20 @@ export const getMetricsCollection =
       const metricsCollection = await getMetricsCollectionConfig(
         keyValueStoreService,
       );
-      res.status(200).json(metricsCollection).end();
+      if (!COLLECTION_NEEDS_CONSENT) {
+        res.status(200).json(metricsCollection).end();
+        return;
+      }
+      // The page shows Data Collection only while telemetry can run, so whatever
+      // is collected can always be seen and switched off.
+      const telemetryEnabled = isTelemetryEnabled();
+      if (!telemetryEnabled) {
+        metricsCollection.enableMetricCollection = 'false';
+      }
+      res
+        .status(200)
+        .json({ ...metricsCollection, telemetryEnabled })
+        .end();
     } catch (error: any) {
       next(error);
     }
@@ -2868,25 +3150,65 @@ const MODEL_TYPES_WITHOUT_BULK_HEALTH_CHECK = [
   'decision',
 ] as const;
 
+type HealthCheckBody = { details?: Record<string, unknown> };
+
+/** Throws the AI service's sign-in 503 (see `unavailableBeforeCheck`) before a relay reads it as a check's answer. */
+const throwIfUnavailableBeforeCheck = (
+  response: AIServiceResponse | undefined,
+  operation: string,
+): void => {
+  const unavailable = unavailableBeforeCheck(response, operation);
+  if (unavailable) throw unavailable;
+};
+
 /**
- * Throws unless a bulk health check answered 200. A 400 means the settings are
- * wrong (an empty or rejected key, an endpoint the deployment may not call), so
- * its message, written for the admin, is passed on as a 400; anything else is
- * ours and stays a 500.
+ * Throws unless a bulk health check answered 200. The AI service writes its reason for the admin
+ * filling in the dialog, and writes it with an honest status: 4xx when the provider or gateway
+ * refused the settings or the call (a wrong key, an unknown model, a spent budget), 502, 503 or 504
+ * when the provider failed or did not answer. Each of those is passed on with its reason and its own
+ * class, so the dialog says why. Any other status is a fault of ours: a 500 with the fixed fallback.
+ * A 4xx is always sent as a 400: a 401 or 403 would read to the browser as the admin's own session
+ * having expired. A 503 from before the check (sign-in) keeps its status, words and Retry-After.
  */
 const throwUnlessHealthy = (
   response: AIServiceResponse | undefined,
   fallback: string,
 ): void => {
   if (response?.data && response.statusCode === 200) return;
-  if (response?.statusCode === 400) {
-    throw new BadRequestError(
-      healthCheckFailureMessage(response.data, fallback),
-    );
+  throwIfUnavailableBeforeCheck(response, fallback);
+  const status = response?.statusCode;
+  if (typeof status === 'number') {
+    const reason = (): string =>
+      healthCheckFailureMessage(response?.data, fallback);
+    // The model check's own machine code (`details.error_code`) rides beside the reason: the error middleware relays it
+    // as `error.reasonCode`. `details.reason` rides as `error.reason`; its words are also in the message.
+    const details = (response?.data as HealthCheckBody | undefined)?.details;
+    const code = details?.error_code;
+    const detailReason = details?.reason;
+    const metadata =
+      typeof code === 'string' || typeof detailReason === 'string'
+        ? {
+            ...(typeof code === 'string' && { reasonCode: code }),
+            ...(typeof detailReason === 'string' && { reason: detailReason }),
+          }
+        : undefined;
+    // 401 and 403 here are the AI service refusing this call's own credentials, which is ours to fix: they are not
+    // the admin's settings, and passed on they would read as the admin's session ending.
+    if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
+      throw new BadRequestError(reason(), metadata);
+    }
+    // Only the AI service's own JSON (an object with `details`) is relayed on a 5xx. A proxy or ingress in front of it
+    // answers with text or a page, which is not a reason for the admin and is ours to fix: a 500 with the fallback.
+    const rawDetails: unknown = (
+      response?.data as { details?: unknown } | undefined
+    )?.details;
+    if (typeof rawDetails === 'object' && rawDetails !== null) {
+      if (status === 502) throw new BadGatewayError(reason(), metadata);
+      if (status === 503) throw new ServiceUnavailableError(reason(), metadata);
+      if (status === 504) throw new GatewayTimeoutError(reason(), metadata);
+    }
   }
-  throw withCause(new InternalServerError(fallback), {
-    status: response?.statusCode,
-  });
+  throw withCause(new InternalServerError(fallback), { status });
 };
 
 export const createAIModelsConfig =
@@ -3302,11 +3624,8 @@ export const prepareEmbeddingModel =
 
       res.status(response.status).json(response.data);
     } catch (error: any) {
-      if (error.response) {
-        res.status(error.response.status).json(error.response.data);
-        return;
-      }
-      next(error);
+      // The embedding server's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, 'prepare the embedding model'));
     }
   };
 
@@ -3564,6 +3883,7 @@ export const addAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -3663,6 +3983,24 @@ export const addAIModelProvider =
     }
   };
 
+function destinationHost(
+  incoming: Record<string, unknown>,
+  existing: Record<string, unknown>,
+  provider: unknown,
+): string | undefined {
+  // A key the request leaves out is unchanged, so it is never the moved one.
+  const key = AI_MODEL_DESTINATION_KEYS.find(
+    (k) =>
+      k in incoming &&
+      aiModelDestinationChanged({ [k]: incoming[k] }, existing, provider),
+  );
+  try {
+    return new URL(String(incoming[key as string])).host;
+  } catch {
+    return undefined;
+  }
+}
+
 export const updateAIModelProvider =
   (
     keyValueStoreService: KeyValueStoreService,
@@ -3749,11 +4087,62 @@ export const updateAIModelProvider =
         return;
       }
 
+      // Saved credentials are restored below, so a new destination must come
+      // with credentials typed again or they would be sent to it.
+      const savedConfiguration: Record<string, unknown> = stored ?? {};
+      const destinationChanged = aiModelDestinationChanged(
+        incoming,
+        savedConfiguration,
+        targetModel.provider,
+      );
+      const reusesCredentials = reusesSavedAiModelCredentials(
+        incoming,
+        savedConfiguration,
+      );
+      // The save keeps the stored provider, so a check run as another provider
+      // would not describe what is saved.
+      if (
+        targetModel.provider &&
+        String(provider).toLowerCase() !== targetModel.provider.toLowerCase()
+      ) {
+        res.status(400).json({
+          status: 'error',
+          message: 'Provider does not match saved model',
+        });
+        return;
+      }
+
+      const securityContext: Record<string, unknown> = {
+        orgId: getCurrentOrgId(),
+        userId: req.user?.userId,
+        modelKey,
+        host: destinationChanged
+          ? destinationHost(incoming, savedConfiguration, targetModel.provider)
+          : undefined,
+      };
+      if (destinationChanged && reusesCredentials) {
+        logger.warn('AI model destination change refused', {
+          securityEvent: 'model_destination_change_refused',
+          ...securityContext,
+        });
+        res.status(400).json({
+          status: 'error',
+          error_code: 'credential_reentry_required',
+          message: 'Enter the credentials again to use this new endpoint.',
+        });
+        return;
+      }
+
       // GET only returns the public allowlist, so the client can only send back
       // keys it retyped. Restore the rest from storage before the health check.
+      // Forwarding credentials are not retyped, so a new destination does not get them.
+      const restorable = (
+        saved: Record<string, unknown>,
+      ): Record<string, unknown> =>
+        destinationChanged ? withoutForwardingCredentials(saved) : saved;
       const mergedConfiguration = mergeAiModelCredentials(
         configuration,
-        targetModel.configuration as Record<string, unknown>,
+        restorable(targetModel.configuration as Record<string, unknown>),
       );
 
       const healthCheckPayload: Record<string, unknown> = {
@@ -3798,6 +4187,7 @@ export const updateAIModelProvider =
       const aiResponseData =
         (await aiServiceCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
       if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
         const errData: any = aiResponseData?.data ?? {};
         const reasonMessage =
@@ -3835,6 +4225,7 @@ export const updateAIModelProvider =
           req,
           appConfig,
         );
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -3851,18 +4242,46 @@ export const updateAIModelProvider =
 
       const modelFriendlyName = configuration.modelFriendlyName;
       let saved: AIModelsConfig;
+      // Set inside the mutate callback, so assert boolean to stop narrowing to false.
+      let forwardingCredentialsCleared = false as boolean;
+      let movedDuringCheck = false as boolean;
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
         ]).mutate((latest) => {
+          movedDuringCheck = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
             throw new AiModelsWriteAborted();
           }
           // A credential rotation can land during the health check; keep its keys.
+          const latestSaved =
+            (current.model.configuration as
+              Record<string, unknown> | undefined) ?? {};
+          // Another save can also move the model during the check. Its stored
+          // credentials belong to that endpoint, which this check never used,
+          // so compare against the latest document, not the earlier read.
+          const latestDestinationChanged = aiModelDestinationChanged(
+            incoming,
+            latestSaved,
+            current.model.provider,
+          );
+          // The check ran against the endpoint read before it, which also
+          // covers a request that leaves the endpoint out.
+          if (
+            aiModelDestinationsDiffer(savedConfiguration, latestSaved) ||
+            (latestDestinationChanged &&
+              reusesSavedAiModelCredentials(incoming, latestSaved))
+          ) {
+            movedDuringCheck = true;
+            throw new AiModelsWriteAborted();
+          }
+          const moved = destinationChanged || latestDestinationChanged;
+          forwardingCredentialsCleared =
+            moved && hasForwardingCredentials(latestSaved);
           current.model.configuration = mergeAiModelCredentials(
             configuration,
-            current.model.configuration as Record<string, unknown>,
+            moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
           current.model.isMultimodal = isMultimodal;
           current.model.isDefault = isDefault;
@@ -3880,6 +4299,19 @@ export const updateAIModelProvider =
           }
         });
       } catch (error) {
+        if (error instanceof AiModelsWriteAborted && movedDuringCheck) {
+          logger.warn('AI model destination change refused', {
+            securityEvent: 'model_destination_change_refused',
+            ...securityContext,
+            reason: 'moved_during_check',
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
+          });
+          return;
+        }
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({
             status: 'error',
@@ -3890,6 +4322,12 @@ export const updateAIModelProvider =
         throw error;
       }
       const updatedModel = findModelEntry(saved, modelKey)?.model ?? targetModel;
+      if (destinationChanged) {
+        logger.warn('AI model destination changed', {
+          securityEvent: 'model_destination_changed',
+          ...securityContext,
+        });
+      }
 
       const event: Event =
         targetModelType === 'embedding'
@@ -3920,6 +4358,9 @@ export const updateAIModelProvider =
           contextLength: modelForResponse.contextLength,
           isMultimodal: modelForResponse.isMultimodal,
           isReasoning: modelForResponse.isReasoning,
+          ...(forwardingCredentialsCleared
+            ? { forwardingCredentialsCleared: true }
+            : {}),
         },
       });
     } catch (error: any) {
@@ -4087,6 +4528,7 @@ export const deleteAIModelProvider =
               : lastEmbeddingModelRefusalMessage(takeover),
           );
         }
+        throwIfUnavailableBeforeCheck(takeover, 'check the embedding model');
         if (!takeover.data || takeover.statusCode !== 200) {
           res.status(takeover.statusCode).json({
             error: {
@@ -4280,6 +4722,7 @@ export const updateDefaultAIModel =
             (await aiServiceCommand.execute()) as AIServiceResponse;
         }
 
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
         if (!aiResponseData?.data || aiResponseData?.statusCode !== 200) {
           const errData: any = aiResponseData?.data ?? {};
           const fallback =
@@ -4501,16 +4944,18 @@ export const setCustomSystemPrompt =
         if (casSuccess) {
           success = true;
           break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update custom system prompts due to persistent concurrent modification. Please try again.',
-          );
         }
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        if (attempt < MAX_RETRIES - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
       }
 
       if (!success) {
-        throw new Error('Failed to update custom system prompts after maximum retries.');
+        throw new CompareAndSetExhaustedError(
+          SYSTEM_PROMPTS_CHANGED,
+          'system_prompt',
+          MAX_RETRIES,
+        );
       }
 
       res.status(200).json({
@@ -4534,6 +4979,7 @@ async function proxyAiBackendGet(
   res: Response,
   next: NextFunction,
   path: string,
+  operation: string,
   query?: URLSearchParams,
 ): Promise<void> {
   try {
@@ -4549,7 +4995,8 @@ async function proxyAiBackendGet(
     res.status(response.status).json(response.data);
   } catch (error: any) {
     if (error?.response) {
-      res.status(error.response.status).json(error.response.data);
+      // The service's refusal in the error envelope, like every other relayed failure.
+      next(handleBackendError(error, operation));
     } else {
       next(
         withCause(
@@ -4579,6 +5026,7 @@ export const getAIModelRegistry =
       res,
       next,
       '/api/v1/ai-models/registry',
+      'load the AI model providers',
       params,
     );
   };
@@ -4596,6 +5044,7 @@ export const getAIModelRegistryCapabilities =
       res,
       next,
       '/api/v1/ai-models/registry/capabilities',
+      'load the AI model capabilities',
     );
   };
 
@@ -4617,6 +5066,7 @@ export const getAIModelProviderSchema =
       res,
       next,
       `/api/v1/ai-models/registry/${encodeURIComponent(providerId)}/schema`,
+      'load the AI model provider settings',
       params,
     );
   };
@@ -4636,6 +5086,7 @@ export const getWebSearchProviders =
           status: 'success',
           providers: [],
           configured: false,
+          enabled: true,
           settings: DEFAULT_WEB_SEARCH_SETTINGS,
           message: 'No web search providers found',
         });
@@ -4666,11 +5117,14 @@ export const getWebSearchProviders =
           : p,
       );
       const settings = normalizeWebSearchSettings(webSearchConfig.settings);
+      const enabled = webSearchConfig.enabled !== false;
 
       res.status(200).json({
         status: 'success',
         providers,
-        configured: isWebSearchConfigured(storedProviders),
+        // Chat reads this to allow its web search switch, so a disabled search is not configured.
+        configured: enabled && isWebSearchConfigured(storedProviders),
+        enabled,
         settings,
         message: 'Web search providers retrieved successfully',
       });
@@ -4683,7 +5137,7 @@ export const updateWebSearchSettings =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
-      const { includeImages, maxImages } = req.body;
+      const { includeImages, maxImages, enabled } = req.body;
       const configManagerConfig = loadConfigurationManagerConfig();
 
       // Use Compare-and-Set (CAS) pattern with retries to prevent race conditions
@@ -4715,7 +5169,10 @@ export const updateWebSearchSettings =
           webSearchConfig.settings,
         );
         normalizedSettings = normalizeWebSearchSettings({
-          includeImages,
+          includeImages:
+            typeof includeImages === 'boolean'
+              ? includeImages
+              : existingSettings.includeImages,
           maxImages:
             typeof maxImages === 'number'
               ? maxImages
@@ -4723,6 +5180,7 @@ export const updateWebSearchSettings =
         });
 
         webSearchConfig.settings = normalizedSettings;
+        if (typeof enabled === 'boolean') webSearchConfig.enabled = enabled;
 
         const encryptedUpdatedConfig = EncryptionService.getInstance(
           configManagerConfig.algorithm,
@@ -4738,18 +5196,18 @@ export const updateWebSearchSettings =
         if (casSuccess) {
           success = true;
           break;
-        } else if (attempt === MAX_RETRIES - 1) {
-          throw new Error(
-            'Failed to update web search settings due to persistent concurrent modification. Please try again.',
-          );
         }
         // If CAS failed, retry with exponential backoff
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        if (attempt < MAX_RETRIES - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
       }
 
       if (!success || normalizedSettings === null) {
-        throw new Error(
-          'Failed to update web search settings after maximum retries.',
+        throw new CompareAndSetExhaustedError(
+          WEB_SEARCH_SETTINGS_CHANGED,
+          'web_search',
+          MAX_RETRIES,
         );
       }
 
@@ -4789,6 +5247,10 @@ export const addWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -4937,6 +5399,10 @@ export const updateWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({
@@ -5131,6 +5597,10 @@ export const updateDefaultWebSearchProvider =
         const duckduckgoHealth = (await new AIServiceCommand(
           duckduckgoCheckOptions,
         ).execute()) as AIServiceResponse;
+        throwIfUnavailableBeforeCheck(
+          duckduckgoHealth,
+          'check the web search provider',
+        );
         // Choosing DuckDuckGo stays possible while it refuses the test search (blocked, rate limited):
         // that is how a shared server looks, not a broken setup, and it often passes later. The admin
         // is told. Any other failure still refuses, as it does for every other provider.
@@ -5255,6 +5725,10 @@ export const updateDefaultWebSearchProvider =
       const webSearchHealthCheckCommand = new AIServiceCommand(webSearchHealthCheckOptions);
       const webSearchHealthCheckResponse = (await webSearchHealthCheckCommand.execute()) as AIServiceResponse;
 
+      throwIfUnavailableBeforeCheck(
+        webSearchHealthCheckResponse,
+        'check the web search provider',
+      );
       if (!webSearchHealthCheckResponse?.data || webSearchHealthCheckResponse.statusCode !== 200) {
         const errData: any = webSearchHealthCheckResponse?.data ?? {};
         res.status(webSearchHealthCheckResponse?.statusCode ?? 500).json({

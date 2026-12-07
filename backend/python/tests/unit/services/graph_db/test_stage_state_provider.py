@@ -192,10 +192,10 @@ class TestNeo4jStageStates:
         provider = _neo4j([{"id": "rec-1"}])
         await provider.compare_and_set_record_fields(["rec-1"], "rev-a", {"indexingStatus": "COMPLETED"})
         fields = provider.client.execute_query.await_args.kwargs["parameters"]["fields"]
-        assert fields == {"indexingStatus": "COMPLETED", "hasIndexedCopy": True}
+        assert fields == {"indexingStatus": "COMPLETED", "hasIndexedCopy": True, "parkedWhileOff": None}      # a status write leaves the park
         await provider.compare_and_set_record_fields(["rec-1"], "rev-a", {"indexingStatus": "EMPTY"})
         fields = provider.client.execute_query.await_args.kwargs["parameters"]["fields"]
-        assert fields == {"indexingStatus": "EMPTY", "hasIndexedCopy": False}
+        assert fields == {"indexingStatus": "EMPTY", "hasIndexedCopy": False, "parkedWhileOff": None}
 
     @pytest.mark.asyncio
     async def test_an_unconnected_client_raises(self) -> None:
@@ -346,7 +346,7 @@ class TestStageStatesWithRecords:
 def _connector_delete_ready(provider: ArangoHTTPProvider | Neo4jProvider, *, stages_ok: bool = True) -> None:
     """Stub every step of a connector delete but the stage states, which are what is checked."""
     provider.get_document = AsyncMock(return_value={"_key": "c1", "type": "Drive"})
-    provider._collect_connector_entities = AsyncMock(return_value={
+    provider.collect_connector_entities = AsyncMock(return_value={
         "record_keys": [], "record_ids": [], "virtual_record_ids": [], "record_group_keys": [],
         "role_keys": [], "group_keys": [], "all_node_ids": [],
     })
@@ -560,3 +560,19 @@ class TestATierOrPriorityThisReleaseDoesNotKnow:
         states = await GraphStageStateStore(graph).get_many("vr", "rev")
 
         assert set(states) == {"classify", "entities"}
+
+
+class TestParkFlagOnTheStatusWrite:
+    @pytest.mark.asyncio
+    async def test_fields_without_a_reason_keep_the_flag_of_a_record_that_stays_parked(self) -> None:
+        provider = _neo4j([])
+        await provider.update_indexing_status_for_record_ids(["r1"], "AUTO_INDEX_OFF", fields={"refreshIntentId": "x"})
+        statement = _query(provider.client.execute_query)
+        assert "n.parkedWhileOff = CASE WHEN $status = 'AUTO_INDEX_OFF' THEN n.parkedWhileOff ELSE null END" in statement
+        assert "$fields.reason" not in statement
+
+    @pytest.mark.asyncio
+    async def test_fields_with_a_reason_set_or_clear_it_by_that_reason(self) -> None:
+        provider = _neo4j([])
+        await provider.update_indexing_status_for_record_ids(["r1"], "AUTO_INDEX_OFF", fields={"reason": "x"})
+        assert "$status = 'AUTO_INDEX_OFF' AND $fields.reason = " in _query(provider.client.execute_query)

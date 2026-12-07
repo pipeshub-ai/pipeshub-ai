@@ -180,6 +180,20 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Prompt Library
+  'prompt:read': {
+    name: 'prompt:read',
+    description: 'Read saved and published prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+  'prompt:write': {
+    name: 'prompt:write',
+    description: 'Create and manage saved prompts',
+    category: 'Prompt Library',
+    requiresUserConsent: true,
+  },
+
   // MCP Servers
   'mcp:read': {
     name: 'mcp:read',
@@ -281,16 +295,18 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Data explorer (Admin only): read the org's raw stored data, once the operator turned it on
+  'data_explorer:read': {
+    name: 'data_explorer:read',
+    description: "Read the organization's raw stored data in the data explorer",
+    category: 'Configuration',
+    requiresUserConsent: true,
+  },
+
   // Configuration (Admin only)
   'config:read': {
     name: 'config:read',
     description: 'Read system configuration',
-    category: 'Configuration',
-    requiresUserConsent: true,
-  },
-  'config:write': {
-    name: 'config:write',
-    description: 'Update system configuration',
     category: 'Configuration',
     requiresUserConsent: true,
   },
@@ -345,6 +361,23 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
 };
 
 /**
+ * Scopes no token may hold any more. Organization configuration changes only from an
+ * interactive session, so `config:write` is not offered, a request for it is refused,
+ * and a token issued before the change loses it when it is used.
+ */
+export const RetiredTokenScopes: ReadonlySet<string> = new Set([
+  'config:write',
+]);
+
+export const RETIRED_SCOPE_MESSAGE =
+  "config:write can't be granted to tokens; change configuration in the PipesHub UI";
+
+/** `scopes` without the retired ones. */
+export function withoutRetiredScopes(scopes: readonly string[]): string[] {
+  return scopes.filter((scope) => !RetiredTokenScopes.has(scope));
+}
+
+/**
  * Scopes non–org-admin users cannot register on OAuth apps (org admins get all scopes).
  * `code:write` is not one: a pushed repository is indexed only into the pusher's own
  * personal connector, and the device login app every user signs in with is cut to the
@@ -357,9 +390,9 @@ export const AdminOnlyScopes = new Set<string>([
   'user:delete',
   'usergroup:write',
   'team:write',
-  'config:write',
   'crawl:write',
   'crawl:delete',
+  'data_explorer:read',
 ]);
 
 export const DefaultMcpScopes = [
@@ -471,6 +504,7 @@ export const ScopeCategories = [
   'MCP Servers',
   'Toolsets',
   'Projects',
+  'Prompt Library',
   'Connectors',
   'Code',
   'Configuration',

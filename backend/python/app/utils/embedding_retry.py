@@ -46,12 +46,38 @@ _QUOTA_EXHAUSTED_MESSAGE_START = "your credit balance is too low"
 _QUOTA_EXHAUSTED_MESSAGE_STATUSES = frozenset({400, 402, 403})
 
 
+_QUOTA_TEXT_MARKERS = ("insufficient_quota", "billing_hard_limit", "billing_not_active", "credit_balance")
+_MAX_TEXT_CHARS = 8192
+
+
+def _error_body(exc: BaseException) -> object:
+    """The provider's response body on ``exc``, whichever SDK raised it: OpenAI's ``body``, google-genai's ``details``, or,
+    for an SDK that flattens it into its message (LiteLLM), the body read back from a bounded prefix of that message."""
+    for name in ("body", "details"):
+        value = getattr(exc, name, None)
+        if isinstance(value, dict):
+            return value
+    message = getattr(exc, "message", None)
+    if isinstance(message, str):
+        text = message[:_MAX_TEXT_CHARS]
+        start, end = text.find("{"), text.rfind("}")
+        if 0 <= start < end and any(marker in text for marker in _QUOTA_TEXT_MARKERS):
+            import ast
+
+            try:
+                parsed = ast.literal_eval(text[start : end + 1])
+            except (ValueError, SyntaxError, MemoryError, RecursionError):
+                return None
+            return parsed if isinstance(parsed, dict) else None
+    return None
+
+
 def _says_quota_exhausted(exc: BaseException) -> bool:
     """Whether the provider classified ``exc`` as an empty balance. Only the fields that classify an error are read (its
     code and type, and for the wording Anthropic uses the start of the provider's own message on a 4xx refusal): an
     error's text, the rest of its body, and a message that quotes the request can repeat what was submitted, and a
     document that mentions a credit balance is not an empty one."""
-    body = getattr(exc, "body", None)
+    body = _error_body(exc)
     error = body.get("error", body) if isinstance(body, dict) else None
     fields = error if isinstance(error, dict) else {}
     for value in (getattr(exc, "code", None), getattr(exc, "type", None), fields.get("code"), fields.get("type")):

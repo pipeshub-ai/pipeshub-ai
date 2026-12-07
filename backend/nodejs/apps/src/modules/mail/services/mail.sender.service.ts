@@ -2,6 +2,7 @@ import { inject, injectable, optional } from 'inversify';
 import nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 import { Logger } from '../../../libs/services/logger.service';
+import { BadRequestError } from '../../../libs/errors/http.errors';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { MailBody, SmtpConfig } from '../middlewares/types';
 import { getMailLogRepository } from '../../../libs/repositories/mail-log';
@@ -422,7 +423,15 @@ export class MailSenderService {
             ? error
             : 'Failed to render email template';
       // Not logged here: the caller reports the outcome once.
-      return { status: 'permanent', error: message, errorClass: 'internal' };
+      return {
+        status: 'permanent',
+        error: message,
+        errorClass: 'internal',
+        // The template's own check of its data; an unknown template is our bug and stays a 500.
+        ...(error instanceof BadRequestError
+          ? { invalidTemplateData: true as const }
+          : {}),
+      };
     }
 
     const key = smtpConfigKey(smtpConfig);

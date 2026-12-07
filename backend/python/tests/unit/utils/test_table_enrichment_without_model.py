@@ -130,10 +130,34 @@ async def test_a_configured_model_that_fails_every_table_still_fails_the_record(
     failing = AsyncMock(side_effect=RuntimeError("provider down"))
 
     with patch.object(table_enrichment, "invoke_with_structured_output_and_reflection", failing):
-        with pytest.raises(RuntimeError, match="All 1 tables failed"):
+        with pytest.raises(RuntimeError, match="All 1 tables failed") as raised:
             await enhance_tables_with_llm(
                 container, _unconfigured_config_service(), MagicMock(), llm=MagicMock()
             )
+    # The model's own error is kept, so the record's reason can name it.
+    assert str(raised.value.__cause__) == "provider down"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_only_answers_badly_indexes_tables_as_plain_text() -> None:
+    from pydantic import BaseModel
+    from pydantic import ValidationError as _VE
+
+    class _Shape(BaseModel):
+        a: int
+
+    try:
+        _Shape.model_validate_json("not json")
+    except _VE as e:
+        bad = e
+    container = HtmlToBlocksConverter().convert(_TABLE_HTML)
+    failing = AsyncMock(side_effect=bad)
+
+    with patch.object(table_enrichment, "invoke_with_structured_output_and_reflection", failing):
+        stats = await enhance_tables_with_llm(
+            container, _unconfigured_config_service(), MagicMock(), llm=MagicMock()
+        )
+    assert stats.attempted == stats.failed == 1
 
 
 @pytest.mark.asyncio
@@ -159,3 +183,78 @@ async def test_docling_tables_index_with_plain_text_when_no_model_is_set_up() ->
     rows = _row_texts(container)
     assert any("Priya" in r and "Lead" in r for r in rows)
     assert any("Sam" in r and "Engineer" in r for r in rows)
+
+
+def _parse_error() -> Exception:
+    from pydantic import BaseModel
+    from pydantic import ValidationError as _VE
+
+    class _Shape(BaseModel):
+        a: int
+
+    try:
+        _Shape.model_validate_json("not json")
+    except _VE as e:
+        return e
+    raise AssertionError("expected a ValidationError")
+
+
+def _raised_while_handling_a_bad_answer(error: Exception) -> Exception:
+    """What the reflection helper raises: a retry's call error, inside ``except parse_error``."""
+    try:
+        try:
+            raise _parse_error()
+        except Exception:
+            raise error  # noqa: B904 - the implicit context is the point
+    except Exception as e:
+        assert e.__context__ is not None and e.__cause__ is None
+        return e
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [TimeoutError("reflection timed out"), ConnectionError("provider down")],
+    ids=["timeout", "outage"],
+)
+async def test_a_call_that_fails_after_a_bad_answer_still_fails_the_record(error: Exception) -> None:
+    # The bad first answer is only the context of the failed retry; the retry's own failure decides.
+    raised = _raised_while_handling_a_bad_answer(error)
+    container = HtmlToBlocksConverter().convert(_TABLE_HTML)
+
+    with patch.object(
+        table_enrichment, "invoke_with_structured_output_and_reflection", AsyncMock(side_effect=raised),
+    ), pytest.raises(RuntimeError, match="All 1 tables failed") as info:
+        await enhance_tables_with_llm(container, _unconfigured_config_service(), MagicMock(), llm=MagicMock())
+    assert info.value.__cause__ is raised
+
+
+@pytest.mark.asyncio
+async def test_an_error_of_unknown_kind_raised_from_a_bad_answer_still_fails_the_record() -> None:
+    try:
+        raise RuntimeError("classification failed") from _parse_error()
+    except RuntimeError as e:
+        wrapped = e
+    container = HtmlToBlocksConverter().convert(_TABLE_HTML)
+
+    with patch.object(
+        table_enrichment, "invoke_with_structured_output_and_reflection", AsyncMock(side_effect=wrapped),
+    ), pytest.raises(RuntimeError, match="All 1 tables failed"):
+        await enhance_tables_with_llm(container, _unconfigured_config_service(), MagicMock(), llm=MagicMock())
+
+
+@pytest.mark.asyncio
+async def test_a_runaway_reply_raised_from_its_parse_error_is_a_bad_answer() -> None:
+    from app.utils.streaming import OversizedNumberError
+
+    try:
+        raise OversizedNumberError("a number too long to read") from _parse_error()
+    except OversizedNumberError as e:
+        runaway = e
+    container = HtmlToBlocksConverter().convert(_TABLE_HTML)
+
+    with patch.object(
+        table_enrichment, "invoke_with_structured_output_and_reflection", AsyncMock(side_effect=runaway),
+    ):
+        stats = await enhance_tables_with_llm(container, _unconfigured_config_service(), MagicMock(), llm=MagicMock())
+    assert stats.attempted == stats.failed == 1

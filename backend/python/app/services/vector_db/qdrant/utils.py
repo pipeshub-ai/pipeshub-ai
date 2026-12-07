@@ -1,7 +1,10 @@
 import math
 import os
-from typing import Any, Dict, List
+from typing import Any, Optional
 
+import numpy as np
+from qdrant_client import grpc
+from qdrant_client.conversions.conversion import RestToGrpc
 from qdrant_client.http.models import (  # type: ignore
     Batch,
     FieldCondition,
@@ -13,15 +16,20 @@ from qdrant_client.http.models import (  # type: ignore
     QuantizationSearchParams,
     QueryRequest,
     SearchParams,
-    SparseVector as QdrantSparseVector,
     ValuesCount,
 )
+from qdrant_client.http.models import (
+    SparseVector as QdrantSparseVector,
+)
 
-from app.services.vector_db.filters import build_generic_conditions, canonical_filter_key
 from app.services.vector_db import scope_expr as sx
+from app.services.vector_db.filters import (
+    build_generic_conditions,
+    canonical_filter_key,
+)
 from app.services.vector_db.fusion import rrf
 from app.services.vector_db.models import (
-    FieldCondition as GenericFieldCondition,
+    DenseQuantization,
     FilterExpression,
     FilterValue,
     HybridSearchRequest,
@@ -29,8 +37,10 @@ from app.services.vector_db.models import (
     SparseVector,
     VectorPoint,
 )
+from app.services.vector_db.models import (
+    FieldCondition as GenericFieldCondition,
+)
 from app.utils.logger import create_logger
-
 
 logger = create_logger("qdrant_utils")
 
@@ -65,19 +75,61 @@ def env_number(name: str, default: float, minimum: float, maximum: float, cast: 
     return value
 
 
-def dense_search_params() -> SearchParams:
+# (oversampling, rescore) when QDRANT_OVERSAMPLING is unset. Scalar int8 keeps the
+# measured 1.5 (docs/deployment/qdrant-search-tuning.md). A 1-bit copy orders
+# candidates far less faithfully: Qdrant's guidance for 1-bit binary is
+# oversampling 3 with rescoring, which staging needed too. 1.5 and 2 bits carry
+# proportionally more of the ordering, so they get less; those two are not
+# measured. TurboQuant rescoring defaults to on only at 2 bits and below, and its
+# 4- and 8-bit copies are scored against a full-precision query, so those keep
+# Qdrant's own defaults (None: not sent).
+_DEFAULT_RESCORE: dict[tuple[str, Optional[str]], tuple[Optional[float], Optional[bool]]] = {
+    ("scalar", None): (DEFAULT_OVERSAMPLING, True),
+    ("product", None): (DEFAULT_OVERSAMPLING, True),
+    ("binary", "one_bit"): (3.0, True),
+    ("binary", "one_and_half_bits"): (2.5, True),
+    ("binary", "two_bits"): (2.0, True),
+    ("turbo", "bits1"): (3.0, True),
+    ("turbo", "bits1_5"): (2.5, True),
+    ("turbo", "bits2"): (2.0, True),
+    ("turbo", "bits4"): (None, None),
+    ("turbo", "bits8"): (None, None),
+    ("none", None): (None, None),
+}
+
+
+def default_rescore(quantization: Optional[DenseQuantization]) -> tuple[Optional[float], Optional[bool]]:
+    """(oversampling, rescore) for a collection quantized as ``quantization``; None means scalar."""
+    if quantization is None:
+        return DEFAULT_OVERSAMPLING, True
+    kind = quantization.kind.value
+    encoding = quantization.encoding if kind in ("binary", "turbo") else None
+    return _DEFAULT_RESCORE.get((kind, encoding), (DEFAULT_OVERSAMPLING, True))
+
+
+def dense_search_params(quantization: Optional[DenseQuantization] = None) -> SearchParams:
     """Query-time knobs for the dense leg, read from the environment on each call.
 
     ``QDRANT_HNSW_EF`` is the search beam; 0 leaves it to the collection default,
     which is the ``ef_construct`` it was built with. ``QDRANT_OVERSAMPLING`` is
-    how many times the requested depth the INT8 scan hands to the full-precision
-    rescore; 1 rescores only the requested depth.
+    how many times the requested depth the quantized scan hands to the
+    full-precision rescore; 1 rescores only the requested depth. Set, it applies
+    to every quantization with rescoring on; unset, each quantization gets its
+    own default (``default_rescore``).
     """
     ef = int(env_number(QDRANT_HNSW_EF_ENV, DEFAULT_HNSW_EF, 0, MAX_HNSW_EF, int))
-    oversampling = float(env_number(QDRANT_OVERSAMPLING_ENV, DEFAULT_OVERSAMPLING, 1.0, MAX_OVERSAMPLING, float))
+    oversampling, rescore = default_rescore(quantization)
+    # An override that is not a usable number is warned about and ignored: it changes neither default (NaN marks it).
+    override = float(env_number(QDRANT_OVERSAMPLING_ENV, math.nan, 1.0, MAX_OVERSAMPLING, float))
+    if not math.isnan(override):
+        oversampling, rescore = override, True
     return SearchParams(
         hnsw_ef=ef or None,
-        quantization=QuantizationSearchParams(rescore=True, oversampling=oversampling),
+        quantization=(
+            QuantizationSearchParams(rescore=rescore, oversampling=oversampling)
+            if rescore is not None
+            else None
+        ),
     )
 
 
@@ -87,13 +139,13 @@ class QdrantUtils:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def build_conditions(filters: Dict[str, Any]) -> List[FieldCondition]:
+    def build_conditions(filters: dict[str, Any]) -> list[FieldCondition]:
         """Build Qdrant-native FieldCondition list from a key→value dict.
 
         Keys are automatically prefixed with ``metadata.`` except top-level
         membership arrays (``connectorIds``, ``recordGroupIds``).
         """
-        conditions: List[FieldCondition] = []
+        conditions: list[FieldCondition] = []
         for key, value in filters.items():
             if value is None:
                 continue
@@ -116,7 +168,7 @@ class QdrantUtils:
         return conditions
 
     @staticmethod
-    def build_conditions_generic(filters: Dict[str, Any]) -> List[GenericFieldCondition]:
+    def build_conditions_generic(filters: dict[str, Any]) -> list[GenericFieldCondition]:
         """Build generic FieldCondition list (provider-neutral) from a key→value dict."""
         return build_generic_conditions(filters)
 
@@ -135,7 +187,7 @@ class QdrantUtils:
         should_conds = [QdrantUtils._generic_to_qdrant(c) for c in expr.should]
         must_not_conds = [QdrantUtils._generic_to_qdrant(c) for c in expr.must_not]
 
-        parts: Dict[str, Any] = {}
+        parts: dict[str, Any] = {}
         if must_conds:
             parts["must"] = must_conds
         if should_conds:
@@ -179,6 +231,36 @@ class QdrantUtils:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _group_points(points: list[VectorPoint]) -> list[list[VectorPoint]]:
+        """Points grouped by vector set (a text point and an image point have different vector names), order within a
+        set kept. If an id appears more than once, runs are kept instead, so the later write still wins."""
+
+        def vector_set(point: VectorPoint) -> tuple[bool, bool]:
+            return (point.dense_vector is not None, point.sparse_vector is not None)
+
+        if len({p.id for p in points}) == len(points):
+            groups: dict[tuple[bool, bool], list[VectorPoint]] = {}
+            for point in points:
+                groups.setdefault(vector_set(point), []).append(point)
+            return list(groups.values())
+
+        runs: list[list[VectorPoint]] = []
+        run: list[VectorPoint] = []
+        for point in points:
+            if run and vector_set(point) != vector_set(run[0]):
+                runs.append(run)
+                run = []
+            run.append(point)
+        if run:
+            runs.append(run)
+        return runs
+
+    @staticmethod
+    def _dense_list(vector: Any) -> list[float]:  # noqa: ANN401
+        """A dense vector as the list the Qdrant models take: a float32 row's values are floats exactly."""
+        return vector.tolist() if isinstance(vector, np.ndarray) else vector
+
+    @staticmethod
     def vector_points_to_batches(points: list[VectorPoint]) -> list[Batch]:
         """Column-oriented ``Batch`` es for one upsert call: one per vector set.
 
@@ -194,13 +276,10 @@ class QdrantUtils:
         than once, runs are kept instead, so the later write still wins.
         """
         batches: list[Batch] = []
-
-        def flush(group: list[VectorPoint]) -> None:
-            if not group:
-                return
+        for group in QdrantUtils._group_points(points):
             vectors: dict[str, Any] = {}
             if group[0].dense_vector is not None:
-                vectors["dense"] = [p.dense_vector for p in group]
+                vectors["dense"] = [QdrantUtils._dense_list(p.dense_vector) for p in group]
             if group[0].sparse_vector is not None:
                 vectors["sparse"] = [
                     QdrantSparseVector(
@@ -216,26 +295,33 @@ class QdrantUtils:
                     payloads=[p.payload for p in group],
                 )
             )
-
-        def vector_set(point: VectorPoint) -> tuple[bool, bool]:
-            return (point.dense_vector is not None, point.sparse_vector is not None)
-
-        if len({p.id for p in points}) == len(points):
-            groups: dict[tuple[bool, bool], list[VectorPoint]] = {}
-            for point in points:
-                groups.setdefault(vector_set(point), []).append(point)
-            for group in groups.values():
-                flush(group)
-            return batches
-
-        run: list[VectorPoint] = []
-        for point in points:
-            if run and vector_set(point) != vector_set(run[0]):
-                flush(run)
-                run = []
-            run.append(point)
-        flush(run)
         return batches
+
+    @staticmethod
+    def vector_points_to_grpc(points: list[VectorPoint]) -> list[grpc.PointStruct]:
+        """The protobuf points a gRPC upsert sends, built once, in the order ``vector_points_to_batches`` sends them.
+
+        Uses the ``Vector.dense`` / ``Vector.sparse`` fields (``Vector.data`` is deprecated and slower from float32).
+        Pure CPU: the writer runs it on the ``vector-wire`` executor, before the governed upsert.
+        """
+        out: list[grpc.PointStruct] = []
+        for group in QdrantUtils._group_points(points):
+            for p in group:
+                named: dict[str, grpc.Vector] = {}
+                if p.dense_vector is not None:
+                    named["dense"] = grpc.Vector(dense=grpc.DenseVector(data=QdrantUtils._dense_list(p.dense_vector)))
+                if p.sparse_vector is not None:
+                    named["sparse"] = grpc.Vector(
+                        sparse=grpc.SparseVector(indices=p.sparse_vector.indices, values=p.sparse_vector.values)
+                    )
+                out.append(
+                    grpc.PointStruct(
+                        id=RestToGrpc.convert_extended_point_id(p.id),
+                        vectors=grpc.Vectors(vectors=grpc.NamedVectors(vectors=named)),
+                        payload=RestToGrpc.convert_payload(p.payload),
+                    )
+                )
+        return out
 
     # ------------------------------------------------------------------
     # Search request conversion
@@ -261,8 +347,13 @@ class QdrantUtils:
         return Filter(must_not=[QdrantUtils.scope_node(node.part)])
 
     @staticmethod
-    def search_request_to_qdrant(req: HybridSearchRequest) -> list[QueryRequest]:
-        """The request's legs (dense, then sparse) as Qdrant queries without payloads; fused by ``fuse_legs``."""
+    def search_request_to_qdrant(
+        req: HybridSearchRequest, quantization: Optional[DenseQuantization] = None
+    ) -> list[QueryRequest]:
+        """The request's legs (dense, then sparse) as Qdrant queries without payloads; fused by ``fuse_legs``.
+
+        ``quantization`` is the collection's, which sets the dense leg's rescore defaults.
+        """
         qdrant_filter = (
             QdrantUtils.filter_expression_to_qdrant(req.filter)
             if req.filter is not None
@@ -283,7 +374,7 @@ class QdrantUtils:
                     query=req.dense_query,
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
-                    params=dense_search_params(),
+                    params=dense_search_params(quantization),
                     filter=qdrant_filter,
                     with_payload=False,
                 )

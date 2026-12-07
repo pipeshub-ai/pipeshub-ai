@@ -33,6 +33,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
+           "docker-compose.postgres-graph.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from
@@ -40,18 +42,11 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.mongo-app-user.yml")
-# Contributor builds, legacy layouts and integration fixtures: never what install.sh or the docs start for an
-# install. docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a
-# service the base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline.
-NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
-               "docker-compose.integration.arango.yml", "docker-compose.integration.neo4j.yml",
-               "docker-compose.integration.bookstack-sim.yml", "docker-compose.integration.graph-db.yml",
-               "docker-compose.integration.kv.yml", "docker-compose.integration.messaging.yml",
-               "docker-compose.integration.redis-cluster.yml", "docker-compose.integration.salesforce-sim.yml",
-               "docker-compose.integration.servicenow-sim.yml", "docker-compose.integration.sharepoint-sim.yml",
-               "docker-compose.integration.vector-db.yml", "docker-compose.integration.zammad-sim.yml",
-               # Main's cost-class benchmark stack, started only by integration-tests/perf.
-               "docker-compose.bench.yml")
+# Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
+# docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
+# base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
+# fixtures live in integration/ (INTEGRATION_FILES below).
+NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml")
 
 # Each capability a service adds back, and only those. The reason is beside each in docker-compose.yml; widening
 # one means changing this table in the same review.
@@ -152,6 +147,14 @@ def _cap_set(svc: dict[str, Any]) -> set[str]:
     return {str(c).upper().removeprefix("CAP_") for c in svc.get("cap_add") or []}
 
 
+def _entrypoint_is_init(svc: dict[str, Any]) -> bool:
+    """The service names an init itself as its entrypoint (``["tini", "-g", "--", wrapper, ...]``): PID 1 is that init, as
+    the image's own entrypoint would have made it, and it runs as the service's user."""
+    entrypoint = svc.get("entrypoint")
+    words = entrypoint.split() if isinstance(entrypoint, str) else list(entrypoint or [])
+    return bool(words) and Path(str(words[0])).name in INIT_BINARIES
+
+
 def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     """Whether ``docker stop`` reaches the server (R43SOCK-FU-3, ADR-OPS-02 Amendment R44-STOP).
 
@@ -161,7 +164,8 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     with no drain and no clean shutdown. KILL is held for nothing else."""
     caps = _cap_set(svc)
     entrypoint_kept = "entrypoint" not in svc
-    init = svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+    init = (svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+            or _entrypoint_is_init(svc))
     root_init = init and is_root(svc.get("user"))
     if root_init and "SETUID" in caps and "KILL" not in caps:
         return ["its init stays root and cannot signal the user the service drops to (add KILL)"]
@@ -476,17 +480,33 @@ def test_a_weakened_helm_container_is_caught() -> None:
 
 # --- the contributor, legacy and integration files (R38IDENT-FU-2) -----------------------------------------------
 
-# Compose files one directory down: the beta and hot-reload layouts, and the test-only overlays the shell suites
-# layer on an install. Each is classified like the files above, and none may open a hole.
+# The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
+INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
+                     "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.graph-db.yml",
+                     "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
+                     "integration/docker-compose.integration.redis-cluster.yml",
+                     "integration/docker-compose.integration.salesforce-sim.yml",
+                     "integration/docker-compose.integration.servicenow-sim.yml",
+                     "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.vector-db.yml",
+                     "integration/docker-compose.integration.zammad-sim.yml",
+                     "integration/docker-compose.integration.github-teams-sim.yml",
+                     "integration/docker-compose.integration.gitlab-sim.yml",
+                     "integration/docker-compose.integration.linear-sim.yml",
+                     # Main's cost-class benchmark stack, started only by integration-tests/perf.
+                     "integration/docker-compose.bench.yml")
+# Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
+# layer on an install, and the integration stacks. Each is classified like the files above, and none may open a hole.
 SUBDIR_FILES = ("beta/docker-compose.build.neo4j.slim.yml", "beta/docker-compose.build.opensearch.neo4j.yml",
                 "hot-reload/docker-compose.dev.arango.yml", "hot-reload/docker-compose.dev.neo4j.yml",
                 "tests/docker-compose.agent-harness.test.yml", "tests/docker-compose.airgap-install.yml",
-                "tests/docker-compose.sandbox-smoke.yml")
+                "tests/docker-compose.sandbox-smoke.yml", *INTEGRATION_FILES)
 # The files whose services that run an image the base file runs keep the base file's baseline.
 # docker-compose.sandbox-legacy.yml is held by test_every_shipped_service_keeps_the_baseline's rules once its proxy
 # moves off root; the tests/ overlays only layer onto the base file.
 BASELINE_FILES = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml",
-                  *(n for n in NOT_SHIPPED if n.startswith("docker-compose.integration.")), *SUBDIR_FILES[:4])
+                  *(n for n in INTEGRATION_FILES if "/docker-compose.integration." in n), *SUBDIR_FILES[:4])
 # Each image repository the base file runs, and the base-file service whose capability table and read-only rule it
 # takes. The app's image takes the service's own name: the app, the legacy Docker API proxy and etcd-tls run it
 # with different privileges.
@@ -699,6 +719,19 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     neo4j = {"image": "neo4j:5.26.0@sha256:ab", "cap_add": ["SETUID", "SETGID"]}
     assert "add KILL" in stop_signal_gaps(neo4j)[0]
     assert stop_signal_gaps({**neo4j, "entrypoint": ["/startup/docker-entrypoint.sh"]}) == []
+    # A service that names the init itself (the Neo4j memory wrapper runs under `tini -g`, as the image's entrypoint does) is
+    # judged as one that has an init: it needs KILL, and may hold it.
+    wrapped = ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    killer = {**neo4j, "cap_add": ["SETUID", "SETGID", "KILL"]}
+    assert stop_signal_gaps({**killer, "entrypoint": wrapped}) == []
+    assert stop_signal_gaps({**killer, "entrypoint": "/usr/bin/tini -g -- /w.sh"}) == []
+    assert "add KILL" in stop_signal_gaps({**neo4j, "entrypoint": wrapped})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": wrapped, "user": "1000:1000"})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": ["/pipeshub/memory-entrypoint.sh"]})[0]  # no init at all
+    # An empty entrypoint (`entrypoint: ""` / `[]` / null) names no init and must not crash the checker (it raised IndexError).
+    for empty in ("", "   ", [], None):
+        assert "add KILL" not in " ".join(stop_signal_gaps({**neo4j, "entrypoint": empty, "cap_add": ["SETUID", "SETGID"]}))
+        assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": empty, "image": "redis:7"})[0]
     # No hop to another user: same uid as the init (or no SETUID, so no drop), and no KILL is needed or allowed.
     assert stop_signal_gaps({**app, "user": "1000:1000", "cap_add": []}) == []
     assert stop_signal_gaps({"image": "redis:7", "cap_add": ["SETUID", "SETGID"]}) == []
@@ -707,11 +740,28 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     assert "KILL without" in stop_signal_gaps({**app, "init": False})[0]
 
 
+_WRAPPER_LAST_LINE = re.compile(r'(\[ "\$\$#" -eq 0 \] \|\| )?exec "\$\$@"')
+
+
+def _runs_under_a_wrapper_that_execs(given: object, command: list[str]) -> bool:
+    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process.
+
+    The last line must be that exec and nothing else, so a commented one (``# exec "$$@"``) or one after a comment
+    on the same line does not pass for it.
+    """
+    if not (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
+            and isinstance(given[2], str)):
+        return False
+    lines = [line.strip() for line in given[2].splitlines() if line.strip()]
+    return bool(lines) and _WRAPPER_LAST_LINE.fullmatch(lines[-1]) is not None
+
+
 def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
     found = {}
     for name, svc in services.items():
         command = IMAGE_EARLY_EXIT.get(_image_repo(_image_ref(svc)))
-        if command is not None and (svc.get("init") is not True or svc.get("command") != command):
+        if command is not None and (svc.get("init") is not True or (
+                svc.get("command") != command and not _runs_under_a_wrapper_that_execs(svc.get("command"), command))):
             found[name] = f"runs the image's command as PID 1; run {command} under init: true"
     return found
 
@@ -719,6 +769,14 @@ def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
 def test_no_shipped_service_runs_a_command_that_exits_before_its_server() -> None:
     assert _early_exit_gaps(_services(COMPOSE_DIR / "docker-compose.yml")) == {}
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.15.5"}}) != {}
+    wrapped = ["bash", "-c", 'check\n[ "$$#" -eq 0 ] || exec "$$@"\n', "guard", "./qdrant"]
+    assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True, "command": wrapped}}) == {}
+    assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                        "command": [*wrapped[:4], "./entrypoint.sh"]}}) != {}
+    for script in ['check\n# exec "$$@"\n', 'check\n./entrypoint.sh # exec "$$@"\n', 'exec "$$@"\ncheck\n', ""]:
+        not_wrapped = ["bash", "-c", script, "guard", "./qdrant"]
+        assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                            "command": not_wrapped}}) != {}, script
 
 
 def _local_image(ref: str) -> dict[str, Any] | None:

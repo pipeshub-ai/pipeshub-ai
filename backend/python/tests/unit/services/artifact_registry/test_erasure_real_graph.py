@@ -178,12 +178,14 @@ class Conversation:
         self.artifact_ids: list[str] = []
 
     async def artifact(self, name: str, *, versions: int = 1, artifact_type: ArtifactType = ArtifactType.DOCUMENT) -> str:
-        made = await self.registry.register(
-            actor=self.actor, name=name, artifact_type=artifact_type, mime_type="text/plain",
-            content=f"{self.canary} v1".encode(), conversation_id=self.id,
-        )
-        for version in range(2, versions + 1):
-            await self.registry.add_version(actor=self.actor, artifact_id=made.artifact_id, content=f"{self.canary} v{version}".encode())
+        # As in a request: the actor's org is bound, and the registry reads the actor's user node in it.
+        with for_org(self.actor.org_id, job="it"):
+            made = await self.registry.register(
+                actor=self.actor, name=name, artifact_type=artifact_type, mime_type="text/plain",
+                content=f"{self.canary} v1".encode(), conversation_id=self.id,
+            )
+            for version in range(2, versions + 1):
+                await self.registry.add_version(actor=self.actor, artifact_id=made.artifact_id, content=f"{self.canary} v{version}".encode())
         self.artifact_ids.append(made.artifact_id)
         return made.artifact_id
 
@@ -232,9 +234,10 @@ async def test_qa15_9_an_erased_conversation_leaves_no_node_edge_or_blob(graph: 
         provenance=ArtifactProvenance(version=2, run_id="run-1", task_id="task-1", source_record_ids=["rec-source-1"]),
     )
     await kept.artifact("theirs.md")
-    copies = await ArtifactCopier(registry, graph).copy(
-        actor=actor, from_conversation_id=erased.id, to_conversation_id=kept.id, refs=[CopyRequest(report, 2)]
-    )
+    with for_org(org_id, job="it"):
+        copies = await ArtifactCopier(registry, graph).copy(
+            actor=actor, from_conversation_id=erased.id, to_conversation_id=kept.id, refs=[CopyRequest(report, 2)]
+        )
     assert copies[0].copy_id is not None
     assert {kind for kind, _, _ in await census(graph, blobs, erased.needles())} == {"node", "edge", "blob"}
 
@@ -245,7 +248,8 @@ async def test_qa15_9_an_erased_conversation_leaves_no_node_edge_or_blob(graph: 
     assert await census(graph, blobs, erased.needles()) == [("blob", copies[0].document_id, erased.canary)]
     kept_after = await census(graph, blobs, [kept.id, kept.canary])
     assert kept_after, "the other conversation's artifacts and its copy are gone"
-    assert await registry.get_content(actor=actor, artifact_id=copies[0].copy_id) == f"{erased.canary} v2".encode()
+    with for_org(org_id, job="it"):
+        assert await registry.get_content(actor=actor, artifact_id=copies[0].copy_id) == f"{erased.canary} v2".encode()
 
 
 async def test_qa15_9_erasing_another_org_s_conversation_of_the_same_id_touches_nothing(graph: Any, blobs: FakeBlobStore) -> None:  # noqa: ANN401
@@ -343,10 +347,15 @@ async def _knowledge_record(provider: Any, org_id: str, canary: str) -> str:  # 
     return knowledge
 
 
-def _attachment_eraser(provider: Any, blobs: Any) -> AttachmentEraser:  # noqa: ANN401
+def _attachment_eraser(provider: Any, blobs: Any, org_id: str) -> AttachmentEraser:  # noqa: ANN401
     from app.api.routes.chatbot import _records_owned_by
 
-    return AttachmentEraser(provider, blobs, lambda user_id, ids: _records_owned_by(provider, user_id, ids))
+    async def owned(user_id: str, ids: list[str]) -> set[str]:
+        # As the erase-attachments route: the request's org is bound, and the owner is read in it.
+        with for_org(org_id, job="it"):
+            return await _records_owned_by(provider, org_id, user_id, ids)
+
+    return AttachmentEraser(provider, blobs, owned)
 
 
 async def test_qa15f_9_a_conversations_attachments_leave_no_node_edge_or_blob_and_others_are_refused(graph: Any, blobs: FakeBlobStore) -> None:  # noqa: ANN401
@@ -364,7 +373,7 @@ async def test_qa15f_9_a_conversations_attachments_leave_no_node_edge_or_blob_an
     kept_before = await census(graph, blobs, [theirs_canary, *theirs, *other_org, knowledge])
 
     flaky = FailingOnce(blobs)
-    eraser = _attachment_eraser(graph, flaky)
+    eraser = _attachment_eraser(graph, flaky, org_id)
     refs = [AttachmentRef(mine[0], owner), AttachmentRef(theirs[0], owner), AttachmentRef(other_org[0], owner), AttachmentRef(knowledge, owner)]
     with pytest.raises(ConnectionError):
         await eraser.erase(org_id, refs)
@@ -407,7 +416,7 @@ async def test_qa15g_4_a_service_accounts_uploads_go_with_their_persons_conversa
     kept_before = await census(graph, blobs, kept)
 
     refs = [AttachmentRef(record_id, person) for record_id in (mine[0], mine[2], others[0], members[0], older[0], knowledge)]
-    report = await _attachment_eraser(graph, blobs).erase(org_id, refs)
+    report = await _attachment_eraser(graph, blobs, org_id).erase(org_id, refs)
 
     assert (report.attachments, report.refused, report.unrecorded) == (2, 4, 1)
     assert report.removed == (mine[0], mine[2])
@@ -436,7 +445,7 @@ async def test_qa15g_5_a_deactivated_uploader_and_one_gone_from_the_graph(graph:
         assert await handler.process_event("userDeleted", {"email": f"{deactivated}@corp.example", "orgId": org_id})
     await graph.delete_nodes_and_edges([f"ukey-{gone}"], CollectionNames.USERS.value)
     kept_before = await census(graph, blobs, [kept_canary, *gone_older])
-    eraser = _attachment_eraser(graph, blobs)
+    eraser = _attachment_eraser(graph, blobs, org_id)
 
     erased = await eraser.erase(org_id, [AttachmentRef(deactivated_older[0], deactivated), AttachmentRef(gone_recorded[0], gone)])
     # The older upload of a user gone from the graph proves nothing, even named on its owner's own turn.
@@ -469,7 +478,7 @@ async def test_cleanup_g5_a_conversations_unsent_uploads_go_with_it_and_abandone
         graph, blobs, org_id=f"org-{uuid.uuid4().hex[:12]}", canary=kept_canary, **_member(owner),
     )
     kept_before = await census(graph, blobs, [kept_canary, *sent, *other_org])
-    eraser = _attachment_eraser(graph, blobs)
+    eraser = _attachment_eraser(graph, blobs, org_id)
 
     erased = 0
     for _ in range(5):
