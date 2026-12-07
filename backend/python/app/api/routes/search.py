@@ -631,13 +631,14 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
 _logger = logging.getLogger(__name__)
 
 
-async def _model_rewrite_allowed(config_service: ConfigurationService, user: dict[str, Any]) -> bool:
+async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
     """Whether the org's AI mode lets a model rewrite and expand the query. A Private mode that keeps those side
     calls off, or a mode that cannot be decided now, searches the query as typed: retrieval needs no chat model."""
     from app.agents.chat_modes.private_mode import chat_profile
+    from app.core.org_context import bound_org_id
 
     try:
-        profile = await chat_profile(config_service, (user or {}).get("orgId"))
+        profile = await chat_profile(config_service, bound_org_id())
     except Exception:
         _logger.warning("search.rewrite_skipped", extra={"reason": "ai_mode_unavailable"})
         return False
@@ -675,7 +676,7 @@ async def search(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service(), request.state.user):
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)
@@ -1054,7 +1055,7 @@ async def retrieve(
                 config_service=container.config_service(),
                 container=container,
             ):
-                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service(), request.state.user):
+                if body.rewriteQuery and await _model_rewrite_allowed(container.config_service()):
                     queries = await _rewritten_queries(request, retrieval_service, body.query, logger)
                 else:
                     queries = _queries_for_search(body.query, None, None)

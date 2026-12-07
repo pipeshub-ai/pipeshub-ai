@@ -345,3 +345,30 @@ class TestMainCallBinding:
         model = _Model()
         await _agent_turn("agentIdPlaceholder", {"query": KIT_Q1, "chatMode": "agent"}, model)
         assert model.bindings == [(_CONVERSATION, True, "main")]
+
+
+class TestFirstStageUnderAFixedContext:
+    async def _evidence_tokens(self, monkeypatch: pytest.MonkeyPatch, k: int) -> tuple[int, int]:
+        from app.ai_mode.budget import TUNING_ENV
+
+        monkeypatch.setenv(TUNING_ENV, json.dumps({"cpu": {"first_stage_k": k}}))
+        asked: list[int] = []
+
+        async def recording(**kwargs: Any) -> Any:  # noqa: ANN401
+            asked.append(kwargs["limit"])
+            return await fx.fake_prefetch(**kwargs)
+
+        model = _Model()
+        # As many readable candidates as the first stage asks for.
+        many = [(vrid, i, "Retention detail sentence with units and dates. " * 8)
+                for vrid in fx.RECORDS for i in range(k // len(fx.RECORDS) + 1)]
+        with patch.object(fx, "PASSAGES", many[:k]):
+            await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model, prefetch=recording)
+        [human] = _humans(model.calls[0])
+        return asked[0], estimate_tokens(human.split("\n\n", 1)[1])
+
+    async def test_more_candidates_never_grow_the_prompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        k50, evidence50 = await self._evidence_tokens(monkeypatch, 50)
+        k100, evidence100 = await self._evidence_tokens(monkeypatch, 100)
+        assert (k50, k100) == (50, 100)
+        assert evidence50 <= CPU.evidence_tokens and evidence100 <= CPU.evidence_tokens

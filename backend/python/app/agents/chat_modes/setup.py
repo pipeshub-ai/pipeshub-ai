@@ -512,7 +512,9 @@ def start_prefetch(
             force=private,
             org_id=context.org_id, user_id=context.user_id,
             retrieval_service=retrieval_service, graph_provider=graph_provider,
-            blob_store=setup.blob_store, filters=query_info.get("filters"), limit=query_info.get("limit"),
+            blob_store=setup.blob_store, filters=query_info.get("filters"),
+            # A Private mode's first stage: more candidates for rerank; the evidence budget still caps the prompt.
+            limit=(turn_profile(context).budget.first_stage_k if private else None) or query_info.get("limit"),
             is_multimodal_llm=is_multimodal_llm,
             previous_conversations=query_info.get("previous_conversations"), logger=log,
             # Same mapper `web_search`/`fetch_url` (via `tool_loader.py`)

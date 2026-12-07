@@ -69,6 +69,7 @@ CHILD_TIMEOUT = 180
 ALLOWLIST = {
     "app.api.routes.chatbot:_generate_chat_stream_via_agent_loop": "only called by the assistant chat handlers, which are guarded routes",
     "app.api.routes.chatbot:_stream_chat_via_agent_loop": "only called by _generate_chat_stream_via_agent_loop",
+    "app.api.routes.agent:assistant_as_quick_search": "only called by the agent chat route (guarded), for the assistant in an AI mode that serves agent chat as a search",
 }
 
 

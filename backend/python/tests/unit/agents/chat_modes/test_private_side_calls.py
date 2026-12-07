@@ -16,6 +16,7 @@ from app.ai_mode.budget import STARTING_BUDGETS, UNCHANGED
 from app.ai_mode.contract import load_contract
 from app.ai_mode.resolver import ResolvedMode
 from tests.support.ai_mode_config import resolver_ready
+from tests.support.bound_org import bound_like_auth
 
 
 def _profile(mode: str) -> ChatProfile:
@@ -73,14 +74,24 @@ class TestSearchRewrite:
 
         config = AsyncMock()
         config.get_config.return_value = {}
-        assert await _model_rewrite_allowed(resolver_ready(config, ai_mode=mode), {"orgId": "org-1"}) is allowed
+        with bound_like_auth({"orgId": "org-1", "userId": "u1"}):
+            assert await _model_rewrite_allowed(resolver_ready(config, ai_mode=mode)) is allowed
 
     async def test_an_unreadable_mode_searches_the_query_as_typed(self) -> None:
         from app.api.routes.search import _model_rewrite_allowed
 
         config = resolver_ready(AsyncMock())
         config.get_config.side_effect = ConnectionError("store down")
-        assert await _model_rewrite_allowed(config, {"orgId": "org-1"}) is False
+        with bound_like_auth({"orgId": "org-1", "userId": "u1"}):
+            assert await _model_rewrite_allowed(config) is False
+
+    async def test_a_private_deployment_floor_applies_with_no_org_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.api.routes.search import _model_rewrite_allowed
+
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        config = AsyncMock()
+        config.get_config.return_value = {}
+        assert await _model_rewrite_allowed(resolver_ready(config)) is False
 
 
 class TestBuiltAgents:

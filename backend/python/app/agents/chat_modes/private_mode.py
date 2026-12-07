@@ -136,9 +136,8 @@ def _resolver_for(config_service: Any) -> AiModeResolver:  # noqa: ANN401 - Conf
 async def chat_profile(config_service: Any, org_id: str | None, model_key: str | None = None) -> ChatProfile:  # noqa: ANN401
     """The profile for one chat turn of ``org_id``. A mode that cannot be decided raises what chat answers for it
     (`AiModeResolver.resolve_for_chat`): nothing is sent on a guess."""
-    if not org_id:
-        return CLOUD_PROFILE
-    resolved = await _resolver_for(config_service).resolve_for_chat(org_id)
+    # An unbound org still reads the deployment's document and floor: a Private floor is never skipped.
+    resolved = await _resolver_for(config_service).resolve_for_chat(org_id or "")
     if not resolved.private:
         return ChatProfile(resolved, UNCHANGED)
     from app.ai_mode.probe import CapsBudgetProbe

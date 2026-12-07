@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 PROFILE_STATE_KEY: Final = "chat_profile"
 # This turn's passages (`evidence.ShownPassage`).
 SHOWN_STATE_KEY: Final = "private_evidence"
+# Tokens this turn's fetch_record results have used.
+FETCH_SPENT_STATE_KEY: Final = "private_fetch_spent"
 
 
 def turn_profile(context: AgentContext | Any) -> ChatProfile:  # noqa: ANN401 - an AgentContext or a stand-in
@@ -41,6 +43,42 @@ def shown_record_ids(context: AgentContext | Any) -> frozenset[str]:  # noqa: AN
         if isinstance(record, dict) and record.get("id"):
             ids.add(str(record["id"]))
     return frozenset(ids)
+
+
+def fetch_tokens_left(context: AgentContext | Any) -> int | None:  # noqa: ANN401
+    """How many tokens one fetch_record result may use now: the turn's fetch size, within what its evidence budget
+    has left after the passages shown and earlier fetches. None outside a Private mode, or with no evidence bound."""
+    profile = turn_profile(context)
+    budget = profile.budget
+    if not profile.private or budget.evidence_tokens is None:
+        return None
+    state = getattr(context, "tool_state", None) or {}
+    spent = sum(p.tokens for p in state.get(SHOWN_STATE_KEY) or ()) + int(state.get(FETCH_SPENT_STATE_KEY) or 0)
+    left = max(0, budget.evidence_tokens - spent)
+    return min(budget.fetch_tokens, left) if budget.fetch_tokens is not None else left
+
+
+def fetch_chars_within(tokens: int, records: list[dict[str, Any]]) -> int:
+    """The characters these records' text can use and still count within ``tokens`` by `estimate_tokens`."""
+    from app.ai_mode.tokens import estimate_tokens
+
+    sample = "".join(
+        str(block.get("data") or "")
+        for record in records
+        for block in ((record.get("block_containers") or {}).get("blocks") or [])[:200]
+        if isinstance(block, dict)
+    )
+    per_token = len(sample) / estimate_tokens(sample) if sample else 1.0
+    # Never more than four characters a token (the estimate's own rate), and a margin for the record's framing.
+    return int(tokens * min(per_token, 4.0) * 0.9)
+
+
+def note_fetch_spent(context: AgentContext | Any, text: str) -> None:  # noqa: ANN401
+    """Counts a fetch_record result against the turn's evidence budget."""
+    from app.ai_mode.tokens import estimate_tokens
+
+    state = context.tool_state
+    state[FETCH_SPENT_STATE_KEY] = int(state.get(FETCH_SPENT_STATE_KEY) or 0) + estimate_tokens(text)
 
 
 async def seed_private_history(agent: Agent, context: AgentContext, profile: ChatProfile) -> int:
@@ -64,4 +102,4 @@ async def seed_private_history(agent: Agent, context: AgentContext, profile: Cha
     return len(messages)
 
 
-__all__ = ["PROFILE_STATE_KEY", "SHOWN_STATE_KEY", "seed_private_history", "shown_record_ids", "turn_profile"]
+__all__ = ["FETCH_SPENT_STATE_KEY", "PROFILE_STATE_KEY", "SHOWN_STATE_KEY", "fetch_chars_within", "fetch_tokens_left", "note_fetch_spent", "seed_private_history", "shown_record_ids", "turn_profile"]

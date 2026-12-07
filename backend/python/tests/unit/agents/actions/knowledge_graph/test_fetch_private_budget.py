@@ -1,0 +1,138 @@
+"""`knowledgegraph__fetch_record` in a Private mode: the most relevant parts of a record within the tokens the
+turn's evidence has left, what was cut said in one fixed line, through the same access path as today."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.agents.agent_loop.private_turn import (
+    FETCH_SPENT_STATE_KEY,
+    PROFILE_STATE_KEY,
+    SHOWN_STATE_KEY,
+)
+from app.agents.chat_modes.evidence import ShownPassage
+from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
+from app.ai_mode.budget import STARTING_BUDGETS
+from app.ai_mode.contract import load_contract
+from app.ai_mode.resolver import ResolvedMode
+from app.ai_mode.tokens import estimate_tokens
+from app.utils.chat_helpers import build_block_web_url
+from tests.unit.agents.actions.knowledge_graph.test_fetch_sizing import (
+    _context,
+    _fetch,
+    _hits,
+    _shown,
+    _text_record,
+)
+
+CPU = STARTING_BUDGETS["cpu"]
+_SHOWING = re.compile(r"\[showing (\d+) of (\d+) sections\]")
+
+
+def _cpu() -> ChatProfile:
+    contract = load_contract()
+    return ChatProfile(ResolvedMode("cpu", contract.policy("cpu"), "stored", False, None, contract.version, {}), CPU)
+
+
+def _with_headings(record: dict[str, Any], *indices: int) -> dict[str, Any]:
+    for block in record["block_containers"]["blocks"]:
+        if block["index"] in indices:
+            # As parsers store a heading: a text block written as a markdown heading.
+            block["data"] = f"## Section {block['index']}"
+    return record
+
+
+def _private_context(**overrides: object) -> Any:  # noqa: ANN401
+    context = _context(**overrides)
+    context.tool_state[PROFILE_STATE_KEY] = _cpu()
+    return context
+
+
+class TestWithinTheTurnsBudget:
+    async def test_a_large_record_is_cut_to_the_fetch_size(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350, 360, 370]))
+        text = await _fetch(context, [_text_record("b", 400, 400)])
+        assert estimate_tokens(text) <= CPU.fetch_tokens
+        assert {350, 360, 370} & _shown(text, "b")
+
+    async def test_the_turns_evidence_already_shown_leaves_less(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage("ref1", "Doc", "x", CPU.evidence_tokens - 300)]
+        text = await _fetch(context, [_text_record("b", 400, 400)])
+        assert estimate_tokens(text) <= 300
+
+    async def test_with_no_room_left_nothing_of_the_record_is_sent(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage("ref1", "Doc", "x", CPU.evidence_tokens)]
+        text = await _fetch(context, [_text_record("b", 400, 400)])
+        assert _shown(text, "b") == set()
+        assert "No room is left in this turn" in text
+
+    async def test_each_fetch_counts_against_the_next(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        await _fetch(context, [_text_record("b", 400, 400)])
+        spent = context.tool_state[FETCH_SPENT_STATE_KEY]
+        assert 0 < spent <= CPU.fetch_tokens
+        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage("ref1", "Doc", "x", CPU.evidence_tokens - spent - 50)]
+        assert "No room is left in this turn" in await _fetch(context, [_text_record("c", 400, 400)])
+
+
+class TestWhatComesFirst:
+    async def test_passages_shown_this_turn_and_query_hits_then_neighbours_then_headings(self) -> None:
+        record = _with_headings(_text_record("b", 400, 60), 0, 200, 399)
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        # The record's block 100 was in this turn's evidence.
+        context.tool_state["final_results"] = [{
+            "virtual_record_id": "vr-b", "block_web_url": build_block_web_url("https://app.test", "rec-b", 100),
+            "metadata": {"recordId": "rec-b"},
+        }]
+        text = await _fetch(context, [record])
+        shown = _shown(text, "b")
+        assert {100, 350} <= shown and {99, 101, 349, 351} <= shown
+        assert not shown & set(range(1, 60)), "no opening slice in place of what matched"
+        assert "Section 200" in text or "Section 0" in text
+
+    async def test_the_cut_is_said_in_one_fixed_line(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        text = await _fetch(context, [_text_record("b", 400, 400)])
+        [(shown, total)] = _SHOWING.findall(text)
+        assert int(total) == 400 and int(shown) == len(_shown(text, "b"))
+
+    async def test_a_record_read_whole_says_nothing_was_cut(self) -> None:
+        context = _private_context()
+        text = await _fetch(context, [_text_record("s", 3, 40)])
+        assert _shown(text, "s") == {0, 1, 2}
+        assert not _SHOWING.search(text)
+
+
+class TestAccessAndCloud:
+    async def test_the_record_goes_through_the_same_access_check(self) -> None:
+        context = _private_context()
+        structured = MagicMock()
+        structured.coroutine = AsyncMock(return_value={
+            "ok": False, "not_available_ids": ["rec-hr"], "unavailable_reasons": {},
+        })
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured) as made:
+            from app.agents.actions.knowledge_graph.ops.fetch import (
+                execute_fetch_record,
+            )
+
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None, record_ids=["rec-hr"], reason="r",
+            )
+        assert made.call_args.kwargs["user_id"] == "user-1"
+        structured.coroutine.assert_awaited_once_with(record_ids=["rec-hr"], reason="r")
+        assert "Salary" not in str(output.data or output.error)
+
+    @pytest.mark.parametrize("profile", [None, CLOUD_PROFILE])
+    async def test_cloud_reads_as_today(self, profile: ChatProfile | None) -> None:
+        today = await _fetch(_context(retrieval_service=_hits("b", [350])), [_text_record("b", 400, 400)])
+        context = _context(retrieval_service=_hits("b", [350]))
+        if profile is not None:
+            context.tool_state[PROFILE_STATE_KEY] = profile
+        assert await _fetch(context, [_text_record("b", 400, 400)]) == today
+        assert not _SHOWING.search(today)

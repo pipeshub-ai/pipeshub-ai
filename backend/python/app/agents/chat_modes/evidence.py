@@ -91,6 +91,12 @@ def passages_from_units(
     return shown
 
 
+def block_index_of_url(url: str, record_id: str) -> int | None:
+    """The block index a block preview URL names, when it is a block of ``record_id``."""
+    match = re.search(r"/record/([^/?#]+)/preview#blockIndex=(\d+)$", url or "")
+    return int(match.group(2)) if match and match.group(1) == record_id else None
+
+
 def evidence_text(passages: Iterable[ShownPassage]) -> str:
     return "\n".join(p.rendered() for p in passages)
 
@@ -153,4 +159,4 @@ def accept_turn_citations(text: str, mapper: CitationRefMapper) -> tuple[str, in
     return "".join(parts), kept, removed
 
 
-__all__ = ["ShownPassage", "accept_turn_citations", "evidence_text", "passages_from_units", "render_doc"]
+__all__ = ["ShownPassage", "accept_turn_citations", "block_index_of_url", "evidence_text", "passages_from_units", "render_doc"]
