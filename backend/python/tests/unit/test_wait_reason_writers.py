@@ -410,6 +410,8 @@ class _FStrings(ast.NodeTransformer):
 
 def _text(node: ast.AST) -> str:
     """``ast.unparse`` of the node, the same on every Python 3.12 patch release."""
+    if not any(isinstance(n, ast.JoinedStr) for n in ast.walk(node)):
+        return ast.unparse(node)  # nothing to normalise: no copy of the tree (the scan runs under coverage tracing in CI)
     return ast.unparse(_FStrings().visit(copy.deepcopy(node)))
 
 
