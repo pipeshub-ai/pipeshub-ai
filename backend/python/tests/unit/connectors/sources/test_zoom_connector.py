@@ -2210,3 +2210,8 @@ class TestMeetingBuild:
         table = ZoomConnector._build_participants_markdown(
             [ZoomParticipant(name="A | B\nC", user_email="a@x.io", duration=60)])
         assert "A \\| B C" in table and len(table.splitlines()) == 3
+
+    def test_a_backslash_before_a_pipe_in_a_name_stays_in_its_cell(self) -> None:
+        table = ZoomConnector._build_participants_markdown(
+            [ZoomParticipant(name="A \\| B", user_email="a@x.io", duration=60)])
+        assert "| A \\\\\\| B | a@x.io |" in table
