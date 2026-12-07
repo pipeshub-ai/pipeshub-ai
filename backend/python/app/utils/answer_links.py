@@ -49,17 +49,25 @@ _URL_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")
 _ALLOWED_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
 _CITATION_REF = re.compile(r"ref\d+\b")
 # Code is not markdown: `handlers[name](event)` or a regex `\[(.+)\](?::\d+)` only looks like a link, and a reader
-# renders no link there. A fence runs to its closing fence, or to the end while the answer is still streaming.
-_CODE_RE = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1[^\n]*$|\Z)|`[^`\n]+`", re.S | re.M)
+# renders no link there. A fence runs to its closing line (the same marker, at least as long, then only spaces), or to
+# the end while the answer is still streaming. A link is matched as a whole first, so a label written as code
+# (``[`report.pdf`](sandbox:/mnt/data/report.pdf)``) still makes it a link.
+_TOKEN_RE = re.compile(
+    r"^ {0,3}((`|~)\2{2,})[^\n]*(?:\n.*?(?:^ {0,3}\1\2*[ \t]*$|\Z)|\Z)"  # fenced block
+    r"|\[(?:[^\]\n`]|`[^`\n]+`)*\]\([^)\n]*\)"  # link, its label may hold code
+    r"|`[^`\n]+`",  # inline code
+    re.S | re.M,
+)
 
 
 def _flatten_unusable_markdown_links(answer: str) -> str:
     if not answer or "](" not in answer:
         return answer
     out, pos = [], 0
-    for code in _CODE_RE.finditer(answer):
-        out += [_flatten_links_in_prose(answer[pos : code.start()]), code.group(0)]
-        pos = code.end()
+    for token in _TOKEN_RE.finditer(answer):
+        text = token.group(0)
+        out += [_flatten_links_in_prose(answer[pos : token.start()]), _flatten_links_in_prose(text) if text[0] == "[" else text]
+        pos = token.end()
     return "".join(out) + _flatten_links_in_prose(answer[pos:])
 
 

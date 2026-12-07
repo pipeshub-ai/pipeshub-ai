@@ -537,6 +537,19 @@ class TestAppendTaskMarkers:
         text = "[a](out/a.pdf) then\n```py\nd[k](v)\n```\nand [b](out/b.pdf) `x[0](y)`"
         assert _flatten_unusable_markdown_links(text) == "a then\n```py\nd[k](v)\n```\nand b `x[0](y)`"
 
+    def test_link_with_a_code_label_is_still_flattened(self) -> None:
+        text = "See [`report.pdf`](sandbox:/mnt/data/report.pdf) and [`ok`](https://example.com/x)."
+        assert _flatten_unusable_markdown_links(text) == "See `report.pdf` and [`ok`](https://example.com/x)."
+
+    def test_fence_closes_only_at_a_matching_closing_line(self) -> None:
+        # "```not-a-close" and a shorter run inside a longer fence are content, not the block's end.
+        for text, expected in (
+            ("```text\n```not-a-close\nd[k](v)\n```\n[a](out/a.pdf)", "```text\n```not-a-close\nd[k](v)\n```\na"),
+            ("````text\n```\nd[k](v)\n````\n[a](out/a.pdf)", "````text\n```\nd[k](v)\n````\na"),
+            ("~~~\n```\nd[k](v)\n~~~\n[a](out/a.pdf)", "~~~\n```\nd[k](v)\n~~~\na"),
+        ):
+            assert _flatten_unusable_markdown_links(text) == expected
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
