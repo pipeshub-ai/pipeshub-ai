@@ -433,6 +433,34 @@ async def list_embedding_server_models() -> list[object]:
     return list(page.data)
 
 
+# How long a start-up warm-up waits for the bundled embedding server, which listens only once its model is loaded.
+SERVER_START_WAIT_SECONDS = 600.0
+SERVER_START_POLL_SECONDS = 2.0
+
+
+async def wait_until_serving(logger_: object, *, timeout_s: float = SERVER_START_WAIT_SECONDS) -> bool:
+    """Wait, quietly, until the bundled embedding server answers; False when it did not within ``timeout_s``. Says so
+    once at INFO when it had to wait, so a warm-up started with the stack does not log each refused connection."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    waited = False
+    while True:
+        try:
+            await list_embedding_server_models()
+            if waited:
+                logger_.info("embedding_server.ready: the warm-up goes on")  # type: ignore[attr-defined]
+            return True
+        except Exception:
+            if not waited:
+                logger_.info("embedding_server.starting: the warm-up waits for it")  # type: ignore[attr-defined]
+                waited = True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(SERVER_START_POLL_SECONDS)
+
+
 def get_embedding_server_embeddings(
     model_name: str | None = None,
     *,
