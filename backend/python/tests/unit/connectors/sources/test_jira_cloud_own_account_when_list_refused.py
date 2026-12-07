@@ -70,3 +70,13 @@ async def test_a_list_that_could_be_read_decides_alone() -> None:
                                          "displayName": "One", "emailAddress": "one@example.com"}])
     users = await _connector(page)._fetch_users()
     assert [u.source_user_id for u in users] == ["acc-1"]
+
+
+async def test_an_account_a_read_page_shows_inactive_is_not_added_when_a_later_page_is_refused() -> None:
+    page = _make_mock_response(200)
+    page.json = MagicMock(return_value=[{"accountId": ME, "accountType": "atlassian", "active": False,
+                                         "displayName": "Sync", "emailAddress": MY_EMAIL}])
+    connector = _connector(page)
+    datasource = await connector._get_fresh_datasource()
+    datasource.get_all_users = AsyncMock(side_effect=[page, _make_mock_response(403)])
+    assert await connector._fetch_users() == []

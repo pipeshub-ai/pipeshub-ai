@@ -2662,7 +2662,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.logger.info("👥 All Jira users resolved, no reverse lookup needed")
 
         me = self._authenticated_jira_account_id
-        if self._user_bulk_forbidden and me and me not in resolved and self._authenticated_jira_email:
+        # A page read before the refusal that shows this account inactive wins: it cannot sign in.
+        if (self._user_bulk_forbidden and me and me not in resolved and me not in self._shown_inactive_ids
+                and self._authenticated_jira_email):
             # GET /myself showed this account, whatever the list says. With the list refused nothing else finds it when no
             # PipesHub user has its email, and the user who authenticated the connector reads through it.
             resolved[me] = AppUser(
