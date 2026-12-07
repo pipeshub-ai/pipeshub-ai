@@ -332,7 +332,12 @@ jobs:
   # went stale, show here before a shard reaches its job's limit. It also writes the refreshed per-test times (see pg_runtime_shards.py).
   shard-times:
     needs: python
-    if: ${{ !cancelled() && needs.python.result != 'skipped' }}
+    if: >-
+      (github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !cancelled() && needs.python.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
