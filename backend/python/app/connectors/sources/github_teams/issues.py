@@ -793,7 +793,7 @@ class IssuesSync:
                 message=issue_res.error,
             )
         issue = issue_res.data
-        if await self._moved_out(repo_id, issue, issue_number):
+        if await self._moved_out(repo_id, issue, issue_number, owner, repo_name):
             raise not_found_at_source(c.display_name)
 
         markdown_raw: str = getattr(issue, "body", "") or ""
@@ -831,24 +831,30 @@ class IssuesSync:
         blocks_container = BlocksContainer(blocks=[], block_groups=block_groups)
         return blocks_container.model_dump_json(indent=2).encode(GitHubLiterals.UTF_8.value)
 
-    async def _moved_out(self, repo_id: int, issue: Any, number: int) -> bool:  # noqa: ANN401
+    async def _moved_out(self, repo_id: int, issue: object, number: int, owner: str, name: str) -> bool:
         """True when the issue now lives in another repository, so its content is not this record's.
 
-        A repository renamed since its lookup was cached redirects too, so a mismatch
-        is checked again against a fresh lookup before it counts. A failed lookup
-        counts as moved: serving another repository's issue is worse than a retry.
+        ``owner``/``name`` are the repository lookup the issue was fetched with; a match
+        there is final. A repository renamed since that lookup was cached redirects too,
+        so a mismatch is checked again against a fresh lookup before it counts. A failed
+        fresh lookup raises the source error (rate limit, 5xx) instead of reading as moved,
+        so the caller retries rather than reports the issue gone.
         """
-        c = self.c
-
-        def moved(res: Any) -> bool:  # noqa: ANN401
-            return not res.success or res.data is None or issue_moved(
-                issue, res.data.owner.login, res.data.name, number,
-            )
-
-        if not moved(await c.runtime.get_repo_by_id(repo_id)):
+        if not issue_moved(issue, owner, name, number):
             return False
+        c = self.c
         await c.runtime.forget_repo_lookup(repo_id)
-        return moved(await c.runtime.get_repo_by_id(repo_id))
+        res = await c.runtime.get_repo_by_id(repo_id)
+        if not res.success or res.data is None:
+            raise_for_stream_fetch(
+                success=res.success,
+                has_payload=res.data is not None,
+                connector=c.display_name,
+                status=res.status_code,
+                retry_after=res.retry_after_seconds,
+                message=res.error,
+            )
+        return issue_moved(issue, res.data.owner.login, res.data.name, number)
 
     # ------------------------------------------------------------------
     # Reindex helpers
@@ -884,7 +890,12 @@ class IssuesSync:
             self.logger.error("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
             return None
         issue = issue_res.data
-        if await self._moved_out(repo_id, issue, number):
+        try:
+            moved = await self._moved_out(repo_id, issue, number, repo.owner.login, repo.name)
+        except Exception as e:  # a failed lookup: skip this round, the next check retries
+            self.logger.warning("Could not confirm the repository of record %s for reindex: %s", record.id, type(e).__name__)
+            return None
+        if moved:
             self.logger.info("GitHub issue of record %s moved to another repository; not reindexing it", record.id)
             return None
         new_rev = str(epoch_ms_or_now(issue.updated_at))

@@ -231,7 +231,7 @@ def _is_github_attachment_url(url: str, *, image_only: bool = False) -> bool:
         return False
 
 
-def _is_public_repo(repo: Any) -> bool:  # noqa: ANN401
+def _is_public_repo(repo: object) -> bool:
     visibility = (getattr(repo, "visibility", None) or "").lower()
     if not visibility:
         # Older payloads expose only the `private` boolean.
@@ -404,8 +404,9 @@ class CommentsHelper:
         """Whether an upload linked from ``record`` may be fetched with the token.
 
         Only for a repository that is not public: its own uploads need the token,
-        while a public one's are readable without it. A failed lookup answers no,
-        which leaves a private upload out rather than shows it to the wrong people.
+        while a public one's are readable without it. A failed lookup raises the
+        source error: fetching without the token would read a private upload as
+        deleted, and fetching with it could show it to the wrong people.
         """
         group = str(getattr(record, "external_record_group_id", None) or "")
         try:
@@ -413,7 +414,16 @@ class CommentsHelper:
         except ValueError:
             return False
         res = await self.c.runtime.get_repo_by_id(repo_id)
-        return bool(res.success and res.data is not None and not _is_public_repo(res.data))
+        if not res.success or res.data is None:
+            raise_for_stream_fetch(
+                success=res.success,
+                has_payload=res.data is not None,
+                connector=self.c.display_name,
+                status=res.status_code,
+                retry_after=res.retry_after_seconds,
+                message=res.error,
+            )
+        return not _is_public_repo(res.data)
 
     # ------------------------------------------------------------------
     # Attachment content streaming

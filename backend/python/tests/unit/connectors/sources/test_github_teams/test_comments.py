@@ -1379,11 +1379,32 @@ class TestTokenOnlyForNonPublicRepos:
         _repo_lookup_then(c, ok_response(repo))
         assert await CommentsHelper(c)._with_token(self._RECORD) is expected
 
-    async def test_no_token_when_the_repository_cannot_be_looked_up(self) -> None:
+    async def test_a_failed_repository_lookup_raises_its_source_error(self) -> None:
+        """Without the token a private upload answers 404 and would read as deleted;
+        with it the upload could reach the wrong people. Neither is safe to guess."""
         c = make_mock_connector()
-        _repo_lookup_then(c, failed_response("down"))
-        assert await CommentsHelper(c)._with_token(self._RECORD) is False
+        _repo_lookup_then(c, failed_response("rate limited", status_code=429))
+        with pytest.raises(HTTPException) as exc:
+            await CommentsHelper(c)._with_token(self._RECORD)
+        assert exc.value.status_code == 429
+
+    async def test_no_token_without_a_repository_id(self) -> None:
+        c = make_mock_connector()
         assert await CommentsHelper(c)._with_token(None) is False
+        c.runtime.ds_call.assert_not_called()
+
+    async def test_an_attachment_is_not_reported_gone_when_the_lookup_fails(self) -> None:
+        c = make_mock_connector()
+        _repo_lookup_then(c, failed_response("unavailable", status_code=503))
+        record = SimpleNamespace(
+            id="f1", external_record_group_id="42-work-items",
+            external_record_id="https://github.com/user-attachments/files/1/a.pdf",
+        )
+        with pytest.raises(HTTPException) as exc:
+            async for _ in CommentsHelper(c).fetch_attachment_content(record):
+                pass
+        assert exc.value.status_code != HttpStatusCode.NOT_FOUND.value
+        c.data_source.get_attachment_files_content.assert_not_called()
 
     async def test_an_image_in_a_public_issue_is_fetched_without_the_token(self) -> None:
         c = make_mock_connector()
