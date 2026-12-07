@@ -10,10 +10,12 @@ describe('published spec: SAML sign-in', () => {
     readFileSync(join(__dirname, '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8'),
   )
 
-  it('requires client on /saml/signIn: without it the callback answers sign_in_restart', () => {
+  // The route still redirects without client or code_challenge (only sessionToken is refused), so
+  // neither is marked required; the description says the sign-in then cannot finish.
+  it('says /saml/signIn without client and code_challenge ends in sign_in_restart', () => {
     const op = spec.paths['/saml/signIn'].get
-    const client = op.parameters.find((p: any) => p.name === 'client')
-    expect(client.required).to.equal(true)
+    const required = op.parameters.filter((p: any) => p.required).map((p: any) => p.name)
+    expect(required).to.deep.equal(['sessionToken'])
     expect(op.description).to.include('sign_in_restart')
   })
 
@@ -33,6 +35,11 @@ describe('published spec: SAML sign-in', () => {
       expect(props.spEntityId.description).to.match(order)
       expect(props.acsUrl.description).to.include('saved public endpoint')
     }
+  })
+
+  it('says a step SAML leaves empty offers password, and one with another method gets none', () => {
+    const read = spec.paths['/orgAuthConfig/authMethods'].get.description
+    expect(read).to.include('offers `password` in its place instead; one with another method left gets no')
   })
 
   it('says a held-back SAML entry is kept only when the saved and the new policy are one step each', () => {

@@ -322,8 +322,8 @@ describe('ee/auth SAML licence gate', () => {
   describe('sign-in', () => {
     it('leaves SAML out of the sign-in page without a key, keeps OTP, and offers SAML once a key covers it', async () => {
       let started = await initAuth();
-      // Read like a removed method: password is added, so nobody who had only SAML is locked out.
-      expect(started.allowedMethods).to.deep.equal(['otp', 'password']);
+      // OTP still works in SAML's step, so no password is added beside it.
+      expect(started.allowedMethods).to.deep.equal(['otp']);
       expect(started.authProviders).to.not.have.property('saml');
       expect(
         cmGetConfig.args.some((args) => args[1] === SSO_AUTH_CONFIG_PATH),
@@ -414,9 +414,7 @@ describe('ee/auth SAML licence gate', () => {
       let read = await call('GET', '/api/v1/orgAuthConfig/authMethods');
       expect(read.status).to.equal(200);
       expect(JSON.parse(read.text)).to.deep.equal({
-        authMethods: [
-          { order: 1, allowedMethods: [{ type: 'otp' }, { type: 'password' }] },
-        ],
+        authMethods: [{ order: 1, allowedMethods: [{ type: 'otp' }] }],
         unavailableMethods: ['samlSso'],
       });
       const withSaml = {
@@ -472,10 +470,7 @@ describe('ee/auth SAML licence gate', () => {
       const saved = JSON.stringify(steps);
 
       lapse();
-      expect((await initAuth()).allowedMethods).to.deep.equal([
-        'otp',
-        'password',
-      ]);
+      expect((await initAuth()).allowedMethods).to.deep.equal(['otp']);
       expect(
         (await call('GET', '/api/v1/orgAuthConfig/authMethods')).status,
       ).to.equal(200);
@@ -498,7 +493,7 @@ describe('ee/auth SAML licence gate', () => {
       steps = [
         { order: 1, allowedMethods: [{ type: 'otp' }, { type: 'samlSso' }] },
       ];
-      // The admin sees only OTP (and the password fallback) and saves password and OTP.
+      // The admin sees only OTP, turns on password and saves password and OTP.
       const saved = await call(
         'POST',
         '/api/v1/orgAuthConfig/updateAuthMethod',

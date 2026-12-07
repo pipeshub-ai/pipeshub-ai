@@ -5068,7 +5068,8 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the licence does not cover SSO, and read the same way until a key covers it.
+            while the licence does not cover SSO and read without it until a key covers it; a
+            step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -37615,8 +37616,10 @@ paths:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
           (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
-          cover SSO; a step left with no method is dropped, and when a method was left out
-          `password` is added to the first step
+          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          out, `password` is added to the first step. A step that `samlSso` leaves with no other
+          method offers `password` in its place instead; one with another method left gets no
+          `password`
         - `allowedMethods`: Array of methods allowed for that step
 
         `unavailableMethods` names the methods held back (`samlSso` without a licence key that
@@ -37853,7 +37856,6 @@ paths:
           schema: { type: string }
         - name: client
           in: query
-          required: true
           schema: { type: string, enum: [web, desktop] }
         - name: code_challenge
           in: query
