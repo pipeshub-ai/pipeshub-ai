@@ -907,7 +907,7 @@ class TestProcessIssueToTicket:
         )
 
         assert ru is not None
-        assert ru.record.related_external_records == []
+        assert ru.record.related_external_records is None  # links left as stored
 
     async def test_custom_issue_type_is_preserved_verbatim(self) -> None:
         """Issue types are org-defined; dropping an unrecognised one loses more
@@ -1124,6 +1124,68 @@ class TestIndexingFlags:
         assert updates == []
 
 
+class TestBlockingLinksReadFailure:
+    """A failed read of an issue's blocking links must not delete the stored links, nor
+    let the checkpoint move past the issue: the next sync reads it again."""
+
+    def _sync(self, c: object, blocking_response: object) -> IssuesSync:
+        c.runtime.ds_call.side_effect = _dispatch(c, {
+            "list_issues": ok_response([_issue(number=10, blocking=1), _issue(number=11)]),
+            "list_issue_blocking": blocking_response,
+        })
+        c.comments.clean_github_content = AsyncMock(return_value=("", []))
+        c.indexing_filters = None
+        c.issue_reconciler.source_total = AsyncMock(return_value=2)
+        c.issue_reconciler.reconcile = AsyncMock(return_value=2)
+        sync = IssuesSync(c)
+        sync._read_checkpoint = AsyncMock(return_value={})
+        sync._write_checkpoint = AsyncMock()
+        return sync
+
+    @staticmethod
+    def _saved(c: object) -> dict[str, object]:
+        (sent,), _ = c.data_entities_processor.on_new_records.await_args
+        return {r.external_record_id: r.related_external_records for r, _ in sent}
+
+    async def test_failed_read_keeps_links_and_marks_the_run_incomplete(self) -> None:
+        c = make_mock_connector()
+        sync = self._sync(c, failed_response("503"))
+
+        assert await sync.fetch_issues_batched(make_repo(repo_id=1007)) is False
+
+        saved = self._saved(c)
+        assert saved["1007/issues/10"] is None  # None: the processor keeps the stored edges
+        assert saved["1007/issues/11"] == []
+        writes = [call.args[1] for call in sync._write_checkpoint.await_args_list]
+        assert not any("last_sync_time" in w for w in writes), "the watermark moved past the issue"
+
+    async def test_successful_read_writes_the_links(self) -> None:
+        c = make_mock_connector()
+        sync = self._sync(c, ok_response([{"number": 9, "title": "T", "repository": {"id": 1007}}]))
+
+        assert await sync.fetch_issues_batched(make_repo(repo_id=1007)) is True
+
+        assert [r.external_record_id for r in self._saved(c)["1007/issues/10"]] == ["1007/issues/9"]
+        (_group, written), _ = sync._write_checkpoint.await_args
+        assert "last_sync_time" in written
+
+    async def test_issue_that_blocks_nothing_costs_no_call(self) -> None:
+        c = make_mock_connector()
+        c.runtime.ds_call = AsyncMock()
+        assert await IssuesSync(c)._related_from_dependencies(
+            make_repo(repo_id=1007), 11, {"blocking": 0, "total_blocking": 0}
+        ) == []
+        c.runtime.ds_call.assert_not_awaited()
+
+    async def test_missed_issue_with_unread_links_reports_not_ok(self) -> None:
+        """The reconciler's re-read of a missed issue fails the same way, so the sweep is not ok."""
+        c = make_mock_connector()
+        sync = self._sync(c, failed_response("503"))
+        c.data_entities_processor.on_new_records = AsyncMock()
+
+        assert await sync._store_missed_issues(make_repo(repo_id=1007), [_issue(number=10, blocking=1)]) is False
+
+
 class TestRelatedAndParentEdges:
     async def test_blocking_list_failure_response_degrades(self) -> None:
         c = make_mock_connector()
@@ -1133,7 +1195,7 @@ class TestRelatedAndParentEdges:
         related = await IssuesSync(c)._related_from_dependencies(
             make_repo(repo_id=42), 2, {"blocking": 1}
         )
-        assert related == []
+        assert related is None  # None, not []: the stored links are kept
 
     async def test_blocking_list_exception_degrades(self) -> None:
         c = make_mock_connector()
@@ -1141,7 +1203,7 @@ class TestRelatedAndParentEdges:
         related = await IssuesSync(c)._related_from_dependencies(
             make_repo(repo_id=42), 2, {"blocking": 1}
         )
-        assert related == []
+        assert related is None
 
     async def test_non_dict_dependency_items_are_skipped(self) -> None:
         c = make_mock_connector()

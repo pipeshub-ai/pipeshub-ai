@@ -171,6 +171,13 @@ def _state_category_from_issue(issue: object) -> StateCategory | None:
     return _CATEGORY_BY_CLOSE_REASON.get(reason)
 
 
+def _links_unread(updates: list[RecordUpdate]) -> bool:
+    """True when a ticket's blocking links failed to read (``None``, unlike ``[]``)."""
+    return any(
+        isinstance(ru.record, TicketRecord) and ru.record.related_external_records is None for ru in updates
+    )
+
+
 def _updated_before(item: object, bound: datetime | None) -> bool:
     """Whether ``item`` was last updated before ``bound`` (never, without one)."""
     updated_at = getattr(item, "updated_at", None)
@@ -367,6 +374,13 @@ class IssuesSync:
                 )
                 await save_place()
                 return False
+            if _links_unread(record_updates):
+                self.logger.warning(
+                    "Blocking links of an issue in %s (page %s) could not be read; stopping here so "
+                    "the next sync reads it again.", repo.full_name, page,
+                )
+                await save_place()
+                return False
             processed += len(items)
             created.update(
                 i.number for i in items
@@ -459,7 +473,8 @@ class IssuesSync:
     async def _store_missed_issues(self, repo: GhObject, issues: list[Any]) -> bool:
         """Store issues the listing skipped. The checkpoint is not moved: these are
         older than what the listing already committed."""
-        return await self.process_new_records(await self._build_issue_records(repo, issues), {})
+        updates = await self._build_issue_records(repo, issues)
+        return await self.process_new_records(updates, {}) and not _links_unread(updates)
 
     # ------------------------------------------------------------------
     # Record building (split issues vs PRs)
@@ -610,7 +625,7 @@ class IssuesSync:
 
     async def _related_from_dependencies(
         self, repo: GhObject, issue_number: int, summary: Any
-    ) -> list[RelatedExternalRecord]:
+    ) -> list[RelatedExternalRecord] | None:
         """Blocked-by / blocking links as ``RelatedExternalRecord``s.
 
         Only the ``blocking`` side is read. GitHub stores one dependency but
@@ -626,8 +641,9 @@ class IssuesSync:
         (https://docs.github.com/public/fpt/schema.docs.graphql,
         IssueDependenciesSummary), so a link to a closed issue is still read.
         Each returned item embeds ``repository.id``, so cross-repo targets map
-        to ``{repo_id}/issues/{n}`` with no extra lookup. Errors degrade to no
-        links — never fail the ticket.
+        to ``{repo_id}/issues/{n}`` with no extra lookup. A failed read returns
+        ``None``: the processor then keeps the stored links instead of deleting
+        them, and the sync stops before the checkpoint passes the issue.
         """
         if not isinstance(summary, dict) or not (summary.get("total_blocking") or summary.get("blocking")):
             return []
@@ -640,13 +656,13 @@ class IssuesSync:
                 "Could not list blocking dependencies for %s#%s: %s",
                 repo.full_name, issue_number, e,
             )
-            return []
+            return None
         if res.success is not True:
             self.logger.warning(
                 "Could not list blocking dependencies for %s#%s: %s",
                 repo.full_name, issue_number, getattr(res, "error", "unknown"),
             )
-            return []
+            return None
         related: list[RelatedExternalRecord] = []
         for item in res.data or []:
             if not isinstance(item, dict) or not item.get("number"):
