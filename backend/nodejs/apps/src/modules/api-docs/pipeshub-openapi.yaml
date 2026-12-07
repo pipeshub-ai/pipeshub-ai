@@ -75262,7 +75262,7 @@ paths:
             provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
             sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
             or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub, not the MCP server's.
+            PipesHub or, during a token refresh, at the server's sign-in provider.
           content:
             application/json:
               schema:
