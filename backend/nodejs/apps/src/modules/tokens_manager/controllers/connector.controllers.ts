@@ -237,7 +237,7 @@ const fetchConnectorSnapshot = async (
     }
     return {
       type: item.type,
-      isActive: !!item.isActive,
+      isActive: item.isActive,
       ownerUserId: String(item.ownerUserId ?? req.user?.userId ?? ''),
       sync: item.sync ?? null,
     };
@@ -293,7 +293,12 @@ const fireConnectorScheduleReconcile = (
       let snapshot: ConnectorSnapshot | null = null;
       for (const wait of RECONCILE_RETRY_WAITS_MS) {
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-        snapshot = await fetchConnectorSnapshot(req, connectorId, appConfig, String(orgId));
+        snapshot = await fetchConnectorSnapshot(
+          req,
+          connectorId,
+          appConfig,
+          String(orgId),
+        );
         if (snapshot) break;
       }
       if (!snapshot) {

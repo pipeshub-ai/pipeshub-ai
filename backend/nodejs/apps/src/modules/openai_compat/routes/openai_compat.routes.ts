@@ -88,10 +88,15 @@ export function createOpenAICompatRouter(container: Container): Router {
   const kbWrite = [authenticate, requireScopes(OAuthScopeNames.KB_WRITE)];
   const whenFileIds =
     (check: RequestHandler): RequestHandler =>
-    (req, res, next) =>
-      Array.isArray(req.body?.file_ids) && req.body.file_ids.length > 0
-        ? check(req, res, next)
-        : next();
+    (req, res, next) => {
+      const fileIds = (req.body as { file_ids?: unknown } | undefined)
+        ?.file_ids;
+      if (Array.isArray(fileIds) && fileIds.length > 0) {
+        void check(req, res, next);
+      } else {
+        next();
+      }
+    };
   const kbDelete = [authenticate, requireScopes(OAuthScopeNames.KB_DELETE)];
   const upload = createMulter({
     storage: multer.memoryStorage(),

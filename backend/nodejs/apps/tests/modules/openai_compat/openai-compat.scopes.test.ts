@@ -32,6 +32,7 @@ describe('openai_compat upload routes refuse a token missing a scope the handler
     const app = express();
     app.use(express.json());
     app.use(createOpenAICompatRouter(container));
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Express treats only a four-parameter handler as an error handler
     app.use((err: any, _req: any, res: any, _next: any) => {
       res.status(err.statusCode ?? 500).json({ message: err.message });
     });
