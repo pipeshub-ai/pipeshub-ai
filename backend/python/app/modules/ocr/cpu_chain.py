@@ -8,14 +8,15 @@
 
 The scripts these engines read are Latin and CJK (Han, Hiragana, Katakana).
 
-**Routing contract: the second engine may never remove or replace Latin text.** OnnxTR's read of a page is kept.
-A line of the re-read replaces OnnxTR's lines only when it is in a script only the second engine reads
-(``SECOND_ENGINE_SCRIPTS``, by Unicode block), its box overlaps theirs (``_same_line``) and it is more confident than
-each line it replaces; such a line that overlaps none of OnnxTR's is added in reading order. A re-read line in Latin
-is never used, and one in a script no engine reads is never added. Nothing is dropped: a page with text in a script
-the chain cannot read (letters the re-read could not find, look-alike lines it found nothing for, a re-read line in
-another script) or a low mean confidence keeps all its text and is listed with the reason (``OcrResult.unread``), so
-the record is partial. A document whose own text layer is in another script is not read.
+**Routing contract: the second engine never removes, replaces or duplicates a confident OnnxTR line that is not
+suspect.** OnnxTR's read of a page is kept. Only a replaceable OnnxTR line (under ``OCR_NON_LATIN_CONFIDENCE``, or
+suspect: look-alikes of another script) may be replaced, and only by a more confident re-read line whose box overlaps
+it (``_same_line``) and whose script, by Unicode block, is one only the second engine reads
+(``SECOND_ENGINE_SCRIPTS``). Such a re-read line that overlaps none of OnnxTR's lines is added in reading order. A
+re-read line in Latin is never used, and one in a script no engine reads is never added. Nothing is dropped: a page
+with text in a script the chain cannot read (letters the re-read could not find, look-alike lines it found nothing
+for, a re-read line in another script) or a low mean confidence keeps all its text and is listed with the reason
+(``OcrResult.unread``), so the record is partial. A document whose own text layer is in another script is not read.
 
 Every engine runs in a parse worker and loads its model for the job only.
 """
@@ -132,13 +133,20 @@ def _confidence(line: OcrLine) -> float:
     return line.confidence if line.confidence is not None else 0.0
 
 
-def merge_page(first: OcrPage, reread: OcrPage) -> tuple[OcrPage, str | None]:
+def _replaceable(line: OcrLine, threshold: float) -> bool:
+    """An OnnxTR line the second engine may replace: under ``threshold`` or suspect. A confident line that is not
+    suspect is never touched."""
+    return _confidence(line) < threshold or _suspect(line)
+
+
+def merge_page(first: OcrPage, reread: OcrPage, threshold: float = 0.85) -> tuple[OcrPage, str | None]:
     """OnnxTR's read of a page with the re-read's lines in a script only the second engine reads merged in, and the
     reason the page is only partly read, if it is. OnnxTR's lines are kept in their order; a line is replaced only by
-    a more confident re-read line in such a script whose box overlaps it, and such a line that overlaps none of
-    OnnxTR's is added before the first line below it. A re-read line in Latin is never used; one in a script no engine
-    reads is never added (``unsupported_script``). A look-alike line of OnnxTR's that the re-read found nothing for
-    also says ``unsupported_script``."""
+    a more confident re-read line in such a script whose box overlaps it, and only when the line is replaceable (under
+    ``threshold``, the chain's ``OCR_NON_LATIN_CONFIDENCE``, or suspect): a confident line that is not suspect is never
+    replaced or removed. Such a re-read line that overlaps none of OnnxTR's is added before the first line below it.
+    A re-read line in Latin is never used; one in a script no engine reads is never added (``unsupported_script``). A
+    look-alike line of OnnxTR's that the re-read found nothing for also says ``unsupported_script``."""
     replaced: dict[int, list[OcrLine]] = {}
     gone: set[int] = set()
     added: list[OcrLine] = []
@@ -151,7 +159,10 @@ def merge_page(first: OcrPage, reread: OcrPage) -> tuple[OcrPage, str | None]:
         if script not in SECOND_ENGINE_SCRIPTS:
             continue
         overlapping = [i for i, own in enumerate(first.lines) if _same_line(own, line)]
-        weaker = [i for i in overlapping if _confidence(line) > _confidence(first.lines[i])]
+        weaker = [
+            i for i in overlapping
+            if _replaceable(first.lines[i], threshold) and _confidence(line) > _confidence(first.lines[i])
+        ]
         if not overlapping:
             added.append(line)
         elif weaker:
@@ -248,7 +259,7 @@ def merged(
             if number in pages_reread:
                 reasons[number] = _without_reread(first, threshold)
             continue
-        page, reason = merge_page(first, reread)
+        page, reason = merge_page(first, reread, threshold)
         reason = reason or why_partial(page, first, reread, threshold)
         if reason is not None:
             reasons[number] = reason
