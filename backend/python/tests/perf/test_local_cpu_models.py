@@ -127,8 +127,16 @@ async def test_ettin_reranks_the_cpu_tiers_passages_of_320_tokens_within_the_lat
 async def test_the_cpu_first_stage_is_reranked_within_the_time_budget_the_evidence_cut_gives_it() -> None:
     from app.ai_mode.budget import STARTING_BUDGETS
     from app.ai_mode.contract import load_contract
-    from app.modules.reranker.local_model import CPU_RERANKER_MODEL, MAX_RERANK_DOCUMENTS, LocalReranker
-    from app.modules.retrieval.context.evidence import RERANK_HEADROOM, RERANK_MS_PER_DOCUMENT, rerank_time_budget_s
+    from app.modules.reranker.local_model import (
+        CPU_RERANKER_MODEL,
+        MAX_RERANK_DOCUMENTS,
+        LocalReranker,
+    )
+    from app.modules.retrieval.context.evidence import (
+        RERANK_HEADROOM,
+        RERANK_MS_PER_DOCUMENT,
+        rerank_time_budget_s,
+    )
 
     local = LocalReranker()  # the shipped default threads
     cpu = STARTING_BUDGETS["cpu"]

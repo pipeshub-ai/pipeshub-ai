@@ -3,14 +3,19 @@ process may use (its affinity mask and cgroup cpu.max quota)."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 import app.services.resource_governor.probe as probe
 from app.modules.reranker.local_model import LocalReranker
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 @pytest.fixture
-def usable_cpus(monkeypatch):
+def usable_cpus(monkeypatch: pytest.MonkeyPatch) -> Callable[[int, float | None], None]:
     def _set(affinity: int, quota: float | None = None) -> None:
         monkeypatch.setattr(probe.os, "sched_getaffinity", lambda _pid: set(range(affinity)), raising=False)
         monkeypatch.setattr(probe, "_cgroup_v2_cpu_quota", lambda: quota)
