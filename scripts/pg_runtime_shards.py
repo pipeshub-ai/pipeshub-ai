@@ -27,7 +27,7 @@ a case with no measured time is slow). It also writes the refreshed per-test tim
 To refresh the committed times (do it when `report` or `check` asks, or every few weeks; the artifact is kept 90 days):
   1. Take the `pg-runtime-durations` artifact of three or more green runs of pg-runtime.yml on main or pull requests
      (`gh run download <run> -n pg-runtime-durations -D run-<n>`). Each holds the PostgreSQL 17 legs' median seconds per case.
-  2. python3 scripts/pg_runtime_shards.py median --source "pg-runtime runs <ids>" run-1/durations.json run-2/durations.json ...
+  2. python3 scripts/pg_runtime_shards.py median --source "pg-runtime runs <ids>" run-1/durations.json run-2/durations.json ... \\
        > scripts/pg_runtime_shard_durations.json
      The median over runs keeps one slow runner out of the file; the plan then sets the budget against the slowest runner by RUNNER_SPREAD.
   3. python3 scripts/pg_runtime_shards.py check, then python3 -m unittest discover -s scripts -p 'test_pg_runtime_shards.py'.
@@ -187,7 +187,7 @@ def problems(ids: list[str], durations: dict[str, float], shards: int = SHARDS) 
     new = [i for i in ids if i not in durations]
     if new:
         measured_ids = [i for i in ids if i in durations]
-        room = sum(max(0.0, BUDGET_SECONDS - t) for t in predicted(measured_ids, durations, shards).values()) if measured_ids else 0.0
+        room = sum(max(0.0, BUDGET_SECONDS - t) for t in predicted(measured_ids, durations, shards).values())
         worst = len(new) * UNMEASURED_WORST_SECONDS
         files = Counter(_file(i) for i in new)
         if worst > room:
@@ -317,10 +317,12 @@ def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tu
     table, found = [], []
     for name, measured in sorted(runs.items()):
         speed = runner_speed(measured, reference)
-        total = sum(measured.values()) + SHARD_EXTRA_SECONDS.get(int(name.rpartition("-")[2]), 0)
-        table.append(f"{name:12} {total / 60:6.1f} min measured, runner {speed:.2f}x, {total / speed / 60:6.1f} min at the committed speed")
-        if total / speed > BUDGET_SECONDS * MAX_MEASURED_OVER_BUDGET:
-            found.append(f"{name}: {total / speed / 60:.1f} min of tests at the committed speed, over the {BUDGET_SECONDS / 60:.1f} min budget")
+        raw = sum(measured.values())
+        # the other suites of shard 2 are a committed allowance, not a measurement of this runner: they are added after the speed is applied
+        normalised = raw / speed + SHARD_EXTRA_SECONDS.get(int(name.rpartition("-")[2]), 0)
+        table.append(f"{name:12} {raw / 60:6.1f} min of folder cases measured, runner {speed:.2f}x, {normalised / 60:6.1f} min at the committed speed")
+        if normalised > BUDGET_SECONDS * MAX_MEASURED_OVER_BUDGET:
+            found.append(f"{name}: {normalised / 60:.1f} min of tests at the committed speed, over the {BUDGET_SECONDS / 60:.1f} min budget")
     return found, table
 
 

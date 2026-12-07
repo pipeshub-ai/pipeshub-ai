@@ -4,6 +4,8 @@ Run: python3 -m unittest discover -s scripts -p 'test_pg_runtime_shards.py'
 The collection check against the real suite runs in CI (the `shards` job): python3 scripts/pg_runtime_shards.py check --collect
 """
 
+import contextlib
+import io
 import os
 import random
 import subprocess
@@ -87,6 +89,18 @@ class PlanTest(unittest.TestCase):
             for i, k in owner.items():
                 load[k] += actual[i]
             self.assertLess(max(load.values()), shards.BUDGET_SECONDS, f"{count} x {each}: on the real times {max(load.values()) / 60:.1f} min")
+
+    def test_one_new_case_and_nothing_measured_fits(self) -> None:
+        self.assertEqual(shards.problems([f"{G}/test_zz_new.py::test_a"], {}), [])
+
+    def test_the_refresh_command_in_the_docstring_keeps_its_redirection(self) -> None:
+        lines = shards.__doc__.splitlines()
+        i = next(n for n, line in enumerate(lines) if "pg_runtime_shards.py median" in line)
+        command = lines[i].rstrip()
+        while command.endswith("\\"):
+            i += 1
+            command = command[:-1] + lines[i].strip()
+        self.assertIn("> scripts/pg_runtime_shard_durations.json", command)
 
     def test_check_names_new_cases_that_could_not_fit(self) -> None:
         ids, durations = world(4)
@@ -200,16 +214,33 @@ class TimingsTest(unittest.TestCase):
             self.assertEqual(shards.read_collected(Path(tmp)), ids)
             path = Path(tmp) / "ids.txt"
             path.write_text("".join(f"{i}\n" for i in ids))
-            run = subprocess.run([sys.executable, str(shards.HERE / "pg_runtime_shards.py"), "check", "--ids", str(path)], capture_output=True, text=True, check=False)
-            self.assertNotIn("collected twice", run.stderr)
-            self.assertNotIn("Traceback", run.stderr)
+            recorded: list[list[str]] = []
+            real = shards.problems
 
-    def test_shard_two_counts_the_suites_that_run_beside_it(self) -> None:
+            def record(planned: list[str], durations: dict[str, float], *args: object) -> list[str]:
+                recorded.append(list(planned))
+                return []
+
+            shards.problems = record
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(shards._main(["check", "--ids", str(path)]), 0)
+            finally:
+                shards.problems = real
+            self.assertEqual(recorded, [ids], "each line is one node id, spaces kept")
+
+    def test_shard_two_counts_the_suites_that_run_beside_it_at_the_committed_allowance(self) -> None:
         reference = {f"{G}/t.py::t{n}": 10.0 for n in range(30)}
+        extra = shards.SHARD_EXTRA_SECONDS[2]
         measured = {i: 10.0 for i in reference}                                  # 5 min of folder cases
         found, table = shards.report({"17-2": measured, "17-3": measured}, reference)
-        self.assertIn(f"{(300 + shards.SHARD_EXTRA_SECONDS[2]) / 60:6.1f} min measured", [t for t in table if t.startswith("17-2")][0])
-        self.assertIn("   5.0 min measured", [t for t in table if t.startswith("17-3")][0])
+        self.assertIn(f"{(300 + extra) / 60:6.1f} min at the committed speed", [t for t in table if t.startswith("17-2")][0])
+        self.assertIn("   5.0 min at the committed speed", [t for t in table if t.startswith("17-3")][0])
+        # a runner twice as fast: the allowance is not a measurement, so it is not scaled by the speed
+        fast = {i: 5.0 for i in reference}
+        found, table = shards.report({"17-2": fast}, reference)
+        self.assertIn(f"{(300 + extra) / 60:6.1f} min at the committed speed", table[0])
+        self.assertEqual(found, [])
 
     def test_median_over_runs(self) -> None:
         self.assertEqual(shards.median([{"a": 1.0, "b": 5.0}, {"a": 3.0}, {"a": 100.0}]), {"a": 3.0, "b": 5.0})
