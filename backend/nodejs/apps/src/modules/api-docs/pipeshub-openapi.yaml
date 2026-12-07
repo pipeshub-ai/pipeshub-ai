@@ -2260,7 +2260,7 @@ components:
     AiModeState:
       type: object
       additionalProperties: false
-      required: [stored, effective, deploymentFloor, privateModesAvailable, contractVersion, cards, custom]
+      required: [stored, effective, deploymentFloor, privateModesAvailable, contractVersion, cards, custom, docDigest]
       properties:
         stored:
           description: The stored mode, or null when none is stored (or one this version cannot read).
@@ -2319,6 +2319,11 @@ components:
         custom:
           type: boolean
           description: True when overrides are stored, or a Private mode still has a default or role on a model that is not local.
+        docDigest:
+          type: string
+          description: |
+            Opaque name of the stored AI model settings this answer was read from, the same name a preview
+            (`docDigest`) gives them: equal names mean the two reads saw the same settings.
     AiModeRequest:
       description: A mode and the settings it overrides; the settings a mode takes depend on the mode.
       oneOf:

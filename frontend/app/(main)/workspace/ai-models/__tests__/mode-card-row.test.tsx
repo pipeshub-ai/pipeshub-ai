@@ -17,7 +17,20 @@ vi.mock('../api', async (importOriginal) => ({
   AiModeApi: aiModeApi,
 }));
 
+const swr = vi.hoisted(() => ({ revalidated: [] as string[] }));
+vi.mock('@/lib/api/swr-cache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/swr-cache')>();
+  return {
+    ...actual,
+    revalidateSwrNamespace: (ns: Parameters<typeof actual.revalidateSwrNamespace>[0]) => {
+      swr.revalidated.push(ns);
+      actual.revalidateSwrNamespace(ns);
+    },
+  };
+});
+
 import { ModeCardRow } from '../components/ai-mode/mode-card-row';
+import { SWR_NS } from '@/lib/api/swr-cache';
 
 const M = en.workspace.aiModels.aiMode;
 const SPECS = parseOverrideSpecs({
@@ -73,6 +86,7 @@ const SWITCH_ON = {
 
 beforeEach(() => {
   for (const mock of Object.values(aiModeApi)) mock.mockReset();
+  swr.revalidated.length = 0;
   // jsdom has no layout; the drawer's Select measures its trigger.
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
 });
@@ -219,6 +233,26 @@ describe('ModeCardRow with the models the page really loads', () => {
     cleanup();
     renderRow(SWITCH_OFF, { configuredModels: body.models as never });
     expect(screen.getByText('Current mode: Cloud models')).toBeTruthy();
+  });
+
+  it('a save confirmed after a lost stream refreshes every view of the model settings, roles included', async () => {
+    const moves = {
+      diffHash: 'h1',
+      docDigest: 'd1',
+      diff: { roles: [{ role: 'indexing', from: 'k-cloud', to: 'k-local' }], defaults: [], blocked: [], policy: [], unresolved: [] },
+    };
+    aiModeApi.preview
+      .mockResolvedValueOnce(moves)
+      .mockResolvedValue({ diffHash: 'h2', docDigest: 'd2', diff: { roles: [], defaults: [], blocked: [], policy: [], unresolved: [] } });
+    aiModeApi.apply.mockResolvedValue({ kind: 'interrupted', cause: 'dropped', message: null });
+    aiModeApi.getStatus.mockResolvedValue({ ...readAiModeStatus(SWITCH_ON), stored: { mode: 'cpu', overrides: { webSearch: true, agentChatMode: 'quick' }, contractVersion: 1 }, docDigest: 'd2' });
+    renderRow(SWITCH_ON);
+
+    fireEvent.click(within(screen.getByTestId('ai-mode-card-cpu')).getByRole('button', { name: M.use }));
+    fireEvent.click(await screen.findByRole('button', { name: M.dialog.confirm }));
+    await screen.findByText(/Private · CPU is now the AI mode\./);
+    // The stream's end refreshed before the save landed; the confirmation refreshes again, the roles with it.
+    expect(swr.revalidated).toContain(SWR_NS.aiModelConfig);
   });
 
   it('names the models in the diff from that response', async () => {

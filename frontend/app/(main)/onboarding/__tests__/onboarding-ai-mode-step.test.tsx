@@ -99,6 +99,8 @@ describe('OnboardingPage AI mode step', () => {
 
     await waitFor(() => expect(getStatus).toHaveBeenCalled());
     expect(replace).not.toHaveBeenCalled();
+    // The loading screen, not an empty step whose Next and Previous do nothing.
+    expect(screen.queryByTestId('step-tabs')).toBeNull();
     await act(async () => answer(offers(true)));
     expect(await screen.findByTestId('step-ai-mode')).toBeTruthy();
     expect(replace).not.toHaveBeenCalled();

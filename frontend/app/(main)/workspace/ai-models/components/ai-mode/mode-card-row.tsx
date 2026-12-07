@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
+import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { configuredModelNames } from '../../configured-models';
 import {
   isPrivateAiMode,
@@ -231,6 +232,9 @@ export function ModeCardRow({
         modelNames={modelNames}
         onClose={() => setTarget(null)}
         onApplied={(outcome) => {
+          // Every view of the model settings (mode, models, roles): a save confirmed after a lost stream lands after
+          // the refresh the stream's end already asked for.
+          revalidateSwrNamespace(SWR_NS.aiModelConfig);
           onReload();
           onApplied?.(outcome);
         }}

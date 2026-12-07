@@ -111,7 +111,8 @@ export class FakeBackend {
           else setTimeout(answer, reply.delayMs)
         }
         const reply = fn ? fn(call) : { status: 404, body: { detail: 'not stubbed in test' } }
-        if (reply instanceof Promise) void reply.then(send)
+        // A reply that fails still answers, so the request under test never waits forever.
+        if (reply instanceof Promise) void reply.then(send, () => send({ status: 500, body: { detail: 'reply failed' } }))
         else send(reply)
       })
     })
