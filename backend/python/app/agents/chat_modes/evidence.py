@@ -103,36 +103,58 @@ def evidence_text(passages: Iterable[ShownPassage]) -> str:
 
 # --- citations in an answer ---------------------------------------------------------------------------------------
 
-# A markdown link with any target: the target ends at the first ")" that is not inside parentheses.
-_LINK_RE: Final = re.compile(r"\[([^\[\]\n]*)\]\(\s*([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\s*\)")
+# A markdown link or image: link text with one level of nested brackets; a target in angle brackets or one whose
+# parentheses balance, escapes allowed; an optional title. Leading blanks are captured so a link dropped whole
+# leaves no stray space.
+_LINK_RE: Final = re.compile(
+    r"([ \t]*)(!?)\[((?:[^\[\]\n]|\[[^\[\]\n]*\])*)\]"
+    r"\(\s*(<[^<>\n]*>|(?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))*)"
+    r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)"
+)
 _BRACKET_REF_RE: Final = re.compile(r"\[\s*(ref\d+)\s*\]")
 _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
-_BARE_URL_RE: Final = re.compile(r"(?<![(\w])https?://[^\s)\]>]+")
+# Anything a markdown renderer (GFM autolinks included) could turn into a link: any scheme, `www.` and `mailto:`,
+# in any case, with the parentheses or angle brackets around it.
+_BARE_URL_RE: Final = re.compile(
+    r"(?:(\()|(<))?(?P<url>\b(?:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>\"'`\])]*)(?(1)\))(?(2)>)",
+    re.IGNORECASE,
+)
 _LABELS: Final = frozenset({"source", "sources", "src", "ref", "cite", "citation", ""})
+# Link words that are only a citation number say nothing once the link is gone.
+_NUMBER_ONLY_RE: Final = re.compile(r"[\d\s,;.]*")
+_SLOT: Final = "\x00"
 
 
 def accept_turn_citations(text: str, mapper: CitationRefMapper) -> tuple[str, int, int]:
     """``text`` with only citations of this turn's evidence: a link whose target is one of the turn's ids, or one of
-    its block links, stays; any other link keeps its words and loses its target; a bracketed or bare id outside the
-    set and a bare URL outside it are removed. Returns the text and the counts kept and removed."""
+    its block links, stays; any other link keeps its words and loses its target (words that are only a label or a
+    number go too); a bracketed or bare id outside the set and a bare URL outside it are removed. Returns the text
+    and the counts kept and removed."""
     ref_to_url = mapper.ref_to_url
     urls = set(ref_to_url.values())
+    kept_links: list[str] = []
     kept = removed = 0
+
+    def keep(link_text: str) -> str:
+        kept_links.append(link_text)
+        return f"{_SLOT}{len(kept_links) - 1}{_SLOT}"
 
     def link(match: re.Match[str]) -> str:
         nonlocal kept, removed
-        words, target = match.group(1), match.group(2)
+        space, bang, words, target = match.groups()
+        target = target[1:-1].strip() if target.startswith("<") else target
         if target in ref_to_url or target in urls:
             kept += 1
-            return match.group(0)
+            return space + keep(f"{bang}[{words}]({target})")
         removed += 1
-        return "" if words.strip().lower() in _LABELS else words
+        dropped = words.strip().lower() in _LABELS or _NUMBER_ONLY_RE.fullmatch(words)
+        return "" if dropped else space + words
 
     def bracket(match: re.Match[str]) -> str:
         nonlocal kept, removed
         if match.group(1) in ref_to_url:
             kept += 1
-            return f"[source]({match.group(1)})"
+            return keep(f"[source]({match.group(1)})")
         removed += 1
         return ""
 
@@ -145,18 +167,96 @@ def accept_turn_citations(text: str, mapper: CitationRefMapper) -> tuple[str, in
 
     def bare_url(match: re.Match[str]) -> str:
         nonlocal removed
-        if match.group(0) in urls:
+        if match.group("url") in urls:
             return match.group(0)
         removed += 1
         return ""
 
-    text = _LINK_RE.sub(link, text)
+    # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.
+    text = _LINK_RE.sub(link, text.replace(_SLOT, ""))
     text = _BRACKET_REF_RE.sub(bracket, text)
-    # Links are settled; what is left outside them is bare.
-    parts = re.split(r"(\[[^\[\]\n]*\]\([^)\n]*\))", text)
-    for i in range(0, len(parts), 2):
-        parts[i] = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, parts[i]))
-    return "".join(parts), kept, removed
+    text = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, text))
+    text = re.sub(f"{_SLOT}(\\d+){_SLOT}", lambda m: kept_links[int(m.group(1))], text)
+    return text, kept, removed
 
 
-__all__ = ["ShownPassage", "accept_turn_citations", "block_index_of_url", "evidence_text", "passages_from_units", "render_doc"]
+# A streamed answer is sent only up to where nothing later can change it: before a link still open (up to this many
+# characters, past which it is not a link worth waiting for) and before the last word, which may still grow into a
+# URL or an id.
+_STREAM_HOLD_MAX_CHARS: Final = 400
+_LAST_WORD_RE: Final = re.compile(r"\s*\S*\Z")
+
+
+def _close_paren(text: str, start: int) -> int | None:
+    depth = 0
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        elif ch == "\n":
+            return i
+        i += 1
+    return None
+
+
+def _open_link_start(text: str) -> int | None:
+    """Where a markdown link that has not closed yet starts, if one has not."""
+    depth, start, i = 0, 0, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            if depth == 0:
+                start = i - 1 if i and text[i - 1] == "!" else i
+            depth += 1
+        elif ch == "\n":
+            depth = 0
+        elif ch == "]" and depth:
+            depth -= 1
+            if depth == 0:
+                if i + 1 == len(text):
+                    return start
+                if text[i + 1] == "(":
+                    close = _close_paren(text, i + 1)
+                    if close is None:
+                        return start
+                    i = close
+                elif text[i + 1] == "[":
+                    depth = 1
+                    i += 1
+        i += 1
+    return start if depth else None
+
+
+def settled_for_stream(text: str) -> str:
+    """The part of a streamed answer that later text cannot turn into a link or an id: filtering it gives a prefix
+    of what filtering the whole answer gives, so it can be sent as it streams."""
+    end = len(text)
+
+    def held(part: str) -> bool:
+        start = _open_link_start(part)
+        return start is not None and end - start <= _STREAM_HOLD_MAX_CHARS
+
+    while True:
+        if held(text):
+            text = text[: _open_link_start(text)]
+        text = text[: len(text) - len(_LAST_WORD_RE.search(text).group())]
+        # Leaving out the last word can reopen a link that closed inside it.
+        if not held(text):
+            return text
+
+
+__all__ = [
+    "ShownPassage", "accept_turn_citations", "block_index_of_url", "evidence_text", "passages_from_units", "render_doc",
+    "settled_for_stream",
+]

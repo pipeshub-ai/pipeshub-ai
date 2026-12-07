@@ -187,6 +187,8 @@ from app.agents.agent_loop.output_cap_transport import (
 )
 from app.agents.agent_loop.period_summary import period_summary_hint
 from app.agents.agent_loop.private_turn import (
+    MESSAGE_BUDGET_STATE_KEY,
+    private_stream_text,
     seed_private_history,
     shown_record_ids,
     turn_profile,
@@ -1116,7 +1118,12 @@ class PipesHubAgentFactory:
             tool_names=tool_names,
             tool_disclosure=tool_disclosure,
             pinned_toolsets=pinned_toolsets,
-            model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
+            model=ModelSpec(
+                provider=_transport_provider(), model=model_name, context_window=configured_window,
+                # A Private mode's window is its prompt cap plus its answer (`ChatProfile.window`): keep exactly the
+                # answer's share, so the messages get the prompt cap less the system prompt and tools.
+                reserved_output_tokens=chat_profile.budget.max_output_tokens if chat_profile.private else None,
+            ),
             loop=loop,
             max_turns=_DEEP_RESEARCH_MAX_TURNS if context.deep_research else _MAX_TURNS,
         )
@@ -1148,6 +1155,8 @@ class PipesHubAgentFactory:
 
         _mark("f:runtime+compose")
         message_budget = _message_budget_tokens(spec, runtime, goal)
+        if chat_profile.private:
+            context.tool_state[MESSAGE_BUDGET_STATE_KEY] = message_budget
         if not clarifying_questions:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
@@ -1197,7 +1206,10 @@ class PipesHubAgentFactory:
         if context.event_sink is None:
             return None
         if context.protocol == "agui":
-            emitter = AGUIEventEmitter(context.event_sink, thread_id=context.conversation_id or "")
+            emitter = AGUIEventEmitter(
+                context.event_sink, thread_id=context.conversation_id or "",
+                text_filter=lambda text, final: private_stream_text(context, text, final=final),
+            )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector
             return CompositeEmitter([emitter, collector])
@@ -1385,6 +1397,7 @@ def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) ->
     prompt_tokens = count_text_tokens(build_system_prompt(spec, runtime, goal)) + count_schema_tokens(schemas)
     return ContextBudget.for_model(
         spec.model.model, context_window=spec.model.context_window, reserved_prompt_tokens=prompt_tokens,
+        reserved_output_tokens=spec.model.reserved_output_tokens,
     ).effective_max_tokens
 
 

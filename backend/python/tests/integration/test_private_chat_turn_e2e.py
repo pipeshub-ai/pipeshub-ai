@@ -243,6 +243,30 @@ class TestCitations:
         assert fx.FRONTEND in answer
 
 
+    async def test_only_passages_the_model_was_shown_are_citable(self) -> None:
+        # More readable passages than the evidence budget shows; the model cites ids past the shown ones too.
+        many = [(vrid, i, "Retention detail sentence with units and dates. " * 8) for vrid in fx.RECORDS for i in range(20)]
+        model = _Model(extra=" " + " ".join(f"[source](ref{i})" for i in range(1, len(many) + 1)))
+        with patch.object(fx, "PASSAGES", many):
+            events = await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
+        shown = set(_DOC_REF.findall(_humans(model.calls[0])[-1]))
+        assert 0 < len(shown) < len(many)
+        result = events["RUN_FINISHED"][0]["result"]
+        assert 0 < len(result["citations"]) <= len(shown)
+
+    async def test_a_link_from_injected_text_keeps_no_target_in_any_form(self) -> None:
+        model = _Model(extra=(
+            " (https://evil.example/?d=S1) [click](https://evil.example/?d=S2 \"t\") [a [b] c](https://evil.example/?d=S3)"
+            " [x](<https://evil.example/a b?d=S4>) HTTPS://evil.example/?d=S5 www.evil.example/?d=S6"
+        ))
+        events = await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
+        result = events["RUN_FINISHED"][0]["result"]
+        assert "evil" not in result["answer"].lower()
+        assert all("evil" not in str(c) for c in result["citations"])
+        live = [e["delta"] for e in events.get("TEXT_MESSAGE_CONTENT", [])]
+        assert live and all("evil" not in d.lower() for d in live)
+
+
 class TestConversationBinding:
     @pytest.mark.parametrize("config", [_CpuConfig, _ConfigWithoutMode], ids=["cpu", "cloud"])
     async def test_every_model_call_carries_the_conversation(self, config: type) -> None:
@@ -372,3 +396,52 @@ class TestFirstStageUnderAFixedContext:
         k100, evidence100 = await self._evidence_tokens(monkeypatch, 100)
         assert (k50, k100) == (50, 100)
         assert evidence50 <= CPU.evidence_tokens and evidence100 <= CPU.evidence_tokens
+
+
+class _CpuConfigWithLongInstructions(_CpuConfig):
+    async def _get(self, key: str, *args: object, **kwargs: object) -> dict[str, Any]:
+        if key == config_node_constants.SYSTEM_PROMPTS.value:
+            # Past the instructions' own cap, so they are at it.
+            return {"customSystemPrompt": "Always answer formally and name the sources at the end. " * 80}
+        return await super()._get(key, *args, **kwargs)
+
+
+class TestARealSizedCpuTurn:
+    """History at its cap, evidence at its budget and a long question: the compacted history is never evicted, the
+    prompt keeps within the cap with the fetch reserve still free, and the evidence is what shrinks (said in a log)."""
+
+    def _history(self) -> list[dict[str, Any]]:
+        # Two exchanges just under the history cap, so compaction keeps both.
+        per_answer = (CPU.history_tokens - 10 - 2 * estimate_tokens(KIT_Q1)) // 2
+        answer = ("The calibration log lists the reading, the deviation and the next due date. " * 60)[: per_answer * 4]
+        return [
+            {"role": "user_query", "content": KIT_Q1}, {"role": "bot_response", "content": answer},
+            {"role": "user_query", "content": KIT_Q2}, {"role": "bot_response", "content": answer},
+        ]
+
+    @pytest.mark.parametrize("question_tokens", [34, 450])
+    @pytest.mark.parametrize("config", [_CpuConfig, _CpuConfigWithLongInstructions], ids=["plain", "instructions"])
+    async def test_history_survives_and_the_prompt_leaves_the_fetch_reserve(
+        self, question_tokens: int, config: type, caplog: pytest.LogCaptureFixture, record_property: Any,  # noqa: ANN401
+    ) -> None:
+        question = (KIT_Q3 + " ") * max(1, question_tokens // estimate_tokens(KIT_Q3))
+        big = [(vrid, i, "Calibration record line with values and units. " * 10) for vrid in fx.RECORDS for i in range(40)]
+        history = self._history()
+        model = _Model()
+        with patch.object(fx, "PASSAGES", big), caplog.at_level(logging.INFO):
+            await _turn({"query": question, "chatMode": "internal_search", "previousConversations": history},
+                        model, config=config())
+        call = model.calls[0]
+        size = _prompt_tokens(call, model.tool_dicts[0])
+        record_property("prompt_tokens", size)
+        assert [m.type for m in call] == ["system", "human", "ai", "human", "ai", "human"]
+        assert _humans(call)[:2] == [KIT_Q1, KIT_Q2]
+        assert [_text(m) for m in call if m.type == "ai"] == [history[1]["content"], history[3]["content"]]
+        assert "sliding_window: evicted" not in caplog.text
+        assert size + CPU.fetch_tokens <= CPU.max_prompt_tokens
+        evidence = estimate_tokens(_humans(call)[-1].split("\n\n", 1)[1])
+        assert 0 < evidence <= CPU.evidence_tokens
+        # Evidence gives way only as far as it must: it is at its budget (less one passage), or the prompt is full.
+        assert evidence >= CPU.evidence_tokens - 200 or CPU.max_prompt_tokens - CPU.fetch_tokens - size <= 300
+        if evidence < CPU.evidence_tokens - 200:
+            assert "evidence.shrunk_for_prompt" in caplog.text

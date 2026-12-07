@@ -86,9 +86,10 @@ def private_history_messages(
 ) -> list[Message]:
     turns = _turns(previous_conversations)
     messages: list[Message] = []
+    # Pinned: this compaction is the only rule that removes an earlier turn, so no per-call context layer may.
     for turn in turns[kept_from(turns, history_tokens, history_low_tokens):]:
-        messages.append(UserMessage(content=turn.question))
-        messages.append(AssistantMessage(content=turn.answer))
+        messages.append(UserMessage(content=turn.question, pinned=True))
+        messages.append(AssistantMessage(content=turn.answer, pinned=True))
     return messages
 
 

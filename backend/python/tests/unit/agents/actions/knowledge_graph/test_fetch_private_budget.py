@@ -1,5 +1,6 @@
-"""`knowledgegraph__fetch_record` in a Private mode: the most relevant parts of a record within the tokens the
-turn's evidence has left, what was cut said in one fixed line, through the same access path as today."""
+"""`knowledgegraph__fetch_record` in a Private mode: the most relevant parts of a record within the turn's fetch
+reserve (its own, apart from the prefetched evidence), what was cut said in one fixed line, through the same access
+path as today."""
 
 from __future__ import annotations
 
@@ -59,15 +60,17 @@ class TestWithinTheTurnsBudget:
         assert estimate_tokens(text) <= CPU.fetch_tokens
         assert {350, 360, 370} & _shown(text, "b")
 
-    async def test_the_turns_evidence_already_shown_leaves_less(self) -> None:
-        context = _private_context(retrieval_service=_hits("b", [350]))
-        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage("ref1", "Doc", "x", CPU.evidence_tokens - 300)]
-        text = await _fetch(context, [_text_record("b", 400, 400)])
-        assert estimate_tokens(text) <= 300
-
-    async def test_with_no_room_left_nothing_of_the_record_is_sent(self) -> None:
-        context = _private_context(retrieval_service=_hits("b", [350]))
+    async def test_a_prefetch_that_filled_the_evidence_budget_leaves_the_fetch_its_own_reserve(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350, 360, 370]))
         context.tool_state[SHOWN_STATE_KEY] = [ShownPassage("ref1", "Doc", "x", CPU.evidence_tokens)]
+        text = await _fetch(context, [_text_record("b", 400, 400)])
+        assert "No room is left in this turn" not in text
+        assert CPU.fetch_tokens * 0.6 <= estimate_tokens(text) <= CPU.fetch_tokens
+        assert {350, 360, 370} & _shown(text, "b")
+
+    async def test_with_the_reserve_spent_nothing_of_the_record_is_sent(self) -> None:
+        context = _private_context(retrieval_service=_hits("b", [350]))
+        context.tool_state[FETCH_SPENT_STATE_KEY] = CPU.fetch_tokens
         text = await _fetch(context, [_text_record("b", 400, 400)])
         assert _shown(text, "b") == set()
         assert "No room is left in this turn" in text
@@ -77,7 +80,7 @@ class TestWithinTheTurnsBudget:
         await _fetch(context, [_text_record("b", 400, 400)])
         spent = context.tool_state[FETCH_SPENT_STATE_KEY]
         assert 0 < spent <= CPU.fetch_tokens
-        context.tool_state[SHOWN_STATE_KEY] = [ShownPassage("ref1", "Doc", "x", CPU.evidence_tokens - spent - 50)]
+        context.tool_state[FETCH_SPENT_STATE_KEY] = CPU.fetch_tokens - 50
         assert "No room is left in this turn" in await _fetch(context, [_text_record("c", 400, 400)])
 
 

@@ -111,6 +111,19 @@ class TestCompactionWithLowWater:
         assert _texts(first) == _texts(private_history_messages(rows, history_tokens=1200, history_low_tokens=400))
 
 
+    def test_exactly_at_the_cap_nothing_is_dropped_and_one_token_over_the_cut_fires(self) -> None:
+        from app.agents.chat_modes.private_history import _turns
+
+        turns = _turns(self._rows(4))
+        total = sum(t.tokens for t in turns)
+        assert kept_from(turns, total, 400) == 0
+        assert kept_from(turns, total - 1, 400) > 0
+
+    def test_the_replayed_turns_are_pinned_so_no_context_layer_drops_or_shortens_them(self) -> None:
+        messages = private_history_messages(self._rows(3), history_tokens=10_000, history_low_tokens=400)
+        assert messages and all(m.pinned for m in messages)
+
+
 class TestCacheGateShape:
     def test_at_most_one_turn_in_three_is_a_compaction_turn(self) -> None:
         from app.agents.chat_modes.private_history import _turns

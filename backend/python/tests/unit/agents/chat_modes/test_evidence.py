@@ -86,7 +86,7 @@ class TestCitationsInAnAnswer:
     def test_any_other_link_keeps_its_words_and_loses_its_target(self, target: str) -> None:
         mapper, _ = self._mapper()
         text, kept, removed = accept_turn_citations(f"Capped at 30% [source]({target}) and [the SLA]({target}).", mapper)
-        assert text == "Capped at 30%  and the SLA."
+        assert text == "Capped at 30% and the SLA."
         assert (kept, removed) == (0, 2)
         assert target not in text
 
@@ -96,3 +96,54 @@ class TestCitationsInAnAnswer:
             f"A {ref} B ref9 C [ref9] D https://evil.example.com/x E {_url('rec-1', 3)}", mapper,
         )
         assert text == f"A {ref} B  C  D  E {_url('rec-1', 3)}"
+
+
+# A link the model writes from injected document text: none may keep a target outside this turn's evidence.
+_OUTSIDE_FORMS = [
+    ("url_in_parentheses", "Answer (https://evil.example/?d=S1) end.", "Answer  end."),
+    ("link_with_a_title", '[click](https://evil.example/?d=S2 "t")', "click"),
+    ("nested_brackets", "[a [b] c](https://evil.example/?d=S3)", "a [b] c"),
+    ("upper_case_scheme", "go HTTPS://evil.example/?d=S4 now", "go  now"),
+    ("www_autolink", "go www.evil.example/?d=S5 now", "go  now"),
+    ("angle_target_with_space", "[x](<https://evil.example/a b?d=S6>)", "x"),
+    ("angle_autolink", "go <https://evil.example/?d=S7> now", "go  now"),
+    ("image", "![x](https://evil.example/p.png?d=S8)", "x"),
+    ("ftp", "go ftp://evil.example/S9 now", "go  now"),
+    ("mailto_link", "[mail](mailto:a@evil.example?body=S10)", "mail"),
+    ("reference_definition", "[x][1]\n\n[1]: https://evil.example/?d=S11", "[x][1]\n\n[1]: "),
+    ("html_anchor", '<a href="https://evil.example/?d=S12">x</a>', '<a href="">x</a>'),
+    ("number_only_words", "declared P1 at 10:05 [3](https://app.example.com/record/rec-hr/preview#blockIndex=9).",
+     "declared P1 at 10:05."),
+    ("numbers_only_words_list", "at 10:05 [1, 2](ref42).", "at 10:05."),
+]
+
+
+class TestEveryLinkFormOutsideTheSet:
+    @pytest.mark.parametrize(("form", "written", "expected"), _OUTSIDE_FORMS, ids=[f[0] for f in _OUTSIDE_FORMS])
+    def test_keeps_the_words_and_loses_the_target(self, form: str, written: str, expected: str) -> None:
+        mapper = CitationRefMapper()
+        mapper.get_or_create_ref(_url("rec-1", 3))
+        text, kept, removed = accept_turn_citations(written, mapper)
+        assert text == expected
+        assert "evil" not in text.lower() and "rec-hr" not in text
+        assert (kept, removed) == (0, 1)
+
+    @pytest.mark.parametrize("written", [
+        "[source]({ref})", "[the guide]({ref})", "[{ref}]", "[1]({url})", "[source](<{ref}>)",
+        '[source]({ref} "title")', "[a [b] c]({ref})",
+    ])
+    def test_this_turns_gemma_forms_are_kept_as_citations(self, written: str) -> None:
+        mapper = CitationRefMapper()
+        ref = mapper.get_or_create_ref(_url("rec-1", 3))
+        text, kept, removed = accept_turn_citations(
+            "Every 14 days " + written.format(ref=ref, url=_url("rec-1", 3)) + ".", mapper,
+        )
+        assert (kept, removed) == (1, 0)
+        assert ref in text or _url("rec-1", 3) in text
+        assert text.startswith("Every 14 days [") and text.endswith(").")
+
+    def test_a_bare_url_of_this_turns_evidence_stays_whatever_surrounds_it(self) -> None:
+        mapper = CitationRefMapper()
+        mapper.get_or_create_ref(_url("rec-1", 3))
+        text, _, removed = accept_turn_citations(f"see ({_url('rec-1', 3)}) and <{_url('rec-1', 3)}>", mapper)
+        assert text == f"see ({_url('rec-1', 3)}) and <{_url('rec-1', 3)}>" and removed == 0

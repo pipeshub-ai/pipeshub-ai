@@ -241,8 +241,12 @@ class TerminalAnswerStreamer:
 
     async def _emit_state_delta(self, chunk: str = "", *, discarded: bool = False) -> None:
         self._stale_on_screen = False
+        from app.agents.agent_loop.private_turn import private_stream_text
+
+        # A Private mode shows only this turn's citations here too, before the numbering would take any https link.
         normalized, citations, confidence = resolve_streamed_answer(
-            self._buffer, self._collector, ref_to_url=self._ref_to_url, web_records=self._web_records,
+            private_stream_text(self._context, self._buffer, final=True), self._collector,
+            ref_to_url=self._ref_to_url, web_records=self._web_records,
         )
         for evt in self._context.formatter.answer_delta(
             self._context, chunk=chunk, accumulated=normalized, citations=citations,

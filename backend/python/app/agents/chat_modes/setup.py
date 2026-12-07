@@ -695,7 +695,7 @@ def _apply_private_prefetch(
     """A Private-mode prefetch: the passages go into the person's message, within the evidence budget, each under
     its citation id (`evidence.passages_from_units`), so the system prompt stays the same bytes every turn. Their
     ids are the only ones the answer may cite. A search that failed or was cut says so in the same message."""
-    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY, evidence_share
     from app.modules.agents.qna.chat_state import remember_shown_results
 
     notes: list[str] = []
@@ -711,7 +711,7 @@ def _apply_private_prefetch(
         passages = passages_from_units(
             prefetch_result.ranked_results or prefetch_result.final_results,
             prefetch_result.virtual_record_id_to_result, mapper,
-            max_tokens=turn_profile(context).budget.evidence_tokens,
+            max_tokens=evidence_share(context, goal.request_text()),
         )
         context.tool_state["final_results"] = [
             *context.tool_state.get("final_results", []), *prefetch_result.final_results,
