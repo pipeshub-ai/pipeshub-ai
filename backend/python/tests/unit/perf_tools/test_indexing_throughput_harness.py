@@ -234,6 +234,78 @@ def test_search_gate_reports_a_throttled_query() -> None:
 def _verdict(reasons: list[str]) -> dict:
     return {"verdict": "FAIL" if reasons else "PASS", "reasons": reasons, "numbers": {}}
 
+# The entries the rows had before the limiter: kept here so the expected-fail machinery stays tested after every row passes.
+BEFORE_THE_LIMITER = {
+    "expected_fail_before_limiter": {
+        "a_fast-r4": {
+            "any_of": [
+                "throttled",
+                "failed_records"
+            ],
+            "allowed": [
+                "throttled",
+                "failed_records",
+                "under_target"
+            ]
+        },
+        "a_fast-r16": {
+            "any_of": [
+                "throttled",
+                "failed_records"
+            ],
+            "allowed": [
+                "throttled",
+                "failed_records",
+                "under_target"
+            ]
+        },
+        "run4-p1": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        },
+        "run4-p4": {
+            "any_of": [
+                "under_target",
+                "throttled"
+            ],
+            "allowed": [
+                "under_target",
+                "throttled",
+                "failed_records"
+            ]
+        },
+        "a_slow-r1": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        },
+        "t1e": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        },
+        "t1f": {
+            "any_of": [
+                "under_target"
+            ],
+            "allowed": [
+                "under_target"
+            ]
+        }
+    },
+    "expected_fail_note": "any_of: the reason codes a row is expected to give, and at least one of them must appear. allowed: every code the row may give today. allowed is wider than any_of for two rows because a first run showed it: a_fast-* can also read under_target (a_fast-r4 gave 72% of the limit with 75% of requests answered 429), and run4-p4 can also lose a record (failed_records). A code outside allowed fails the row, so a new kind of failure is still caught."
+}
+
 
 def _check_expected_rows(expected: dict) -> None:
     """Only throughput rows may be listed (a promoted row is removed from the list and stays in ``T1_IDS``)."""
@@ -253,18 +325,19 @@ def _check_widened(b: dict) -> None:
 
 
 def test_expected_fail_rows_are_the_t1_rows_still_listed() -> None:
-    _check_expected_rows(gates.budgets()["expected_fail_before_limiter"])
+    _check_expected_rows(BEFORE_THE_LIMITER["expected_fail_before_limiter"])
+    assert gates.budgets()["expected_fail_before_limiter"] == {}, "every throughput row is a required PASS now"
 
 
 def test_widened_allowed_sets_are_the_documented_ones() -> None:
-    _check_widened(gates.budgets())
+    _check_widened({**gates.budgets(), **BEFORE_THE_LIMITER})
 
 
 def test_promoting_a_row_keeps_the_suite_green() -> None:
     """Deleting a row's entry (the README's step when a row starts to pass) must not break the structural checks."""
     import copy
 
-    b = copy.deepcopy(gates.budgets())
+    b = copy.deepcopy(BEFORE_THE_LIMITER)
     del b["expected_fail_before_limiter"]["a_fast-r4"]
     del b["expected_fail_before_limiter"]["run4-p4"]
     _check_expected_rows(b["expected_fail_before_limiter"])
@@ -273,15 +346,13 @@ def test_promoting_a_row_keeps_the_suite_green() -> None:
 
 def test_a_window_reason_outside_the_allowed_set_fails_an_expected_fail_row() -> None:
     """``run4-p4`` may not give ``over_limit_60s``: the window gate's reasons are judged against the same allowed set."""
-    assert not gates.check_expected_fail("run4-p4", _verdict(["under_target"]), window=_verdict([]))
-    problems = gates.check_expected_fail("run4-p4", _verdict(["under_target"]), window=_verdict(["over_limit_60s"]))
+    assert not gates.check_expected_fail("run4-p4", _verdict(["under_target"]), BEFORE_THE_LIMITER, window=_verdict([]))
+    problems = gates.check_expected_fail("run4-p4", _verdict(["under_target"]), BEFORE_THE_LIMITER, window=_verdict(["over_limit_60s"]))
     assert problems and "window gate" in problems[0], problems
 
 
 def test_a_t1_row_that_passes_fails_the_expected_fail_check() -> None:
-    if "a_fast-r4" not in gates.budgets()["expected_fail_before_limiter"]:
-        pytest.skip("a_fast-r4 was promoted to a required PASS")
-    problems = gates.check_expected_fail("a_fast-r4", _verdict([]))
+    problems = gates.check_expected_fail("a_fast-r4", _verdict([]), BEFORE_THE_LIMITER)
     assert problems and problems[0].startswith("unexpected_pass"), problems
 
 
@@ -298,9 +369,7 @@ def test_a_t1_row_that_passes_fails_the_expected_fail_check() -> None:
     ("t1e", ["failed_records"], False),
 ])
 def test_expected_fail_reason_codes(case: str, reasons: list[str], ok: bool) -> None:
-    if case not in gates.budgets()["expected_fail_before_limiter"]:
-        pytest.skip(f"{case} was promoted to a required PASS")
-    assert (not gates.check_expected_fail(case, _verdict(reasons))) is ok
+    assert (not gates.check_expected_fail(case, _verdict(reasons), BEFORE_THE_LIMITER)) is ok
 
 
 # --------------------------------------------------------------------------------------------------------------------

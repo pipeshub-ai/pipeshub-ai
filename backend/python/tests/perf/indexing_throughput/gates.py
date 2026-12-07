@@ -61,7 +61,8 @@ def evaluate_t1(row: dict[str, Any], b: dict[str, Any] | None = None) -> dict[st
     pct = 100 * max(rpm / row["rpm"], tpm / row["tpm"])
     rate_429 = 100 * w["limited_requests"] / w["offered_requests"] if w["offered_requests"] else 0.0
     reasons: list[str] = []
-    if pct < t1["min_pct_of_limit"]:
+    floor = t1.get("min_pct_by_case", {}).get(row.get("case"), t1["min_pct_of_limit"])
+    if pct < floor:
         reasons.append("under_target")
     if rate_429 >= t1["max_429_pct"]:
         reasons.append("throttled")

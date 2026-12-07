@@ -89,6 +89,21 @@ def test_control_without_a_rate_limit(case: str, tmp_path: Path) -> None:
     assert row["offered_requests"] > 0 and row["records_failed"] == 0, f"{case}: the control run failed {row['failure_reasons']}"
 
 
+@pytest.mark.timeout(3000)
+@pytest.mark.parametrize("case", [c for c in CONTROL_IDS if c != "t1f"])
+def test_few_records_row_reaches_the_share_of_its_control(case: str, tmp_path: Path) -> None:
+    """The real gate of the rows whose process holds one or two records (the floors in ``budgets.json`` only guard against a
+    regression): with a limit the row reaches at least 85% of what the same process supplies with no limit and a provider that
+    enforces nothing, both read as tokens a minute over the row's nominal tokens a minute."""
+    sc = SCENARIOS[case]
+    limited = driver.run_scenario(case, sc, DURATION, seed=SEED, work_dir=tmp_path / "limited")
+    control = driver.run_scenario(f"control-{case}", scaled(sc, unlimited_provider=True), DURATION, seed=SEED, work_dir=tmp_path / "control")
+    got = gates.evaluate_t1(limited)["numbers"]["achieved_tpm"]
+    ceiling = gates.evaluate_t1(control)["numbers"]["achieved_tpm"]
+    _emit(_out(tmp_path), limited, relative_to_control=round(100.0 * got / max(1, ceiling), 1), control_tpm=ceiling)
+    assert got >= 0.85 * ceiling, f"{case}: {got} tokens a minute with the limit, {ceiling} without one"
+
+
 @pytest.mark.timeout(1500)
 def test_search_headroom(tmp_path: Path) -> None:
     """Search-headroom scenario ``rpm_search``: indexing at the RPM limit plus queries at 25% of it, on the same key.
