@@ -9,6 +9,7 @@ import { AiModeApi, AiModeRefusalError } from '../../api';
 import {
   isAiModeDiffEmpty,
   type AiModeApplyOutcome,
+  type AiModeDiff,
   type AiModeOverrides,
   type AiModePreview,
   type AiModeProgress,
@@ -35,6 +36,9 @@ export const AI_MODE_RECHECK_TIMEOUT_MS = 180_000;
 type Recheck = { kind: 'saved' } | { kind: 'notSaved'; mode: string } | { kind: 'pending' };
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Whether a diff moves a role or a default: the part a save stores beside the mode. */
+const movesModels = (diff: AiModeDiff) => diff.roles.length > 0 || diff.defaults.length > 0;
 
 /** Same keys and values, whatever the key order. */
 function sameOverrides(a: AiModeOverrides, b: AiModeOverrides): boolean {
@@ -87,10 +91,11 @@ export function ModeDiffDialog({
   const [result, setResult] = useState<Extract<AiModeApplyOutcome, { kind: 'done' }> | null>(null);
   /** Set only with evidence: the document moved past the one the save was pinned to. */
   const [notSavedMode, setNotSavedMode] = useState<string | null>(null);
-  /** The digest of the document the confirmed preview was computed on; the save is pinned to it. */
-  const [confirmedDigest, setConfirmedDigest] = useState('');
+  /** The confirmed preview: the save is pinned to its document digest and makes its moves. */
+  const [confirmed, setConfirmed] = useState<AiModePreview | null>(null);
   const previewCall = useRef(0);
   const checkCall = useRef(0);
+  const mounted = useRef(true);
 
   const runPreview = useCallback(async () => {
     const call = ++previewCall.current;
@@ -122,6 +127,16 @@ export function ModeDiffDialog({
     void runPreview();
   }, [open, runPreview]);
 
+  // Leaving the page while a save is checked stops the checks (closing does it through `!open`).
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      previewCall.current += 1;
+      checkCall.current += 1;
+    };
+  }, []);
+
   const isTarget = useCallback(
     (status: AiModeStatus | null) =>
       !!status?.stored && status.stored.mode === mode && sameOverrides(status.stored.overrides ?? {}, overrides),
@@ -129,36 +144,44 @@ export function ModeDiffDialog({
   );
 
   /**
-   * One look at what is stored. Saved: the stored mode is the request. Not saved: the document is
-   * no longer the one the save was pinned to (its compare-and-set can never land) and it does not
-   * hold the request. Anything else, including a failed read, is not known yet: the server keeps
-   * working after the client leaves, so the save may still land.
+   * One look at what is stored. Saved: the stored mode is the request and, when the confirmed preview
+   * moved roles or defaults, a fresh preview has none left to move (the mode alone may have been
+   * stored before this save). Not saved: the document is no longer the one the save was pinned to
+   * (its compare-and-set can never land) and it does not hold the request. Anything else, including
+   * a failed read, is not known yet: the server keeps working after the client leaves, so the save
+   * may still land.
    */
   const recheck = useCallback(
-    async (pinnedDigest: string): Promise<Recheck> => {
+    async (pinned: AiModePreview | null): Promise<Recheck> => {
+      const pinnedDigest = pinned?.docDigest ?? '';
+      const needsMoves = !!pinned && movesModels(pinned.diff);
+      const landed = (status: AiModeStatus | null, now: AiModePreview | null) =>
+        isTarget(status) && (!needsMoves || (!!now && !movesModels(now.diff)));
       const status = await AiModeApi.getStatus().catch(() => null);
-      if (isTarget(status)) return { kind: 'saved' };
-      if (!pinnedDigest) return { kind: 'pending' };
+      if (landed(status, null)) return { kind: 'saved' };
+      if (!pinnedDigest && !isTarget(status)) return { kind: 'pending' };
       const now = await AiModeApi.preview({ mode, overrides, contractVersion }).catch(() => null);
-      if (!now?.docDigest || now.docDigest === pinnedDigest) return { kind: 'pending' };
+      if (landed(status, now)) return { kind: 'saved' };
+      if (!pinnedDigest || !now?.docDigest || now.docDigest === pinnedDigest) return { kind: 'pending' };
       // The save may have landed between the two reads: read the mode again before saying no.
       const after = await AiModeApi.getStatus().catch(() => null);
-      if (isTarget(after)) return { kind: 'saved' };
-      if (!after) return { kind: 'pending' };
+      if (landed(after, now)) return { kind: 'saved' };
+      if (!after || isTarget(after)) return { kind: 'pending' };
       return { kind: 'notSaved', mode: after.effective.mode };
     },
     [isTarget, mode, overrides, contractVersion],
   );
 
   const settle = useCallback(
-    async (pinnedDigest: string) => {
+    async (pinned: AiModePreview | null) => {
+      if (!mounted.current) return;
       const call = ++checkCall.current;
       setPhase('checking');
       setNotSavedMode(null);
       setRefusal(null);
       const deadline = Date.now() + AI_MODE_RECHECK_TIMEOUT_MS;
       for (;;) {
-        const verdict = await recheck(pinnedDigest);
+        const verdict = await recheck(pinned);
         if (call !== checkCall.current) return;
         if (verdict.kind === 'saved') {
           const saved = { kind: 'done', changed: true, mode, reconciled: true } as const;
@@ -196,15 +219,16 @@ export function ModeDiffDialog({
 
   const confirm = async () => {
     if (!preview) return;
-    const confirmed = preview;
-    setConfirmedDigest(confirmed.docDigest);
+    const confirmedNow = preview;
+    setConfirmed(confirmedNow);
     setPhase('applying');
     setNotice(null);
     setProgress(null);
     const outcome = await AiModeApi.apply(
-      { mode, overrides, contractVersion, confirmDiffHash: confirmed.diffHash },
+      { mode, overrides, contractVersion, confirmDiffHash: confirmedNow.diffHash },
       { onProgress: setProgress },
     );
+    if (!mounted.current) return;
     if (outcome.kind === 'done') {
       setResult(outcome);
       setPhase('done');
@@ -220,7 +244,7 @@ export function ModeDiffDialog({
     }
     if (outcome.kind === 'interrupted') {
       // The stream went quiet or dropped before it said how the job ended: find out from what is stored.
-      await settle(confirmed.docDigest);
+      await settle(confirmedNow);
       return;
     }
     setRefusal(outcome.refusal);
@@ -397,7 +421,7 @@ export function ModeDiffDialog({
                   {t('workspace.aiModels.aiMode.dialog.close')}
                 </Button>
                 {phase === 'unknown' ? (
-                  <Button type="button" onClick={() => void settle(confirmedDigest)}>
+                  <Button type="button" onClick={() => void settle(confirmed)}>
                     {t('workspace.aiModels.aiMode.dialog.checkAgain')}
                   </Button>
                 ) : null}
