@@ -45,6 +45,11 @@ import {
 } from '../container/controller-factories';
 import { OrgController } from '../controller/org.controller';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  isAdminRole,
+  requireSessionAuth,
+  requireSessionAuthForFields,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 
@@ -57,6 +62,10 @@ const UserIdValidationSchema = z.object({
   query: z.object({}),
   params: UserIdUrlParams,
   headers: z.object({}),
+});
+// `deleteData=true`: what only the person could reach is deleted at the purge instead of handed to an admin.
+const DeleteUserValidationSchema = UserIdValidationSchema.extend({
+  query: z.object({ deleteData: z.enum(['true', 'false']).optional() }),
 });
 const MultipleUserBody = z.object({
   userIds: z
@@ -134,6 +143,15 @@ const bulkInviteBody = z.object({
     .min(1, 'emails are required'),
   groupIds: z.array(z.string()).optional(),
   role: z.enum(['admin', 'member']).optional(),
+});
+
+const bulkInviteCheckValidationSchema = z.object({
+  body: z.object({
+    emails: z.array(z.string().max(320)).max(1000),
+  }),
+  query: z.object({}),
+  params: z.object({}),
+  headers: z.object({}),
 });
 
 const bulkInviteValidationSchema = z.object({
@@ -221,15 +239,20 @@ const getAllUsersQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
     .string()
     .optional()
-    .refine((val) => val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100), {
-      message: 'limit must be a positive integer no greater than 100',
-    }),
+    .refine(
+      (val) =>
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
+      {
+        message: 'limit must be a positive integer no greater than 100',
+      },
+    ),
   search: z.string().optional(),
   hasLoggedIn: z.enum(['true', 'false']).optional(),
   isBlocked: z.enum(['true', 'false']).optional(),
@@ -252,7 +275,10 @@ const getAllUsersQueryParams = z.object({
           .split(',')
           .filter(Boolean)
           .every((id) => /^[a-fA-F0-9]{24}$/.test(id)),
-      { message: 'groupIds must be a comma-separated list of valid MongoDB ObjectIds' },
+      {
+        message:
+          'groupIds must be a comma-separated list of valid MongoDB ObjectIds',
+      },
     ),
 });
 
@@ -267,15 +293,20 @@ const listUsersGraphQueryParams = z.object({
   page: z
     .string()
     .optional()
-    .refine((val) => val === undefined || /^\d+$/.test(val), {
+    .refine((val) => val === undefined || /^[1-9]\d*$/.test(val), {
       message: 'page must be a positive integer',
     }),
   limit: z
     .string()
     .optional()
-    .refine((val) => val === undefined || (/^\d+$/.test(val) && parseInt(val, 10) <= 100), {
-      message: 'limit must be a positive integer no greater than 100',
-    }),
+    .refine(
+      (val) =>
+        val === undefined ||
+        (/^[1-9]\d*$/.test(val) && parseInt(val, 10) <= 100),
+      {
+        message: 'limit must be a positive integer no greater than 100',
+      },
+    ),
   search: z.string().optional(),
   // The same opt-in as `GET /users`, and the connector service applies the same
   // rule: honoured for an administrator, ignored for anyone else.
@@ -398,6 +429,7 @@ export function createUserRouter(container: Container) {
   router.put(
     '/:id/unblock',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(UserIdValidationSchema),
     userAdminCheck,
@@ -591,6 +623,7 @@ export function createUserRouter(container: Container) {
   router.post(
     '/',
     authMiddleware.authenticate,
+    requireSessionAuthForFields({ role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_INVITE),
     ValidationMiddleware.validate(createUserValidationSchema),
     userAdminCheck,
@@ -764,6 +797,7 @@ export function createUserRouter(container: Container) {
   router.patch(
     '/:id/email',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(updateUserEmailValidationSchema),
     userAdminOrSelfCheck,
@@ -813,6 +847,7 @@ export function createUserRouter(container: Container) {
   router.put(
     '/:id',
     authMiddleware.authenticate,
+    requireSessionAuthForFields({ email: true, role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_WRITE),
     ValidationMiddleware.validate(updateUserValidationSchema),
     userAdminOrSelfCheck,
@@ -835,7 +870,7 @@ export function createUserRouter(container: Container) {
     '/:id',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.USER_DELETE),
-    ValidationMiddleware.validate(UserIdValidationSchema),
+    ValidationMiddleware.validate(DeleteUserValidationSchema),
     userAdminCheck,
     userExists,
     async (
@@ -877,6 +912,7 @@ export function createUserRouter(container: Container) {
   router.post(
     '/bulk/invite',
     authMiddleware.authenticate,
+    requireSessionAuthForFields({ role: isAdminRole }),
     requireScopes(OAuthScopeNames.USER_INVITE),
     smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     accountTypeCheck,
@@ -890,6 +926,27 @@ export function createUserRouter(container: Container) {
       try {
         const userController = container.get<UserController>('UserController');
         await userController.addManyUsers(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/bulk/invite/check',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.USER_INVITE),
+    accountTypeCheck,
+    ValidationMiddleware.validate(bulkInviteCheckValidationSchema),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.checkInviteStatus(req, res, next);
       } catch (error) {
         next(error);
       }
@@ -917,6 +974,8 @@ export function createUserRouter(container: Container) {
       maxFileSize: 5 * 1024 * 1024,
       strictFileUpload: true,
     }).getMiddleware,
+    // After the upload parser, so the form fields are in the body when the guard reads them.
+    requireSessionAuthForFields({ role: isAdminRole }),
     async (
       req: AuthenticatedUserRequest,
       res: Response,

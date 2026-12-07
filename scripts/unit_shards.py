@@ -79,8 +79,10 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/google",
         "tests/unit/api",
     ),
-    # agents, modules/transformers and modules/pipeline, and the paid-result cache.
+    # agents, modules/transformers and modules/pipeline, the paid-result cache, and box, which left connectors-a once
+    # the refreshed minutes put it within a few minutes of the bound; connectors-b was heavier still on a slow runner.
     "agents": (
+        "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
         "tests/unit/modules/transformers",
@@ -103,13 +105,20 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
-    # The agent harness: its service tests and its engines.
-    "harness": ("tests/unit/harness", "tests/unit/harness_engines"),
-    # The harness kernel, its generated contracts and the control plane.
+    # The agent harness: its service tests and its engines; and the SharePoint folder-filter behaviour suite proper
+    # (~14 min, the largest file of the four), which held connectors-a over the bound.
+    "harness": (
+        "tests/unit/harness",
+        "tests/unit/harness_engines",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_behaviour.py",
+    ),
+    # The harness kernel, its generated contracts and the control plane; and the other three SharePoint folder-filter
+    # suites (~3.5 min together), which held harness over the bound with the suite proper.
     "harness-contracts": (
         "tests/unit/harness_core",
         "tests/unit/contracts_harness",
         "tests/unit/control_plane",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_[!b]*.py",
     ),
     # Top-level test files, sources, models and the rest, and the parser engine's suite, which makes room for
     # services/messaging in connectors-b.

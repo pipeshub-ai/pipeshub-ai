@@ -46,6 +46,8 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_ARTIFACT_READ: False,
     CONFIG.ENABLE_ARTIFACT_READ_SHADOW: False,
     CONFIG.ENABLE_KB_PUSH: False,
+    # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
+    CONFIG.ENABLE_SCHEDULED_RUNS: False,
 }
 
 
@@ -106,6 +108,7 @@ class FakeConfigurationService:
         *,
         raise_on_error: bool = False,
         keep_in_cache: bool = True,
+        max_age_seconds: float | None = None,
     ) -> Any:  # noqa: ANN401
         self.reads.append(key)
         if key in self._nodes:

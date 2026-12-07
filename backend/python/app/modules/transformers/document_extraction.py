@@ -5,8 +5,9 @@ import logging
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from pydantic_core import to_jsonable_python
 
 from app.agents.agent_loop.error_classification import classify_error
@@ -757,6 +758,7 @@ class DocumentExtraction(Transformer):
 
         Raises:
             LLMNotConfiguredError: no model is set up for the indexing role.
+            AISettingsUnavailableError: the AI settings could not be read; the caller waits instead of failing.
             LLMUnavailableError: the provider is down; the caller waits instead of failing.
             ExtractionLLMError: neither the structured call nor the fallback
                 summary produced anything.
@@ -802,6 +804,10 @@ class DocumentExtraction(Transformer):
                     )
             except (NonRetryableError, LLMUnavailableError):
                 raise
+            except (ValidationError, OutputParserException):
+                # The model answered, but not in the schema (prose, not JSON). That is a reply, not a
+                # call failure: None takes the plain-summary fallback below instead of a dead-letter.
+                return None
             except Exception as e:
                 # The model did not answer. The fallback would resend the whole
                 # document to the same model, doubling every record's cost while
@@ -950,8 +956,8 @@ class DocumentExtraction(Transformer):
         *summary_block* (``find_code_summary_block``) supplies the repo-relative path and
         the language, neither of which is on the ``Record`` the pipeline builds.
 
-        Raises like ``_classify_blocks``: ``LLMNotConfiguredError``, ``LLMUnavailableError``,
-        or ``ExtractionLLMError`` when neither the structured call nor the fallback answered.
+        Raises like ``_classify_blocks``: ``LLMNotConfiguredError``, ``AISettingsUnavailableError``,
+        ``LLMUnavailableError``, or ``ExtractionLLMError`` when neither the structured call nor the fallback answered.
         """
         # A local, not an attribute: one instance classifies documents of different orgs at once.
         llm, config = await get_llm_for_role(

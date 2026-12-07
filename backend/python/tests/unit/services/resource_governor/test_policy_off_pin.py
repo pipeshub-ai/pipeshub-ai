@@ -34,6 +34,8 @@ EDITED = {
         # Read-only admission explain: a rule tag on the returned state, no change to any limit.
         "_with_rule", "_feedback_services", "assign:_GROWTH_HOLDS", "assign:_SHRINK_CAUSE",
         "_feedback_for", "assign:SERVICE_POOL",  # a Docling-only report brakes INDEX_HEAVY only; no memory gate reads feedback
+        "_downstream_shrink_target",  # timeouts take at least one off (TestDownstreamBrake); no memory gate reads feedback
+        "_scaled_shrink",  # new; the index shrink step the downstream and yield brakes share, yield's result unchanged
         "resolve_ceilings",  # two keyword arguments (cells, profile); profile="legacy" (the default) runs the old body, so the capacity-profile test pins the equality
     },
     "memory_budget.py": {
@@ -49,6 +51,8 @@ EDITED = {
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
         "class ProgressRequeue", "ProgressRequeue.__init__", "ProgressRequeue.counts_toward_backstop",  # new exception, raised after the handler has unwound and its memory is released
+        "class LeaseLost", "LeaseLost.give_up_label", "LeaseLost.pauses_consumer", "LeaseLost:Expr",  # new exception, raised after the handler is cancelled; reserves nothing
+        "lease_guard_error",  # returns a LeaseLost (still a RuntimeError) instead of a bare RuntimeError
         "ProgressRequeue:Expr", "requeue_after_productive_cut",  # new; runs in the consumers' timeout handler and reserves nothing
         "if:TYPE_CHECKING",  # one more type-only import
         # Read-only admission explain: counters and a tag, no change to any admission decision.
@@ -93,6 +97,10 @@ EDITED = {
         "clear_retry_tracking",
         # A Docling 429 holds only the records that call Docling (F57f): read and dispatch decisions, no gate or memory charge.
         "downstream_read_pause", "read_pausing_services", "held_pools", "held_downstream",
+        # A planned stop releases the records its drain cut short and lets their attempts finish (TS2-1B): crash
+        # bookkeeping in a consumer's stop and a record's way out; no gate, permit or memory charge.
+        "finish_attempt", "_finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
+        "RecordTasks.__init__", "RecordTasks.track", "RecordTasks._cancel_and_wait", "RecordTasks.release",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",

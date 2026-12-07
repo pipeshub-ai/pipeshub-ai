@@ -139,7 +139,7 @@ docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
 **Qdrant** (vectors). The API key must match `QDRANT_API_KEY` in `.env`:
 
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.15.5
+docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Neo4j** (graph). The password must match `NEO4J_PASSWORD` in `.env`. Neo4j Desktop is fine instead of the container; Bolt stays on `localhost:7687`.
@@ -291,14 +291,19 @@ Other editions are built on this repository. They plug in only through the files
 working default here. Keep that default working, and do not add edition-specific logic anywhere else. The
 signatures are a public API: change one only in a pull request that updates the default and its tests with it.
 
+One exception: three paid features may live in this repository, permission sync's readers, the licence check and SAML
+single sign-on. Their code goes in named `ee/` directories and files (listed under the edition guard below), and shared
+code may import from those and no other `ee/` path.
+
 | Tier | File | What it holds | Default here |
 | --- | --- | --- | --- |
 | Python | `backend/python/app/edition.py` | Import-free constants | This build's values |
 | Python | `backend/python/app/edition_config.py` | Optional routers and resolvers; a service mounts each one only when it is set | `None` |
 | Python | `backend/python/app/edition_services.py` | Service hooks and classes. `harness_edition()` returns the agent harness's ports (`harness_core.edition.HarnessEdition`): a feature that can be replaced defines a port and a default, and reads it with `harness_edition().port(Port, DEFAULT)`; a feature this build does not have reads its port with `harness_edition().supplied(Port)` (`None`: off). Ports: `WriteIdentityPort` (who an external write is from), `OrgReferencesProvider` (an attempt's environment snapshots and org caches, and the worker's background job). Agent turns: `register_extra_agent_hooks` (hooks on both loops, after the completion gate), `extend_tool_grant` (tools a turn is granted after the session's grant), `split_record_continuation` (how one fetch continuing several records is read) | No-op hooks; no harness port, so every read answers its default (every write as the user with the AI disclosure; no snapshot, no org cache); the grant unchanged; a multi-record continuation refused |
 | Python | `backend/python/app/edition_containers.py` | Dependency-injection containers | This build's containers |
-| Node | `backend/nodejs/apps/src/config.ts` | `editionBoot` (start-up and shutdown hooks). `harnessEdition`: harness binders (run before the built-in ones, so what they bind is what the harness keeps), admin and internal route registrars (added after the built-in routes; each checks its own caller), routers mounted on the app at their own prefix under `/api/`, policy section rules (`CONTROL_PLANE_POLICY_SECTION_RULES`; each feature binds its own list, and a section outside the layer's own members is refused without one), index migrations (run after the built-in ones; an id or an index that repeats one is refused at boot), where audit anchors are written, background workers started and stopped with the harness, erasers a deleted org's erasure runs after the built-in ones, and the steps of a stored org erasure job (`orgErasure`). `orgLifecycleHook` (how an org is deleted, and how sign-in treats an org that is not live) and `scopedTokenGuard` (a sign-in good for its own routes only, which every other route refuses), installed at boot (`src/libs/org-lifecycle`) | `noopEditionBoot`, `noopHarnessEdition` (add nothing; an org job waits unchanged); `orgLifecycleHook` `null` (an org is deleted at once), `scopedTokenGuard` claims no token |
-| Node | `backend/nodejs/apps/src/edition.ts` | Import-free constants. `EDITION_DOCSTORE_COVERAGE`: how a move of the document store to PostgreSQL treats the collections an edition writes (ADR-DOCMIG-01), in one place: it classifies them, `held` (preflight refuses the move while one holds documents; `tables` names where its data lives, none when kept in MongoDB only), `ignored` (not copied, with the reason) and `heldFields` (fields an edition adds to a collection the copy maps, held the same way), and it maps them, `carriers` (each a docstore-migrate `Carrier`, `carry/types.ts`, typed `unknown` here so the file stays import-free and checked for its shape when the migrator loads): a carrier copies, follows, verifies, rolls back and resets its collections and fields as the built-in store groups are, may carry only held collections and held fields (this build's or the edition's), none twice, and what it carries is no longer held; the shared coverage test holds both to the same rules as this build's | This build's values; no edition collections and no carrier, so the edition-written collections this build lists stay held |
+| Node | `backend/nodejs/apps/src/config.ts` | `editionBoot` (start-up and shutdown hooks, and the `signInGate` that names the sign-in methods held back now, such as SAML without a licence key that covers it). `harnessEdition`: harness binders (run before the built-in ones, so what they bind is what the harness keeps), admin and internal route registrars (added after the built-in routes; each checks its own caller), routers mounted on the app at their own prefix under `/api/`, policy section rules (`CONTROL_PLANE_POLICY_SECTION_RULES`; each feature binds its own list, and a section outside the layer's own members is refused without one), index migrations (run after the built-in ones; an id or an index that repeats one is refused at boot), where audit anchors are written, background workers started and stopped with the harness, erasers a deleted org's erasure runs after the built-in ones, and the steps of a stored org erasure job (`orgErasure`). `orgLifecycleHook` (how an org is deleted, and how sign-in treats an org that is not live) and `scopedTokenGuard` (a sign-in good for its own routes only, which every other route refuses), installed at boot (`src/libs/org-lifecycle`) | `noopEditionBoot`, `noopHarnessEdition` (add nothing; an org job waits unchanged); `orgLifecycleHook` `null` (an org is deleted at once), `scopedTokenGuard` claims no token |
+| Node | `backend/nodejs/apps/src/edition.ts` | Import-free constants. `DATA_EDITION` and `opensDataEditionOf`: the edition the API stamps on an empty store at start-up (`/system/dataEdition`, `libs/config/data-edition.ts`), and the stamps it starts on; any other stamp stops the start with instructions for the operator. Unstamped data that already holds keys is left unstamped, since it may be another edition's: each edition stamps only data it knows to be its own. An edition that converts another's data on boot accepts that stamp and rewrites it once the data is converted. `EDITION_DOCSTORE_COVERAGE`: how a move of the document store to PostgreSQL treats the collections an edition writes (ADR-DOCMIG-01), in one place: it classifies them, `held` (preflight refuses the move while one holds documents; `tables` names where its data lives, none when kept in MongoDB only), `ignored` (not copied, with the reason) and `heldFields` (fields an edition adds to a collection the copy maps, held the same way), and it maps them, `carriers` (each a docstore-migrate `Carrier`, `carry/types.ts`, typed `unknown` here so the file stays import-free and checked for its shape when the migrator loads): a carrier copies, follows, verifies, rolls back and resets its collections and fields as the built-in store groups are, may carry only held collections and held fields (this build's or the edition's), none twice, and what it carries is no longer held; the shared coverage test holds both to the same rules as this build's | This build's values; no edition collections and no carrier, so the edition-written collections this build lists stay held; data stamped `community`, and only that stamp opened |
+| Node | `backend/nodejs/apps/src/libs/middlewares/agent-call-hooks.ts` | `setAgentCallRecorder`: a recorder that sees each request a bearer token (personal access token, OAuth app token, service token) authenticated, installed at start-up (from `editionBoot.initialize`); it may watch the response, never change or delay the request. `wasScopeDenied` tells it a call was refused for a missing scope. `setAgentCallEraser`: what erasing a person (the user purge) also removes from what the recorder kept | Records nothing; erases nothing |
 | Node | `backend/nodejs/apps/src/integrations/slack-bot/src/edition.ts` | The Slack bot's edition, installed with `installSlackBotEdition` by an edition's own bot entry before it imports the bot (`./index`): `orgOfBot` (the organisation a bot configuration serves: whose links name the Slack person, the org on the bot's token, the org its thread map is kept as; a throw means the bot answers nobody) and `threadRepository` (the thread map, which reads the org from the context `asBotOrg` binds) | The install's only organisation; the configured document store's thread map |
 | Node | `backend/nodejs/apps/src/libs/services/telemetry/modules/auth-metrics.ts` | `addAuthAttemptMethods`: sign-in methods an edition offers, added to `pipeshub_auth_attempts_total`'s `method` label set when its module loads (lowercase names, checked once), so its sign-ins are counted with `recordAuthAttempt` like this build's | This build's methods only; any other name reads `other` |
 | Python | `backend/python/app/services/graph_db/` providers | `_asking_user` and `_user_anchor` (Neo4j), `_user_anchor_filter` (ArangoDB): how the virtual-record-id reads resolve and match the asking user; a subclass may narrow them and bind what it adds | Match by user id |
@@ -322,9 +327,28 @@ Docs cover this repository's code only, and only as reference: design, decisions
 tracking (status boards, work logs, evidence captures, work-package records, research and review notes) is kept
 outside this repository, as is an edition's own design notes; nothing adds marked rows here for a test to skip.
 
+Those three paid features, each in its own named `ee/` paths, are turned on by a licence key:
+permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
+`backend/python/tests/unit/ee/permission_sync/`), the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
+tests in `backend/nodejs/apps/tests/ee/modules/license/`) and SAML single sign-on, which works only while the key
+covers the feature `sso`. SAML shares its directories with other editions' code, so the guard admits its files one by
+one: `saml.controller.ts`, `saml.routes.ts`, `samlDesktopHandoff.service.ts` and `passport.adapter.ts` under
+`backend/nodejs/apps/src/ee/modules/auth/`, their tests under `backend/nodejs/apps/ee/tests/modules/auth/`, and
+`frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx`; it admits two SAML-only
+frontend directories whole, `frontend/ee/lib/auth/` and `frontend/ee/app/(public)/auth/sign-in/samlSso/`. The guard
+admits only these directories and files and imports that resolve into them (`OPEN_EE_ROOTS`; a script import names a
+file without its extension), plus the `LICENSE` file at the top of each `ee/` directory that holds them. Every other
+`ee/` path fails as before, and so does every other import of an `ee/` directory, whether absolute or relative.
+
+Code in these `ee/` directories is under the PipesHub Enterprise License (the `LICENSE` file in each), not Apache 2.0:
+it is free to develop, test, evaluate and prototype with, and production use needs a licence key. Each file there
+starts with a short header saying so, and the guard fails a file there without it: the header, not the folder, is what
+puts a file under that licence. The root `NOTICE` explains the split. Contributions to it are accepted under the
+[Contributor License Agreement](#contributor-license-agreement), like the rest of the repository.
+
 `scripts/edition_guard.py` keeps the repository neutral (CI: `.github/workflows/edition-guard.yml`). It fails a
-change that adds a file under an `ee/` directory or an edition-only build file, adds an import of an `ee` package
-or directory, adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
+change that adds a file under an `ee/` directory (other than those above) or an edition-only build file, adds an
+import of an `ee` package or directory (other than one that resolves into those directories), adds a file to a directory that accepts fixes only, adds a proprietary licence marker, or adds a
 project-tracking document under `docs/agent-harness-v2/`. Run it
 before you push; `scripts/verify.sh` runs it on what you have not committed yet:
 
@@ -362,9 +386,45 @@ runs the full suite on a reviewed commit using *Run workflow* on
 `integration-tests.yml` with that commit's hash (see
 [integration-tests/README.md](integration-tests/README.md)).
 
+### Heavy CI and `ci:` labels
+
+The fast checks (lint and type checks, unit tests, the edition guard, contract and OpenAPI validation, workflow
+lint, supply chain and dependency review) need no `ci:` label. The heavy suites run on a pull request only when
+it carries one of these labels. They still run on their nightly or weekly schedule, from *Run
+workflow*, and (where the workflow has a push trigger) on every push to `main`.
+
+| Label | Runs |
+| --- | --- |
+| `ci:full` | Every heavy workflow below |
+| `ci:db` | pg-runtime, node-pg-runtime, pg-stores, pgvector-provider, db-migrations, docstore-migrate, permission-conformance, postgres-image, backend-matrix, storage-backends |
+| `ci:harness` | Agent harness infrastructure, harness E2E and the harness fault suite |
+| `ci:e2e` | E2E smoke, Published Hub and ARM64 first-run, integration and SDK tests, the Helm install, desktop and native bundle builds |
+| `ci:sdk` | Only the SDK tests (TypeScript, Python and Go) |
+| `ci:security` | CodeQL |
+| (only `ci:full`) | Graph explorer tests |
+
+Adding a label starts its workflows on the current commit, and a push re-runs them while a label that starts
+them is still on the pull request. Where CI removes the label once its run starts, add it again to re-run.
+The workflows' own labels still start them too (`harness-fault`; `it-all`, `it-arango`, `it-neo4j`,
+`it-both` and `it-parallel` on the integration tests). Other labels do not re-run anything and do not cancel a
+running suite. Add the label that matches what you changed, or `ci:full` for a
+change that crosses areas, before asking for a merge. A maintainer adds labels on pull requests from forks.
+On a pull request from a fork a label does not start the full integration suite, which needs repository
+secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with
+*Run workflow* on `integration-tests.yml`, as described above.
+**Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
+protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so
+don't make a heavy job a required check; a check that runs only when someone adds a label can't gate every
+merge. A reviewer who needs a heavy suite adds its label and reads the run that label (or a push while it is
+on) started, where the suite's heavy jobs actually ran. A later run on the same commit whose heavy jobs were
+skipped, for example after an unrelated label, does not replace that suite's result. The cheap jobs a heavy
+workflow runs on every event (the chart lint, the integration helper tests) report a real result each time. The nightly and `main` runs are authoritative.
+`scripts/test_ci_label_gate.py` checks that every heavy job carries the same gate, and that every listed check
+runs on every pull request and is not a heavy suite.
+
 ## Contributor License Agreement
 
-Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it.
+Before we can merge your first pull request, you need to sign our [Contributor License Agreement](CLA.md) (CLA). You keep the copyright to your work; the CLA gives PipesHub a license to use and distribute it. A contribution to an `ee/` directory is released under the PipesHub Enterprise License in that directory, not Apache 2.0.
 
 Signing takes a minute. The CLA Assistant bot comments on your pull request with a link; follow it, sign in with GitHub and select **I agree**. You only sign once.
 

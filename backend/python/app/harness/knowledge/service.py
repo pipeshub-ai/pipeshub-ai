@@ -109,7 +109,7 @@ class KnowledgePublications:
 
     async def _user_key(self, user_id: str, org_id: str) -> str | None:
         """The user's graph key when they are a user of this org."""
-        user = doc(await self._graph.get_user_by_user_id(user_id))
+        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
         return text(user, "id", "_key")
@@ -118,7 +118,7 @@ class KnowledgePublications:
         """The user as an audience is matched against; ``None`` when they are not a user of this org."""
         if not user_id:
             return None
-        user = doc(await self._graph.get_user_by_user_id(user_id))
+        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
         key = text(user, "id", "_key")
@@ -152,7 +152,7 @@ class KnowledgePublications:
         if key is None:
             return False
         if container.collection == CollectionNames.APPS.value:
-            return await self._graph.get_user_kb_permission(container.key, key) == _OWNER
+            return await self._graph.get_user_kb_permission(container.key, key, org_id=caller.org_id) == _OWNER
         edge = await self._graph.get_edge(
             key, CollectionNames.USERS.value, container.key, container.collection, CollectionNames.PERMISSION.value
         )

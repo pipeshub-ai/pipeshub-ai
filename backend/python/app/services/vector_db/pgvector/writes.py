@@ -10,6 +10,8 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from app.services.permissions.scope_fields import (
     ACL_SCOPE_FIELD,
     PATH_IDS_FIELD,
@@ -23,6 +25,7 @@ from app.services.vector_db.const.const import (
     RECORD_GROUP_IDS_FIELD,
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
+from app.services.vector_db.filters import split_metadata_keys
 from app.services.vector_db.pgvector.errors import (
     OrgMismatch,
     OrgRequired,
@@ -78,7 +81,9 @@ def _text(v: object) -> str | None:
     return None if v is None else str(v)
 
 
-def halfvec_text(vec: list[float]) -> str:
+def halfvec_text(vec: "list[float] | np.ndarray") -> str:
+    if isinstance(vec, np.ndarray):
+        vec = vec.tolist()
     return "[" + ",".join(f"{x:.6g}" for x in vec) + "]"
 
 
@@ -107,7 +112,7 @@ def prepare(points: list[VectorPoint]) -> Prepared:
         if org is not None and point_org != org:
             raise OrgMismatch("a batch of points must belong to one organisation")
         org = point_org
-        if not p.dense_vector:
+        if p.dense_vector is None or len(p.dense_vector) == 0:
             raise PgVectorError(f"point {pid} has no dense vector")
         vrid = _text(meta.get("virtualRecordId"))
         out.point_ids.append(pid)
@@ -445,11 +450,17 @@ async def group_keys_matching(tx: Tx, org: str, collection_id: int, c: Compiled)
 
 
 def _merge_args(payload: dict[str, Any]) -> tuple[str, str | None]:
-    """(JSON to merge into point_text.payload, new page_content or None)."""
-    meta = payload.get("metadata")
-    if isinstance(meta, dict) and any(k in meta for k in PROMOTED_METADATA):
+    """(JSON to merge into point_text.payload, new page_content or None). ``metadata.<key>`` keys come back nested under
+    ``metadata``, which :func:`merge_payload` then merges key by key."""
+    top, dotted = split_metadata_keys(payload)
+    meta = top.get("metadata")
+    if dotted and meta is not None:
+        raise PgVectorError("a payload update names metadata both whole and by key")
+    if any(k in (meta if isinstance(meta, dict) else dotted) for k in PROMOTED_METADATA):
         raise PgVectorError("a payload update may not change orgId, virtualRecordId, blockId or the entity keys")
-    rest = {k: v for k, v in payload.items() if k not in GROUP_KEYS and k != "page_content"}
+    rest = {k: v for k, v in top.items() if k not in GROUP_KEYS and k != "page_content"}
+    if dotted:
+        rest["metadata"] = dotted
     return json.dumps(rest, separators=(",", ":")), payload.get("page_content")
 
 
@@ -465,6 +476,9 @@ async def merge_payload(tx: Tx, org: str, collection_id: int, payload: dict[str,
     where = "p.point_id = ANY($5::uuid[])" if ids is not None else f"({c.where})"
     params = [org, collection_id, doc, content, ids] if ids is not None else [org, collection_id, doc, content, *c.params]
     set_payload = "$3::jsonb" if replace else "pt.payload || $3::jsonb"
+    if not replace and split_metadata_keys(payload)[1]:
+        set_payload = ("jsonb_set(pt.payload || ($3::jsonb - 'metadata'), '{metadata}', "
+                       "coalesce(pt.payload->'metadata', '{}'::jsonb) || ($3::jsonb->'metadata'))")
     content = "$4::text" if replace else "coalesce($4::text, pt.page_content)"      # an overwrite drops the text it does not carry, as on Qdrant
     status = await tx.execute(
         f"""/* pipeshub:pgvector.merge_payload */

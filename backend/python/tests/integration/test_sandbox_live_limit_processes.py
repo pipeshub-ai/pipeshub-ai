@@ -225,15 +225,26 @@ def _sidecar_sampler(directory: str, port: int, stop: Event, out: Queue) -> None
     capacity = SandboxCapacity("helm_dind", settings, slot_files=256)
     capacity._apply(MachineSize(16 * GiB, 16.0, None, "helm_env"), None)
     live_settings = LiveSettings(interval_s=INTERVAL_S)
-    mode = resolve_live_mode(capacity, live_settings, http_get=_http_get(port))
+    reads = [0]
+    get = _http_get(port)
+
+    def counted_get(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        reads[0] += 1
+        return get(*args, **kwargs)
+
+    mode = resolve_live_mode(capacity, live_settings, http_get=counted_get)
     live = LiveLimit(capacity, None, settings=live_settings, resolver=lambda: mode, directory=Path(directory))
     live.apply_mode(mode)
     out.put(("mode", os.getpid(), time.monotonic(), mode.mode))
     rng = random.Random(os.getpid())
     while not stop.is_set():
+        before = reads[0]
         record = live.sample_once()
         if record is not None:
             out.put(("step", os.getpid(), time.monotonic(), record.limit))
+        elif reads[0] > before:
+            # It read the proxy, then its step missed the lock budget: an abandoned attempt, not a second read of a step.
+            out.put(("abandoned", os.getpid(), time.monotonic(), reads[0] - before))
         # Like the real sampler: an interval plus jitter between tries.
         stop.wait(INTERVAL_S * 0.5 + rng.random())
     out.put(("done", os.getpid(), time.monotonic(), live.view(fresh=True).limit))
@@ -294,10 +305,12 @@ def test_sidecar_workers_read_the_proxy_once_per_step(tmp_path: Path) -> None:
     steps = sorted((e for e in events if e[0] == "step"), key=lambda e: e[2])
     gaps = [b[2] - a[2] for a, b in zip(steps, steps[1:])]
     assert gaps and min(gaps) >= 0.85 * INTERVAL_S - 0.05
-    # Only the worker that steps reads the proxy (two workers can rarely both
-    # pass the unlocked look and read before one takes the step).
+    # Only the worker that steps reads the proxy, however many passed the
+    # unlocked look: the read lock lets one read, and the others see its step.
     # The first workers may have stepped before the last one had resolved.
-    assert state["hits"] - resolve_hits <= len(steps) + 2
+    abandoned = sum(e[3] for e in events if e[0] == "abandoned")
+    assert state["hits"] - resolve_hits <= len(steps) + abandoned
+    assert abandoned < len(steps)  # an abandoned attempt is the exception, or the bound above says nothing
     limits = [e[3] for e in steps]
     assert limits[0] == 24 and limits[-1] < 24
     assert 12 in limits

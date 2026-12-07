@@ -224,7 +224,7 @@ def test_agreeing_model_box_keeps_the_rule_table_object() -> None:
         words = page.extract_words()
         rule = ola._detect_tables(page, PAGE_W, PAGE_H, words, stripe_frames=[])
         assert len(rule) == 1 and shape(rule[0].table_grid) == (6, 2)
-        with patch.object(ola, "_reextract_grid_and_bbox") as reextract:
+        with patch.object(ola, "_reextract_grid_spans_and_bbox") as reextract:
             out = ola._prefer_model_tables(page, PAGE_W, PAGE_H, rule, words, [model_box(fx[0].bbox, 1.0)])
         reextract.assert_not_called()
         assert len(out) == 1 and out[0] is rule[0]
@@ -378,7 +378,7 @@ def test_table_ruled_only_horizontally_is_still_re_extracted_from_the_model_box(
         assert len(rule) == 1 and rule[0].table_grid, "the horizontal rules give a rule table"
         bbox = rule[0].bbox
         assert not ola._has_vertical_rules(page, bbox)
-        with patch.object(ola, "_reextract_grid_and_bbox", wraps=ola._reextract_grid_and_bbox) as reextract:
+        with patch.object(ola, "_reextract_grid_spans_and_bbox", wraps=ola._reextract_grid_spans_and_bbox) as reextract:
             out = ola._prefer_model_tables(page, PAGE_W, PAGE_H, rule, words, [model_box(bbox)])
         reextract.assert_called_once()
         assert [r for r in out if r.type == LayoutRegionType.TABLE]
@@ -454,7 +454,7 @@ def test_agreed_rule_table_with_record_lines_is_not_kept_as_one_row() -> None:
         rule = ola._detect_tables(page, PAGE_W, PAGE_H, words, stripe_frames=[])
         assert len(rule) == 1 and len(rule[0].table_grid) == 2
         assert ola._may_hold_record_lines(rule[0].table_grid)
-        with patch.object(ola, "_reextract_grid_and_bbox", wraps=ola._reextract_grid_and_bbox) as reextract:
+        with patch.object(ola, "_reextract_grid_spans_and_bbox", wraps=ola._reextract_grid_spans_and_bbox) as reextract:
             ola._prefer_model_tables(page, PAGE_W, PAGE_H, rule, words, [model_box(fx[0].bbox, 1.0)])
         reextract.assert_called_once()
     finally:
@@ -777,7 +777,7 @@ def test_agreed_rule_table_must_keep_the_words_and_have_two_columns() -> None:
         box = model_box(fx[0].bbox)
         all_text = " ".join(w["text"] for w in words)
         for grid in ([["x", "y"], ["z", "w"]], [["a"], ["b"], ["c"]], [[all_text], [""]]):
-            with patch.object(ola, "_reextract_grid_and_bbox", wraps=ola._reextract_grid_and_bbox) as reextract:
+            with patch.object(ola, "_reextract_grid_spans_and_bbox", wraps=ola._reextract_grid_spans_and_bbox) as reextract:
                 ola._prefer_model_tables(page, PAGE_W, PAGE_H, [_stub_rule(fx[0].bbox, grid)], words, [box])
             reextract.assert_called_once()  # low coverage; a one-column grid; a one-column grid with every word
     finally:
@@ -1497,10 +1497,10 @@ def test_a_candidate_is_matched_by_its_exact_overlap_with_the_box_before_the_cel
     good = _FakeTable((0.0, 0.0, 100.0, 50.1), cells=4)
     bad = _FakeTable((0.0, 0.0, 100.0, 49.6), cells=40)
     assert round(ola._iou(good.bbox, target), 2) == round(ola._iou(bad.bbox, target), 2)
-    with patch.object(ola, "_table_grid_by_words", side_effect=lambda t, **kw: [[t]]):
+    with patch.object(ola, "_table_grid_and_band", side_effect=lambda t, *a, **kw: ([], [[t]])), patch.object(ola, "_table_row_spans", return_value=None):
         grid = ola._extract_table_by_words(_FakePage([bad, good]), None, target)
     assert grid is not None and grid[0][0] is good
-    with patch.object(ola, "_table_grid_by_words", side_effect=lambda t, **kw: [[t]]):
+    with patch.object(ola, "_table_grid_and_band", side_effect=lambda t, *a, **kw: ([], [[t]])), patch.object(ola, "_table_row_spans", return_value=None):
         assert ola._extract_table_by_words(_FakePage([bad]), None, target) is None
 
 
@@ -1800,7 +1800,7 @@ def test_a_box_starting_inside_the_ruled_table_keeps_the_edge_text_of_the_table_
     pdf, page, fx = make_page(draw)
     try:
         x0, y0, x1, y1 = fx[0].bbox
-        grid, own = ola._reextract_grid_and_bbox(page, (x0 + 1.5, y0, x1, y1), PAGE_W, PAGE_H)
+        grid, _spans, own = ola._reextract_grid_spans_and_bbox(page, (x0 + 1.5, y0, x1, y1), PAGE_W, PAGE_H)
         assert own is not None and own[0] <= x0 + 0.5
         assert "7" in " ".join(c or "" for r in grid for c in r)
     finally:
@@ -1816,3 +1816,28 @@ def test_long_identifiers_on_one_line_do_not_join_the_record_after_a_blank_line(
     # right below, the same lines are one record: the identifiers broke across the lines
     tight = [*specs[:3], ("Next", 1.0, 19.0), ("One", 61.0, 19.0), ("Two", 121.0, 19.0)]
     assert _groups(tight, cols) == [2]
+
+
+def test_records_split_out_of_a_ruled_band_each_cite_their_own_lines() -> None:
+    """Every record split out of one ruled row has its own citation box: the band's
+    span is not repeated, and each box holds its record's line and no other's."""
+    recs = [[[k], [v], [m]] for k, v, m in (("KELPA", "F=1", "Below"), ("KELPB", "F=0", "Not below"),
+                                           ("KELPC", "G=1", "Equal"), ("KELPD", "G=0", "Other"))]
+    pdf, page, fx = make_page(lambda c: [draw_band_table(c, recs)])
+    try:
+        (table,) = tables_with_model(page, [model_box(fx[0].bbox, 1.0)])
+        assert norm(table.table_grid) == fx[0].expected
+        spans = table.table_row_spans
+        assert spans is not None and len(spans) == len(table.table_grid)
+        band_top, band_bottom = REC_TOP + 18, fx[0].bbox[3]
+        line_tops = [REC_TOP + 18 + 3 + i * 11.0 for i in range(len(recs))]
+        body = spans[1:]
+        assert body[0][0] == pytest.approx(band_top, abs=1.0)
+        assert body[-1][1] == pytest.approx(band_bottom, abs=1.0)
+        for (top, bottom), line_top, nxt in zip(body, line_tops, [*line_tops[1:], None]):
+            assert top <= line_top + 9 and bottom >= line_top + 3  # holds its own line
+            if nxt is not None:
+                assert bottom < nxt + 3  # and stops before the next record's line
+        assert all(a[1] <= b[0] for a, b in zip(body, body[1:]))
+    finally:
+        pdf.close()

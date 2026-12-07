@@ -29,7 +29,7 @@
   },
   {
    "id": "mcp.hub",
-   "label": "MCP hub: admin-approved manifests, STDIO runners, server kinds",
+   "label": "MCP hub: STDIO runners, server kinds, and admin-approved manifests where the build asks for them",
    "area": "tools"
   },
   {
@@ -94,7 +94,7 @@
   },
   {
    "id": "approval.org_rule",
-   "label": "An org admin's rule decides (tool rule, class rule)",
+   "label": "An admin's tool rule decides, and the card names whose it is (on this tree the operator's approvals document: org approval policy is an edition's)",
    "area": "approvals"
   },
   {
@@ -190,6 +190,11 @@
   {
    "id": "memory.session",
    "label": "A memory kept for one conversation: kept when the run ends, given to that conversation's next turn and to no other (R49-PLAN, ADR-MEM-01 D7)",
+   "area": "memory"
+  },
+  {
+   "id": "memory.forget",
+   "label": "\"Forget that\" is asked on a card every time: denied the memory stays, allowed it is gone and the same fact said again waits for review (ADR-MEM-04)",
    "area": "memory"
   }
  ],
@@ -716,7 +721,8 @@
     "approval.ask",
     "approval.allow",
     "question",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "classic"
@@ -770,7 +776,8 @@
     "attachments",
     "cancel",
     "delete",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "scheduled.cron",
@@ -797,7 +804,8 @@
     "approval.org_rule",
     "approval.flow_guard",
     "steering",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "resume.approval",
@@ -817,7 +825,8 @@
     "memory",
     "cancel",
     "steering",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "loop.subagent"
@@ -848,7 +857,8 @@
     "answer_contract",
     "budget_partial",
     "memory",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [
     "command"
@@ -887,7 +897,8 @@
     "mcp.oauth",
     "question",
     "memory",
-    "memory.session"
+    "memory.session",
+    "memory.forget"
    ],
    "paths": [],
    "shapes": [
@@ -4206,6 +4217,7 @@
       "find_read",
       "flow",
       "memory",
+      "memory_forget",
       "oom",
       "pins",
       "question",
@@ -4232,6 +4244,7 @@
       "find_read",
       "flow",
       "memory",
+      "memory_forget",
       "oom",
       "question",
       "steer",

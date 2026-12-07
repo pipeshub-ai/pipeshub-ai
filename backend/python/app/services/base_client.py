@@ -21,6 +21,7 @@ import httpx
 from app.services.model_identity.propagation import PCP_CLAIM, encode_pcp
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils.jwt import generate_jwt
+from app.utils.logging_fields import log_event
 from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
@@ -42,6 +43,8 @@ DEFAULT_RETRY_DELAY = 1.0           # seconds; doubled on each retry (exponentia
 TRANSIENT_STATUS_CODES = (set(range(500, 600)) - {501}) | {429}
 HTTP_TOO_MANY_REQUESTS = 429
 AUTH_REFUSED_STATUS_CODES = {401, 403}
+# A connection dropped mid-answer: the service's outage, though the request may have done its work.
+DROPPED_MID_ANSWER = (httpx.ReadError, httpx.RemoteProtocolError)
 
 # Backpressure (429 + Retry-After) gets its own, longer attempt budget so a
 # saturated-but-healthy downstream service is waited out instead of being
@@ -522,6 +525,8 @@ class BaseServiceClient:
         last_exc: Exception | None = None
         last_status: int | None = None
         transient_attempts = 0
+        # Every failed attempt so far was a 429: a busy service, not a failing one (see the exhaustion below).
+        only_429 = True
         # Whether any attempt may have reached the service (see ``ServiceUnavailableError.delivered``).
         delivered = False
         backpressure_attempts = 0
@@ -641,6 +646,7 @@ class BaseServiceClient:
                         return response
                     # Transient 5xx / bare 429 (no Retry-After) — retryable.
                     transient_attempts += 1
+                    only_429 = only_429 and response.status_code == HTTP_TOO_MANY_REQUESTS
                     # Transient 5xx / 429 — retryable. Keep body message for final raise.
                     last_error_message = _extract_service_error_message(response)
                     self.logger.debug(
@@ -654,6 +660,7 @@ class BaseServiceClient:
                     httpx.WriteError,
                 ) as exc:
                     transient_attempts += 1
+                    only_429 = False
                     # A connection that was never made carried no request; any later failure may have.
                     delivered = delivered or not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
                     self.logger.debug(
@@ -666,15 +673,16 @@ class BaseServiceClient:
                         # reported once, as unavailable, if the retries run out.
                         get_default_downstream_feedback().report_timeout(self.service_name)
                 except httpx.RequestError as exc:
-                    # Everything else under RequestError (InvalidURL,
-                    # UnsupportedProtocol, ProtocolError, ...) is a
-                    # client-side/config bug, not a signal that the
-                    # downstream service is unhealthy — raise immediately
-                    # without retrying or counting it against the circuit
-                    # breaker (which would otherwise open on our own bug).
-                    self.logger.error(
-                        "[%s] %s client-side request error (not retried): %s",
-                        self.service_name, operation, exc,
+                    # Raised at once: not retried, not counted against the circuit breaker. A connection
+                    # dropped mid-answer is the service's outage, but the request may have done its work,
+                    # so the caller decides. The rest (UnsupportedProtocol, LocalProtocolError, ...) are
+                    # client-side errors of ours. log_event, not log_failure: the caller's own failure
+                    # line keeps its level. No text: httpx's can quote the URL or a header.
+                    outage = isinstance(exc, DROPPED_MID_ANSWER)
+                    log_event(
+                        self.logger, "service.call_failed", level=logging.WARNING if outage else logging.ERROR,
+                        outcome="failure", error_class="unavailable" if outage else "internal",
+                        error_type=type(exc).__name__, upstream=self.service_name, operation=operation,
                     )
                     raise ServiceCallError(
                         f"{self.service_name} {operation} failed due to a "
@@ -711,8 +719,11 @@ class BaseServiceClient:
             "[%s] %s failed after %d attempt(s): %s",
             self.service_name, operation, attempted, summary,
         )
-        self.circuit_breaker.record_failure()
-        get_default_downstream_feedback().report_unavailable(self.service_name)
+        if not only_429:
+            # A service that answered 429 on every attempt is saturated, not failing: counting it would open the circuit
+            # after a few exhausted calls and reject the very callers that are waiting their turn.
+            self.circuit_breaker.record_failure()
+            get_default_downstream_feedback().report_unavailable(self.service_name)
 
         if last_exc is not None:
             raise ServiceUnavailableError(
@@ -822,5 +833,9 @@ class BaseServiceClient:
                     )
                 return healthy
         except Exception as exc:
-            self.logger.error("[%s] health check failed: %s", self.service_name, exc)
+            # Imported here: error_class imports this module.
+            from app.utils.error_class import log_failure
+
+            # An outage is WARNING (unavailable, timeout), our bug ERROR; httpx's text can quote the URL.
+            log_failure(self.logger, "service.health_check_failed", exc, include_error_text=False, upstream=self.service_name)
             return False

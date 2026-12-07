@@ -5,7 +5,7 @@
  * PS-12 the one cross-org read (the retention sweep in `on`).
  */
 import { expect } from 'chai';
-import { ControlPlaneUnavailableError } from '../../../../src/modules/control-plane';
+import { ControlPlaneUnavailableError, InvalidObject } from '../../../../src/modules/control-plane';
 import type { PolicyLayer } from '../../../../src/modules/control-plane/domain/policy-alias';
 import type { PolicyLayers, PolicyStorePurge } from '../../../../src/modules/control-plane/ports/policy-store';
 import { directTx, ORG_A, ORG_B, rejection } from './cp-objects';
@@ -161,6 +161,28 @@ export function describePolicyStoreContract(name: string, make: () => Promise<Po
         store.writeMany(directTx(ORG_A), [{ scope: `org:${ORG_A}`, layer: layer(3), expectedRevision: org }]),
         org + 1,
       );
+    });
+
+    it('PS-14: a layer that sets the AI mode is refused at every scope, alone or in writeMany, and nothing is written', async () => {
+      const withMode = (kind: PolicyLayer['scope']['kind']): PolicyLayer =>
+        ({ ...layer(5, kind), aiMode: { locality: 'local_only', builtAgents: false } }) as PolicyLayer;
+      for (const [scope, kind] of [[`org:${ORG_A}`, 'org'], ['deployment', 'deployment'], ['agent:a7', 'agent']] as const) {
+        const before = await store.read(ORG_A, scope);
+        const refused = await rejection(store.write(directTx(ORG_A), scope, withMode(kind), before.revision));
+        expect(refused).to.be.instanceOf(InvalidObject);
+        expect((refused as InvalidObject).reason).to.equal('cp_invalid_object');
+        expect(await store.read(ORG_A, scope)).to.deep.equal(before);
+      }
+      const org = (await store.read(ORG_A, `org:${ORG_A}`)).revision;
+      const refused = await rejection(
+        store.writeMany(directTx(ORG_A), [
+          { scope: `org:${ORG_A}`, layer: withMode('org'), expectedRevision: org },
+          { scope: 'agent:a8', layer: layer(2, 'agent'), expectedRevision: 0 },
+        ]),
+      );
+      expect(refused).to.be.instanceOf(InvalidObject);
+      expect((await store.read(ORG_A, `org:${ORG_A}`)).revision).to.equal(org);
+      expect(await store.read(ORG_A, 'agent:a8')).to.deep.equal({ layer: null, revision: 0 });
     });
   });
 }

@@ -70,7 +70,7 @@ a connected host):
 |---|---|
 | `mongodb` | `mongo:8.0.17` (`MONGO_IMAGE_TAG` sets the tag) |
 | `redis` | `redis:7.4.12-bookworm` |
-| `qdrant` | `qdrant/qdrant:v1.15.5` |
+| `qdrant` | `qdrant/qdrant:v1.20.2`; upgrading a volume last opened by 1.15 also needs `qdrant/qdrant:v1.15.5`, `v1.16.3`, `v1.17.1`, `v1.18.3` and `v1.19.2`, which `install.sh` runs one after another (Qdrant migrates one minor release at a time; the `qdrant` service's storage guard refuses a volume more than one minor behind its image, see [ADVANCED_DEPLOYMENT.md](../../../deployment/docker-compose/ADVANCED_DEPLOYMENT.md#qdrant-storage-upgrades)) |
 | `neo4j` | `neo4j:5.26.0` |
 | `arango` | `arangodb:3.12.4` |
 | `etcd` | `quay.io/coreos/etcd:v3.5.17` |
@@ -80,16 +80,17 @@ a connected host):
 | `web-readers-gateway` | `nginx:1.27.5-alpine` |
 | `searxng` | `searxng/searxng:2026.9.30-a9d990033` |
 | `crawl4ai` | `unclecode/crawl4ai:0.9.4` |
-| `postgres` | `pipeshubai/postgres:18-1` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
-| `pgbouncer` | `pipeshubai/postgres:18-1` (the same image) |
+| `postgres` | `pipeshubai/postgres:18-3` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
+| `pgbouncer` | `pipeshubai/postgres:18-3` (the same image) |
 | `pipeshub-migrate` | `pipeshubai/pipeshub-migrate:latest` (`PIPESHUB_MIGRATE_IMAGE` and `IMAGE_TAG` set it; built from `backend/db/Dockerfile`) |
-| `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile) |
-| `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile) |
+| `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile, on by default with PostgreSQL) |
+| `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile, on by default with PostgreSQL) |
 
 Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds ArangoDB, etcd and Kafka; web
 search is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and `postgres-migrate` profiles, and Compose builds
 their two images (`pull_policy: build`), which needs the internet: build them on a connected host and `docker load` them
-under these names. The monitoring overlay takes `PROMETHEUS_IMAGE` and
+under these names. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
+`PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
 `GRAFANA_IMAGE`.
 
 ### Helm
@@ -132,8 +133,11 @@ the bare name is no longer allowed; digest and binary pins still hold:
 | Qwen Code | `pxh-qwen-tools:0.26.5-ph7` |
 | DeepSeek Harness | `pxh-dsh-tools:0.2.2-rc.1-ph7` |
 
+Claude Code has one row per version this release accepts; you need the image of only the one your admin's
+`claude` binary is, and new conversations use the newest one present.
+
 On a connected host with the same CPU architecture, build each engine you will run
-(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`,
+(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`, or, on a host that already runs PipesHub (it needs that install's `.env`), with `./install.sh --add-claude-code PATH`, which checks the binary against the accepted versions first;
 and `--asset PATH` takes a release download you carried in), save them, and load them on the Docker host the
 broker uses:
 
@@ -143,13 +147,23 @@ docker load -i pxh-engines.tar.gz
 ```
 
 Or push them to your mirror under the same names and set `HARNESS_ENGINE_IMAGE_REGISTRY=registry.internal:5000`.
-Coding engines are off until `.env` sets `HARNESS_ENGINE_RUNS=true` (and, in production, gVisor:
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 Without that setting a copy in your registry under another name is not used: pull it and `docker tag` it to the
 name above. An image
 the broker can neither find nor pull makes its engine unavailable (`broker.engine_image_unavailable`), and admins
 see it refused before any run starts; the other engines keep working. The chart ships no egress proxy, which
 engine sandboxes need, so coding engines run on Compose until the deferred Helm agent-sandbox work (P5.3).
+
+Coding engines are off until `./install.sh --enable-engines` turns them on. With the images loaded it needs no
+network and nothing on the host but Docker: it reads which images the app image's own allowlist names with the app
+image's own Python (`docker run --pull=never --network none`, so the app image must be loaded first), looks for them
+under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from that
+registry when they are missing here) and builds nothing. Only building a missing image needs more on the host:
+`engine-build.sh` runs there with `curl`, `python3`, `sha256sum`, `tar` and a route to github.com, pypi.org and
+registry.npmjs.org, and the installer names the first one missing before it changes anything. A clone of the
+repository is used for the build only when its allowlist pins exactly the images the app image names.
+gVisor's download needs a route out, so on an air-gapped host install it by hand first
+([GVISOR.md](../../../deployment/docker-compose/GVISOR.md), "By hand", with the files carried in); without it the
+installer says so and engine runs are refused.
 
 ## Models
 

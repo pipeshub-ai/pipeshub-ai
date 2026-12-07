@@ -399,6 +399,24 @@
       "widen": true
     },
     {
+      "path": "rollout.KNOWLEDGE_GRAPH_TOOLS",
+      "top": true,
+      "narrow": false,
+      "widen": true
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "top": true,
+      "narrow": false,
+      "widen": true
+    },
+    {
+      "path": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "top": true,
+      "narrow": false,
+      "widen": true
+    },
+    {
       "path": "rollout.CONTROL_PLANE_CAPABILITIES",
       "top": true,
       "narrow": false,
@@ -475,6 +493,18 @@
       "top": 1800,
       "narrow": 600,
       "widen": 601
+    },
+    {
+      "path": "aiMode.locality",
+      "top": "any",
+      "narrow": "local_only",
+      "widen": "any"
+    },
+    {
+      "path": "aiMode.builtAgents",
+      "top": true,
+      "narrow": false,
+      "widen": true
     },
     {
       "path": "triggers.webhookMaxBytes",

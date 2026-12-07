@@ -38,7 +38,13 @@ PROCESSOR_ADDED = {
     "lease_scope", "lanes_active", "conversion_weight", "_lane_mode", "_Leases", "_Held",
     "_DoclingExecutor", "_get_auto_executor", "shutdown_docling_pool", "docling_lane_stats", "_parse_on_lanes",
     "_convert_in_thread", "_convert_in_executor",
+    # The spool file (a large download read in place): a path job beside the bytes job, its helpers, and
+    # ``DoclingProcessor.parse_spooled``. ``parse_document`` and ``_parse_document_in_worker`` are untouched, so the
+    # traces below still replay them; a record with no spool file never reaches any of these.
+    "_source_of", "_job_input", "_head", "_parse_document_file_in_worker", "DoclingProcessor", "_LINK_FALLBACK_SAID",
 }
+# ``DoclingProcessor`` above admits only these new methods: another one needs its own look at the off path.
+PROCESSOR_CLASS_ADDED = {"DoclingProcessor.parse_spooled"}
 # What deferring the ``docling`` import changed in this module (the processor imports nothing from
 # ``docling`` at load). It is not part of the lane work, so it is listed apart from it:
 #  - the docling import lines are gone or moved into the functions that use them;
@@ -73,10 +79,16 @@ LAZY_IMPORT_ADDED = {
 # The service: the functions that gained a lane branch hold legacy behaviour too, so they are
 # pinned by the behaviour traces below rather than by hash.
 SERVICE_MODIFIED = {"parse_pdf_endpoint", "_parse_holding_gate"}
-# ``initialize`` gained one statement, ``await ensure_docling()`` (the service loads Docling at start
-# instead of on the first request): re-pinned to its hash now. It runs before the endpoint takes
-# requests, so the endpoint traces below are unaffected.
-SERVICE_INITIALIZE = ("DoclingService.initialize", "2f855ea0c01f8bba")
+# Re-pinned to their hash now. ``initialize`` gained one statement, ``await ensure_docling()`` (the service
+# loads Docling at start instead of on the first request); it runs before the endpoint takes requests. Then
+# these four changed only their log lines (a failure is raised, and logged once by the route or the caller).
+# The endpoint traces below are unaffected.
+SERVICE_REPINNED = {
+    "DoclingService.initialize": "ed05ba5e0d427159",
+    "DoclingService.parse_pdf_only": "c515111851b066ea",
+    "DoclingService.health_check": "e116845d3e06f371",
+    "_parse_task_done": "aebc5d2734270fc3",
+}
 SERVICE_ADDED: set[str] = set()  # only imports are added
 
 
@@ -92,6 +104,7 @@ def test_off_pin_covers_whole_module_except_allowlist() -> None:
     assert imports(modified) <= {"import:from concurrent.futures import ProcessPoolExecutor"}  # merged with Future
     assert modified - imports(modified) <= PROCESSOR_MODIFIED, sorted(modified)
     assert top_names(added - LAZY_IMPORT_ADDED) <= PROCESSOR_ADDED, sorted(top_names(added - LAZY_IMPORT_ADDED) - PROCESSOR_ADDED)
+    assert {name for name in added - LAZY_IMPORT_ADDED if name.startswith("DoclingProcessor.")} == PROCESSOR_CLASS_ADDED
     modified, added = changed(SERVICE)
     assert imports(modified) <= {
         "import:from app.modules.parsers.pdf.docling_processor import DoclingProcessor",
@@ -99,7 +112,7 @@ def test_off_pin_covers_whole_module_except_allowlist() -> None:
         "import:from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, UploadFile",
         "import:from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile",  # the line it replaced
     }
-    assert modified - imports(modified) - {SERVICE_INITIALIZE[0]} <= SERVICE_MODIFIED, sorted(modified)
+    assert modified - imports(modified) - set(SERVICE_REPINNED) <= SERVICE_MODIFIED, sorted(modified)
     assert top_names(added) == SERVICE_ADDED
 
 
@@ -111,8 +124,8 @@ def test_off_pin_allowlist_is_not_padded() -> None:
     assert added & LAZY_IMPORT_ADDED == LAZY_IMPORT_ADDED
     assert top_names(added - LAZY_IMPORT_ADDED) == PROCESSOR_ADDED
     modified, _ = changed(SERVICE)
-    assert modified - imports(modified) == SERVICE_MODIFIED | {SERVICE_INITIALIZE[0]}
-    assert current_hashes(SERVICE)[SERVICE_INITIALIZE[0]] == SERVICE_INITIALIZE[1]
+    assert modified - imports(modified) == SERVICE_MODIFIED | set(SERVICE_REPINNED)
+    assert {name: current_hashes(SERVICE)[name] for name in SERVICE_REPINNED} == SERVICE_REPINNED
 
 
 def test_off_pin_lazy_import_entries_stay_where_they_were_re_pinned() -> None:

@@ -45,7 +45,21 @@ from app.config.constants.arangodb import (
 )
 from app.config.file_types import Route
 from app.modules.parsers.code_parser.file_role import is_generated_file_name
+from app.modules.parsers.code_parser.routing import (
+    has_grammar,
+    plan_reads_as_lines,
+    skipped_by_name,
+)
 from app.modules.parsers.file_prep import prepared_labels
+from app.modules.parsers.text.source_text import (
+    PACKED_SOURCE_TEXT_ROUTE,
+    REWRITING_ROUTES,
+    SOURCE_TEXT_ROUTE,
+    is_document_name,
+    is_repository_connector,
+    packs_source_lines,
+    reads_as_source_text,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -134,7 +148,7 @@ def service_pipeline_configured() -> bool:
 
 def parser_key(
     mime_type: str | None, extension: str | None, record_name: str | None, record_type: str | None,
-    *, service: bool | None = None, file_path: str | None = None,
+    *, service: bool | None = None, file_path: str | None = None, connector_name: str | None = None,
 ) -> str | None:
     """``"<route>@<rev>"`` for the parser a record with these labels is read by, or None when it is not tracked.
 
@@ -144,7 +158,8 @@ def parser_key(
     ``service`` says which dispatch reads the file: the in-process one (``file_types.legacy_route``) or the parsing
     service's (``file_types.parse_format``). The two name different parsers for some labels (``application/json`` with a
     ``csv`` extension is a CSV in process and JSON in the service), so the key is the route of the dispatch that runs.
-    None takes the process's own setting.
+    None takes the process's own setting. A file of a repository connector that one of the rewriting readers would have read
+    is indexed as its own lines (``source_text``) in either pipeline, and has that key: a copy built the old way differs.
     """
     if service is None:
         service = service_pipeline_configured()
@@ -155,6 +170,10 @@ def parser_key(
         mime, ext, code_ext=code_ext, reads_as_code_file=as_code,
         is_code_file_record=record_type == RecordTypes.CODE_FILE.value,
     )
+    if is_repository_connector(connector_name) and skipped_by_name(name):
+        return None  # skipped by its name: no reader runs, so no reader is named (``untracked_key`` labels it)
+    if dispatch is not None and _repository_source_text(dispatch, record_type, name, code_ext, connector_name):
+        return source_text_key(name)
     if dispatch is None or dispatch.route in _UNTRACKED_ROUTES:
         return None
     if dispatch.file_type is not None and dispatch.file_type.ext_wins:
@@ -167,6 +186,34 @@ def parser_key(
         fmt = _service_format(dispatch, extension, mime, name)
         return None if not fmt or fmt == "code" else f"{fmt}@{PARSER_ROUTE_REV.get(fmt, 1)}"
     return f"{dispatch_name(dispatch, mime)}@{PARSER_ROUTE_REV.get(dispatch.route, 1)}"
+
+
+def source_text_key(record_name: str | None) -> str:
+    """The key of a repository file read as its own lines: a packed copy (JSON, YAML, CSS) is another parser's than prose lines."""
+    route = PACKED_SOURCE_TEXT_ROUTE if packs_source_lines(record_name) else SOURCE_TEXT_ROUTE
+    return f"{route}@{PARSER_ROUTE_REV.get(route, 1)}"
+
+
+def _repository_source_text(
+    dispatch: file_types.Dispatch, record_type: str | None, record_name: str, code_ext: str | None, connector_name: str | None,
+) -> bool:
+    """Whether a file of a repository connector is indexed as its own lines.
+
+    A repository connector files its code as CODE_FILE records: those with a tree-sitter grammar are code, and the rest (text,
+    data and markup files) are read as lines. A FILE record is judged by its route, as ``reads_as_source_text`` does.
+    """
+    if not is_repository_connector(connector_name):
+        return False
+    if is_document_name(record_name) or skipped_by_name(record_name):
+        return False  # a document keeps its reader, and a file skipped by name never reaches the lines reader
+    if has_grammar(record_name, code_ext):
+        return False  # source the code route parses with a grammar is code
+    if record_type == RecordTypes.CODE_FILE.value or dispatch.route is Route.CODE:
+        # Only what a text or data reader (or the code path's text fallback) reads: a PDF, Office or image file keeps its own key.
+        if dispatch.route not in (Route.CODE, *REWRITING_ROUTES):
+            return False
+        return plan_reads_as_lines(record_name, code_ext)  # the code route decides: grammar or line-span source is code
+    return reads_as_source_text(connector_name, dispatch.route, record_name)
 
 
 def _service_format(dispatch: file_types.Dispatch | None, extension: str | None, mime: str | None, name: str) -> str | None:
@@ -212,7 +259,7 @@ def untracked_key(
 
 def parser_identity(
     mime_type: str | None, extension: str | None, record_name: str | None, record_type: str | None, *, pipeline: str,
-    file_path: str | None = None,
+    file_path: str | None = None, connector_name: str | None = None,
 ) -> str:
     """The identity a run with these labels stores: ``"<pipeline>:<route>@<rev>"``, or ``<pipeline>:untracked.<parser>@1``.
 
@@ -220,7 +267,9 @@ def parser_identity(
     name-derived key of any graph record then differs from (such a copy is never taken for the name's parser).
     """
     service = pipeline == PIPELINE_SERVICE
-    key = parser_key(mime_type, extension, record_name, record_type, service=service, file_path=file_path)
+    key = parser_key(
+        mime_type, extension, record_name, record_type, service=service, file_path=file_path, connector_name=connector_name,
+    )
     # A parser that is not tracked (source, SQL) still labels its copy, so that a rename to a tracked type does not read as
     # a never-identified copy and a record of another parser does not take it.
     return f"{pipeline}:{key or untracked_key(mime_type, extension, record_name, record_type, service=service, file_path=file_path)}"
@@ -250,7 +299,7 @@ def graph_parser_key(
     """The key of a record as the graph holds it: its ``records`` node and the ``files`` document with the same key."""
     return parser_key(
         record.get("mimeType"), (file_doc or {}).get("extension"), record.get("recordName"), record.get("recordType"),
-        service=service,
+        service=service, connector_name=record.get("connectorName"),
     )
 
 
@@ -315,6 +364,18 @@ def copied_identity_fields(source_record: Mapping[str, Any], *, at: int, vrid: s
 # ------------------------------------------------------------------------------------------------------- twin decisions
 
 
+def is_source_text_key(key: str | None) -> bool:
+    """Whether a ``route@rev`` key (or an identity holding one) is the source-text route's.
+
+    Judged by a twin's stored label only: a copy of a repository file built before it is a rendering of the file (not its
+    lines), and only a label can tell the two apart. With ``RECORD_PARSER_IDENTITY_WRITE`` off no label is written, so such a
+    twin is never shared.
+    """
+    if not isinstance(key, str):
+        return False
+    return (key_of(key) or key).split("@", 1)[0] in (SOURCE_TEXT_ROUTE, PACKED_SOURCE_TEXT_ROUTE)
+
+
 def twin_may_share(
     record_key: str | None, twin: Mapping[str, Any], twin_key: str | None,
 ) -> bool:
@@ -327,6 +388,9 @@ def twin_may_share(
     if record_key is None:
         return False
     known = known_identity(twin)
+    if is_source_text_key(record_key):
+        # A twin that never said which parser built its copy holds the old rendering, not this file's lines.
+        return known is not None and key_of(known) == record_key
     if known is not None:
         known_key = key_of(known)
         return known_key is None or known_key == record_key

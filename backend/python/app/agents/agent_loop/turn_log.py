@@ -155,7 +155,7 @@ class AgentRunTiming:
             if ledger is not None:
                 usages = [usage for _source, usage in ledger.entries]
                 line |= {
-                    "llm_calls": len(usages),
+                    "llm_calls": ledger.call_count,
                     "tokens_in": sum(u.input_tokens for u in usages),
                     "tokens_out": sum(u.output_tokens for u in usages),
                     "cache_read_tokens": sum(u.cache_read_tokens for u in usages),

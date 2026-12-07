@@ -5,6 +5,7 @@ import contextlib
 import errno
 import functools
 import json
+import logging
 import os
 import random
 import threading
@@ -65,9 +66,11 @@ from app.telemetry.modules.record_storage_metrics import (
     record_retire_mark,
     record_store_switch,
 )
+from app.utils.error_class import log_failure
 from app.utils.jwt import mint_service_token
+from app.utils.logging_fields import log_event
 from app.utils.request_context import inject_request_headers
-from app.utils.storage_move import post_move_tree
+from app.utils.storage_move import MoveTreeSourceMissing, post_move_tree
 from app.utils.storage_path import build_hierarchical_storage_path
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.turn_memo import in_turn, memo
@@ -1107,8 +1110,8 @@ class BlobStorage(Transformer):
             return None
         record = await self._decode_record(data, lease)
         self.logger.debug(
-            "✅ Successfully retrieved record %s from storage for virtual_record_id: %s",
-            record.get("record_name"), virtual_record_id,
+            "Retrieved the record from storage for virtual_record_id: %s",
+            virtual_record_id,
         )
         return record
 
@@ -2630,6 +2633,23 @@ class BlobStorage(Transformer):
             self.logger.error("❌ Unexpected error uploading raw content: %s", str(e))
             raise aiohttp.ClientError(f"Unexpected error: {str(e)}")
 
+    async def _abandon_placeholder(
+        self, session: aiohttp.ClientSession, nodejs_endpoint: str, headers: dict, document_id: str
+    ) -> None:
+        """Ask storage to remove a placeholder whose file was never stored. Never raises: storage keeps the
+        placeholder whenever a file did arrive, and what is left here is only a row without a file."""
+        url = f"{nodejs_endpoint}{Routes.STORAGE_ABANDON_UNSTORED.value.format(documentId=document_id)}"
+        try:
+            async with session.post(url, json={}, headers=headers) as response:
+                if response.status != HttpStatusCode.SUCCESS.value:
+                    self.logger.warning(
+                        "Could not remove the placeholder %s of a failed upload: status %d", document_id, response.status,
+                    )
+        except Exception as e:
+            self.logger.warning(
+                "Could not remove the placeholder %s of a failed upload: %s", document_id, type(e).__name__,
+            )
+
     async def _create_placeholder(self, session, url, data, headers) -> dict | None:
         """Create the placeholder document. Retried like an idempotent request:
         its Idempotency-Key makes a repeat return the first attempt's placeholder."""
@@ -2757,14 +2777,18 @@ class BlobStorage(Transformer):
                             raise Exception("No document ID found in placeholder response")
 
                         upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
-                        upload_result = await self._get_signed_url(session, upload_url, {}, headers)
+                        try:
+                            upload_result = await self._get_signed_url(session, upload_url, {}, headers)
 
-                        signed_url = upload_result.get('signedUrl')
-                        if not signed_url:
-                            self.logger.error("❌ No signed URL in response for document: %s", document_id)
-                            raise Exception("No signed URL in response for document")
+                            signed_url = upload_result.get('signedUrl')
+                            if not signed_url:
+                                self.logger.error("❌ No signed URL in response for document: %s", document_id)
+                                raise Exception("No signed URL in response for document")
 
-                        await self._upload_to_signed_url(session, signed_url, json_data)
+                            await self._upload_to_signed_url(session, signed_url, json_data)
+                        except Exception:
+                            await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
+                            raise
 
                         self.logger.debug("Completed record storage for document: %s", document_id)
                         return document_id, file_size_bytes
@@ -2845,13 +2869,18 @@ class BlobStorage(Transformer):
                         return None, None
 
                     upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
-                    upload_result = await self._get_signed_url(session, upload_url, {}, headers)
-                    signed_url = upload_result.get("signedUrl")
-                    if not signed_url:
-                        self.logger.error("❌ No signed URL for binary upload of document: %s", document_id)
-                        return None, None
+                    try:
+                        upload_result = await self._get_signed_url(session, upload_url, {}, headers)
+                        signed_url = upload_result.get("signedUrl")
+                        if not signed_url:
+                            self.logger.error("❌ No signed URL for binary upload of document: %s", document_id)
+                            await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
+                            return None, None
 
-                    await self._upload_raw_to_signed_url(session, signed_url, binary_data, content_type)
+                        await self._upload_raw_to_signed_url(session, signed_url, binary_data, content_type)
+                    except Exception:
+                        await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
+                        raise
                     return document_id, file_size_bytes
 
         except Exception as e:
@@ -2884,36 +2913,41 @@ class BlobStorage(Transformer):
         # from where the delete is cleaning up.
         if holders is None or set(holders) != {record_id}:
             return current_path
+        if current_path == expected_path.strip():
+            # The document store trims documentPath, so a name cut at a space is stored without it. The
+            # copy is where the computed path says; a move from the trimmed path finds nothing and 404s.
+            return current_path
         if expected_path.startswith(current_path + "/"):
             # A record whose name used to clean to nothing was filed at its
             # parent's path; storage refuses to move a folder into itself, and
             # moving the parent would carry its siblings along.
-            self.logger.debug(
-                "Not relocating vrid %s into its own folder: %s -> %s",
-                virtual_record_id, current_path, expected_path,
-            )
+            self.logger.debug("Not relocating vrid %s into its own folder", virtual_record_id)
             return current_path
+        # Paths hold record and folder names: the lines below carry ids only.
+        ids = {"virtual_record_id": virtual_record_id, "record_id": record_id, "document_id": document_id}
         try:
             headers, nodejs_endpoint, _ = await self._get_auth_and_config(org_id)
             result = await post_move_tree(
                 get_shared_session(), nodejs_endpoint, headers, current_path, expected_path,
                 virtual_record_ids=[virtual_record_id],
             )
+        except MoveTreeSourceMissing:
+            # Nothing under current_path for this copy: a concurrent move already carried it, or the
+            # folder on disk is not the one its row names. Not a lost copy: this write just stored the
+            # document, and reads go through its stored URL, which a refused move leaves as it was.
+            result = {"moved": 0}
         except Exception as e:
-            self.logger.warning(
-                "Could not relocate vrid %s from %s to %s: %s",
-                virtual_record_id, current_path, expected_path, e,
-            )
+            # An outage is not an absence: the copy stays where its row says, and the next write retries.
+            log_failure(self.logger, "blob.relocate.failed", e, include_error_text=False, **ids)
             return current_path
         if result.get("failed"):
-            return current_path
+            return current_path  # the storage service logged which document it could not move
         if not result.get("moved"):
-            # Nothing at current_path: a concurrent move already carried it.
             raw_path = await self._get_current_document_path(org_id, document_id)
+            log_event(self.logger, "blob.relocate.end", level=logging.DEBUG, outcome="skipped",
+                      reason="nothing_at_source", **ids)
             return self._strip_org_prefix(org_id, raw_path) if raw_path else current_path
-        self.logger.info(
-            "📦 Relocated stored copy of vrid %s: %s -> %s", virtual_record_id, current_path, expected_path,
-        )
+        log_event(self.logger, "blob.relocate.end", outcome="success", **ids)
         return expected_path
 
     async def _live_holders(self, virtual_record_id: str) -> list[str] | None:
@@ -3650,8 +3684,8 @@ class BlobStorage(Transformer):
                     if keep_raw:
                         sizing["raw"] = body
                 self.logger.debug(
-                    "✅ Successfully retrieved record %s from storage for virtual_record_id: %s",
-                    record.get("record_name"), virtual_record_id,
+                    "Retrieved the record from storage for virtual_record_id: %s",
+                    virtual_record_id,
                 )
                 return record
             if data.get("signedUrl"):
@@ -4060,13 +4094,17 @@ class BlobStorage(Transformer):
                         raise Exception("No document ID in metadata placeholder response")
 
                     upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
-                    upload_result = await self._get_signed_url(session, upload_url, {}, headers)
+                    try:
+                        upload_result = await self._get_signed_url(session, upload_url, {}, headers)
 
-                    signed_url = upload_result.get('signedUrl')
-                    if not signed_url:
-                        raise Exception("No signed URL in response for metadata document")
+                        signed_url = upload_result.get('signedUrl')
+                        if not signed_url:
+                            raise Exception("No signed URL in response for metadata document")
 
-                    await self._upload_to_signed_url(session, signed_url, json_data)
+                        await self._upload_to_signed_url(session, signed_url, json_data)
+                    except Exception:
+                        await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
+                        raise
 
                     self.logger.debug("✅ Created metadata document: %s", document_id)
                     return document_id
@@ -4175,17 +4213,21 @@ class BlobStorage(Transformer):
                         f"{nodejs_endpoint}"
                         f"{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
                     )
-                    upload_result = await self._get_signed_url(session, upload_url, {}, headers)
-                    signed_url = upload_result.get("signedUrl")
-                    if not signed_url:
-                        raise Exception("No signed URL for conversation file upload")
+                    try:
+                        upload_result = await self._get_signed_url(session, upload_url, {}, headers)
+                        signed_url = upload_result.get("signedUrl")
+                        if not signed_url:
+                            raise Exception("No signed URL for conversation file upload")
 
-                    await self._upload_raw_to_signed_url(
-                        session,
-                        signed_url,
-                        file_bytes,
-                        content_type,
-                    )
+                        await self._upload_raw_to_signed_url(
+                            session,
+                            signed_url,
+                            file_bytes,
+                            content_type,
+                        )
+                    except Exception:
+                        await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
+                        raise
 
                     download_api = (
                         f"{nodejs_endpoint}"
@@ -4287,12 +4329,16 @@ class BlobStorage(Transformer):
                     raise Exception("No document ID in placeholder response")
 
                 upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
-                upload_result = await self._get_signed_url(session, upload_url, {}, headers)
-                signed_url = (upload_result or {}).get("signedUrl")
-                if not signed_url:
-                    raise Exception("No signed URL for versioned artifact upload")
+                try:
+                    upload_result = await self._get_signed_url(session, upload_url, {}, headers)
+                    signed_url = (upload_result or {}).get("signedUrl")
+                    if not signed_url:
+                        raise Exception("No signed URL for versioned artifact upload")
 
-                await self._upload_raw_to_signed_url(session, signed_url, file_bytes, content_type)
+                    await self._upload_raw_to_signed_url(session, signed_url, file_bytes, content_type)
+                except Exception:
+                    await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
+                    raise
 
                 download_api = f"{nodejs_endpoint}{Routes.STORAGE_DOWNLOAD.value.format(documentId=document_id)}"
                 async with session.get(download_api, headers=headers) as resp:

@@ -1,7 +1,9 @@
 'use client';
 
 import type { TFunction } from 'i18next';
-import { ErrorType, isProcessedError } from '@/lib/api/api-error';
+import { ErrorType, getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { apiErrorBody } from '@/lib/api/caught-api-error';
+import { aiModeCodeOf } from './ai-mode-types';
 
 export function extractErrorCode(value: unknown, depth = 0): string | undefined {
   if (depth > 6 || value == null || typeof value !== 'object') return undefined;
@@ -26,13 +28,36 @@ export function resolveModelConfigSaveError(err: unknown, t: TFunction): string 
     if (code === 'outbound_connectivity') {
       return t('workspace.aiModels.configSaveOutboundError');
     }
+    if (code === 'credential_reentry_required') {
+      return t('workspace.aiModels.configSaveCredentialReentry');
+    }
     if (code === 'health_check_timeout' || err.type === ErrorType.TIMEOUT_ERROR) {
       return t('workspace.aiModels.configSaveTimeoutError');
     }
-    if (err.message.trim()) {
-      return err.message.trim();
-    }
+
+    // The server's words only when written for a reader: never technical text or a credential a provider echoed.
+    return getUserFacingErrorMessage(err, t('workspace.aiModels.configSaveErrorFallback'));
   }
 
   return t('workspace.aiModels.configSaveErrorFallback');
+}
+
+/** A connection-wide key or forwarding save; names the models that block it when the connection spans endpoints. */
+export function resolveConnectionSecretError(err: unknown, t: TFunction, fallbackKey: string): string {
+  if (!isProcessedError(err)) return t(fallbackKey);
+  const body = (err.originalError as { response?: { data?: unknown } } | undefined)?.response?.data;
+  if (extractErrorCode(body) === 'credential_reentry_required') {
+    const { models = [], reference } = body as { models?: { name?: unknown }[]; reference?: { name?: unknown } };
+    return t('workspace.aiModels.connectionEndpointsDiffer', {
+      models: models.map((model) => String(model.name ?? '')).filter(Boolean).join(', '),
+      reference: String(reference?.name ?? ''),
+    });
+  }
+  return getUserFacingErrorMessage(err, t(fallbackKey));
+}
+
+/** The save declared the model local, but its endpoint is a public address. */
+export function isLocalityRefusal(err: unknown): boolean {
+  const code = isProcessedError(err) ? err.code : undefined;
+  return code === 'LOCALITY_NOT_PRIVATE' || aiModeCodeOf(apiErrorBody(err)) === 'LOCALITY_NOT_PRIVATE';
 }

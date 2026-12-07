@@ -17,7 +17,6 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
@@ -28,6 +27,7 @@ from app.harness.knowledge.read_gate import RecordReadGate
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
 from app.utils.logger import create_logger
+from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -95,13 +95,12 @@ def _parse_iso_timestamp(timestamp: str, timezone_name: str | None = None) -> da
     if dt.tzinfo is None:
         tz_name = (timezone_name or "").strip()
         if tz_name:
-            try:
-                dt = dt.replace(tzinfo=ZoneInfo(tz_name))
-            except ZoneInfoNotFoundError as e:
+            zone = resolve_zone(tz_name)
+            if zone is None:
                 raise SlackTimestampError(
-                    f"Unknown timezone '{timezone_name}'. Use an IANA name like "
-                    f"'America/New_York' or 'UTC'."
-                ) from e
+                    "Unknown timezone. Use an IANA name like 'America/New_York' or 'UTC'."
+                )
+            dt = dt.replace(tzinfo=zone)
         else:
             dt = dt.replace(tzinfo=timezone.utc)
     return dt
@@ -466,7 +465,7 @@ async def _user_can_read_channel(
     from app.utils.chat_helpers import accessible_node_ids
     from app.utils.fetch_slack_thread import resolve_user_key, user_can_access_node
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return False
     try:
@@ -494,11 +493,16 @@ async def _user_can_read_channel(
         return False
     if rg_id not in await accessible_node_ids(graph_provider, {rg_id}, user_id or "", org_id):
         return False
-    if scope_state is None:
-        return True
-    from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+    if scope_state is not None:
+        from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
 
-    return rg_id in await ids_within_scope(scope_state, graph_provider, user_key, org_id, [rg_id])
+        if rg_id not in await ids_within_scope(scope_state, graph_provider, user_key, org_id, [rg_id]):
+            return False
+    from app.modules.agents.privacy.ledger import note_shown
+
+    # The live messages read next are the channel's: whoever may open the channel may see them.
+    note_shown(nodes=[rg_id])
+    return True
 
 
 async def _fetch_nearby_messages_impl(

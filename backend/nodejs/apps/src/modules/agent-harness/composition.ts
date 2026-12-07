@@ -71,6 +71,7 @@ import { HistorySource } from './ports/history-source';
 import { AgentAccessPolicy } from './ports/agent-access';
 import {
   currentJournalCapability,
+  transactionsAvailable,
   JOURNAL_DETAIL,
   describeAgentHarnessReadiness,
   isAgentHarnessInfrastructureReady,
@@ -93,7 +94,10 @@ import {
   mongoBootMigration,
   type HarnessStoreMigration,
 } from '../../libs/repositories/agent-harness/journal-startup/mongo';
-import { migrateErasureStore } from '../../libs/repositories/agent-harness/migrations/mongo';
+import {
+  migrateErasureStore,
+  migrateScheduleStore,
+} from '../../libs/repositories/agent-harness/migrations/mongo';
 import { createJournalDurabilityProbe } from '../../libs/repositories/agent-harness/journal-durability-probe';
 import { DispatchCapabilityProbe } from './adapters/configuration/dispatch-capability-probe';
 import {
@@ -131,7 +135,10 @@ import {
 import { GatewayTokenService } from './application/gateway-token-service';
 import { HarnessAuthority } from './application/harness-authority';
 import { HarnessLogger } from './application/harness-log';
-import { ConversationReader } from './ports/conversation-reader';
+import {
+  ConversationReader,
+  RunConversationView,
+} from './ports/conversation-reader';
 import type { SlackThreadPoster } from './application/thread-replies';
 import { RecordReadAccess } from './ports/record-access';
 import { SharedCitationService } from './application/shared-citations';
@@ -299,6 +306,7 @@ import {
 } from './binders/change-notifier';
 import { processChangeOutbox } from './adapters/control-plane/process-changes';
 import type {
+  AiModePinSource,
   ConfiguredLlmSource,
   LabsStagesSource,
 } from './ports/pin-sources';
@@ -393,6 +401,8 @@ export interface AgentHarnessDependencies {
   inlineClaimer?: () => string;
   /** Reads a finished run's conversation for the stream's final frame. */
   conversationReader?: ConversationReader;
+  /** What of it the watcher may read. Absent: a shared stream carries no answer. */
+  conversationView?: RunConversationView;
   /** Posts a Slack turn's end into its thread when the bot's stream ended first (D-SLACK-ASK). Absent: never posted. */
   slackThreads?: SlackThreadPoster;
   /**
@@ -501,10 +511,15 @@ export interface AgentHarnessDependencies {
   };
   /**
    * What a pin reads besides policy (CPD-6): the deployment's configured LLMs
-   * and the org's Labs stages. Absent: a pin holds no `llm`, no models
-   * ceiling and only the two rollout switches.
+   * and the org's Labs stages, and the org's AI mode (pinned, and carried in
+   * the live layer). Absent: a pin holds no `llm`, no models ceiling, no
+   * `aiMode.*` row and only the two rollout switches.
    */
-  pin?: { models: ConfiguredLlmSource; stages: LabsStagesSource };
+  pin?: {
+    models: ConfiguredLlmSource;
+    stages: LabsStagesSource;
+    aiMode?: AiModePinSource;
+  };
   /** Probes of what this deployment runs beyond the journal and dispatch (e.g. the LiveBus). */
   capabilityProbes?: readonly CapabilityProbe[];
   /** The broker `control-plane-events` is consumed from (CPD-6); absent: this process hears only its own writes. */
@@ -1338,9 +1353,6 @@ export function startAgentHarnessBackgroundServices(
   container
     .bind<RunSweeper>(AGENT_HARNESS_RUN_SWEEPER)
     .toConstantValue(sweeper);
-  if (container.isBound(AGENT_HARNESS_SCHEDULE_FIRER)) {
-    container.get<ScheduleFirer>(AGENT_HARNESS_SCHEDULE_FIRER).start();
-  }
   if (container.isBound(AGENT_HARNESS_DATA_KEYS)) {
     const journal = container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS);
     sealRunInputsQuietly(journal.runInput, container.get<Logger>('Logger'));
@@ -1436,6 +1448,41 @@ export async function startSessionErasureServices(
     container
       .get<RetentionSweeper<StoreSession>>(AGENT_HARNESS_RETENTION_SWEEPER)
       .start();
+  }
+}
+
+/**
+ * Scheduling runs whether or not the harness is on (ADR-SCH-02 D1): the firer starts with the app on every install,
+ * after the indexes its exactly-once claim relies on (a firing's unique slot) are built here, since
+ * `prepareAgentHarnessStore` is skipped while the harness switch is off. A failed build leaves the firer stopped.
+ */
+export async function startScheduleServices(
+  container: Container,
+  logger: Pick<Logger, 'info' | 'error'>,
+  migrate: () => Promise<{ created: string[] }> = () =>
+    mongoBootMigration({ created: [], dropped: [] }, (db) =>
+      migrateScheduleStore(db()),
+    ),
+  storeReady: () => boolean = () => transactionsAvailable(),
+): Promise<void> {
+  if (!container.isBound(AGENT_HARNESS_SCHEDULE_FIRER)) return;
+  if (!storeReady()) {
+    logger.error(
+      'Schedules stay stopped: their store needs transactions (a MongoDB replica set, or PostgreSQL); a create answers SCHEDULED_RUNS_STORE_UNAVAILABLE',
+      { replicaSet: false },
+    );
+    return;
+  }
+  try {
+    const { created } = await migrate();
+    if (created.length > 0) {
+      logger.info('Schedules built indexes', { indexes: created });
+    }
+    container.get<ScheduleFirer>(AGENT_HARNESS_SCHEDULE_FIRER).start();
+  } catch (error) {
+    logger.error('Schedule store preparation failed; schedules stay stopped', {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
