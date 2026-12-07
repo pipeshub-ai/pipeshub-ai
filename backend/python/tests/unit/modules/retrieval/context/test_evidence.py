@@ -434,6 +434,55 @@ class TestRerankOnABusyHost:
         assert not chosen.reranked and chosen.top_score is None and not chosen.all_below_floor
         assert chosen.rerank == {"documents": 40, "scored": 16, "unscored": 24, "timeouts": 1, "errors": 0, "loading": 0}
 
+    def test_the_cpu_budget_is_the_measured_cost_three_times_over_capped_at_two_and_a_half_seconds(self) -> None:
+        # 0.25 s per call plus 18 ms a passage, three times over; a 49-passage first stage reaches the 2.5 s ceiling.
+        assert rerank_time_budget_s(16, ceiling_s=10) == pytest.approx(0.25 + 16 * 0.018 * 3)
+        assert rerank_time_budget_s(40, ceiling_s=10) == pytest.approx(0.25 + 40 * 0.018 * 3)
+        assert rerank_time_budget_s(49, ceiling_s=2.5) == 2.5
+        assert rerank_time_budget_s(40, ceiling_s=2.5) < 2.5
+
+    @pytest.mark.asyncio
+    async def test_a_partial_rerank_puts_the_unscored_passages_after_the_scored_in_retrieval_order(self) -> None:
+        """A reranker that scored only some passages before time ran out: the rest still reach the model, after the
+        scored ones, in the order retrieval gave them."""
+
+        class ScoresAFew(SpyReranker):
+            async def rerank(self, query: str, documents, top_n=None) -> list[RerankHit]:
+                hits = await super().rerank(query, documents, top_n)
+                return [hit for hit in hits if hit.index in (2, 0)]  # what came back before the deadline
+
+        units, records, access = _world(readable=40, denied=0)
+        spy = ScoresAFew(delay=5.0, delay_after_call=1)
+        chosen = await select_evidence(
+            units, readable=access, records=records,
+            plan=_plan(reranker=spy, rerank_top_n=16, rerank_timeout_s=0.2),
+        )
+
+        first_stage = [u["virtual_record_id"] for u in rank_units(units)]
+        scored = {first_stage[0], first_stage[2]}
+        got = [u["virtual_record_id"] for u in chosen.units]
+        assert len(got) == 16
+        assert set(got[:2]) == scored
+        assert got[2:] == [vrid for vrid in first_stage if vrid not in scored][:14]
+        assert chosen.rerank["scored"] == 2 and not chosen.reranked
+
+    @pytest.mark.asyncio
+    async def test_a_hit_outside_its_call_is_ignored_not_given_to_a_passage_of_a_later_call(self) -> None:
+        class StrayIndex(SpyReranker):
+            async def rerank(self, query: str, documents, top_n=None) -> list[RerankHit]:
+                hits = await super().rerank(query, documents, top_n)
+                # A first-call hit numbered past the call: it must not land on passage 16 + 3 of the next call.
+                return [*hits, RerankHit(len(documents) + 3, 1_000.0)] if self.calls == 1 else hits
+
+        units, records, access = _world(readable=40, denied=0)
+        chosen = await select_evidence(
+            units, readable=access, records=records, plan=_plan(reranker=StrayIndex(), rerank_top_n=16),
+        )
+
+        assert chosen.reranked
+        assert chosen.top_score < 1_000.0
+        assert all(u[RERANK_SCORE_KEY] < 1_000.0 for u in chosen.units)
+
     @pytest.mark.asyncio
     async def test_a_reranker_still_loading_is_skipped_with_its_reason_and_counted(self, caplog) -> None:
         units, records, access = _world(readable=5, denied=0)
