@@ -28,6 +28,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.config.constants.service import TokenScopes
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import BlocksContainer  # noqa: TC001  # pydantic field type
 from app.modules.named_entities.domain.config import (
@@ -233,6 +234,12 @@ async def classify(
                         level=None if getattr(exc, "sent", True) else logging.DEBUG,
                     )
                     raise
+                except AISettingsUnavailableError as exc:
+                    # Nothing was sent, and every wake of a paused job meets it until the store answers: not news.
+                    log_failure(
+                        logger, "document_classify.deferred", exc, include_error_text=False, level=logging.DEBUG,
+                    )
+                    raise
         except LLMNotConfiguredError as exc:
             # 4xx: a configuration state, not an outage — the client must neither retry it
             # nor count it against its circuit breaker.
@@ -244,6 +251,10 @@ async def classify(
             )
         except LLMUnavailableError as exc:
             return _unavailable_response(exc, trace.usage() if trace is not None else None)
+        except AISettingsUnavailableError as exc:
+            # The settings store did not answer, so no model was picked and nothing was sent: the caller's job waits
+            # without a send counted. Not a 500: the client would charge its breaker and the stage count a retry.
+            return _unavailable_response(LLMUnavailableError(str(exc), sent=False), _usage_of(trace))
         except ExtractionLLMError as exc:
             # The model answered but produced nothing usable for this document: retried a few times, unless the
             # code says the provider's content filter refused it.

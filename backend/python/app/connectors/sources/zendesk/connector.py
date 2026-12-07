@@ -122,6 +122,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
@@ -169,6 +170,15 @@ CDN_FETCH_TIMEOUT_SECONDS = 60.0
 UNRELIABLE_MIME_TYPES = frozenset({"application/unknown", "application/octet-stream", "application/binary"})
 # Zendesk reports trashed tickets in the incremental export under this status.
 DELETED_TICKET_STATUS = "deleted"
+# Zendesk's six status categories; every custom status sits in one of them.
+TICKET_STATE_CATEGORIES = {
+    "new": StateCategory.NOT_STARTED,
+    "open": StateCategory.IN_PROGRESS,
+    "pending": StateCategory.IN_PROGRESS,
+    "hold": StateCategory.IN_PROGRESS,
+    "solved": StateCategory.DONE,
+    "closed": StateCategory.DONE,
+}
 UNASSIGNED_GROUP_ID = "unassigned_tickets"
 # Per ticket folder: the customers its tickets grant by email, so they can open the
 # folder their tickets are filed in instead of finding them lifted to the app root.
@@ -1575,6 +1585,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             source_updated_at=updated_at,
             status=status,
             source_status=self._source_status(ticket_data),
+            state_category=TICKET_STATE_CATEGORIES.get(str(ticket_data.get("status") or "").lower()),
             priority=priority,
             type=item_type,
             reporter_email=requester.get("email"),

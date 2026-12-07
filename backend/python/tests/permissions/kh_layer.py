@@ -104,6 +104,13 @@ async def listing(layer: GraphCheckLayer, world: World, viewer: str, filters: di
     return Listing(rows, first.total or 0, first.counts_by_type or {}, totals)
 
 
+def is_stranger(world: World, viewer: str) -> bool:
+    """The viewer has no user node in the world's org (its orgId names another org, or is blank): not a person of the org, whatever
+    membership edge it holds (the oracle's rule; RULE-L23 to L25). The Knowledge Hub answers such a viewer 404 "User not found"
+    and any other viewer a listing, so a test that tolerates the 404 holds it to exactly these viewers."""
+    return next(p for p in world.principals if p.id == viewer and p.kind == "user").org is not None
+
+
 def visible(reference: OracleLayer, world: World, viewer: str) -> dict[str, Any]:
     """The nodes the oracle lets the viewer list: groups and records that are live and not placeholders."""
     nodes = {n.id: n for n in world.nodes if n.kind != "app" and not n.deleted and not n.placeholder and not n.access_only}

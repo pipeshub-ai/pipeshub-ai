@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -38,10 +39,13 @@ from app.services.vector_db.traffic import (
     lane_of,
     reset_vector_traffic,
 )
+from app.utils.logger import log_record_fields
+from app.utils.loop_lag_monitor import LoopLagMonitor
+from tests.support.loop_clock import holdable_loop_time
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,6 +70,8 @@ class _FakeStore:
         self.error: BaseException | None = None
         self.clock: list[float] | None = None
         self.takes = 0.0
+        # Seconds the store takes to answer, waited on the loop's clock.
+        self.answers_after = 0.0
 
     def get_service_name(self) -> str:
         return self.name
@@ -83,6 +89,8 @@ class _FakeStore:
         try:
             if self.hold:
                 await self.release.wait()
+            if self.answers_after:
+                await asyncio.sleep(self.answers_after)
             if self.clock is not None:
                 self.clock[0] += self.takes
             if self.error is not None:
@@ -331,6 +339,183 @@ class TestHealthSignal:
         store.release.set()
         await asyncio.gather(first, queued)
         assert _fresh.drain().timeouts == {"qdrant": 1}
+
+
+_EXCUSED = "vector_traffic.slow_call_excused"
+
+
+@contextlib.contextmanager
+def _monitored_loop(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[float], None]]:
+    """The running loop with a lag monitor, on one clock shared with traffic; yields ``hold(seconds)``."""
+    hold = holdable_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(traffic, "time", SimpleNamespace(monotonic=loop.time))
+    monitor = LoopLagMonitor(logging.getLogger(__name__), "worker", warn_after=100, stack_after=None, clock=loop.time)
+    monitor.start()
+    try:
+        yield hold
+    finally:
+        monitor.stop()
+
+
+async def _backlog(after: float, hold: Callable[[float], None], seconds: float) -> None:
+    """A task that wakes after *after* seconds and holds the loop for *seconds*, as work queued behind a freeze does."""
+    await asyncio.sleep(after)
+    hold(seconds)
+
+
+def _excused(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
+    return [log_record_fields(r) for r in caplog.records if r.getMessage() == _EXCUSED]
+
+
+class TestLoopHoldIsNotStoreTime:
+    """A call can only resume once its loop is free: a hold by other work is this process's stall, not the store's."""
+
+    async def test_a_quick_answer_held_up_by_the_loop_is_not_a_slow_store(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            store.answers_after = 2.0
+            # Ticks at 0.5 and 1.0; the 9 s hold leaves the tick due at 1.5 and the answer (2.0) both overdue, and the
+            # monitor's comes first.
+            asyncio.get_running_loop().call_later(1.1, hold, 9.0)
+            await store.query_nearest_points("records", [])
+        assert _fresh.drain().is_empty
+        [line] = _excused(caplog)
+        assert line["service"] == "qdrant"
+        assert line["op"] == "query_nearest_points"
+        assert line["duration_ms"] == 10100
+        assert line["loop_held_ms"] == 8600
+        assert line["threshold_ms"] == 10000
+
+    async def test_a_call_resumed_before_the_monitor_saw_the_hold_is_still_excused(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            # The answer (1.2) is due before the monitor's tick (1.5): the call resumes while the hold is still only
+            # the monitor's overdue tick, not a recorded one.
+            store.answers_after = 1.2
+            asyncio.get_running_loop().call_later(1.1, hold, 9.0)
+            await store.query_nearest_points("records", [])
+        assert _fresh.drain().is_empty
+        [line] = _excused(caplog)
+        assert (line["duration_ms"], line["loop_held_ms"]) == (10100, 8600)
+
+    async def test_a_really_slow_store_counts_on_a_held_loop(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            store.answers_after = traffic.DEFAULT_SLOW_CALL_SECONDS + 1
+            await store.query_nearest_points("records", [])
+            assert _fresh.drain().timeouts == {"qdrant": 1}
+            # An 11.2 s answer held 3 s more by the loop: 14.1 s, of which 2.6 s are the hold the monitor saw.
+            store.answers_after = 11.2
+            loop = asyncio.get_running_loop()
+            loop.call_later(11.1, hold, 3.0)
+            await store.query_nearest_points("records", [])
+        assert _fresh.drain().timeouts == {"qdrant": 1}
+        assert _excused(caplog) == []
+
+    async def test_a_quick_answer_held_up_by_a_freeze_and_its_backlog_is_not_a_slow_store(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            woken = [asyncio.create_task(_backlog(after, hold, 0.3)) for after in (1.6, 1.7)]
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            store.answers_after = 2.0
+            # The 9 s freeze leaves the monitor's tick (1.5), two sleepers (1.6, 1.7) and the answer (2.0) overdue:
+            # the monitor closes the freeze, then the sleepers hold the loop 0.6 s more before the call resumes.
+            asyncio.get_running_loop().call_later(1.1, hold, 9.0)
+            await store.query_nearest_points("records", [])
+            await asyncio.gather(*woken)
+        assert _fresh.drain().is_empty
+        [line] = _excused(caplog)
+        assert (line["duration_ms"], line["loop_held_ms"]) == (10700, 8700)
+
+    async def test_a_freeze_early_in_a_slow_call_does_not_excuse_it(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            woken = [asyncio.create_task(_backlog(after, hold, 0.3)) for after in (1.6, 1.7)]
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            # The freeze and its backlog are over by 10.7 s; the loop is on time until the store answers at 13 s.
+            store.answers_after = 13.0
+            asyncio.get_running_loop().call_later(1.1, hold, 9.0)
+            await store.query_nearest_points("records", [])
+            await asyncio.gather(*woken)
+        assert _fresh.drain().timeouts == {"qdrant": 1}
+        assert _excused(caplog) == []
+
+    async def test_a_hold_long_before_the_answer_does_not_excuse_a_slow_store(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            # Held 1.1 s -> 10.1 s, then free for the last 1.9 s before the store answers at 12 s.
+            store.answers_after = 12.0
+            asyncio.get_running_loop().call_later(1.1, hold, 9.0)
+            await store.query_nearest_points("records", [])
+        assert _fresh.drain().timeouts == {"qdrant": 1}
+        assert _excused(caplog) == []
+
+    async def test_a_hold_in_the_middle_of_a_slow_call_does_not_excuse_it(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            store.answers_after = 13.0
+            asyncio.get_running_loop().call_later(4.0, hold, 4.0)
+            await store.query_nearest_points("records", [])
+        assert _fresh.drain().timeouts == {"qdrant": 1}
+        assert _excused(caplog) == []
+
+    async def test_a_loop_that_is_often_a_little_late_does_not_hide_a_slow_store(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """0.4 s held on every tick adds up to more than the slack an 11 s call has; only one of them delayed it."""
+        with _monitored_loop(monkeypatch) as hold:
+            loop = asyncio.get_running_loop()
+            handle: list[asyncio.TimerHandle] = []
+
+            def busy() -> None:
+                hold(0.4)
+                handle[:] = [loop.call_later(0.5, busy)]
+
+            handle.append(loop.call_later(0.25, busy))
+            store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+            store.answers_after = traffic.DEFAULT_SLOW_CALL_SECONDS + 1
+            try:
+                await store.query_nearest_points("records", [])
+            finally:
+                handle[0].cancel()
+        assert _fresh.drain().timeouts == {"qdrant": 1}
+
+    async def test_a_call_cancelled_during_a_loop_hold_is_not_a_slow_store(
+        self, _fresh: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.INFO, logger=traffic.__name__)
+        with _monitored_loop(monkeypatch) as hold:
+            store = govern_vector_traffic(_FakeStore(), VectorLane.SEARCH)
+            store.hold = True
+            call = asyncio.create_task(store.query_nearest_points("records", []))
+            asyncio.get_running_loop().call_later(1.1, hold, 9.0)
+            await asyncio.sleep(2.0)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        assert _fresh.drain().is_empty
+        [line] = _excused(caplog)
+        assert line["loop_held_ms"] == 8600
 
 
 class TestIndexingAdmissionFollowsTheStore:

@@ -37,6 +37,7 @@ import { CollectionLeadingIcon } from './connectors-collections/collection-row';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
+import { AgentPanelFooterExtras } from '@/config';
 import type { ChatKnowledgeFilters } from '@/chat/types';
 
 type ExpansionViewMode = 'inline' | 'overlay';
@@ -1177,10 +1178,11 @@ export function AgentScopedResourcesPanel({
           })}
       </Flex>
 
-      <Flex align="center" justify="between" gap="2" style={{ flexShrink: 0 }}>
+      <Flex align="center" justify="between" gap="2" wrap="wrap" style={{ flexShrink: 0, minWidth: 0 }}>
         <Button type="button" size="1" variant="outline" color="gray" onClick={resetToAgentDefaults}>
           {copy.resetDefaults}
         </Button>
+        {tab !== 'actions' && tab !== 'mcp' && <AgentPanelFooterExtras selection={eff} />}
       </Flex>
     </Flex>
   );

@@ -16,11 +16,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.config.configuration_service import ConfigurationService
+from app.utils import error_class
 
 logger = logging.getLogger(__name__)
 
 TOOLSET_CONFIG_MISSING_CODE = "toolset_config_missing"
 MCP_SERVER_CONFIG_MISSING_CODE = "mcp_server_config_missing"
+
+TOOLSET_SCOPE_ORG = "org"
+TOOLSET_SCOPE_PERSONAL = "personal"
+# The owner pointer could not be read: the action may be someone else's personal one, so it is
+# neither offered for Connect nor sent to an admin; the user is told to try again.
+TOOLSET_SCOPE_UNKNOWN = "unknown"
 
 
 class UnavailableTool(BaseModel):
@@ -39,6 +46,10 @@ class UnavailableTool(BaseModel):
     # The caller can fix it themselves: never for a shared credential, or a
     # server that no longer exists.
     user_can_connect: bool = False
+    # An action's instance scope: "org" (admin-created; `user_can_connect` says whether the caller
+    # may connect it) or "personal" (one user's own instance, which only its owner can connect),
+    # or "unknown" when its owner could not be read. MCP items keep the default.
+    scope: Literal["org", "personal", "unknown"] = "org"
 
     def wire(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True)
@@ -90,32 +101,50 @@ class AgentReadiness(BaseModel):
             return None
         kind = "toolset" if self.blocked_code == TOOLSET_CONFIG_MISSING_CODE else "mcp"
         items = [item for item in self.unavailable_tools if item.kind == kind]
-        absent = [item.display_name for item in items if item.problem != "not_authenticated"]
-        unauthenticated = [item.display_name for item in items if item.problem == "not_authenticated"]
-        parts = []
-        if absent:
-            parts.append(f"{'not configured' if kind == 'toolset' else 'not found'}: {_quoted(absent)}")
-        if unauthenticated:
-            parts.append(f"not authenticated: {_quoted(unauthenticated)}")
         if self.is_service_account and kind == "toolset":
             return (
                 f"This service account agent requires the following actions to be configured — "
-                f"{'; '.join(parts)}. "
+                f"{_problems(items, kind)}. "
                 "Please configure the agent's action credentials in Agent Builder (key icon next to each action)."
             )
         if self.is_service_account:
             return (
                 f"This service account agent requires the following MCP servers to be configured — "
-                f"{'; '.join(parts)}. "
+                f"{_problems(items, kind)}. "
                 "Please configure the agent's MCP server credentials in Agent Builder."
             )
         if kind == "toolset":
+            # Someone else's personal action: its id is in no one else's registry, so connecting it is
+            # not the caller's next step. Only the agent's owner (or an administrator) can fix it. An action
+            # whose owner could not be read is neither: the caller is told to try again.
+            theirs = [item for item in items if item.scope == TOOLSET_SCOPE_PERSONAL and not item.user_can_connect]
+            unchecked = [item for item in items if item.scope == TOOLSET_SCOPE_UNKNOWN]
+            rest = [item for item in items if item not in theirs and item not in unchecked]
+            if theirs or unchecked:
+                sentences = []
+                if theirs:
+                    sentences.append(
+                        f"This agent uses personal actions that only their owner can use — "
+                        f"{_quoted([item.display_name for item in theirs])}. "
+                        "Ask the agent's owner to switch them to organization actions, or to have an administrator add one."
+                    )
+                if unchecked:
+                    sentences.append(
+                        f"This agent's actions couldn't all be checked — "
+                        f"{_quoted([item.display_name for item in unchecked])}. Please try again in a moment."
+                    )
+                if rest:
+                    sentences.append(
+                        f"It also requires these actions to be set up — {_problems(rest, kind)}. "
+                        "Connect them in Workspace → Actions."
+                    )
+                return " ".join(sentences)
             return (
-                f"This agent requires the following actions to be set up — {'; '.join(parts)}. "
+                f"This agent requires the following actions to be set up — {_problems(items, kind)}. "
                 "Please connect your actions in Workspace → Actions before using this agent."
             )
         return (
-            f"This agent requires the following MCP servers to be set up — {'; '.join(parts)}. "
+            f"This agent requires the following MCP servers to be set up — {_problems(items, kind)}. "
             "Please connect them in Workspace → MCP Servers before using this agent."
         )
 
@@ -130,6 +159,56 @@ class AgentReadiness(BaseModel):
 
 def _quoted(names: Sequence[str]) -> str:
     return ", ".join(f"'{name}'" for name in names)
+
+
+def _problems(items: Sequence[UnavailableTool], kind: str) -> str:
+    """`not configured: 'A'; not authenticated: 'B'` (an MCP server is `not found` instead)."""
+    absent = [item.display_name for item in items if item.problem != "not_authenticated"]
+    unauthenticated = [item.display_name for item in items if item.problem == "not_authenticated"]
+    parts = []
+    if absent:
+        parts.append(f"{'not configured' if kind == 'toolset' else 'not found'}: {_quoted(absent)}")
+    if unauthenticated:
+        parts.append(f"not authenticated: {_quoted(unauthenticated)}")
+    return "; ".join(parts)
+
+
+async def _toolset_scope(
+    config_service: ConfigurationService,
+    instance_id: str | None,
+    executing_user_id: str,
+    *,
+    agent_owned: bool,
+) -> tuple[Literal["org", "personal", "unknown"], bool]:
+    """An agent action's instance scope, and whether the executing user can connect it themselves.
+
+    An org instance (admin-created) is connectable by anyone in Workspace → Actions. A personal
+    instance belongs to one user: only its owner can sign in to it, and its id is in no one else's
+    registry, so another user cannot connect it. The owner pointer at
+    ``/services/toolset-personal-owners/{instanceId}`` names a personal instance; only a read that
+    succeeds and finds none means an org instance (records from before scopes existed read as org).
+    A read that fails gives ``unknown``, never org: nobody is offered a Connect for an action that may
+    be someone else's, or sent to an admin who could not connect it either. A service account's
+    credentials are the agent's, so no user connects them here.
+    """
+    if agent_owned or not instance_id:
+        return (TOOLSET_SCOPE_ORG, False)
+    from app.agents.constants.toolset_constants import get_toolset_personal_owner_path
+
+    try:
+        owner = await config_service.get_config(
+            get_toolset_personal_owner_path(str(instance_id)), raise_on_error=True,
+        )
+    except Exception as exc:
+        # No error text: the store's can quote what it read.
+        error_class.log_failure(
+            logger, "agent.route.failed", exc, op="read_action_owner", instance_id=str(instance_id),
+            include_error_text=False,
+        )
+        return (TOOLSET_SCOPE_UNKNOWN, False)
+    if isinstance(owner, dict) and owner.get("userId"):
+        return (TOOLSET_SCOPE_PERSONAL, owner.get("userId") == executing_user_id)
+    return (TOOLSET_SCOPE_ORG, True)
 
 
 async def _toolset_readiness(
@@ -195,13 +274,17 @@ async def _toolset_readiness(
                 "Toolset config not found for %s / toolset '%s' (instance='%s'). Credentials need to be configured.",
                 cred_owner, toolset_name, instance_id,
             )
+        scope, can_connect = await _toolset_scope(
+            config_service, instance_id, credential_owner, agent_owned=agent_owned,
+        )
         items.append(UnavailableTool(
             kind="toolset",
             instance_id=str(instance_id or toolset_name),
             display_name=display_name,
             name=toolset_name or None,
             problem="not_authenticated" if config else "not_configured",
-            user_can_connect=not agent_owned,
+            user_can_connect=can_connect,
+            scope=scope,
         ))
     return configured, toolset_configs, missing, unauthenticated, items
 

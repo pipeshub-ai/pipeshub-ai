@@ -33,5 +33,5 @@ async def test_the_scope_keeper_works_org_by_org_and_one_failure_does_not_stop_t
     with pytest.raises(asyncio.CancelledError):
         await connector._kh_listing_background(graph, MagicMock(), logging.getLogger("t"), kb_apps_done=True)
 
-    assert bound == [("org-1", "org-1"), ("org-2", "org-2"), ("ext", "ext")]
+    assert bound == [("org-1", "org-1"), ("org-2", "org-2")]      # an external organisation (an entity of an org) is not a tenant to restamp
     assert org_context.peek() is None

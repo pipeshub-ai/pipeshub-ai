@@ -10,8 +10,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.sources.microsoft.onedrive.connector import OneDriveConnector
-from app.ee.permission_sync.onedrive import OneDrivePermissionsMixin, _FolderWalk
+from app.connectors.sources.microsoft.onedrive.connector import (
+    DrivePageIncompleteError,
+    OneDriveConnector,
+    OneDriveUserStatus,
+)
+from app.ee.permission_sync.onedrive import (
+    LicenceGateUnreadable,
+    OneDrivePermissionsMixin,
+    _FolderWalk,
+)
 
 
 def _connector(*, gated: bool) -> OneDriveConnector:
@@ -73,11 +81,9 @@ async def test_gated_connector_reads_nothing_from_the_source(name: str, args: tu
     _assert_nothing_read(connector)
 
 
-@pytest.mark.asyncio
-async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> None:
-    connector = _connector(gated=True)
-    processor = connector.data_entities_processor
-    processor.get_record_by_external_id = AsyncMock(return_value=None)
+def _new_file(connector: OneDriveConnector) -> MagicMock:
+    """A new file the delta lists, passing every filter."""
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed")
     connector.msgraph_client.get_file_permission = AsyncMock()
     item = _item()
@@ -89,6 +95,13 @@ async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> 
     item.parent_reference.path = "/drive/root:"
     connector._pass_date_filters = MagicMock(return_value=True)
     connector._pass_extension_filter = MagicMock(return_value=True)
+    return item
+
+
+@pytest.mark.asyncio
+async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> None:
+    connector = _connector(gated=True)
+    item = _new_file(connector)
 
     update = await connector._process_delta_item(item)
 
@@ -97,6 +110,74 @@ async def test_gated_item_is_written_with_no_grants_and_no_permission_read() -> 
     assert update.new_permissions == []
     connector.msgraph_client.get_file_permission.assert_not_called()
     assert connector.scope_reader.method_calls == []
+
+
+@pytest.mark.asyncio
+async def test_gated_run_keeps_the_full_read_answers_for_a_licensed_run() -> None:
+    connector = _connector(gated=True)
+    connector._inheriting_from_full_read = {"drive-1": {"unique-1": "item-1"}}
+    connector._drive_scopes["drive-1"] = scope = MagicMock()
+
+    await connector._verify_scanned_inheritance("drive-1")
+
+    assert connector._inheriting_from_full_read == {"drive-1": {"unique-1": "item-1"}}
+    assert scope.method_calls == []
+    _assert_nothing_read(connector)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("hold", "raised"), [(True, DrivePageIncompleteError), (False, LicenceGateUnreadable)])
+async def test_an_unreadable_access_limit_does_not_drop_the_item(hold: bool, raised: type) -> None:
+    connector = _connector(gated=False)
+    item = _new_file(connector)
+    connector.data_entities_processor.skips_permission_writes = AsyncMock(side_effect=RuntimeError("limit not set"))
+
+    # Neither returned as nothing (the page would be saved past it) nor swallowed.
+    with pytest.raises(raised) as caught:
+        await connector._process_delta_item(item, hold_page_on_incomplete_walk=hold)
+    if hold:
+        assert isinstance(caught.value.__cause__, LicenceGateUnreadable), "what the batch caller fails the run on"
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_access_limit_in_a_folder_walk_is_not_taken_as_one_unread_child() -> None:
+    connector = _connector(gated=False)
+    child = _item()
+    child.id, child.folder = "child-1", None
+    connector.msgraph_client.list_folder_children = AsyncMock(return_value=[child])
+    connector._inherits_parent_access = AsyncMock(side_effect=LicenceGateUnreadable("limit not set"))
+
+    with pytest.raises(LicenceGateUnreadable):
+        await connector._update_folder_children_permissions("drive-1", "folder-1")
+
+
+def _page_held_for_the_gate() -> DrivePageIncompleteError:
+    """As ``_process_delta_item`` raises it while the page can still be held."""
+    try:
+        try:
+            raise LicenceGateUnreadable("limit not set")
+        except LicenceGateUnreadable as e:
+            raise DrivePageIncompleteError("access limit unreadable for item item-1") from e
+    except DrivePageIncompleteError as held:
+        return held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [LicenceGateUnreadable("limit not set"), _page_held_for_the_gate()],
+                         ids=["page not held", "page held"])
+async def test_an_unreadable_access_limit_fails_the_run_and_keeps_the_drive(failure: Exception) -> None:
+    connector = _connector(gated=False)
+    user = MagicMock(email="a@x.test", source_user_id="user-1")
+    connector.data_entities_processor.get_all_active_users = AsyncMock(return_value=[user])
+    connector._user_has_onedrive = AsyncMock(return_value=OneDriveUserStatus.AVAILABLE)
+    connector._notify_onedrive_user_failures = AsyncMock()
+    connector._run_sync_with_yield = AsyncMock(side_effect=failure)
+    connector._user_drive_ids = {"user-1": "drive-1"}
+    connector._keep_stored_drive = AsyncMock()
+
+    with pytest.raises(LicenceGateUnreadable):
+        await connector._process_users_in_batches([user])
+    connector._keep_stored_drive.assert_awaited_once_with("drive-1")
 
 
 @pytest.mark.asyncio
