@@ -201,10 +201,15 @@ uses that once per shard, and once per replica on a cluster.
 | 32 MB | 1 | 38 MB |
 | 32 MB | 2 | 101 MB (49 + 52) |
 
-PipesHub creates every collection with 32 MB segments (Qdrant's own default).
-Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to 32 with a
-warning) on the PipesHub services to change it: in the Compose `.env`, or
-`vectorDb.qdrantWalCapacityMb` in Helm. It replaces the Qdrant server's
+PipesHub creates every collection with 32 MB segments (Qdrant's own default),
+except the `entities` collection (knowledge-graph entity vectors), which gets
+8 MB: its writes are batches of at most 64 points, about 1 MB at 3,072
+dimensions. Set `QDRANT_WAL_CAPACITY_MB` (1-1024; anything else falls back to
+32 with a warning) on the PipesHub services to change it: in the Compose
+`.env`, or `vectorDb.qdrantWalCapacityMb` in Helm. `entities` takes the smaller
+of that value and 8: with 3,350 entity points its log, once Qdrant has flushed,
+takes 10.5 MB instead of 40.9 MB; during a write burst it peaks at about
+107-110 MB at either size, until Qdrant flushes. It replaces the Qdrant server's
 `QDRANT__STORAGE__WAL__WAL_CAPACITY_MB`, which no longer applies to collections
 PipesHub creates.
 
