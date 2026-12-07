@@ -71,6 +71,19 @@ class Params:
         return f"${len(self.values)}"
 
 
+ONE_ROW_MIN = 32        # an array parameter longer than this is read through a one-row subquery by :func:`one_row`
+_ARRAY_PARAM = re.compile(r"\$(\d+)(::[a-z_ ]+\[\])")
+
+
+def one_row(sql: str, values: list[Any] | tuple[Any, ...]) -> str:
+    """``sql`` with each array parameter of more than :data:`ONE_ROW_MIN` elements read through a one-row subquery, ``((SELECT $k::T[])::T[])``. The planner then
+    sees a value it cannot look into and stops estimating each element of the array in each place it is tested (``listing_arrows`` and ``browse_count`` planned in
+    11.8 and 10.7 ms with large class arrays, 0.7 and 0.3 ms read this way, the same rows). The array also loses the hashed ``= ANY`` the executor builds for a constant
+    one, so this is only for a statement that tests few rows against it (not ``listing_page_admitted``: see :func:`page_sql`)."""
+    big = {i + 1 for i, v in enumerate(values) if isinstance(v, (list, tuple)) and len(v) > ONE_ROW_MIN}
+    return _ARRAY_PARAM.sub(lambda m: f"((SELECT ${m[1]}{m[2]}){m[2]})" if int(m[1]) in big else m[0], sql) if big else sql
+
+
 def name_prefix(alias: str = "r") -> str:
     """The indexed prefix of a row's name key, spelt as the indexes of kg_0009 spell it (the planner matches the expression)."""
     return f"substring({alias}.name_sort FROM 1 FOR {NAME_PREFIX})"
@@ -256,6 +269,7 @@ def page_sql(field_: str, sort_dir: str, direction: str, where: str, branches: l
     # Only the rows the classes open (and within ``mark``) are returned, with the window's last row (its boundary) and, on every row, how many rows the window read
     # (``window_rows``): the caller decodes each row on the event loop, and most of a window is rows the viewer may not see.
     keep = "w.ok AND w.hit" if mark is not None else "w.ok"
+    # Not read through one_row: a window tests each of its rows against the class arrays, and as a parameter they lose the hashed ``= ANY`` (measured 8 to 65 ms a window).
     return (f"/* pipeshub:kg.listing_page_admitted */ SELECT w.* FROM (SELECT w.*, ({admit}) AS ok, count(*) OVER () AS window_rows, row_number() OVER (ORDER BY {ow}) AS window_at "
             f"FROM ({inner}) w) w WHERE {keep} OR w.window_at = w.window_rows ORDER BY {ow}")
 
