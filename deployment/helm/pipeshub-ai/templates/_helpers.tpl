@@ -1721,6 +1721,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.allowedOrigins | quote }}
             - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
+            - name: PIPESHUB_PRIVATE_AI_MODES
+              value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
               value: {{ .Values.config.nextcloudAllowInsecureHttp | default "" | quote }}
             - name: SAML_SP_ENTITY_ID
