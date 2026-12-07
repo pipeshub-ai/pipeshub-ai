@@ -463,9 +463,8 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       });
       const messages = await sessionMessages(first.sessionId);
       const claimedReply = await h.claim(second.run);
-      /** The reply's run answers, and the person sends `next`: the claim of that later run. */
-      const admitNext = async (next: string) => {
-        await h.service.commit({
+      const answerReply = () =>
+        h.service.commit({
           commandId: `${second.run.runId}:answer`,
           orgId: second.run.orgId,
           runId: second.run.runId,
@@ -477,14 +476,28 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
           transition: { status: 'completed', outcome: 'answer' },
           outbox: [],
         });
+      /** The reply's run answers, and the person sends `next`: the claim of that later run. */
+      const admitNext = async (next: string) => {
+        await answerReply();
         const third = await h.admit({ sessionId: first.sessionId, ...ask(next) });
         return await h.claim(third.run);
+      };
+      /** The reply's run answers, and the person regenerates that answer, the browser sending `sent` beside it. */
+      const regenerate = async (sent?: Array<{ questionUuid: string; optionIds: string[] }>) => {
+        await answerReply();
+        const last = (await sessionMessages(first.sessionId)).filter((m) => m.messageType === 'bot_response').at(-1);
+        const again = await h.admit({
+          sessionId: first.sessionId,
+          regenerate: { messageId: String(last?._id) },
+          input: { ...ask('something the browser made up').input, ...(sent !== undefined ? { cardAnswers: sent } : {}) },
+        });
+        return await h.claim(again.run);
       };
       return {
         messages,
         reply: messages.filter((m) => m.messageType === 'user_query').at(-1),
         input: claimedReply.input,
-        session: { admitNext },
+        session: { admitNext, regenerate },
       };
     };
 
@@ -548,6 +561,14 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
         expect(input?.query).to.equal(PICKED);
         // The run's own history still names no option of a record.
         expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-2025');
+      });
+
+      it('a regenerate of the pick\'s answer asks again with the stored ids, never the browser\'s', async () => {
+        const ids = [{ questionUuid: 'q-version', optionIds: ['rec-2025'] }];
+        const { session } = await replied(ids, RECORD_CARD);
+        const again = await session.regenerate([{ questionUuid: 'q-version', optionIds: ['rec-2024'] }]);
+        expect(again.input?.cardAnswers).to.deep.equal(ids);
+        expect(again.input?.query).to.equal(PICKED);
       });
 
       it('an id the card did not offer is refused: no ids anywhere, and the reply says only that a choice was made', async () => {

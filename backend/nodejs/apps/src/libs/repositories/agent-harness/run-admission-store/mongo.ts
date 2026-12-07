@@ -468,8 +468,13 @@ export class MongoRunAdmissionStore
           if (asked === null) throw notLastAnswer();
           // The stored question, never the browser's copy of it.
           turn = { ...asked, chatMode: command.input.model.chatMode };
+          // A card reply's ids are the stored ones too: checked again below against the cards as stored now.
+          const { cardAnswers: _browserAnswers, ...asSent } = command.input;
           input = {
-            ...command.input,
+            ...asSent,
+            ...(asked.answers !== undefined
+              ? { cardAnswers: asked.answers }
+              : {}),
             // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX).
             query:
               keepsTypedOnly(asked.command) &&
@@ -547,6 +552,7 @@ export class MongoRunAdmissionStore
 
         // A card reply's option ids count only as far as they check against the cards this person's history showed:
         // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+        const sentCardAnswers = input.cardAnswers;
         if (input.cardAnswers !== undefined) {
           const kept = checkedHistoryCardAnswers(
             cardTurns ?? [],
@@ -560,7 +566,7 @@ export class MongoRunAdmissionStore
         const replyText = storedHistoryCardReply(
           cardTurns ?? previousConversations,
           input.query,
-          command.input.cardAnswers,
+          sentCardAnswers,
           input.cardAnswers,
         );
         if (replyText !== input.query) {
