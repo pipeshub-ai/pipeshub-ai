@@ -119,6 +119,11 @@ class TestLinearSimLifecycle:
             doc = await w.graph.get_document(record["id"], "records")
             return doc.get("queuedAtTimestamp") or 0, doc.get("lastIndexTimestamp") or 0
 
+        # The first indexing must be over first, or its own stamps would pass for the reindex's.
+        deadline = time.monotonic() + 120
+        while (await w.graph.get_document(record["id"], "records")).get("indexingStatus") not in ("COMPLETED", "EMPTY"):
+            assert time.monotonic() < deadline, "the record's first indexing never finished"
+            await asyncio.sleep(1)
         # Indexing may pick the record up before the queued stamp is written, so a newer index stamp counts too.
         queued, indexed = await stamps()
         assert w.client.reindex_record(record["id"]) is not None
