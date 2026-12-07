@@ -18,6 +18,7 @@ probe, and when a slot answers with nothing cached, every free slot gets one tin
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -46,6 +47,10 @@ LEASE_GRACE_S: Final = 30.0
 LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
 WARM_TIMEOUT_S: Final = 120.0
 _TIMINGS_MARK: Final = b'"timings"'
+# The OpenAI SDK numbers each send of one call; 0 is the first. Its retries run in the caller's task, so they see the
+# deadline the first send set here and share it instead of each starting a new one.
+SDK_RETRY_HEADER: Final = "x-stainless-retry-count"
+_call_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("ai_mode_call_deadline", default=None)
 _MAX_BUFFERED_BODY: Final = 2 * 1024 * 1024
 
 
@@ -257,6 +262,13 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         started = time.monotonic()
         timeout = plan.budget.call_timeout_s
         deadline = None if timeout is None else started + timeout
+        if request.headers.get(SDK_RETRY_HEADER, "0") != "0":
+            first = _call_deadline.get()
+            if first is not None:
+                deadline = first if deadline is None else min(deadline, first)
+            if deadline is not None and deadline <= started:
+                raise httpx.ReadTimeout("the model call ran past its time limit")
+        _call_deadline.set(deadline)
         body = json.loads(await request.aread())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")

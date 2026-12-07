@@ -128,7 +128,7 @@ class Dialled(httpcore.AsyncNetworkBackend):
 
 
 def _resolves_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
-    async def getaddrinfo(host: str, port: int, **_: Any) -> list[Any]:
+    async def getaddrinfo(host: str, port: int, **_: Any) -> list[Any]:  # noqa: ANN401
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses]
 
     monkeypatch.setattr(guard.anyio, "getaddrinfo", getaddrinfo)

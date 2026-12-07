@@ -838,7 +838,11 @@ async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse |
     from app.ai_mode.funnel import require_local_in_private_mode
     from app.ai_mode.runtime import process_config_service
     from app.exceptions.indexing_exceptions import AISettingsUnavailableError
-    from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError, ModelNotAllowedError
+    from app.utils.llm import (
+        LLMNotConfiguredError,
+        LLMUnavailableError,
+        ModelNotAllowedError,
+    )
 
     config_service = process_config_service()
     if config_service is None or not isinstance(config, dict):

@@ -2,15 +2,30 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import httpx
-import pytest
 
 from app.ai_mode import probe as probe_module
 from app.ai_mode.budget import STARTING_BUDGETS
-from app.ai_mode.caps import ENDPOINT_CAPS_KEY, CapsStore, EndpointCaps, StoredCapsReader, endpoint_key
-from app.ai_mode.probe import CapsBudgetProbe, budget_from_caps, caps_from_models, probe_endpoint
+from app.ai_mode.caps import (
+    ENDPOINT_CAPS_KEY,
+    CapsStore,
+    EndpointCaps,
+    StoredCapsReader,
+    endpoint_key,
+)
+from app.ai_mode.probe import (
+    CapsBudgetProbe,
+    budget_from_caps,
+    caps_from_models,
+    probe_endpoint,
+)
 from tests.support.ai_mode_world import ModeConfig
 from tests.support.fake_llama import FakeLlama
+
+if TYPE_CHECKING:
+    import pytest
 
 LOCAL_ENTRY = {
     "provider": "openAICompatible", "modelKey": "k1", "isDefault": True, "locality": "local",

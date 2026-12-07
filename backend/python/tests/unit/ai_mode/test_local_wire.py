@@ -18,7 +18,11 @@ import pytest
 from app.ai_mode import cache_params, local_wire, runtime
 from app.ai_mode.budget import EndpointBudget
 from app.ai_mode.caps import CapsStore, EndpointCaps
-from app.ai_mode.local_wire import LocalRuntimeTransport, install_local_runtime, local_runtime_async_client
+from app.ai_mode.local_wire import (
+    LocalRuntimeTransport,
+    install_local_runtime,
+    local_runtime_async_client,
+)
 from app.services.model_identity.call_context import ModelCallContext, bind_call_context
 from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
@@ -235,9 +239,14 @@ async def test_a_chat_model_built_by_the_funnel_carries_the_wire() -> None:
     llm = get_generator_model("openAICompatible", ENTRY)
     client = local_runtime_async_client(llm)
     assert client is not None
+    # The SDK's HTTP client is cached per endpoint and shared by every model built for it: put its transport back.
+    original = client._transport._inner
     client._transport._inner = server.transport()
-    with bind_call_context(_ctx("u1", "x")):
-        await llm.ainvoke([("system", STATIC["content"]), ("human", "hello")])
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await llm.ainvoke([("system", STATIC["content"]), ("human", "hello")])
+    finally:
+        client._transport._inner = original
     assert server.bodies[0]["messages"][1]["content"].startswith("<conversation id=")
     assert server.bodies[0]["cache_prompt"] is True
 
@@ -248,3 +257,56 @@ def test_a_cloud_model_gets_no_wire() -> None:
     llm = get_generator_model("openAI", {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}})
     assert local_runtime_async_client(llm) is None
     assert install_local_runtime(llm, "openAI", {"configuration": {}}) is llm
+
+
+def _sdk_client(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    """The OpenAI SDK as chat models use it, retrying twice, with its back-off waits taken out."""
+    import openai
+    from openai._base_client import BaseClient
+
+    monkeypatch.setattr(BaseClient, "_calculate_retry_timeout", lambda *_, **__: 0.0)
+    return openai.AsyncOpenAI(base_url=ENDPOINT, api_key="server-key", http_client=client, max_retries=2)
+
+
+async def test_sdk_retries_share_the_call_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call that used its whole time limit is not sent again by the SDK's retries: one deadline per model call."""
+    import openai
+
+    sends = 0
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        nonlocal sends
+        sends += 1
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={})
+
+    async def short_budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, 0.05)
+
+    monkeypatch.setattr(local_wire, "budget_for", short_budget)
+    _, client = await _world("cpu", FakeLlama(total_slots=1))
+    client._transport._inner = httpx.MockTransport(slow)
+    sdk = _sdk_client(client, monkeypatch)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(openai.APITimeoutError):
+        await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q"}])
+    assert sends == 1
+
+
+async def test_a_retry_within_the_time_limit_is_still_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    inner = client._transport._inner
+    sends = 0
+
+    async def busy_once(request: httpx.Request) -> httpx.Response:
+        nonlocal sends
+        sends += 1
+        if sends == 1:
+            return httpx.Response(503, json={"error": "loading"})
+        return await inner.handle_async_request(request)
+
+    client._transport._inner = httpx.MockTransport(busy_once)
+    sdk = _sdk_client(client, monkeypatch)
+    with bind_call_context(_ctx("u1", "x")):
+        await sdk.chat.completions.create(model="gemma", messages=[STATIC, {"role": "user", "content": "q"}])
+    assert sends == 2

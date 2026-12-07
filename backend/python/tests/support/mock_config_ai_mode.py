@@ -13,13 +13,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _ai_mode_of_a_mock_config_is_cloud(monkeypatch):  # noqa: ANN001, ANN201
+def _ai_mode_of_a_mock_config_is_cloud(monkeypatch):  # noqa: ANN202
     """Imports only ``app.ai_mode.runtime``, which loads nothing else at import."""
     from app.ai_mode import runtime
 
     real = runtime.resolve_for_call
 
-    async def resolve_for_call(config_service, org_id=None):  # noqa: ANN001, ANN202
+    async def resolve_for_call(config_service, org_id=None):  # noqa: ANN202
         if isinstance(config_service, NonCallableMock):
             from app.ai_mode.contract import CLOUD, load_contract
             from app.ai_mode.resolver import ResolvedMode
