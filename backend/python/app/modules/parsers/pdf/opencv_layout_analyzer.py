@@ -3492,7 +3492,7 @@ def _column_rules_run_through(region: "Page", table: "Table", above: list[dict[s
 
 
 def _cut_row_cells(
-    row: Any, words: list[dict[str, Any]], page_order: dict[int, int],
+    row: "Row", words: list[dict[str, Any]], page_order: dict[int, int],
 ) -> list[Optional[str]]:
     """The cells of a drawn row cut by the box: its words placed in the columns of ``row`` by their centre."""
     cells = list(row.cells)

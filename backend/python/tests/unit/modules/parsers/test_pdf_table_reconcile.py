@@ -766,7 +766,7 @@ def test_the_score_of_a_ruled_table_describes_the_published_grid() -> None:
         scored: list = []
         real = table_quality.features
 
-        def spy(c, words, *a, **kw):
+        def spy(c: table_quality.Cand, words: list, *a: object, **kw: object) -> dict:
             scored.append((c, words))
             return real(c, words, *a, **kw)
 
