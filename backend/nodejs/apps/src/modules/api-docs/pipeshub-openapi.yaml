@@ -23570,10 +23570,12 @@ components:
               `endpoint` says: for example Anthropic, Bedrock, Groq, Mistral or Vertex AI, and Gemini for chat,
               embedding and image generation (Gemini speech-to-text and text-to-speech are sent to
               `configuration.endpoint`, so the rule above applies). An `ocr` model is never local.
-            - A model PipesHub runs itself counts as local without this mark while it names no
-              `configuration.endpoint`: Whisper speech-to-text, which runs in process, and the default, Hugging
-              Face and Sentence Transformers embedders while PipesHub's embedding server
-              (`EMBEDDING_SERVER_URL`) is at a local address. Given an endpoint, it is judged by that endpoint.
+            - A model PipesHub runs itself counts as local without this mark, and its `configuration.endpoint`
+              is never read: Whisper speech-to-text, which runs in process, and the default, Hugging Face and
+              Sentence Transformers embedders while PipesHub's embedding server (`EMBEDDING_SERVER_URL`) is at
+              a local address.
+            - A Fireworks embedding endpoint counts only as a full `http://` or `https://` URL; any other value
+              is sent to the Fireworks service instead.
 
             A declaration these rules do not allow is refused with 400 `LOCALITY_NOT_PRIVATE`. The endpoint is
             judged from its text; no name is resolved.
@@ -25182,10 +25184,12 @@ components:
               `endpoint` says: for example Anthropic, Bedrock, Groq, Mistral or Vertex AI, and Gemini for chat,
               embedding and image generation (Gemini speech-to-text and text-to-speech are sent to
               `configuration.endpoint`, so the rule above applies). An `ocr` model is never local.
-            - A model PipesHub runs itself counts as local without this mark while it names no
-              `configuration.endpoint`: Whisper speech-to-text, which runs in process, and the default, Hugging
-              Face and Sentence Transformers embedders while PipesHub's embedding server
-              (`EMBEDDING_SERVER_URL`) is at a local address. Given an endpoint, it is judged by that endpoint.
+            - A model PipesHub runs itself counts as local without this mark, and its `configuration.endpoint`
+              is never read: Whisper speech-to-text, which runs in process, and the default, Hugging Face and
+              Sentence Transformers embedders while PipesHub's embedding server (`EMBEDDING_SERVER_URL`) is at
+              a local address.
+            - A Fireworks embedding endpoint counts only as a full `http://` or `https://` URL; any other value
+              is sent to the Fireworks service instead.
 
             A declaration these rules do not allow is refused with 400 `LOCALITY_NOT_PRIVATE`. The endpoint is
             judged from its text; no name is resolved.

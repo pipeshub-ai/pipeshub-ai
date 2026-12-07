@@ -136,8 +136,9 @@ export const STRICTEST_PRIVATE_MODE: AiMode = PRIVATE_MODES[0] as AiMode;
 export const MODE_POLICY_KEY = 'mode';
 
 /**
- * Whether calls of `modelType` to this entry stay local: a model that runs inside PipesHub with no endpoint of its own,
- * or one declared local whose provider sends requests to an address the admin set that names a local host.
+ * Whether calls of `modelType` to this entry stay local: a model that runs inside PipesHub on a private server, whatever
+ * its endpoint says, or one declared local whose provider sends requests to an address the admin set that names a
+ * local host.
  */
 export function entryIsLocal(
   modelType: string,
