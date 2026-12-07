@@ -71,7 +71,7 @@ FULL_ONLY = ("graphql", "tree", "merge_request_changes", "merge_request_commits"
 GROUPS: list[list[str]] = [
     ["user"], ["project"], ["group", "group_members"], ["project_members"], ["issues", "issue", "issue_notes"],
     ["merge_requests", "merge_request", "merge_request_notes"], ["merge_request_changes", "merge_request_commits"],
-    ["branch", "commits", "compare"], ["files"], ["uploads"], ["graphql"], ["graphql", "tree"],
+    ["branch"], ["compare"], ["commits"], ["files"], ["uploads"], ["graphql"], ["graphql", "tree"],
 ]
 
 
@@ -79,7 +79,8 @@ GROUPS: list[list[str]] = [
 # from GitLab (the change that was not read is missing). Safety holds for them (nothing lost, nobody gains). Each is a
 # known gap, with its cause: GitLab answering 403 or 404 is taken for "refused for good: an answer, not a gap"
 # (backend/python/app/connectors/sources/gitlab/connector.py note_failed_read), so the run carries on without it.
-SILENT_403: set[str] = {"project", "issues+issue+issue_notes", "merge_requests+merge_request+merge_request_notes"}
+# The branch read too (repos.py): its 403 ends the code step with nothing read, so a new file stays missing.
+SILENT_403: set[str] = {"project", "issues+issue+issue_notes", "merge_requests+merge_request+merge_request_notes", "branch"}
 
 
 def fold(path: str) -> str:
@@ -88,7 +89,8 @@ def fold(path: str) -> str:
 
 async def churn(w: GitLabWorld) -> None:
     """Change what every endpoint reads, so a run that cannot read it has something to lose. Each call changes
-    everything again (a counter in the content), so two calls in a row are two real changes."""
+    everything again (a counter in the content), so two calls in a row are two real changes. Each adds a file too: the
+    commit history is read only for code files without dates yet, so an edit alone would leave that endpoint unread."""
     w.churned = getattr(w, "churned", 0) + 1
     n = w.churned
     w.ops({"op": "add_upload", "project": "widgets", "key": f"up{n}", "filename": f"shot{n}.txt", "text": f"shot {n}"},
@@ -98,7 +100,8 @@ async def churn(w: GitLabWorld) -> None:
            "description": f"[s]({{{{upload:up{n}}}}})"},
           {"op": "set_mr", "mr": "mr1", "title": f"Add feature v{n}"},
           {"op": "add_mr", "project": "widgets", "title": f"Second MR {n}", "author": "dev"},
-          {"op": "commit", "project": "widgets", "files": {"src/extra.py": f"y = {n}\n", "README.md": f"# v{n}\n"}})
+          {"op": "commit", "project": "widgets",
+           "files": {"src/extra.py": f"y = {n}\n", "README.md": f"# v{n}\n", f"src/new_{n}.py": f"z = {n}\n"}})
 
 
 @pytest.mark.integration
@@ -130,8 +133,9 @@ class TestGitLabSimFailure:
             await churn(w)
             w.faults(*[rule_for(ENDPOINTS[n]) for n in chosen])
             outcome = await w.sync(full=full)
-            if "commits" in chosen:
-                await w.wait_fired(ENDPOINTS["commits"])  # read by the timestamp task the run starts as it ends
+            # Some reads come after the run ends: the timestamp task's commits, a merge request's while it is indexed.
+            for n in chosen:
+                await w.wait_fired(ENDPOINTS[n])
             fired = w.clear_faults(every_rule=True)
             assert succeeded(outcome), f"{label}: the {'full ' if full else ''}run did not recover ({outcome}; {fired} fault(s))"
             await w.assert_matches_source(f"{label}: after the {'full ' if full else ''}run that recovered")
@@ -155,6 +159,8 @@ class TestGitLabSimFailure:
         await churn(w)
         w.faults(*[fault(ENDPOINTS[n], code) for n in group])
         outcome = await w.sync(full=any(n in FULL_ONLY for n in group))
+        if "commits" in group:
+            await w.wait_fired(ENDPOINTS["commits"])  # read by the timestamp task the run starts as it ends
         try:
             w.clear_faults()
         except AssertionError as exc:

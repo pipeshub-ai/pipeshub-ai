@@ -56,9 +56,12 @@ the differences named in `KNOWN_GAPS` (sim_world.py): today `DENIED:project-visi
 project's members only. Remove an entry once the connector grants visibility. Two strict expected failures say so
 (`TC-GLSIM-ACL-007`, `-008`).
 
-A sync whose reads were refused or failed must not report `succeeded` unless PipesHub then equals GitLab, and must leave
-every record and every grant as it was (`assert_holdings_kept`); the next clean sync must match GitLab. A fault that
-never fired fails the test. The outcome of a lasting 403 is pinned both ways (`SILENT_403`).
+A sync whose reads were refused or failed must not report `succeeded` unless PipesHub then equals GitLab. It never gives
+anyone access to what PipesHub held (`assert_holdings_kept`), and it keeps every record and every grant, except where
+GitLab's answer means the thing is gone (the issues refused because the feature is off, DEL-007; the project answering
+404, FAIL-008) and the grants of a confidential issue's author and assignees, which fail closed while the member list
+cannot be read (FAIL-009). The next clean sync must match GitLab. A fault that never fired fails the test. The outcome
+of a lasting 403 is pinned both ways (`SILENT_403`).
 
 ## Cases
 

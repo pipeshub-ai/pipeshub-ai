@@ -211,7 +211,7 @@ class TestGitLabSimSync:
         assert succeeded(await w.start(inst))
         creator = email_of("admin")
         held = await w.holdings()
-        assert held[creator], "the connector's creator reads nothing of what the sync account reads"
+        assert held[creator] == held["records"], f"the creator does not read: {sorted(held['records'] - held[creator])}"
 
     # ---- sign-in ---------------------------------------------------------------------------------------------
 

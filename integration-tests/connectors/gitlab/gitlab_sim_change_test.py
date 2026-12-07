@@ -112,12 +112,12 @@ class TestGitLabSimChange:
     async def test_tc_glsim_inc_005_issue_closed_and_reopened(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
         await self._started(w)
-        w.ops({"op": "set_issue", "issue": "open", "state": "closed"})
-        assert succeeded(await w.sync())
-        await w.assert_matches_source("an issue closed")
-        w.ops({"op": "set_issue", "issue": "open", "state": "opened"})
-        assert succeeded(await w.sync())
-        await w.assert_matches_source("an issue reopened")
+        for state, status in (("closed", "CLOSED"), ("opened", "OPEN")):
+            w.ops({"op": "set_issue", "issue": "open", "state": state})
+            assert succeeded(await w.sync())
+            await w.assert_matches_source(f"an issue {state}")
+            ticket = await w.graph.get_typed_record_by_external_id(w.connector_id, str(w.key("open")))
+            assert ticket.status == status, f"the issue is {state} at GitLab, its record says {ticket.status}"
         assert len([r for r in await w.records() if r["recordName"] == "Open issue"]) == 1
 
     async def test_tc_glsim_inc_006_new_uploads(self, gitlab_world: GitLabWorld) -> None:

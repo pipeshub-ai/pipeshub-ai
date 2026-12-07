@@ -258,9 +258,10 @@ class Snapshot:
     records: list[dict[str, Any]]
     readable: dict[str, set[str]]
     scope: Scope
+    sim: list[dict[str, Any]] = field(default_factory=list)   # SIM_UNMODELED and SIM_SPEC, as they were
 
     def differences(self) -> list[dict[str, Any]]:
-        return compare(self.expected, self.scope, self.records, self.readable)
+        return compare(self.expected, self.scope, self.records, self.readable) + self.sim
 
     def failing(self, tolerate: frozenset[str] = KNOWN_GAPS) -> list[dict[str, Any]]:
         return [p for p in self.differences() if p["type"] not in tolerate]
@@ -300,6 +301,11 @@ class GitLabSim:
 
     def calls(self) -> list[dict[str, Any]]:
         return self.g("GET", "/calls") or []
+
+    def problems(self) -> list[dict[str, Any]]:
+        """Requests the simulator does not model and responses that broke GitLab's reference: either voids a comparison."""
+        return ([{"type": "SIM_UNMODELED", "what": e} for e in self.g("GET", "/unmodeled") or []]
+                + [{"type": "SIM_SPEC", "what": e} for e in self.g("GET", "/spec-problems") or []])
 
     def paths(self) -> set[str]:
         """The distinct endpoints (path with numbers and names folded) the connector has called since the last reset."""
@@ -505,7 +511,7 @@ class GitLabWorld:
         return [{"id": r.get("id") or r.get("_key"), "externalRecordId": r.get("externalRecordId"),
                  "externalGroupId": r.get("externalGroupId"), "recordName": r.get("recordName"),
                  "recordType": r.get("recordType"), "version": r.get("version"),
-                 "indexingStatus": r.get("indexingStatus")}
+                 "indexingStatus": r.get("indexingStatus"), "lastIndexTimestamp": r.get("lastIndexTimestamp")}
                 for r in rows or [] if not r.get("isDeleted") and not r.get("isPlaceholder")]
 
     async def snapshot(self) -> Snapshot:
@@ -514,7 +520,8 @@ class GitLabWorld:
         expected = self.sim.expected()
         records = await self.records()
         return Snapshot(expected, records, await self.readable(records), Scope(self.scope.projects[:], self.scope.sync_user,
-                                                                                self.scope.kinds, set(self.scope.exclude)))
+                                                                                self.scope.kinds, set(self.scope.exclude)),
+                        self.sim.problems())
 
     def rest(self, token: str = "sync_account") -> Any:
         """A REST client of the suite's (``gitlab_test_utils.GitLabRestClient``) on the simulator."""
@@ -553,11 +560,12 @@ class GitLabWorld:
         return {"records": set(ext.values()), **{email: {ext[i] for i in seen} for email, seen in readable.items()}}
 
     async def assert_holdings_kept(self, before: dict[str, set[str]], label: str, *, allow_gains: bool = False) -> None:
-        """Nothing was removed and nobody lost access: what a sync that could not read must leave behind. Unless
-        ``allow_gains`` (the run read part of a change), nothing was added and nobody gained access either."""
+        """Nothing was removed, nobody lost access and nobody gained access to what was stored: what a sync that could
+        not read must leave behind. Unless ``allow_gains`` (the run read part of a change), nothing was added either."""
         after = await self.holdings()
+        new = after["records"] - before["records"] if allow_gains else set()
         lost = {who: sorted(before[who] - after.get(who, set())) for who in before}
-        gained = {} if allow_gains else {who: sorted(after.get(who, set()) - before[who]) for who in before}
+        gained = {who: sorted(after.get(who, set()) - before[who] - new) for who in before}
         lost = {who: v for who, v in lost.items() if v}
         gained = {who: v for who, v in gained.items() if v}
         assert not lost and not gained, f"{label}: PipesHub changed what it holds; lost {lost}, gained {gained}"
@@ -568,10 +576,7 @@ class GitLabWorld:
         expected = self.sim.expected()
         records = await self.records()
         readable = await self.readable(records)
-        problems = compare(expected, self.scope, records, readable)
-        problems += [{"type": "SIM_UNMODELED", "what": e} for e in self.sim.g("GET", "/unmodeled") or []]
-        problems += [{"type": "SIM_SPEC", "what": e} for e in self.sim.g("GET", "/spec-problems") or []]
-        return problems
+        return compare(expected, self.scope, records, readable) + self.sim.problems()
 
     async def assert_matches_source(self, label: str, *, tolerate: frozenset[str] = KNOWN_GAPS,
                                     settle: bool = True) -> list[dict[str, Any]]:

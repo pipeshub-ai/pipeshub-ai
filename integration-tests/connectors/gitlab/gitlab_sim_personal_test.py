@@ -67,7 +67,7 @@ async def personal_differences(w: GitLabWorld) -> list[dict]:
     problems = compare(owner_only(w.sim.expected()), w.scope, records, await w.readable(records))
     # A personal connector has no member list, so it files a confidential issue with the other issues: the record
     # group carries no access of its own and only the creator reads either.
-    return [p for p in problems if not (p["type"] == "PARENT" and "confidential" in str(p.get("should")))]
+    return [p for p in problems if not (p["type"] == "PARENT" and p.get("is") == p["should"].replace("confidential-", ""))]
 
 
 async def start_personal(w: GitLabWorld, instance: dict | None = None) -> str | None:

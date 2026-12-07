@@ -6,8 +6,8 @@ GitLab on the simulator – reindexing a record, and names that carry markup
 
   TC-GLSIM-REIDX-001  reindex an issue after it changed at GitLab: the record takes the new title and the streamed
                       content is the new one
-  TC-GLSIM-REIDX-002  reindex after the access changed: a removed member reads nothing of it, after the reindex and
-                      after the next run
+  TC-GLSIM-REIDX-002  reindex after the access changed: the reindex gives nobody access; the next run removes the
+                      member
   TC-GLSIM-REIDX-003  reindex a record whose issue is gone at GitLab: PipesHub does not fail, and the next run leaves what
                       GitLab has
   TC-GLSIM-REIDX-004  a code file cannot be reindexed alone (PipesHub says to run a sync); after the run the streamed bytes
@@ -22,7 +22,7 @@ import re
 import pytest
 
 from connectors.gitlab.sim_instances import base_instance, email_of
-from connectors.gitlab.sim_world import GitLabWorld, succeeded
+from connectors.gitlab.sim_world import GitLabWorld, norm, succeeded
 from helper.graph_provider_utils import async_poll_until
 
 
@@ -34,6 +34,16 @@ async def _indexed(w: GitLabWorld, external_id: str) -> dict:
         return record if record and record["indexingStatus"] == "COMPLETED" else None
 
     return await async_poll_until(done, timeout=180, interval=2, description=f"{external_id} to be indexed")
+
+
+async def _reindexed(w: GitLabWorld, record: dict) -> None:
+    """Wait for the reindex of ``record`` (taken before it) to finish indexing again, so its effect has landed."""
+    async def done() -> bool:
+        now = await w.record_for(norm(str(record["externalRecordId"])))
+        return bool(now and now["indexingStatus"] == "COMPLETED"
+                    and (now["lastIndexTimestamp"] or 0) > (record["lastIndexTimestamp"] or 0))
+
+    await async_poll_until(done, timeout=180, interval=2, description="the reindex to finish")
 
 
 NASTY = '<img src=x onerror=alert(1)> "quoted" & \'single\' ../../etc/passwd {{7*7}} ${HOME}'
@@ -68,6 +78,7 @@ class TestGitLabSimContent:
         before = await w.holdings()
         w.ops({"op": "set_member", "project": "widgets", "user": "gus", "level": None})
         w.client.reindex_record(record["id"])
+        await _reindexed(w, record)
         held = await w.holdings()
         gained = {who: sorted(seen - before[who]) for who, seen in held.items() if seen - before[who]}
         assert not gained, f"a reindex gave access: {gained}"
@@ -80,10 +91,8 @@ class TestGitLabSimContent:
         assert succeeded(await w.start(base_instance()))
         record = await _indexed(w, str(w.key("closed")))
         w.ops({"op": "delete_issue", "issue": "closed"})
-        try:
-            w.client.reindex_record(record["id"])
-        except Exception as exc:  # noqa: BLE001 - an answer, not a crash of PipesHub
-            assert "500" not in str(exc)[:200], f"reindexing a record gone at the source failed: {exc}"
+        resp = w.client.request("POST", f"/api/v1/knowledgeBase/reindex/record/{record['id']}")
+        assert resp.status_code < 500, f"reindexing a record gone at the source failed: {resp.status_code} {resp.text[:300]}"
         assert succeeded(await w.sync())
         await w.assert_matches_source("after a run that saw the issue gone")
 

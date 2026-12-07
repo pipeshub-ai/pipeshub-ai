@@ -191,6 +191,8 @@ class TestGitLabSimScope:
         assert w.sim.g("GET", "/deferred")["applied"], "the deferred change never landed between the pages"
         assert succeeded(await w.sync())
         await w.assert_matches_source("after a change between two pages")
+        names = {r["recordName"] for r in await w.records()}
+        assert "Issue 000 v3" in names and all(f"Issue {i:03} v2" in names for i in range(1, 110)), sorted(names)
 
     async def test_tc_glsim_page_003_offset_paging(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
