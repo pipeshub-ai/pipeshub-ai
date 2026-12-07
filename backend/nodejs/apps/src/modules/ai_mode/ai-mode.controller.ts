@@ -678,7 +678,8 @@ export const updateAiMode =
           : null;
         const ours = !!reread && reread.digest === tried.digest;
         const conflict = error instanceof AiModelsDocumentChanged;
-        if (conflict && !ours) {
+        // With a write tried and no reread, it may have landed: that is the unknown outcome below, not a conflict.
+        if (conflict && (!tried.digest || (reread && !ours))) {
           markRequestError(res, 'conflict');
           fail({ code: AI_MODE_ERROR_CODES.diffChanged });
           return;

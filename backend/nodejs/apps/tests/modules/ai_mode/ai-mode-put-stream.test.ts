@@ -431,6 +431,25 @@ describe('PUT /ai-mode: the change stream', function () {
       expect(done.data.docDigest).to.not.equal(docDigest(later))
     })
 
+    it('one that answers false and cannot be read back ends AI_MODE_SAVE_FAILED, never AI_MODE_DIFF_CHANGED', async () => {
+      const p = await preview('cpu')
+      const realGet = kv.get.bind(kv)
+      let readsAfter = -1
+      firstCas(async (key, next) => {
+        kv.values.set(key, next)
+        readsAfter = 0
+        return false
+      })
+      // The repository's retry reads this job's own document (and stops); the reread after it fails.
+      sinon.stub(kv, 'get').callsFake(async (key: string) => {
+        if (readsAfter >= 0 && ++readsAfter > 1) throw new Error('store unreachable')
+        return realGet(key)
+      })
+      const r = await put('cpu', p.diffHash)
+      expect(sseEvents(r.text).at(-1)).to.deep.equal({ event: 'error', data: { code: 'AI_MODE_SAVE_FAILED' } })
+      expect(storedModels(kv).aiMode.mode).to.equal('cpu')
+    })
+
     it("one that lost to another writer's document still ends AI_MODE_DIFF_CHANGED and keeps that document", async () => {
       const p = await preview('cpu')
       const concurrent = encrypt({ ...SEED(), llm: [...SEED().llm, localEntry('mk-added')] })
