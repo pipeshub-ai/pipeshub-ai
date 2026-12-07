@@ -197,6 +197,21 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
     assert later != "0", later
 
 
+async def _gate_plan(pg_db, org: str, user: str) -> list:
+    """The gate statement's plan for ``user`` (EXPLAIN ANALYZE, BUFFERS, JSON), under the settings ``_gate_rows`` reads it with."""
+    async def go(tx) -> list:
+        async with seeks(tx):
+            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        return json.loads(got) if isinstance(got, str) else got
+    return await pg_db.run(go, isolation="repeatable_read")
+
+
+def _cte_buffers(plan: list, name: str) -> int:
+    """The buffers of the plan's CTE ``name``."""
+    node = next(n for n in plan_gate.nodes(plan) if n.get("Subplan Name") == f"CTE {name}")
+    return node["Shared Hit Blocks"] + node["Shared Read Blocks"]
+
+
 async def _gate_buffers(pg_db, org: str, user: str) -> tuple[int, list[str]]:
     """The gate statement's buffers for ``user``, under the settings ``_gate_rows`` reads it with, and its reads of graph.edges that no grantee or user bounds."""
     async def go(tx) -> tuple[int, list[str]]:
@@ -250,3 +265,32 @@ async def test_the_gate_reads_the_users_own_app_edges_not_every_grant_on_the_app
     # read from the apps, 2,000 users x 13 apps x 2 edge kinds cost tens of thousands of buffers; read through each grantee's whole key range, the 100k
     # records shared with the org cost hundreds of index pages; seeking each app for a grantee that holds many, a few hundred buffers in all
     assert crowded < alone + 500, (alone, crowded, reads)
+
+
+@pytest.mark.pg_table_lock           # analyses the shared edges and nodes tables
+async def test_an_org_with_many_apps_reads_each_grantee_by_its_range_not_one_seek_per_app(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """An org can hold many apps (a personal connector is one per user). A grantee holding many edges is then read by its range, not by one seek per app: with 2,000
+    apps and grants on records held by the viewer and its group, the apps arm's cost stays about as it was, and the answer the same."""
+    await _world(w)
+    with org_ctx(w.org):
+        before = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
+        alone = _cte_buffers(await _gate_plan(pg_db, w.org, "u"), "ap")
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, 'apps', 'pa' || i, jsonb_build_object('orgId', $1::text, 'type', 'CONNECTOR') FROM generate_series(0, 1999) i""", w.org), write=True)
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+            SELECT $1, 'permission', 'users', 'u', 'records', 'v' || i, jsonb_build_object('type', 'USER', 'role', 'READER') FROM generate_series(0, 999) i
+            UNION ALL SELECT $1, 'permission', 'groups', 'g1', 'records', 'r' || i, jsonb_build_object('type', 'GROUP', 'role', 'READER') FROM generate_series(0, 999) i""",
+                                              w.org), write=True)
+        try:
+            await _analyse()
+            crowded = _cte_buffers(await _gate_plan(pg_db, w.org, "u"), "ap")
+            after = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
+        finally:      # the next tests plan with statistics of the graph they write, not of these rows
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND from_id IN ('g1', 'u') AND to_coll = 'records'", w.org), write=True)
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id LIKE 'pa%'", w.org), write=True)
+            await _analyse()
+    assert _shape(after) == _shape(before), (after, before)
+    assert after[3] == before[3]
+    # one seek per app for each of the grantees' heavy ranges would cost thousands of buffers in the apps arm (``ap``); the gated-apps arm (``ga``) reads
+    # every app's document for its access limit whatever this arm does
+    assert crowded < alone + 200, (alone, crowded)
