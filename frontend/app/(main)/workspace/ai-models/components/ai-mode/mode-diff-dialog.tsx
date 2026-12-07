@@ -425,6 +425,12 @@ export function ModeDiffDialog({
                     {t('workspace.aiModels.aiMode.dialog.checkAgain')}
                   </Button>
                 ) : null}
+                {/* Saved, but the services were not told: the same request again tells them and changes nothing. */}
+                {phase === 'failed' && refusal?.code === 'AI_MODE_PUBLISH_FAILED' && preview ? (
+                  <Button type="button" onClick={() => void confirm()}>
+                    {t('workspace.aiModels.aiMode.dialog.confirm')}
+                  </Button>
+                ) : null}
               </>
             ) : (
               <>

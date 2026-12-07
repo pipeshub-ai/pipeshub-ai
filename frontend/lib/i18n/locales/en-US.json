@@ -3464,7 +3464,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} didn't pass its health check. Nothing was changed.",
           "LOCALITY_NOT_PRIVATE": "A model marked local uses a public address.",
           "unavailable": "Couldn't change the AI mode. Please try again.",
-          "AI_MODE_SAVE_FAILED": "It isn't known whether the AI mode was saved; it may have been. Check the current mode before you try again."
+          "AI_MODE_SAVE_FAILED": "It isn't known whether the AI mode was saved; it may have been. Check the current mode before you try again.",
+          "AI_MODE_PUBLISH_FAILED": "The AI mode was saved, but the services were not told yet. Apply the same mode again to finish."
         },
         "values": {
           "on": "On",

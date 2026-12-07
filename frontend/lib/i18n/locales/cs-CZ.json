@@ -3600,7 +3600,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} neprošel kontrolou stavu. Nic nebylo změněno.",
           "LOCALITY_NOT_PRIVATE": "Model označený jako místní používá veřejnou adresu.",
           "unavailable": "Režim AI se nepodařilo změnit. Zkuste to prosím znovu.",
-          "AI_MODE_SAVE_FAILED": "Není známo, zda se režim AI uložil; je možné, že ano. Než to zkusíte znovu, zkontrolujte aktuální režim."
+          "AI_MODE_SAVE_FAILED": "Není známo, zda se režim AI uložil; je možné, že ano. Než to zkusíte znovu, zkontrolujte aktuální režim.",
+          "AI_MODE_PUBLISH_FAILED": "Režim AI se uložil, ale služby zatím nebyly upozorněny. Dokončete to opětovným použitím stejného režimu."
         },
         "values": {
           "on": "Zapnuto",

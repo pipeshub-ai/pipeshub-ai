@@ -147,6 +147,24 @@ describe('ModeDiffDialog', () => {
     expect(screen.queryByText('raw provider text')).toBeNull();
   });
 
+  it('saved but the services were not told: says so, and Apply sends the same request again to tell them', async () => {
+    aiModeApi.preview.mockResolvedValue(preview('h1'));
+    aiModeApi.apply
+      .mockResolvedValueOnce({ kind: 'refused', refusal: { code: 'AI_MODE_PUBLISH_FAILED', message: null, reasons: [] } })
+      .mockResolvedValueOnce({ kind: 'done', changed: false, mode: 'cpu', reconciled: false });
+    const { onStale, onApplied } = renderDialog();
+
+    await screen.findByText(M.dialog.roles);
+    fireEvent.click(confirmButton());
+    await screen.findByText(M.errors.AI_MODE_PUBLISH_FAILED);
+    expect(onStale).toHaveBeenCalled();
+
+    fireEvent.click(confirmButton());
+    await screen.findByText(new RegExp(M.dialog.doneUnchanged.replace(/\./g, '\\.')));
+    expect(aiModeApi.apply.mock.calls[1][0]).toEqual(aiModeApi.apply.mock.calls[0][0]);
+    expect(onApplied).toHaveBeenCalledWith({ kind: 'done', changed: false, mode: 'cpu', reconciled: false });
+  });
+
   it('names the model a failed health check reports by its key', async () => {
     aiModeApi.preview.mockResolvedValue(preview('h1'));
     aiModeApi.apply.mockResolvedValue({

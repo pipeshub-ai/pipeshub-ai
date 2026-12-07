@@ -3282,7 +3282,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
           "LOCALITY_NOT_PRIVATE": "Ein als lokal markiertes Modell verwendet eine öffentliche Adresse.",
           "unavailable": "Der KI-Modus konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
-          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen."
+          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen.",
+          "AI_MODE_PUBLISH_FAILED": "Der KI-Modus wurde gespeichert, aber die Dienste wurden noch nicht benachrichtigt. Wenden Sie denselben Modus erneut an, um den Vorgang abzuschließen."
         },
         "values": {
           "on": "An",

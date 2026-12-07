@@ -3433,7 +3433,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} 未通过健康检查。未做任何更改。",
           "LOCALITY_NOT_PRIVATE": "一个标记为本地的模型使用了公网地址。",
           "unavailable": "无法更改 AI 模式。请重试。",
-          "AI_MODE_SAVE_FAILED": "无法确定 AI 模式是否已保存，可能已经保存。请先查看当前模式，再重试。"
+          "AI_MODE_SAVE_FAILED": "无法确定 AI 模式是否已保存，可能已经保存。请先查看当前模式，再重试。",
+          "AI_MODE_PUBLISH_FAILED": "AI 模式已保存，但尚未通知各项服务。请再次应用同一模式以完成。"
         },
         "values": {
           "on": "开",

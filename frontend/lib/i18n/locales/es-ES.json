@@ -3337,7 +3337,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} no superó su comprobación de estado. No se cambió nada.",
           "LOCALITY_NOT_PRIVATE": "Un modelo marcado como local usa una dirección pública.",
           "unavailable": "No se pudo cambiar el modo de IA. Inténtalo de nuevo.",
-          "AI_MODE_SAVE_FAILED": "No se sabe si el modo de IA se guardó; puede que sí. Comprueba el modo actual antes de volver a intentarlo."
+          "AI_MODE_SAVE_FAILED": "No se sabe si el modo de IA se guardó; puede que sí. Comprueba el modo actual antes de volver a intentarlo.",
+          "AI_MODE_PUBLISH_FAILED": "El modo de IA se guardó, pero todavía no se avisó a los servicios. Vuelve a aplicar el mismo modo para terminar."
         },
         "values": {
           "on": "Activado",

@@ -3433,7 +3433,8 @@
           "HEALTH_CHECK_FAILED_model": "{{model}} 未通過健康檢查。未做任何變更。",
           "LOCALITY_NOT_PRIVATE": "一個標記為本機的模型使用了公開位址。",
           "unavailable": "無法變更 AI 模式。請重試。",
-          "AI_MODE_SAVE_FAILED": "無法確定 AI 模式是否已儲存，可能已經儲存。請先查看目前模式，再試一次。"
+          "AI_MODE_SAVE_FAILED": "無法確定 AI 模式是否已儲存，可能已經儲存。請先查看目前模式，再試一次。",
+          "AI_MODE_PUBLISH_FAILED": "AI 模式已儲存，但尚未通知各項服務。請再次套用同一模式以完成。"
         },
         "values": {
           "on": "開",
