@@ -53,10 +53,9 @@ function gateScopes(): Record<string, string[]> {
   const out: Record<string, string[]> = {}
   for (const layer of routeLayers()) {
     let refusal: Error | undefined
-    for (const handler of layer.route.stack.slice(0, 2)) {
-      handler.handle({ user: { isOAuth: true, oauthScopes: [] } }, {}, (err?: Error) => (refusal = err))
-      if (refusal) break
-    }
+    // Only the scope gate: a session guard ahead of it refuses an OAuth token for another reason.
+    const gate = layer.route.stack.find((s: any) => Array.isArray(s.handle.requiredScopes))
+    gate?.handle({ user: { isOAuth: true, oauthScopes: [] } }, {}, (err?: Error) => (refusal = err))
     const required = refusal?.message.match(/^Insufficient scope\. Required: (.+)$/)?.[1]
     for (const method of Object.keys(layer.route.methods)) {
       out[routeId(method, String(layer.route.path))] = required ? required.split(' or ') : []

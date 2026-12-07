@@ -274,6 +274,31 @@ export const TOOLSETS_ROUTER_SPEC: IdentityControlSpec = {
   },
 };
 
+// Shared MCP servers router: the server's URLs and command, and its OAuth app's client secret.
+// The same guards as the Python routes it forwards to.
+export const MCP_SERVERS_ROUTER_SPEC: IdentityControlSpec = {
+  prefixes: [],
+  routes: [
+    'PUT /instances/:instanceId',
+    'PUT /instances/:instanceId/oauth-config',
+  ],
+  fieldRoutes: {},
+  allowlistRoutes: {
+    'POST /instances': {
+      allowed: {
+        name: true,
+        description: true,
+        typeId: true,
+        scope: true,
+        transport: true,
+        authMode: true,
+        useAdminAuth: true,
+        scopes: true,
+      },
+    },
+  },
+};
+
 // Shared service token router: minting one; listing and revoking stay open.
 export const SERVICE_TOKEN_ROUTER_SPEC: IdentityControlSpec = {
   prefixes: [],
