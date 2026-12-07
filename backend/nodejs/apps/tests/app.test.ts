@@ -1,5 +1,6 @@
 import { editionBoot } from '../src/config';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
+import { setSignInGate } from '../src/libs/edition/sign-in-gate';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -427,8 +428,9 @@ describe('Application', () => {
 
   afterEach(() => {
     sandbox.restore();
-    // initialize() installs the edition's seat guard; later tests in this worker expect the no-op one.
+    // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
+    setSignInGate();
   });
 
   // =========================================================================
