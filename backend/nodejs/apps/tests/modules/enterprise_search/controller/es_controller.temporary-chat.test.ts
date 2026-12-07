@@ -481,6 +481,20 @@ describe('es_controller temporary chat', () => {
     expect(fetchStub.callCount).to.equal(2)
   })
 
+  it('deleteTemporaryChatAttachments mints the token only after the attachment lookup, and not at all with none', async () => {
+    const repo = getConversationRepository()
+    const lookup = sinon.stub(repo, 'listAttachmentsAndCitedRecords')
+    lookup.onFirstCall().resolves([{ attachments: [{ recordId: 'att-1' }], citations: [] }] as never)
+    lookup.onSecondCall().resolves([] as never)
+    sinon.stub(globalThis, 'fetch').resolves({ status: 204 } as Response)
+    const mint = sinon.stub().returns('Bearer minted')
+    await temporaryChatCleanup.deleteTemporaryChatAttachments(appConfig, 'conv-1', mint)
+    expect(mint.calledOnce).to.equal(true)
+    expect(lookup.firstCall.calledBefore(mint.firstCall)).to.equal(true)
+    await temporaryChatCleanup.deleteTemporaryChatAttachments(appConfig, 'conv-2', mint)
+    expect(mint.calledOnce).to.equal(true)
+  })
+
   it('purgeTemporaryChatSideEffects deletes artifacts then attachments', async () => {
     const artifacts = sinon
       .stub(conversationArtifacts, 'deleteConversationArtifactsOwnedBy')

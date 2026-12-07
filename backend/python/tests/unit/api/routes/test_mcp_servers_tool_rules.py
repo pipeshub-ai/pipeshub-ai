@@ -55,6 +55,48 @@ class TestMyRules:
         assert caught.value.status_code == 404
 
 
+def _token(store: FakeConfigService, *scopes: str) -> Any:  # noqa: ANN401
+    request = route_request(store, user_id="user-1")
+    request.state.user = {**request.state.user, "isOAuth": True, "oauthScopes": list(scopes)}
+    return request
+
+
+class TestChatTokenRemembersOneApproval:
+    """Node's remembered-approval writer saves with a chat or agent token; that token may only add or change one rule."""
+
+    async def _stored(self, store: FakeConfigService) -> dict[str, str]:
+        await update_my_tool_rules(route_request(store, user_id="user-1"), "inst-1", ToolRulesBody(tools={"a": "block", "b": "ask"}))
+        return (await get_my_tool_rules(route_request(store, user_id="user-1"), "inst-1"))["tools"]
+
+    @pytest.mark.parametrize("scope", ["conversation:chat", "agent:execute"])
+    @pytest.mark.parametrize("change", [{"c": "allow"}, {"c": "block"}, {"b": "allow"}, {"b": "block"}])
+    async def test_one_rule_added_or_changed_is_saved(self, scope: str, change: dict[str, str]) -> None:
+        store = _store()
+        tools = {**await self._stored(store), **change}
+        await update_my_tool_rules(_token(store, scope), "inst-1", ToolRulesBody(tools=tools))
+        assert (await get_my_tool_rules(route_request(store, user_id="user-1"), "inst-1"))["tools"] == tools
+
+    @pytest.mark.parametrize("tools", [
+        {"a": "allow", "b": "ask"},  # lifts a block
+        {"b": "ask"},  # drops a block
+        {},  # clears every rule
+        {"a": "block", "b": "allow", "c": "allow"},  # two changes
+    ])
+    async def test_anything_else_is_refused(self, tools: dict[str, str]) -> None:
+        store = _store()
+        before = await self._stored(store)
+        with pytest.raises(HTTPException) as caught:
+            await update_my_tool_rules(_token(store, "conversation:chat"), "inst-1", ToolRulesBody(tools=tools))
+        assert caught.value.status_code == 403
+        assert (await get_my_tool_rules(route_request(store, user_id="user-1"), "inst-1"))["tools"] == before
+
+    async def test_mcp_write_still_replaces_the_whole_map(self) -> None:
+        store = _store()
+        await self._stored(store)
+        await update_my_tool_rules(_token(store, "mcp:write"), "inst-1", ToolRulesBody(tools={}))
+        assert (await get_my_tool_rules(route_request(store, user_id="user-1"), "inst-1"))["tools"] == {}
+
+
 class TestNotInThisEdition:
     @pytest.mark.parametrize("path", [
         "/instances/{instance_id}/tool-policy",

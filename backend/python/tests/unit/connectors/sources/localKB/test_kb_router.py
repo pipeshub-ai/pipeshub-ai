@@ -525,6 +525,15 @@ class TestProjectScopeOnlyOnProjectKb:
         assert resp.status_code == 403
         called.assert_not_awaited()
 
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_failed_kb_read_is_retryable(self, method, path, body, service_method, project_scope, _) -> None:
+        app, kb_svc, _k = _make_app(user=_oauth(project_scope))
+        app.state.graph_provider.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        assert resp.status_code == 503
+        getattr(kb_svc, service_method).assert_not_awaited()
+
 
 class TestCreateFolderInKbRoot:
     def test_success(self):

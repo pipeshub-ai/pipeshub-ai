@@ -71,6 +71,7 @@ from app.modules.record_metadata.schemas import MetadataSchemaRegistry
 from app.services.graph_db.common.utils import api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import get_document_or_503
 from app.utils.user_messages import action_failed
 
 # Handlers bind their own ``logger`` from the container inside the request, so the
@@ -143,7 +144,7 @@ def kb_scope_or_project_kb(kb_scope: OAuthScopes) -> Callable[[str, Request], Aw
         user = request.state.user
         if not user.get("isOAuth", False) or kb_scope.value in user.get("oauthScopes", []):
             return
-        kb_doc = await request.app.state.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
+        kb_doc = await get_document_or_503(request.app.state.graph_provider, kb_id, CollectionNames.APPS.value)
         kb_org = org_context.org_of(kb_doc)
         if _hidden_kb_follows_project_membership(kb_doc) and kb_org is not None and kb_org == org_context.bound_org_id():
             return

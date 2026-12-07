@@ -2741,6 +2741,19 @@ async def get_my_tool_rules(request: Request, instance_id: str) -> dict[str, Any
 @router.put("/instances/{instance_id}/my-tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE, OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))])
 async def update_my_tool_rules(request: Request, instance_id: str, payload: ToolRulesBody) -> dict[str, Any]:
     _, user_context, config_service = await _instance_for_tool_rules(request, instance_id)
+    caller = request.state.user
+    if caller.get("isOAuth", False) and OAuthScopes.MCP_WRITE.value not in caller.get("oauthScopes", []):
+        # A chat or agent token only remembers one approval: one tool's rule added or changed,
+        # nothing removed, and a stored block never lifted (as tool_approvals._remember).
+        stored = (await tool_approvals.load_own_rules(
+            config_service, user_id=user_context["user_id"], instance_id=instance_id,
+        )).tools
+        changed = {name for name in stored.keys() | payload.tools.keys() if stored.get(name) != payload.tools.get(name)}
+        if len(changed) > 1 or any(name not in payload.tools or stored.get(name) == "block" for name in changed):
+            raise HTTPException(
+                status_code=HttpStatusCode.FORBIDDEN.value,
+                detail=f"Insufficient scope. Required: {OAuthScopes.MCP_WRITE.value}",
+            )
     if not await tool_approvals.save_own_rules(
         config_service, tool_approvals.ToolRules(tools=payload.tools), user_id=user_context["user_id"], instance_id=instance_id,
     ):

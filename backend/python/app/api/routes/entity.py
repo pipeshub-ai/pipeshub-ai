@@ -842,8 +842,12 @@ async def get_user_teams(
             graph_created_by = creator_user["_key"]
 
         # An administrator manages every team in the org, so sees them all;
-        # anyone else sees the teams they are in.
-        is_org_admin = await _caller_is_an_administrator(request)
+        # anyone else sees the teams they are in. A token without team:read is here for
+        # Node's membership check (project, conversation, agent access), so it gets only
+        # the teams the caller is in, whatever the caller's role.
+        caller = request.state.user
+        membership_only = caller.get("isOAuth", False) and OAuthScopes.TEAM_READ.value not in caller.get("oauthScopes", [])
+        is_org_admin = not membership_only and await _caller_is_an_administrator(request)
         result_list, total_count = await graph_provider.get_user_teams(
             user_key=user['_key'],
             search=search,

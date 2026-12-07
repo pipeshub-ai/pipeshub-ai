@@ -533,6 +533,29 @@ class TestListedConnectors:
         assert item["deleting"] is True
         assert "missing" not in item and "unreadable" not in item
 
+    @pytest.mark.asyncio
+    async def test_a_legacy_connector_is_listed_under_the_org_its_edge_names(self) -> None:
+        legacy = {k: v for k, v in _active_doc("c-old", "Web").items() if k != "orgId"}
+        request = self._request(docs={"c-old": legacy, "c-lost": legacy, "c-err": legacy}, configs={})
+        gp = request.app.state.graph_provider
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org-first"}])
+
+        async def edges_to(node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
+            if node_id.endswith("/c-err"):
+                raise RuntimeError("graph down")
+            return [{"_from": "organizations/org-b"}] if node_id.endswith("/c-old") else []
+
+        gp.get_edges_to_node = AsyncMock(side_effect=edges_to)
+
+        result = await get_all_scheduled_connector_instances_internal(
+            request, page=1, limit=50, connector_ids="c-old,c-lost,c-err",
+        )
+
+        items = {i["connectorId"]: i for i in result["items"]}
+        assert items["c-old"]["orgId"] == "org-b"
+        assert items["c-lost"]["orgId"] == "org-first", "no edge: the first org, as before"
+        assert items["c-err"] == {"connectorId": "c-err", "unreadable": True}
+
 
 # ---------------------------------------------------------------------------
 # Per-org reads, under the org-less service token the schedule sweep sends
@@ -575,6 +598,9 @@ class _Graph:
         assert current_or_system().kind == "system", "a lookup by id names no org"
         doc = next((dict(a) for a in self.apps if a["_key"] == key), None)
         return {**doc, "orgId": self.holder[key]} if doc and self.scoped and key in self.holder else doc
+
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
+        return []  # no org-app edges: an app without orgId falls back to the first org on both paths
 
 
 def _graph_request(graph: _Graph) -> MagicMock:

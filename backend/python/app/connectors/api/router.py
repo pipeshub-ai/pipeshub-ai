@@ -262,7 +262,7 @@ from app.services.featureflag.platform_settings import (
     is_soft_delete_enabled,
     read_platform_feature_flag,
 )
-from app.services.graph_db.common.utils import api_record
+from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -4188,10 +4188,18 @@ async def _connector_schedule_state(
         return {"connectorId": connector_id, "unreadable": True}
     if not doc:
         return {"connectorId": connector_id, "missing": True}
+    org_id = doc.get("orgId")
+    if not org_id:
+        # A legacy app has its org only on its org-app edge; the first org is the last resort.
+        try:
+            org_id = await org_id_from_app_edge(graph_provider, connector_id, raise_on_error=True)
+        except Exception as e:
+            logger.warning("Failed to read the org of connector %s: %s", connector_id, e)
+            return {"connectorId": connector_id, "unreadable": True}
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
-        "orgId": _app_org(doc, fallback_org_id),
+        "orgId": org_id or fallback_org_id,
         "ownerUserId": doc.get("createdBy"),
         "isActive": bool(doc.get("isActive")),
         "deleting": doc.get("status") == APP_STATUS_DELETING,
