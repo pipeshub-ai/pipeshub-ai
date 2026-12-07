@@ -347,6 +347,40 @@ class TestOffForAnOrg:
         assert world.handler.outcomes("added")["skipped"] == 1
 
     @pytest.mark.asyncio
+    async def test_a_job_already_running_when_it_is_turned_off_finishes_and_keeps_its_state(self) -> None:
+        """Turning a stage off does not throw away work already under way: the job records what it finished, and a
+        later turn-on reads that state as any finished stage's."""
+        from app.modules.pipeline.models import (
+            StageFingerprint,
+            StageOutcome,
+            StageResult,
+        )
+        from tests.unit.modules.pipeline.fakes import StubIO
+
+        on = {"value": True}
+
+        class _TurnedOffWhileRunning(_Added):
+            def applies(self, view: RecordView, policy: PipelinePolicy) -> bool:
+                return True
+
+            async def fingerprint(self, job: StageJob, io: object) -> StageFingerprint:
+                return StageFingerprint(stage=self.name, stage_version=self.version, input_digest=job.text_digest,
+                                        config_digest="c")
+
+            async def run(self, job: StageJob, io: object) -> StageResult:
+                on["value"] = False
+                return StageResult(outcome=StageOutcome.COMPLETED)
+
+        world = _World(StageSpec(stage=_TurnedOffWhileRunning(), io_factory=_io, concurrency_limit=1,
+                                 enabled_for=lambda _org: on["value"]))
+        world.handler._io_for = StubIO
+        world.states.put(StageState.from_job(_job(ON), ProgressStatus.QUEUED, world.clock()))
+        message = StreamMessage(eventType="stageJob", payload=_job(ON).model_dump(mode="json", by_alias=True))
+        _ = [e async for e in world.handler(message)]
+        assert not on["value"]
+        assert world.writes() == {f"{VRID}:{REV}:added": ProgressStatus.COMPLETED}
+
+    @pytest.mark.asyncio
     async def test_a_predicate_that_raises_counts_as_off(self) -> None:
         def broken(_org: str) -> bool:
             raise RuntimeError("snapshot unavailable")

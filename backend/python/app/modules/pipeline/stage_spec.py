@@ -2,10 +2,11 @@
 
 The runtime registers each spec's stage after the built-in ones, builds the stage's IO with its ``io_factory``,
 runs at most ``concurrency_limit`` of its jobs at once per consumer, and asks ``enabled_for(org_id)`` before it
-claims, skips, publishes or runs a job of the stage for an org. A stage turned off for an org writes no stage
-state and publishes nothing for it, so a later turn-on starts from records with no state for the stage. A state
-left from before the turn-off keeps its status for the sweep to take up after a turn-on; the sweep only restamps
-it, so it never holds newer jobs out of a pass.
+claims, skips, publishes or runs a job of the stage for an org. A stage turned off for an org admits no new job
+and publishes nothing for it. A job admitted before the turn-off may still finish and write its state, and a state
+left from before the turn-off keeps its status: after a turn-on a finished state is not run again (the stages after
+it run), and an unfinished one is taken up by the sweep, which only restamps it, so it never holds newer jobs out
+of a pass.
 """
 
 from __future__ import annotations

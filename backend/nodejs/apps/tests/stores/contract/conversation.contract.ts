@@ -4,6 +4,7 @@
  * behaviour: ordering and ties, soft deletes, write-member checks, populate,
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
+import { EventEmitter } from 'node:events';
 import { expect } from 'chai';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS } from '../../../src/libs/repositories/conversation';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
@@ -2250,11 +2251,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
       setConversationRepository(repo);
       const req = { body: { query: 'Use the other copy', answers }, params: { conversationId: sessionId }, user: { userId: user, orgId: org } };
       let error: unknown;
+      // The response the request answers: it finishes once the step is done, which releases a claim the step made.
+      const res = new EventEmitter();
       try {
         await runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt', requestId: 'r1' }), () =>
-          answerChoiceTurn(() => CHAT)(req as never, { once: () => undefined } as never, ((e?: unknown) => { error = e; }) as never),
+          answerChoiceTurn(() => CHAT)(req as never, res as never, ((e?: unknown) => { error = e; }) as never),
         );
       } finally {
+        res.emit('finish');
         setConversationRepository();
       }
       return { body: req.body as Record<string, unknown>, error };
@@ -2275,7 +2279,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
       });
       await repo.appendMessages(s._id, org, [{ ...userMsg('Use the other copy'), answers: PICK }, botMsg('It is 25 days.')]);
       const again = await step(org, user, s._id, PICK);
+      // Refused from the saved messages, not by an earlier request still holding the block.
       expect(again.error).to.be.instanceOf(ConflictError);
+      expect((again.error as Error).message).to.equal('This choice was already used');
     });
   });
 }

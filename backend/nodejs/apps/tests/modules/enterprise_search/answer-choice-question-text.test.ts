@@ -77,17 +77,23 @@ describe('a pick whose question has no text', () => {
         user: { userId: 'u1', orgId: 'org' },
       };
       const res: any = { once: sinon.spy(), locals: {} };
+      const next = sinon.spy();
       await asUser(() =>
-        answerChoiceTurn(() => ({ kind: 'chat' }))(
-          req,
-          res,
-          (() => undefined) as any,
-        ),
+        answerChoiceTurn(() => ({ kind: 'chat' }))(req, res, next),
       );
       for (const c of res.once.getCalls())
         if (c.args[0] === 'finish') releases.push(c.args[1]);
+      expect(next.calledOnce, 'next called once').to.equal(true);
       expect(req.body.answers, 'answers kept').to.equal(undefined);
       expect(req.body[ANSWER_CHOICE_FIELD], 'choice set').to.equal(undefined);
+      if (typeof content === 'number') {
+        // The lookup failed: the turn is refused with that error, never run as a plain follow-up.
+        expect(next.firstCall.args[0]).to.be.instanceOf(Error);
+        return;
+      }
+      expect(next.firstCall.args, 'goes on as a plain follow-up').to.deep.equal(
+        [],
+      );
       const request = buildAiChatRequest({ kind: 'assistant' }, req.body, {
         previousConversations: [],
         isNewConversation: false,
