@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Types } from 'mongoose'
+import jwt from 'jsonwebtoken'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import {
@@ -501,8 +502,16 @@ describe('es_controller temporary chat', () => {
       },
     )
     expect(artifacts.calledOnce).to.equal(true)
+    expect(artifacts.firstCall.args[2].authorization).to.equal('Bearer t')
     expect(fetchStub.calledOnce).to.equal(true)
     expect(artifacts.calledBefore(fetchStub)).to.equal(true)
+    // The attachment delete goes out as the owner's own short session, not the caller's (possibly OAuth) token.
+    const sent = (fetchStub.firstCall.args[1] as RequestInit).headers as Record<string, string>
+    expect(sent.Authorization).to.not.equal('Bearer t')
+    const claims = jwt.verify(sent.Authorization!.slice('Bearer '.length), 'test-jwt-secret') as jwt.JwtPayload
+    expect(claims).to.include({ userId: String(OWNER), orgId: String(ORG) })
+    expect(claims.tokenType).to.equal(undefined)
+    expect(claims.exp! - claims.iat!).to.equal(60)
   })
 
   it('streamChat with temporary: true flags the session and does not use the query as the title', async () => {

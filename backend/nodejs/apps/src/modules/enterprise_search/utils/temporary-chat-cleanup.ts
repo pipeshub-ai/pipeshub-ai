@@ -115,9 +115,10 @@ export async function purgeTemporaryChatSideEffects(
   owner: { authorization: string; orgId: string; userId: string },
 ): Promise<void> {
   await deleteConversationArtifactsOwnedBy(appConfig, conversationId, owner);
+  // The chat-attachment delete asks a token for conversation:chat; the purge needs only conversation:write.
   await deleteTemporaryChatAttachments(
     appConfig,
     conversationId,
-    owner.authorization,
+    mintTemporaryChatCleanupAuthorization(appConfig, owner),
   );
 }

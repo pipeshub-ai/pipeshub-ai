@@ -2728,7 +2728,8 @@ async def _instance_for_tool_rules(request: Request, instance_id: str) -> tuple[
     return instance, user_context, config_service
 
 
-@router.get("/instances/{instance_id}/my-tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.MCP_READ))])
+# Node also reads this when a chat or agent run remembers an approval (conversation:chat, agent:execute).
+@router.get("/instances/{instance_id}/my-tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.MCP_READ, OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))])
 async def get_my_tool_rules(request: Request, instance_id: str) -> dict[str, Any]:
     """The caller's own rules for the server's tools, used in all their chats."""
     _, user_context, config_service = await _instance_for_tool_rules(request, instance_id)
@@ -2736,7 +2737,8 @@ async def get_my_tool_rules(request: Request, instance_id: str) -> dict[str, Any
     return {"tools": rules.tools}
 
 
-@router.put("/instances/{instance_id}/my-tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))])
+# Node also saves a remembered approval here from a chat or agent run (conversation:chat, agent:execute).
+@router.put("/instances/{instance_id}/my-tool-rules", dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE, OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))])
 async def update_my_tool_rules(request: Request, instance_id: str, payload: ToolRulesBody) -> dict[str, Any]:
     _, user_context, config_service = await _instance_for_tool_rules(request, instance_id)
     if not await tool_approvals.save_own_rules(

@@ -485,7 +485,8 @@ async def create_team(request: Request) -> JSONResponse:
         }
     )
 
-@router.get("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
+# Node also calls this to check a team exists when it is added to a project (project:write).
+@router.get("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ, OAuthScopes.PROJECT_WRITE))])
 async def get_team(request: Request, team_id: str) -> JSONResponse:
     """Get a specific team with its users and permissions"""
     services = await get_services(request)
@@ -788,7 +789,19 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     finally:
         await _principals_changed(members)
 
-@router.get("/user/teams", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
+# Node calls this for the caller's own team ids while checking project, conversation and agent access.
+@router.get("/user/teams", dependencies=[Depends(require_scopes(
+    OAuthScopes.TEAM_READ,
+    OAuthScopes.PROJECT_READ,
+    OAuthScopes.PROJECT_WRITE,
+    OAuthScopes.PROJECT_DELETE,
+    OAuthScopes.CONVERSATION_READ,
+    OAuthScopes.CONVERSATION_WRITE,
+    OAuthScopes.CONVERSATION_CHAT,
+    OAuthScopes.AGENT_READ,
+    OAuthScopes.AGENT_WRITE,
+    OAuthScopes.AGENT_EXECUTE,
+))])
 async def get_user_teams(
     request: Request,
     search: Optional[str] = Query(None, description="Search teams by name"),
@@ -927,7 +940,8 @@ async def _may_list_service_accounts(request: Request, *, asked: bool) -> bool:
     return await _caller_is_an_administrator(request)
 
 
-@router.get("/user/list", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
+# Node's GET /users/graph/list (user:read) is served from here.
+@router.get("/user/list", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ, OAuthScopes.USER_READ))])
 async def get_users(
     request: Request,
     search: Optional[str] = Query(None, description="Search users by name or email"),

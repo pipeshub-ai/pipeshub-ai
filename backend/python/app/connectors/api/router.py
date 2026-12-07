@@ -2389,7 +2389,8 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     refuse_connector_state(connector_instance)
 
 
-@router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+# Node's record update (kb:write) reads the record here first.
+@router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
 @inject
 async def get_record_by_id(
     record_id: str,
@@ -4494,7 +4495,8 @@ async def get_connector_instances(
         ) from e
 
 
-@router.get("/api/v1/connectors/active", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_WRITE))])
+# Node's resync (connector:write) checks the connector is active here.
+@router.get("/api/v1/connectors/active", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_WRITE, OAuthScopes.CONNECTOR_WRITE))])
 async def get_active_connector_instances(request: Request) -> dict[str, Any]:
     """
     Get all active connector instances.
@@ -5817,7 +5819,16 @@ async def create_connector_instance(
         ) from e
 
 
-@router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_WRITE))])
+# Node looks the connector up here before crawl-schedule, toggle and resync actions, under those routes' scopes.
+@router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(
+    OAuthScopes.CONNECTOR_READ,
+    OAuthScopes.KB_WRITE,
+    OAuthScopes.CONNECTOR_WRITE,
+    OAuthScopes.CONNECTOR_SYNC,
+    OAuthScopes.CRAWL_READ,
+    OAuthScopes.CRAWL_WRITE,
+    OAuthScopes.CRAWL_DELETE,
+))])
 async def get_connector_instance(
     connector_id: str,
     request: Request
