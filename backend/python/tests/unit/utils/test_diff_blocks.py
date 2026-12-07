@@ -71,6 +71,18 @@ class TestRecount:
         diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n select 1;\n--- old\n+++ new\n"
         assert repair_diff_blocks(_block(diff)) == _block(diff)
 
+    def test_an_empty_file_section_after_a_hunk_is_dropped_not_absorbed(self) -> None:
+        diff = "--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-old\n+new\n--- a/empty.py\n+++ b/empty.py\n"
+        assert repair_diff_blocks(_block(diff)) == _block("--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-old\n+new\n")
+
+    def test_a_file_boundary_with_other_prefixes_holds_under_a_miscounted_header(self) -> None:
+        diff = (
+            "--- old/f.py\n+++ new/f.py\n@@ -1,9 +1,9 @@\n-old\n+new\n"
+            "--- old/g.py\n+++ new/g.py\n@@ -3 +3 @@\n-x\n+y\n"
+        )
+        out = repair_diff_blocks(_block(diff))
+        assert "@@ -1,1 +1,1 @@\n-old\n+new\n--- old/g.py\n+++ new/g.py\n@@ -3 +3 @@" in out
+
 class TestTextAfterTheHunk:
     def test_confidence_trailer_inside_the_fence_is_not_counted_into_the_hunk(self) -> None:
         # One SWE-bench Lite answer put PipesHub's "---" / "Confidence:" trailer inside the diff fence; its header was
@@ -126,6 +138,14 @@ class TestLeftAlone:
         text = "````diff\n" + MISCOUNTED + "```\n"
         assert repair_diff_blocks(text) == text
         assert repair_diff_blocks("````diff\n" + MISCOUNTED + "````\n") == "````diff\n" + RECOUNTED + "````\n"
+
+    def test_a_diff_example_inside_another_block_is_that_blocks_text(self) -> None:
+        text = "````text\n```diff\n" + MISCOUNTED + "```\n````\n"
+        assert repair_diff_blocks(text) == text
+
+    def test_a_diff_block_after_a_closed_outer_block_is_still_repaired(self) -> None:
+        text = "````text\n```diff\nexample\n```\n````\n\n" + _block(MISCOUNTED)
+        assert repair_diff_blocks(text) == "````text\n```diff\nexample\n```\n````\n\n" + _block(RECOUNTED)
 
     def test_text_around_the_block_is_kept(self) -> None:
         out = repair_diff_blocks(_block(MISCOUNTED))
