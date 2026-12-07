@@ -4,6 +4,7 @@ The pipeline validates and indexes a record, then hands the searchable record to
 stage runtime; classification is a pipeline stage and never runs inline.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -112,6 +113,25 @@ class TestApplyEmpty:
         assert fields["hasIndexedCopy"] is False
         sink_orchestrator.index.assert_not_awaited()
         stage_ingress.on_indexed.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_empty_write_clears_the_wait_text(self, pipeline, doc_extraction) -> None:
+        from app.services.parsing import wait_reason  # noqa: PLC0415
+
+        graph = MagicMock()
+        graph.update_node_fields_if_match = AsyncMock(return_value=True)
+        wait_reason.bind_wait_reason_sink("rec-1", graph)
+        try:
+            wait_reason.note_parsing_capacity_wait()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            await pipeline.apply(_make_ctx(_make_record(blocks=[], block_groups=[], record_id="rec-1")))
+        finally:
+            wait_reason.release_wait_reason_sink()
+
+        fields = doc_extraction.graph_provider.update_node.await_args.args[2]
+        assert fields["indexingStatus"] == ProgressStatus.EMPTY.value
+        assert fields.get("reason", "missing") is None
 
     @pytest.mark.asyncio
     async def test_empty_blocks_update_failure_logs_and_returns(
