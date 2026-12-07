@@ -145,12 +145,12 @@ function describeStore(name: string, variable: string, open: (raw: string) => St
 
     it('saves a mode on a store that has no AI model settings yet', async () => {
       await kvs.delete(configPaths.aiModels)
-      const body = { mode: 'cloud', overrides: { webSearch: false }, contractVersion: 1 }
+      const body = { mode: 'cloud', overrides: { 'indexing.classify': false }, contractVersion: 1 }
       const p = await call(s, 'POST', '/ai-mode/preview', body)
       expect(p.json.docDigest, p.text).to.equal('sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
       const r = await call(s, 'PUT', '/ai-mode', { ...body, confirmDiffHash: p.json.diffHash })
       expect(sseEvents(r.text).pop()!.data, r.text).to.include({ changed: true, mode: 'cloud' })
-      expect((await stored()).aiMode).to.deep.include({ mode: 'cloud', overrides: { webSearch: false } })
+      expect((await stored()).aiMode).to.deep.include({ mode: 'cloud', overrides: { 'indexing.classify': false } })
     })
   })
 }
