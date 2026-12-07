@@ -14,8 +14,8 @@ The plan (`plan`):
     the 90th percentile of the measured cases of the folder: never at a token second.
   * Units go largest first to the shard with the least time so far (longest processing time first); inside a shard the cases keep the
     order pytest collects them in.
-  * Nothing is pinned to a shard: the plan-gate tests that read planner statistics set up their own, so no test depends on which tests
-    ran before it in its shard (the files that assert on a plan clear or analyse the statistics they read themselves).
+  * STATS_FILES (a closed list, with the reason next to it) keep their light cases in BASE_SHARD: four files whose plan, row and block
+    assertions depend on the data the files before them left. Nothing else is pinned.
 
 The budget (BUDGET_SECONDS) is derived from the job's limit, the set-up time and the measured spread between runners. `check` (the `shards`
 job of pg-runtime.yml) fails when a shard's predicted time passes it, when one unit does, or when the cases with no measured time, each
@@ -79,6 +79,16 @@ SPLIT_FILE_SECONDS = 240.0
 UNMEASURED_PERCENTILE = 0.9
 # What `problems` assumes a new case may cost at most: a case slower than this is a heavy case, which the next refresh measures.
 UNMEASURED_WORST_SECONDS = HEAVY_SECONDS
+# Plan gates that judge a plan, the rows or the blocks a read touches after `ANALYZE kg.records`, or with the statistics "not yet there",
+# against the table as the files before them left it. PR 7431 (runs 47805411358 .. 47818031414, PostgreSQL 17 and 18, same layout each time:
+# the same three failures in the same shards): placed by time alone they failed deterministically, and the order-probe job reproduced the first
+# one (test_kh_listing_flat[before_analyze], "Index Scan on records ... org_id" after test_kh_all_records_grants and test_kg_depth ran).
+# They stay together in BASE_SHARD, which holds nothing else of the folder that leaves large tables behind, until each sets the state it reads
+# (see notes/chromium-code-eval/pr-review-cycle-36.md, R36-4, and the PR description). A closed list, named so a test of it can hold it.
+BASE_SHARD = 1
+STATS_FILES = tuple(
+    f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants", "test_kh_browse", "test_kg_read")
+)
 # A shard's measured time may pass the budget by this share before `report` fails: the budget already leaves room for a slow runner.
 MAX_MEASURED_OVER_BUDGET = 1.25
 MIN_SPEED_SECONDS = 1.0
@@ -154,7 +164,11 @@ def plan(ids: list[str], durations: dict[str, float], shards: int = SHARDS) -> d
     unit_list = units(ids, seconds, set(durations))
     load = {k: float(SHARD_EXTRA_SECONDS.get(k, 0)) for k in range(1, shards + 1)}
     owner: dict[int, int] = {}
-    for u in sorted(unit_list, key=lambda u: (-sum(seconds[ids[n]] for n in u), u[0])):
+    # a slow case of those files is a unit of its own and moves like any other; what stays are the files' light cases
+    for u in [u for u in unit_list if _file(ids[u[0]]) in STATS_FILES and all(seconds[ids[n]] < HEAVY_SECONDS for n in u)]:
+        owner.update({n: BASE_SHARD for n in u})
+        load[BASE_SHARD] += sum(seconds[ids[n]] for n in u)
+    for u in sorted((u for u in unit_list if u[0] not in owner), key=lambda u: (-sum(seconds[ids[n]] for n in u), u[0])):
         k = min(load, key=lambda s: (load[s], s))
         owner.update({n: k for n in u})
         load[k] += sum(seconds[ids[n]] for n in u)

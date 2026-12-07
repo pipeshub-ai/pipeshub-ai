@@ -71,6 +71,16 @@ class PlanTest(unittest.TestCase):
             random.Random(seed).shuffle(shuffled)
             self.assertEqual(shards.plan(ids, durations), shards.plan(shuffled, durations), seed)
 
+    def test_the_files_that_judge_plans_after_analyse_keep_their_light_cases_together_in_the_base_shard(self) -> None:
+        ids, durations = world(6, files=80)
+        files = shards.STATS_FILES
+        pinned = [f"{f}::test_light[{n}]" for f in files for n in range(3)]
+        slow = f"{files[0]}::test_slow"
+        owner = shards.plan([*ids, *pinned, slow], {**durations, **dict.fromkeys(pinned, 2.0), slow: 300.0})
+        self.assertEqual({owner[i] for i in pinned}, {shards.BASE_SHARD})
+        self.assertNotEqual(owner[slow], shards.BASE_SHARD, "a slow case moves like any other")
+        self.assertTrue(all((shards.PYTHON / f).is_file() for f in files), "STATS_FILES names files that exist")
+
     def test_a_case_with_no_time_is_not_a_second(self) -> None:
         ids, durations = world(2)
         new = f"{G}/test_zzz_new.py::test_a"
