@@ -1,6 +1,6 @@
 /** LCFIX, GAPS-1: the person's content in a run's document and receipts is sealed with the org's data key. */
 import { expect } from 'chai';
-import { RunInputSeal } from '../../../src/modules/agent-harness/application/run-input-seal';
+import { PLAINTEXT_INPUT_FIELDS, RunInputSeal } from '../../../src/modules/agent-harness/application/run-input-seal';
 import {
   HarnessUnavailableError,
   JournalPayloadMissingError,
@@ -193,5 +193,33 @@ describe('RunInputSeal: a pick from a block of answer choices', () => {
     const seal = new RunInputSeal(dataKeyRing().cipher);
     const sealed = await seal.seal(run(PICKED));
     expect(await rejection(seal.open({ ...sealed, runId: 'run-2' }))).to.be.instanceOf(JournalPayloadMissingError);
+  });
+});
+
+describe('RunInputSeal: a card reply\'s answers', () => {
+  const REPLIED: RunInputSnapshot = {
+    ...FULL,
+    cardAnswers: [
+      { questionUuid: 'q-1', optionIds: ['opt-1'] },
+      { questionUuid: 'q-2', optionIds: [], text: 'marker-J the contractors in Lisbon' },
+    ],
+  };
+
+  it('seals the typed answer with the ids, and opens the input back exactly', async () => {
+    const seal = new RunInputSeal(dataKeyRing().cipher);
+    const sealed = await seal.seal(run(REPLIED));
+    expect(JSON.stringify(sealed)).not.to.match(/marker-[A-J]/);
+    expect(sealed.input).not.to.have.property('cardAnswers');
+    expect(await seal.open(sealed)).to.deep.equal(run(REPLIED));
+  });
+
+  it('sealed answers moved to another run do not open', async () => {
+    const seal = new RunInputSeal(dataKeyRing().cipher);
+    const sealed = await seal.seal(run(REPLIED));
+    expect(await rejection(seal.open({ ...sealed, runId: 'run-2' }))).to.be.instanceOf(JournalPayloadMissingError);
+  });
+
+  it('a stored input still holding them in plaintext is one the boot migration seals', () => {
+    expect(PLAINTEXT_INPUT_FIELDS).to.include('cardAnswers');
   });
 });
