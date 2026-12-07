@@ -5935,6 +5935,16 @@ describe('UserController', () => {
       expect(result).to.deep.equal({ statusCode: 500, data: 'no' });
       expect(mockMailService.sendMail.calledOnce).to.be.true;
     });
+
+    it('names the registered organisation in the notice when the org has an empty short name', async () => {
+      sinon.stub(Org, 'findOne').resolves({ shortName: '', registeredName: 'Acme Corp' } as any);
+
+      await controller.sendValidateEmailIdEmail(user(), 'alice@new.example');
+
+      const notice = mockMailService.sendMail.secondCall.args[0];
+      expect(notice.emailTemplateType).to.equal('emailChangeNotice');
+      expect(notice.templateData.orgName).to.equal('Acme Corp');
+    });
   });
 
   describe('updateEmail - verification failures', () => {
