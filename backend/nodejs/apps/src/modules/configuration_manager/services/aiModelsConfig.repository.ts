@@ -1,6 +1,11 @@
 import { createHash } from 'crypto';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { CompareAndSetExhaustedError } from '../../../libs/errors/http.errors';
+import {
+  CompareAndSetExhaustedError,
+  InternalServerError,
+} from '../../../libs/errors/http.errors';
+import { withCause } from '../../../libs/errors/base.error';
+import { safeCause } from '../../../libs/errors/backend-error';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
@@ -144,11 +149,24 @@ export class AiModelsConfigRepository {
     );
   }
 
+  /** The stored document, decrypted. JSON.parse's message quotes what it read (stored settings), so it never travels on. */
+  private parse(ciphertext: string): AIModelsConfig {
+    const plain = this.cipher().decrypt(ciphertext);
+    try {
+      return JSON.parse(plain) as AIModelsConfig;
+    } catch (error) {
+      throw withCause(
+        new InternalServerError('The stored AI model settings could not be read.'),
+        safeCause(error),
+      );
+    }
+  }
+
   /** Parsed document, or null when nothing has been saved. Buckets are not filled in. */
   async read(): Promise<AIModelsConfig | null> {
     const ciphertext = await this.keyValueStore.get<string>(configPaths.aiModels);
     if (!ciphertext) return null;
-    return JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig;
+    return this.parse(ciphertext);
   }
 
   /** The document (null when nothing has been saved) with the digest of the ciphertext it was read from. */
@@ -160,9 +178,7 @@ export class AiModelsConfigRepository {
       configPaths.aiModels,
     );
     return {
-      config: ciphertext
-        ? (JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig)
-        : null,
+      config: ciphertext ? this.parse(ciphertext) : null,
       digest: aiModelsDocDigest(ciphertext),
     };
   }
@@ -202,7 +218,7 @@ export class AiModelsConfigRepository {
         throw new AiModelsDocumentChanged();
       }
       const config = ciphertext
-        ? (JSON.parse(this.cipher().decrypt(ciphertext)) as AIModelsConfig)
+        ? this.parse(ciphertext)
         : emptyAiModelsConfig();
       ensureAiModelBuckets(config);
       mutate(config);
