@@ -18,7 +18,6 @@ import functools
 import io
 import json
 import re
-import sys
 import tokenize
 from collections.abc import Iterator
 from pathlib import Path
@@ -34,7 +33,9 @@ PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
 # Salesforce REST paths that look like keys (a vendor API's URL path, not a key-value key). They are recognised by what they say, not by
 # the file that holds them: the connector's code moves between folders (it was split between app/connectors/sources/ and app/ee/), and
-# a path list of files would then report the new location's URLs as keys.
+# a path list of files would then report the new location's URLs as keys. A root that real keys also live under (/services/auth/, which
+# Salesforce's Headless Identity API shares) cannot be listed here: those strings are classified in NOT_READ instead, and
+# test_no_real_key_is_taken_for_a_rest_path fails if a real key ever falls under a listed root.
 REST_PATHS = re.compile(r"^/services/(data|oauth2|Soap|apexrest|async)(/|$)")
 
 # the role each service connects as (process_monitor.sh: its own login when set; the configuration-only services use the kv login)
@@ -127,6 +128,8 @@ _COMMON_NOT_READ = {
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
     "/services/storageMigration/*": _CJOBS, "/migrations/*": _CJOBS, "/services/janitor/*": _CJOBS,
+    "re:^/services/auth/headless/": "Salesforce Headless Identity REST paths (sources/external/salesforce/salesforce_data_source.py), not keys; "
+                                    "/services/auth/ is also the Node API's own settings, so the root cannot go in REST_PATHS",
     "/services/deployment": "read by the connectors container at start (containers/connector.py::initialize_container); " + _LIST,
     "/services/migrations": _DEAD, "/services/inheritance": _DEAD, "/services/neo4j": _DEAD, "/services/message-broker": _DEAD,
     "/services/redis-streams": _DEAD, "/services/aiModels/*": _DEAD + " (/services/aiModels/embedding)",
@@ -232,17 +235,17 @@ def cited_line(path: Path, where: str, snippet: str) -> int | None:
     return next((i for i in span(n) if i not in skip and snippet in lines[i - 1]), None)
 
 
-def _module_file(mod: str) -> Path | None:
-    p = PYTHON / mod.replace(".", "/")
+def _module_file(mod: str, root: Path | None = None) -> Path | None:
+    p = (root or PYTHON) / mod.replace(".", "/")
     return p.with_suffix(".py") if p.with_suffix(".py").exists() else (p / "__init__.py" if (p / "__init__.py").exists() else None)
 
 
-def _closure(entry: str) -> dict[str, ast.Module]:
+def _closure(entry: str, root: Path | None = None) -> dict[str, ast.Module]:
     seen: dict[str, ast.Module] = {}
     todo = [entry]
     while todo:
         mod = todo.pop()
-        f = _module_file(mod)
+        f = _module_file(mod, root)
         if mod in seen or f is None:
             continue
         tree = seen[mod] = ast.parse(f.read_text(encoding="utf-8"))
@@ -261,8 +264,8 @@ def _closure(entry: str) -> dict[str, ast.Module]:
     return seen
 
 
-def _constants() -> dict[str, str]:
-    tree = ast.parse((PYTHON / "app/config/constants/service.py").read_text(encoding="utf-8"))
+def _constants(root: Path | None = None) -> dict[str, str]:
+    tree = ast.parse(((root or PYTHON) / "app/config/constants/service.py").read_text(encoding="utf-8"))
     cls = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "config_node_constants")
     return {s.targets[0].id: s.value.value for s in cls.body if isinstance(s, ast.Assign) and isinstance(s.value, ast.Constant)}
 
@@ -272,10 +275,10 @@ def is_key(text: str) -> bool:
 
 
 @functools.cache
-def reachable_keys(entry: str) -> dict[str, str]:
-    """{key as written (placeholders as x): the first module that names it}"""
-    consts, out = _constants(), {}
-    for mod, tree in sorted(_closure(entry).items()):
+def reachable_keys(entry: str, root: Path | None = None) -> dict[str, str]:
+    """{key as written (placeholders as x): the first module that names it}; ``root`` is the python folder (the tests' own tree)"""
+    consts, out = _constants(root), {}
+    for mod, tree in sorted(_closure(entry, root).items()):
         for n in ast.walk(tree):
             key = None
             if (isinstance(n, ast.Attribute) and n.attr == "value" and isinstance(n.value, ast.Attribute)
@@ -314,23 +317,30 @@ def test_the_scan_finds_the_keys_it_must():
     assert not any(k.startswith("/services/data/") for k in keys)          # Salesforce REST paths are not keys
 
 
-def test_a_url_path_is_not_a_key(tmp_path, monkeypatch):
-    """A vendor REST path next to a config read is not a key, wherever the module sits; a key beside it still is."""
+def test_a_url_path_is_not_a_key(tmp_path):
+    """A vendor REST path next to a config read is not a key, wherever the module sits; a key beside it, or a near miss, still is."""
     mod = tmp_path / "app" / "ee" / "anywhere"
     mod.mkdir(parents=True)
     (tmp_path / "app" / "config" / "constants").mkdir(parents=True)
     (tmp_path / "app" / "config" / "constants" / "service.py").write_text("class config_node_constants:\n    X = '/services/x'\n")
     (mod / "reader.py").write_text(
         'async def f(api_version, cfg):\n'
-        '    url = f"/services/data/v{api_version}/query/"\n'
-        '    revoke = "/services/oauth2/revoke"\n'
-        '    return url, revoke, await cfg.get_config("/services/real/key")\n')
-    monkeypatch.setattr(sys.modules[__name__], "PYTHON", tmp_path)
-    reachable_keys.cache_clear()
-    try:
-        assert set(reachable_keys("app.ee.anywhere.reader")) == {"/services/real/key"}
-    finally:
-        reachable_keys.cache_clear()
+        '    urls = (f"/services/data/v{api_version}/query/", "/services/oauth2/revoke", "/services/data", "/services/Soap/u/x",\n'
+        '            "/services/apexrest/x", f"/services/async/{api_version}")\n'
+        '    near = ("/services/dataRetention", "/services/datax", "/services/oauth/x", "/services/oauths/x", "/services/soap/x",\n'
+        '            "/services/asyncJobs")\n'
+        '    return urls, near, await cfg.get_config("/services/real/key")\n')
+    assert set(reachable_keys.__wrapped__("app.ee.anywhere.reader", tmp_path)) == {
+        "/services/real/key", "/services/dataRetention", "/services/datax", "/services/oauth/x", "/services/oauths/x", "/services/soap/x",
+        "/services/asyncJobs"}
+
+
+def test_no_real_key_is_taken_for_a_rest_path():
+    """The keys the code really uses (the Python constants and the Node API's paths) are never under a root REST_PATHS drops."""
+    node = (PYTHON.parent / "nodejs/apps/src/modules/configuration_manager/paths/paths.ts").read_text(encoding="utf-8")
+    real = {*_constants().values(), *re.findall(r"'(/services/[^']*|/migrations/[^']*)'", node)}
+    assert len(real) > 20, real                                            # the scan of paths.ts found its keys
+    assert [k for k in sorted(real) if KEY.match(k) and not is_key(k)] == []
 
 
 @pytest.mark.parametrize("role", sorted(READS))
