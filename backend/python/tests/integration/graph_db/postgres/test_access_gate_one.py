@@ -15,7 +15,6 @@ from app.models.permission import RETIRED_ROLES
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import permissions as perm
 from app.services.graph_db.postgres.permissions import _ROLE_RANK
-
 from tests.support import plan_gate
 
 from .pg_support import statements
