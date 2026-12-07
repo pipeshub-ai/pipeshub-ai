@@ -44,8 +44,8 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
-from tests.unit.harness.credentials.support import owned_toolsets
 from tests.support.ai_mode_config import resolver_ready
+from tests.unit.harness.credentials.support import owned_toolsets
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

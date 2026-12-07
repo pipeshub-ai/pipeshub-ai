@@ -31,7 +31,7 @@ from tests.integration.test_agent_turn_limit_e2e import (
     _tool_name,
 )
 from tests.integration.test_chat_stream_agent_loop_e2e import (
-    _bound_as_auth,
+    _bound_as_auth,  # noqa: F401 - an autouse fixture, used by name
     _drain,
     _events_by_name,
     _mock_cancellation_registry,
@@ -39,7 +39,7 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (
 )
 from tests.integration.test_chat_turn_layout_golden import _ConfigWithoutMode
 from tests.support import chat_turn_fixtures as fx
-from tests.support.loop_caller import loop_caller_verified
+from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
 pytestmark = pytest.mark.usefixtures("loop_caller_verified")
 
@@ -104,7 +104,7 @@ def _text(message: BaseMessage) -> str:
     return content if isinstance(content, str) else json.dumps(content)
 
 
-async def _turn(body: dict[str, Any], model: _Model, *, config: Any = None, prefetch: Any = fx.fake_prefetch,
+async def _turn(body: dict[str, Any], model: _Model, *, config: Any = None, prefetch: Any = fx.fake_prefetch,  # noqa: ANN401
                 ) -> dict[str, list[dict]]:
     with (
         patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
@@ -178,7 +178,7 @@ class TestTurnThree:
             {"role": "bot_response", "content": fx.answer_citing("vr-sla", 2, answer)},
         ]
 
-    async def test_the_longest_turn_three_fits_four_thousand_tokens(self, record_property: Any) -> None:
+    async def test_the_longest_turn_three_fits_four_thousand_tokens(self, record_property: Any) -> None:  # noqa: ANN401
         model = _Model()
         big = [(vrid, i, "Calibration record line with values and units. " * 10)
                for vrid in fx.RECORDS for i in range(10)]
@@ -204,7 +204,7 @@ class TestTurnThree:
     async def test_a_follow_up_searches_with_the_previous_question(self) -> None:
         asked: list[dict[str, Any]] = []
 
-        async def recording(**kwargs: Any) -> Any:
+        async def recording(**kwargs: Any) -> Any:  # noqa: ANN401
             asked.append(kwargs)
             return await fx.fake_prefetch(**kwargs)
 

@@ -522,9 +522,12 @@ async def build_tool_environment(
 async def refuse_in_private_mode(run: RunContext, services: RunServices) -> None:
     """A durable run in a Private AI mode is refused, assistant or agent: its turn is not built the way a Private
     mode requires (`app.agents.chat_modes.private_mode`). A mode that cannot be decided raises: nothing runs."""
+    from app.agents.chat_modes.private_mode import (
+        DURABLE_OFF_CODE,
+        DURABLE_OFF_MESSAGE,
+        chat_profile,
+    )
     from harness_core.driver.refusal import RunRefused
-
-    from app.agents.chat_modes.private_mode import DURABLE_OFF_CODE, DURABLE_OFF_MESSAGE, chat_profile
 
     if (await chat_profile(services.config_service(), run.org_id)).private:
         raise RunRefused(DURABLE_OFF_CODE, DURABLE_OFF_MESSAGE)

@@ -22,7 +22,7 @@ def _texts(messages: list[Any]) -> list[tuple[str, str]]:
     return [(type(m).__name__, extract_text(m)) for m in messages]
 
 
-def _turn(question: str, answer: str, **extra: Any) -> list[dict[str, Any]]:
+def _turn(question: str, answer: str, **extra: Any) -> list[dict[str, Any]]:  # noqa: ANN401
     return [{"role": "user_query", "content": question}, {"role": "bot_response", "content": answer, **extra}]
 
 

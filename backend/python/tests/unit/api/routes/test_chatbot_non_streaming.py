@@ -3,11 +3,12 @@ route Node's `createConversation` / `addMessage` call. It must run the same
 agent-loop stream `/chat/stream` runs and return only its final result."""
 
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from collections.abc import Iterator
+
 from tests.support.ai_mode_config import cloud_mode
 
 

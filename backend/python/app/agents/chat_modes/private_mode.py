@@ -6,13 +6,15 @@ allows, which side calls run, and how evidence and earlier turns are shown (`evi
 
 The profile is bound for the turn (`bound_profile`), so call sites deep in tools (the grep side call, the search
 rewrite) read it without new parameters; with nothing bound they behave as today.
+
+The contract's override keys this module reads, through the resolver's policy: ``promptProfile``, ``webSearch``,
+``agentChatMode`` and ``reasoning``.
 """
 
 from __future__ import annotations
 
 import contextvars
 import logging
-import weakref
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
@@ -125,17 +127,10 @@ def private_mode_policy(policy: ChatModePolicy, profile: ChatProfile) -> ChatMod
             return replace(policy, include_web_search=False, deep_research=False)
     return policy
 
-_resolvers: weakref.WeakKeyDictionary[Any, AiModeResolver] = weakref.WeakKeyDictionary()
-
-
 def _resolver_for(config_service: Any) -> AiModeResolver:  # noqa: ANN401 - ConfigurationService
-    from app.ai_mode.resolver import AiModeResolver
+    from app.ai_mode.runtime import shared_resolver
 
-    resolver = _resolvers.get(config_service)
-    if resolver is None:
-        resolver = AiModeResolver(config_service)
-        _resolvers[config_service] = resolver
-    return resolver
+    return shared_resolver(config_service)
 
 
 async def chat_profile(config_service: Any, org_id: str | None, model_key: str | None = None) -> ChatProfile:  # noqa: ANN401
@@ -146,7 +141,9 @@ async def chat_profile(config_service: Any, org_id: str | None, model_key: str |
     resolved = await _resolver_for(config_service).resolve_for_chat(org_id)
     if not resolved.private:
         return ChatProfile(resolved, UNCHANGED)
-    return ChatProfile(resolved, await budget_for(resolved, model_key))
+    from app.ai_mode.probe import CapsBudgetProbe
+
+    return ChatProfile(resolved, await budget_for(resolved, model_key, CapsBudgetProbe(config_service)))
 
 
 _bound: contextvars.ContextVar[ChatProfile | None] = contextvars.ContextVar("chat_profile", default=None)

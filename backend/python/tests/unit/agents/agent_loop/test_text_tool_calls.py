@@ -3,7 +3,6 @@ names only records shown to the asker, and did not come from the model's input."
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -92,13 +91,13 @@ class _Scripted(LLMTransport):
     def _response(self) -> ModelResponse:
         return ModelResponse(message=AssistantMessage(content=self._text), stop_reason=StopReason.END_TURN)
 
-    async def complete(self, messages: Any, tools: Any = None, *args: Any, **kwargs: Any) -> ModelResponse:
+    async def complete(self, messages: Any, tools: Any = None, *args: Any, **kwargs: Any) -> ModelResponse:  # noqa: ANN401
         return self._response()
 
-    async def complete_structured(self, *args: Any, **kwargs: Any) -> Any:
+    async def complete_structured(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         raise NotImplementedError
 
-    async def stream(self, messages: Any, tools: Any = None, *args: Any, **kwargs: Any):
+    async def stream(self, messages: Any, tools: Any = None, *args: Any, **kwargs: Any):  # noqa: ANN202, ANN401
         for i in range(0, len(self._text), 7):
             yield TextDeltaEvent(delta=self._text[i:i + 7])
         yield StreamCompleteEvent(response=self._response())

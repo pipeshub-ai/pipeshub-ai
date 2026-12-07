@@ -7,13 +7,13 @@ covers `run_chat_stream()` itself in depth.  This file is the seam between
 the route layer and that package.
 """
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.agents.chat_modes.policy import AGENT_POLICY, WEB_SEARCH_POLICY
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
-from collections.abc import Iterator
 from tests.support.ai_mode_config import cloud_mode
 
 

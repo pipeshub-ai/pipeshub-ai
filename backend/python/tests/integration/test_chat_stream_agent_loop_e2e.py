@@ -27,9 +27,9 @@ from fastapi.responses import StreamingResponse
 from app.api.routes.chatbot import askAIStream
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.web.models import WebResult
+from tests.support.ai_mode_config import resolver_ready
 from tests.support.bound_org import bound_like_auth
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
-from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

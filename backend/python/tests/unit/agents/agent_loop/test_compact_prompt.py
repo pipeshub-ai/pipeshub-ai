@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
-
-import pytest
+from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.tools.base import ParameterType, Tool, ToolOutput, ToolParameter
 from app.agent_loop_lib.tools.registry import ToolRegistry
@@ -20,6 +18,9 @@ from app.agents.agent_loop.compact_prompt import (
 )
 from app.agents.chat_modes.private_mode import FETCH_TOOL, PROFILE_TOOLS, SEARCH_TOOL
 from app.ai_mode.tokens import estimate_tokens
+
+if TYPE_CHECKING:
+    import pytest
 
 
 class _Tool(Tool):
