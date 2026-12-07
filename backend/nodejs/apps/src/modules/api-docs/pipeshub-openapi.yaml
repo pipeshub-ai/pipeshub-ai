@@ -1021,7 +1021,7 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the licence turns on; a licence issued without the field shows `permissionSync`.
+          description: What the licence turns on. A key that names no features gets its plan's (`permissionSync` and `sso` for every plan today); a special-deal key that names its own gets exactly those.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean

@@ -9,9 +9,9 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The grace period of a license that does not name its own `graceDays`; 0 is honored as no grace. */
-export const DEFAULT_GRACE_DAYS = 3;
+export const DEFAULT_GRACE_DAYS = 14;
 /** The most `graceDays` a file may name; a file with more is refused as malformed. */
-export const MAX_GRACE_DAYS = 5;
+export const MAX_GRACE_DAYS = 30;
 
 /** Admins are warned this long before the license ends. */
 export const EXPIRY_WARNING_DAYS = 7;
@@ -40,21 +40,37 @@ export const PERMISSION_SYNC_FEATURE = 'permissionSync';
 /** The paid feature that offers SAML single sign-on. */
 export const SSO_FEATURE = 'sso';
 
-/**
- * What a license without a `features` list grants: every paid feature, so a
- * license already issued keeps what it bought and gains what is added. A key
- * that names its features grants only those.
- */
-export const LEGACY_FEATURES: readonly string[] = [
+/** Every paid feature this version knows. */
+export const PAID_FEATURES: readonly string[] = [
   PERMISSION_SYNC_FEATURE,
   SSO_FEATURE,
 ];
 
+/**
+ * What each plan turns on. The product decides this, not the key: a feature
+ * added to a plan reaches every key of that plan that names no features of its
+ * own, with no key to reissue. Normal keys name none.
+ */
+export const PLAN_FEATURES: Readonly<Record<string, readonly string[]>> = {
+  trial: PAID_FEATURES,
+  pro: PAID_FEATURES,
+  development: PAID_FEATURES,
+};
+
+/**
+ * What a license turns on: its plan's features, or, for a key that names its own
+ * (a special deal), exactly those.
+ */
+export const grantedFeatures = (payload: {
+  type: string;
+  features?: readonly string[];
+}): string[] => [...(payload.features ?? PLAN_FEATURES[payload.type] ?? [])];
+
 /** Whether the license turns on `feature`. */
 export const licenseGrants = (
-  payload: { features?: readonly string[] },
+  payload: { type: string; features?: readonly string[] },
   feature: string,
-): boolean => (payload.features ?? LEGACY_FEATURES).includes(feature);
+): boolean => grantedFeatures(payload).includes(feature);
 
 /**
  * Whether an install with no license in force is held to the free edition.
