@@ -80,11 +80,13 @@ describe('mcp_servers controller: what an upstream failure reaches the browser a
     expect(body.error.message).to.equal(detail)
   })
 
-  it('passes a 502 from a sign-in route on too', async () => {
-    const detail = 'Dynamic client registration with the OAuth provider failed.'
-    const { status } = await answerFor({ statusCode: 502, data: { detail } }, getMcpOAuthAuthorizationUrl)
+  it('passes a 502 from a sign-in route on too, with its words', async () => {
+    const detail =
+      'Dynamic client registration with the OAuth provider failed. Ask an administrator to configure a static OAuth app instead.'
+    const { status, body } = await answerFor({ statusCode: 502, data: { detail } }, getMcpOAuthAuthorizationUrl)
 
     expect(status).to.equal(502)
+    expect(body.error.message).to.equal(detail)
   })
 
   it('keeps a 502 with no reason a 502, in plain words', async () => {

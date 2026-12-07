@@ -75259,8 +75259,8 @@ paths:
           description: |
             An MCP server that could not be reached (including a host name that doesn't resolve) or answered
             with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
-            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Unlike other relayed failures, the
-            connectors service's message is passed on. `error.reasonCode` says why: `unreachable`, `timeout`
+            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
             or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
             PipesHub, not the MCP server's.
           content:
@@ -75874,8 +75874,8 @@ paths:
         '502':
           description: |
             Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Unlike
-            other relayed failures, the connectors service's message is passed on.
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -75959,8 +75959,8 @@ paths:
         '502':
           description: |
             A token endpoint that could not be reached (including a host name that doesn't resolve) or that
-            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Unlike other
-            relayed failures, the connectors service's message is passed on.
+            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
+            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -76809,8 +76809,8 @@ paths:
         '502':
           description: |
             Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Unlike
-            other relayed failures, the connectors service's message is passed on.
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
