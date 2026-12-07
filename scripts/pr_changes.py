@@ -94,6 +94,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "frontend/app/(main)/knowledge-base/sort-fields.json",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
+        "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
         "scripts/engines/**",
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
@@ -309,12 +311,12 @@ CODEQL_LANGUAGES = {
 
 IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 
-# The connector shards' markers, as CONN_SHARD_1 .. CONN_SHARD_5 in
+# The connector shards' markers, as CONN_SHARD_1 .. CONN_SHARD_6 in
 # integration-tests.yml list them (test_pr_changes.py checks the two agree).
 CONNECTOR_SHARDS = {
     "connectors-1": (
         "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "sharepoint", "gitlab_sim",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "zendesk", "outlook", "gmail_workspace", "gmail_individual", "servicenow",
@@ -322,7 +324,8 @@ CONNECTOR_SHARDS = {
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres", "salesforce"),
     "connectors-4": ("google_drive_individual", "gitlab", "azure_blob", "rss", "github_teams", "linear", "servicenow_sim"),
-    "connectors-5": ("google_drive_workspace", "s3"),
+    "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
+    "connectors-6": ("linear_sim", "drupal_wiki_sim"),
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
@@ -440,7 +443,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         name: ()
         for name in (
             "airtable", "asana", "bitbucket", "box", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
-            "dropbox_individual", "drupal_wiki", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
+            "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
             "zoom",
         )
@@ -453,15 +456,16 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "demo": ("demo",),
     # external/bookstack imports external/dropbox.
     "dropbox": ("bookstack", "bookstack_sim"),
+    "drupal_wiki": ("drupal_wiki_sim",),
     "gcs": ("gcs",),
     "google_cloud_storage": ("gcs",),
-    "github": ("github", "github_teams"),
-    "github_teams": ("github", "github_teams"),
-    "gitlab": ("gitlab",),
-    "gitlab_personal": ("gitlab",),
+    "github": ("github", "github_teams", "github_teams_sim"),
+    "github_teams": ("github", "github_teams", "github_teams_sim"),
+    "gitlab": ("gitlab", "gitlab_sim"),
+    "gitlab_personal": ("gitlab", "gitlab_sim"),
     "google": ("google_drive_workspace", "google_drive_individual", "gmail_workspace", "gmail_individual"),
     # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
-    "linear": ("linear", "demo"),
+    "linear": ("linear", "linear_sim", "demo"),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
@@ -478,8 +482,12 @@ CONNECTOR_TESTS = "integration-tests/connectors"
 # test_pr_changes.py checks that every test file in a folder carries one of them.
 CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "bookstack": ("bookstack", "bookstack_sim"),
+    "drupal_wiki": ("drupal_wiki_sim",),
     "servicenow": ("servicenow", "servicenow_sim"),
     "zammad": ("zammad", "zammad_sim"),
+    "github_teams": ("github_teams", "github_teams_sim"),
+    "gitlab": ("gitlab", "gitlab_sim"),
+    "linear": ("linear", "linear_sim"),
     "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),

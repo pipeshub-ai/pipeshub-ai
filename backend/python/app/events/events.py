@@ -8,7 +8,6 @@ import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
-from uuid import uuid4
 
 from bs4 import BeautifulSoup
 
@@ -113,6 +112,7 @@ from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
+    packs_source_lines,
     reads_as_source_text,
 )
 from app.modules.parsers.text_decoding import decode_text
@@ -181,6 +181,7 @@ from app.utils.table_row_memory import (
     offer_previous_rows,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import (
     INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
@@ -557,9 +558,6 @@ class EventProcessor:
         known = parser_identity.known_identity(record)
         return (known is not None and parser_identity.key_of(known) == key), None
 
-    def _source_text_key(self) -> str:
-        return f"{parser_identity.SOURCE_TEXT_ROUTE}@{parser_identity.PARSER_ROUTE_REV.get(parser_identity.SOURCE_TEXT_ROUTE, 1)}"
-
     async def _reads_as_source_text_now(self, record: Mapping[str, Any], record_id: str) -> bool:
         """Whether the record, as the graph holds it, is a repository file read as its own lines (a graph read only for those)."""
         if not is_repository_connector(record.get("connectorName")):
@@ -616,7 +614,7 @@ class EventProcessor:
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
                 return not parser_identity.is_source_text_key(twin_key)
-            return parser_identity.twin_may_share(self._source_text_key(), twin, None)
+            return parser_identity.twin_may_share(parser_identity.source_text_key(doc.get("recordName")), twin, None)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -2204,12 +2202,15 @@ class EventProcessor:
         # this delivery read the content, which is what lets the stranded sweep re-send an upload, and a copy whose twin
         # is trashed or deleted before it completes is released by nothing else.
         current = await self.graph_provider.get_document(_record_key(doc), CollectionNames.RECORDS.value) or doc
+        parked_at = get_epoch_timestamp_in_ms()
         self._require_persisted(
             await self.update_record_fields(
                 doc,
                 {
                     "indexingStatus": ProgressStatus.QUEUED.value,
-                    **run_reference(current, WriteKind.ATTEMPT_START, get_epoch_timestamp_in_ms()),
+                    # The clock the stranded sweep ages a waiting record from: a row parked without it is read by the recovery pass for ever.
+                    "queuedAtTimestamp": parked_at,
+                    **run_reference(current, WriteKind.ATTEMPT_START, parked_at),
                 },
             ),
             "Failed to persist QUEUED status for duplicate record",
@@ -3123,7 +3124,7 @@ class EventProcessor:
                 if virtual_record_id and len(
                     await self.graph_provider.get_records_by_virtual_record_id(virtual_record_id)
                 ) > 1:
-                    virtual_record_id = str(uuid4())
+                    virtual_record_id = new_time_ordered_id()
             elif checkpoint is not None:
                 # The same event again: keep the vrid its points are under instead of minting one.
                 virtual_record_id = embed_marker[EMBED_VRID]
@@ -3160,7 +3161,7 @@ class EventProcessor:
                         )
                         if len(records_with_vrid) > 1:
                             # N:1 case: multiple records share this vrid, isolate with new vrid
-                            virtual_record_id = str(uuid4())
+                            virtual_record_id = new_time_ordered_id()
                             abandoned_virtual_record_id = prev_virtual_record_id
                             self.logger.info(
                                 f"Multiple records ({len(records_with_vrid)}) share vrid {prev_virtual_record_id}, "
@@ -3176,11 +3177,11 @@ class EventProcessor:
                         self.logger.debug("No existing virtual_record_id for reconciliation type, treating as new")
                 else:
                     abandoned_virtual_record_id = virtual_record_id
-                    virtual_record_id = str(uuid4())
+                    virtual_record_id = new_time_ordered_id()
 
             vrid_minted_here = virtual_record_id is None
             if virtual_record_id is None:
-                virtual_record_id = str(uuid4())
+                virtual_record_id = new_time_ordered_id()
             # A first index under an id minted just now: the record has never named a vrid, no interrupted run left a marker,
             # and nothing was resumed, swapped, rebuilt or shared. No point can exist under it.
             first_index_vrid = is_first_index_vrid(
@@ -3213,7 +3214,7 @@ class EventProcessor:
                             replace = not await blob_storage.get_reconciliation_metadata(swap_old_vrid, org_id)
                     if replace:
                         prev_virtual_record_id = swap_old_vrid
-                        virtual_record_id = str(uuid4())
+                        virtual_record_id = new_time_ordered_id()
                 if virtual_record_id != swap_old_vrid:
                     swap_new = True
                     # The old copy is released after the commit, not before the parse.
@@ -3406,6 +3407,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    source_lines=packs_source_lines(record_name),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

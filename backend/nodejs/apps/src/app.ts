@@ -124,6 +124,7 @@ import {
 import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
+import { setSignInGate } from './libs/edition/sign-in-gate';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -526,6 +527,7 @@ export class Application {
 
       await editionBoot.initialize(configurationManagerConfig, appConfig);
       setSeatGuard(editionBoot.seatGuard);
+      setSignInGate(editionBoot.signInGate);
 
       this.mailServiceContainer =
         await MailServiceContainer.initialize(appConfig, configurationManagerConfig);
@@ -730,6 +732,15 @@ export class Application {
         const recordMatch = _req.path.match(/^\/record\/[^/]+(?:\/.*)?$/);
         if (recordMatch) {
           sendShell(_req, res, 'record');
+          return;
+        }
+
+        // API and discovery clients parse JSON; an HTML shell with 200 reads
+        // as success to them, so an unknown path here must be a JSON 404.
+        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/i.test(_req.path)) {
+          res.status(404).json({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
+          });
           return;
         }
 

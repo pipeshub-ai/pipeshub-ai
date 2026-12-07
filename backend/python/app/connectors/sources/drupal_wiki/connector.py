@@ -36,6 +36,8 @@ Sync model, with the vendor's words where it documents a rule (all read 2026-11-
 * a person the directory does not show enabled (disabled, removed, or now under
   another address) loses the connector (https://help.drupal-wiki.com/node/248: blocked
   users "können sich nicht mehr im Wiki anmelden")
+* a run that could not read part of the wiki (a phase, a space, a listing) still writes everything it
+  could read and reports the problems once, then ends as failed, never as succeeded
 * a token the wiki rejects (a 401; a 403, or a 400 that is not the API's JSON, when listing
   spaces is refused too) fails the run with an auth notification; a rejected read is never
   taken as empty, so it removes nothing (a removal already decided on a read the wiki
@@ -74,6 +76,7 @@ from app.connectors.core.base.connector.connector_service import (
     ActionItem,
     BaseConnector,
     ConnectorInitError,
+    IncompleteSyncError,
 )
 from app.connectors.core.base.connector.failure_notices import notify_init_failed
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -124,7 +127,7 @@ from app.connectors.sources.drupal_wiki.vocabulary import (
     DrupalWikiSyncError,
     SpaceProblem,
     _as_int,
-    _more_windows,
+    _listing_over,
 )
 from app.ee.permission_sync.drupal_wiki import DrupalWikiPermissionsMixin
 from app.models.entities import (
@@ -240,6 +243,15 @@ def _epoch_millis(seconds: int | str | None) -> int | None:
 # ============================================================================
 # Connector
 # ============================================================================
+
+class DrupalWikiIncompleteSync(DrupalWikiSyncError, IncompleteSyncError):
+    """Every phase ran and the problems were reported, but part of the wiki was not read: the run ends as failed.
+
+    It carries no notification of its own, because ``run_sync`` has sent the one that lists the problems. As an
+    ``IncompleteSyncError`` it tells the runner the run reached its end: a full sync that had a problem owes no full
+    sync, so one space that stays refused does not make every later run a full one.
+    """
+
 
 @dataclass
 class PageListing:
@@ -677,6 +689,14 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             self.logger.info(
                 "✅ Drupal Wiki sync finished with %d problem(s)", len(problems)
             )
+            if self._failures:
+                # Everything that could be read was written and the checkpoints of what could not stay put, but a
+                # run that left part of the wiki unread must not be recorded as a success.
+                raise DrupalWikiIncompleteSync(
+                    f"Drupal Wiki sync read only part of the wiki ({_plural(len(self._failures), 'problem')})"
+                )
+        except DrupalWikiIncompleteSync:
+            raise
         except DrupalWikiAuthError as e:
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
@@ -809,7 +829,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
             if app_users:
                 await self.data_entities_processor.on_new_app_users(app_users)
-            if not _more_windows(payload, content, "the list of people"):
+            if _listing_over(payload, "the list of people"):
                 break
             page += 1
 
@@ -899,7 +919,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         copies_access = not await self._copies_no_source_access()
         spaces: dict[int, dict[str, Any]] = {}
         named: set[str] = set()
-        unidentified = False
+        unidentified = listing_cut = False
 
         page = 0
         while True:
@@ -956,13 +976,19 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
 
             if groups_with_permissions:
                 await self.data_entities_processor.on_new_record_groups(groups_with_permissions)
-            if not _more_windows(payload, content, "the list of spaces"):
+            try:
+                if _listing_over(payload, "the list of spaces"):
+                    break
+            except DrupalWikiSyncError as e:
+                # The spaces read so far still get their pages; the failure keeps coverage incomplete and fails the run.
+                self._fail(str(e))
+                listing_cut = True
                 break
             page += 1
 
-        complete = bool(named) and not unidentified
+        complete = bool(named) and not unidentified and not listing_cut
         self._space_listing_complete, self._spaces_named = complete, {int(s) for s in named}
-        if not complete:
+        if not complete and not listing_cut:
             # A listing with no space at all, or a row without an id, may leave out a stored
             # space: only the spaces it names as not synced go, and the full sync's unlink
             # after the run is held back.
@@ -1094,49 +1120,54 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         newest_seen: int | None = None
 
         parents = await self._fetch_space_tree(space_id, space_name)
-        async for page in self._fetch_pages(space_id, listing):
-            page_id = _as_int(page.get("id"))
-            if _as_int(page.get("homeSpace")) != space_id:
-                # Shared into this space: its home space's pass writes it, and the share
-                # pass adds this space's readers.
-                listing.shared.setdefault(page_id, set()).add(space_id)
-                continue
-            home.add(page_id)
-            last_modified = _as_int(page.get("lastModified"))
-            if last_modified is not None and (newest_seen is None or last_modified > newest_seen):
-                newest_seen = last_modified
-            if (
-                page_id in stored and modified_after is not None and page_id not in listing.owed_before
-                and last_modified is not None and last_modified <= modified_after
-            ):
-                # Kept as stored: a full sync that kept its checkpoints (their deletion
-                # failed) must not unlink it.
-                self.data_entities_processor.note_kept_records(self.connector_id, stored[page_id])
-                continue
-            try:
-                records = await self._build_page_records(page, parents, listing)
-            except (DrupalWikiSyncError, DrupalWikiAuthError):
-                raise
-            except Exception as e:
-                # The rest of the space still syncs, but its checkpoint stays put so
-                # the next run retries this page. Nothing else would: there is no
-                # second pass to backfill it.
-                self.logger.error(
-                    "Drupal Wiki: could not read page %s in space %s: %s",
-                    page.get("id"), space_id, describe_exception(e), exc_info=True,
-                )
-                self._failures.append(
-                    f"Could not read the Drupal Wiki page "
-                    f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
-                    f"It will be tried again on the next sync."
-                )
-                continue
-            batch.extend(records)
-            batch_pages.append(page_id)
-            synced += 1
-            if len(batch) >= RECORD_BATCH_SIZE:
-                await self._save_pages(batch, batch_pages, listing)
-                batch, batch_pages = [], []
+        try:
+            async for page in self._fetch_pages(space_id, listing):
+                page_id = _as_int(page.get("id"))
+                if _as_int(page.get("homeSpace")) != space_id:
+                    # Shared into this space: its home space's pass writes it, and the share
+                    # pass adds this space's readers.
+                    listing.shared.setdefault(page_id, set()).add(space_id)
+                    continue
+                home.add(page_id)
+                last_modified = _as_int(page.get("lastModified"))
+                if last_modified is not None and (newest_seen is None or last_modified > newest_seen):
+                    newest_seen = last_modified
+                if (
+                    page_id in stored and modified_after is not None and page_id not in listing.owed_before
+                    and last_modified is not None and last_modified <= modified_after
+                ):
+                    # Kept as stored: a full sync that kept its checkpoints (their deletion
+                    # failed) must not unlink it.
+                    self.data_entities_processor.note_kept_records(self.connector_id, stored[page_id])
+                    continue
+                try:
+                    records = await self._build_page_records(page, parents, listing)
+                except (DrupalWikiSyncError, DrupalWikiAuthError):
+                    raise
+                except Exception as e:
+                    # The rest of the space still syncs, but its checkpoint stays put so
+                    # the next run retries this page. Nothing else would: there is no
+                    # second pass to backfill it.
+                    self.logger.error(
+                        "Drupal Wiki: could not read page %s in space %s: %s",
+                        page.get("id"), space_id, describe_exception(e), exc_info=True,
+                    )
+                    self._failures.append(
+                        f"Could not read the Drupal Wiki page "
+                        f"'{page.get('title') or page.get('id')}' ({describe_exception(e)}). "
+                        f"It will be tried again on the next sync."
+                    )
+                    continue
+                batch.extend(records)
+                batch_pages.append(page_id)
+                synced += 1
+                if len(batch) >= RECORD_BATCH_SIZE:
+                    await self._save_pages(batch, batch_pages, listing)
+                    batch, batch_pages = [], []
+        except DrupalWikiSyncError:
+            # Pages already read are still written; re-raising keeps this space's checkpoint where it was.
+            await self._save_pages(batch, batch_pages, listing)
+            raise
 
         await self._save_pages(batch, batch_pages, listing)
         if space_id in listing.unidentified:
@@ -1242,7 +1273,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     listing.unidentified.add(space_id)
                     continue
                 yield page
-            if not _more_windows(payload, content, f"the pages of space {space_id}"):
+            if _listing_over(payload, f"the pages of space {space_id}"):
                 return
             index += 1
 

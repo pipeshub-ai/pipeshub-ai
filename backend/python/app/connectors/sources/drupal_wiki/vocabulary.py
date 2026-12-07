@@ -35,23 +35,36 @@ class DrupalWikiAuthError(RuntimeError):
     """
 
 
+def _listing_over(payload: dict[str, Any], what: str) -> bool:
+    """Whether a Spring listing has no window after this one.
+
+    An empty window ends the walk, unless it says it is not the last and its own totals do not say it is past the
+    end: then the listing is unfinished, and an unfinished listing is never read as complete. Any other window that
+    does not say (no boolean ``last``) could be one of several, and an answer that holds no ``content`` list is no
+    window at all: taking either for the last would silently drop everything after it, so both fail the listing
+    instead.
+    """
+    content, last = payload.get("content"), payload.get("last")
+    if content == []:
+        number, total_pages = payload.get("number"), payload.get("totalPages")
+        past_the_end = type(number) is int and type(total_pages) is int and number + 1 >= total_pages
+        if last is not False or past_the_end:
+            return True
+        raise DrupalWikiSyncError(f"Drupal Wiki answered {what} with an empty window that is not the last")
+    if not isinstance(content, list) or not isinstance(last, bool):
+        raise DrupalWikiSyncError(
+            f"Drupal Wiki answered {what} without saying whether it is the last window, so the rest of the listing "
+            "could not be told from nothing"
+        )
+    return last
+
+
 def _as_int(value: object) -> int | None:
     """Ids arrive as numbers, strings or nulls depending on the endpoint."""
     try:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
-
-
-def _more_windows(payload: dict[str, Any], content: list[Any], what: str) -> bool:
-    """Whether a Spring envelope says another window follows. An absent ``last`` stops rather
-    than loops; an empty window that says it is not the last leaves the listing unfinished,
-    and an unfinished listing is never read as complete."""
-    if payload.get("last", True):
-        return False
-    if not content:
-        raise DrupalWikiSyncError(f"Drupal Wiki answered {what} with an empty window that is not the last")
-    return True
 
 
 @dataclass(frozen=True)

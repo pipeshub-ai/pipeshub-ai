@@ -41,6 +41,7 @@ import type { OAuthClient, OAuthGrantTypeValue, OAuthScopeItem } from '../types'
 import {
   isValidHttpUrl,
   isValidOAuthRedirectUri,
+  redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 
 const GRANT_OPTIONS: { value: OAuthGrantTypeValue; labelKey: string }[] = [
@@ -602,8 +603,9 @@ export function ManageOAuthApplicationPanel({
       const uris = redirectUris.map((u) => u.trim()).filter(Boolean);
       if (uris.length === 0) {
         errors.redirectUris = t('workspace.oauth2.create.errorRedirectRequired');
-      } else if (uris.some((u) => !isValidOAuthRedirectUri(u))) {
-        errors.redirectUris = t('workspace.oauth2.create.errorRedirectInvalid');
+      } else {
+        const problem = redirectUriProblemMessage(uris, t);
+        if (problem) errors.redirectUris = problem;
       }
     }
 
