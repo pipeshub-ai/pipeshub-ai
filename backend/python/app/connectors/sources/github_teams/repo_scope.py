@@ -49,6 +49,8 @@ MISSING_REPO_GRACE_MS = 7 * 24 * 3600 * 1000
 # the full sync that a filter change or a restart triggers.
 _MISSING_KEY = generate_record_sync_point_key(Connectors.GITHUB_TEAMS.value, "missing-repos", "")
 _KEEP_PAGE = 1000
+# What ``_hide_or_remove`` answers for a hidden repository whose deletion date is unknown (the marker could not be read).
+_DEADLINE_UNKNOWN = 0
 
 
 def org_group_id(org_numeric_id: int) -> str:
@@ -137,7 +139,9 @@ class RepoScopeReconciler:
             self.hidden_names = {n.lower() for n, _ in hidden}
             by_date: dict[str, list[str]] = {}
             for n, d in sorted(hidden, key=lambda h: h[1]):
-                by_date.setdefault(datetime.fromtimestamp(d / 1000, tz=timezone.utc).strftime("%Y-%m-%d"), []).append(n)
+                key = "a date not known yet" if d == _DEADLINE_UNKNOWN else datetime.fromtimestamp(
+                    d / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+                by_date.setdefault(key, []).append(n)
             when = next(iter(by_date)) if len(by_date) == 1 else "; ".join(
                 f"{date} ({listed(names)})" for date, names in by_date.items())
             notify(
@@ -148,7 +152,8 @@ class RepoScopeReconciler:
 
     async def _hide_or_remove(self, repo_id: str, missing: dict[str, int] | None) -> int | None:
         """Hide a repository GitHub answers 404 for, and remove it once it has been missing for the
-        grace period. Returns when it will be removed, or None when it was removed now.
+        grace period. Returns when it will be removed (``_DEADLINE_UNKNOWN`` without a readable marker),
+        or None when it was removed now.
         ``missing`` None: the marker could not be read, so the repository is hidden and kept."""
         now = get_epoch_timestamp_in_ms()
         if await self._processor.skips_permission_writes(self._connector_id):
@@ -159,7 +164,7 @@ class RepoScopeReconciler:
                 missing.pop(repo_id, None)
             return None
         if missing is None:
-            delete_at = now + MISSING_REPO_GRACE_MS
+            delete_at = _DEADLINE_UNKNOWN
         else:
             delete_at = missing.setdefault(repo_id, now) + MISSING_REPO_GRACE_MS
             if now >= delete_at:
@@ -172,6 +177,9 @@ class RepoScopeReconciler:
         if group is not None:
             await self._processor.on_new_record_groups([(group, [])])
         await self._keep_through_full_sync(repo_id)
+        if delete_at == _DEADLINE_UNKNOWN:
+            self._logger.warning("GitHub repository id=%s answers 404; hidden, deletion date unknown", repo_id)
+            return delete_at
         date = datetime.fromtimestamp(delete_at / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
         self._logger.warning("GitHub repository id=%s answers 404; hidden until %s", repo_id, date)
         return delete_at

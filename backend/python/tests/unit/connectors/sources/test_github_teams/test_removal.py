@@ -244,6 +244,7 @@ class TestRepoScopeReconciler:
             "2-work-items", "2-pull-requests", "2-code-repository", "2"]
         sync_point.update_sync_point.assert_not_awaited()
         assert len(notes) == 1 and "acme/gone" in notes[0]
+        assert "a date not known yet" in notes[0] and "20" not in notes[0], notes  # no guessed date
 
     async def test_an_unlicensed_connector_removes_a_missing_repository_at_once(self) -> None:
         """Unlicensed, the creator reads the whole connector and grants are not written: hiding would hide nothing."""
