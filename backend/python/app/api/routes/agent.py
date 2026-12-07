@@ -29,6 +29,7 @@ from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import (
+    NON_STREAMING_RUN_DEADLINE_S,
     collect_stream_outcome,
     error_status,
 )
@@ -2998,6 +2999,7 @@ async def chat(request: Request, agent_id: str) -> JSONResponse:
     outcome = await collect_stream_outcome(
         streaming_response.body_iterator, request.is_disconnected,
         keep_events=get_chat_extension().completion_events(),
+        deadline_s=NON_STREAMING_RUN_DEADLINE_S,
     )
     return outcome.to_response()
 

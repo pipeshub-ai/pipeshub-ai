@@ -113,6 +113,17 @@ async function run(
   setup: (ai: FakeAIBackend, store: InMemoryChatStore) => void,
   overrides: { body?: Record<string, unknown>; req?: Record<string, unknown> } = {},
 ): Promise<Run> {
+  const started = start(flow, setup, overrides)
+  await started.done
+  return started
+}
+
+/** `run` without waiting for the handler, so a test can act while the AI call is in flight. */
+function start(
+  flow: Flow,
+  setup: (ai: FakeAIBackend, store: InMemoryChatStore) => void,
+  overrides: { body?: Record<string, unknown>; req?: Record<string, unknown> } = {},
+): Run & { done: Promise<unknown> } {
   const store = new InMemoryChatStore()
   const ai = new FakeAIBackend()
   store.install()
@@ -130,13 +141,14 @@ async function run(
     context: { requestId: 'req-non-stream' },
     ...overrides.req,
   }
-  await flow.handler()(req as never, res as never, next as never)
+  const done = flow.handler()(req as never, res as never, next as never)
   const conversation = (): SessionDoc => {
     const doc = existing ?? store.sessions[0]
     if (!doc) throw new Error('no conversation was created')
     return doc
   }
   return {
+    done,
     store,
     ai,
     res,
@@ -424,7 +436,7 @@ describe('es_controller non-streaming chat routes', () => {
         })
 
         for (const [code, status, answered, message] of [
-          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.unavailable],
+          ['timeout', 504, 504, CHAT_ERROR_MESSAGES.timedOut],
           ['needs_reconciliation', 409, 409, WORDS],
           ['unknown', 500, 502, CHAT_ERROR_MESSAGES.failed],
         ] as const) {
@@ -482,6 +494,51 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.error()?.message).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
         expect(r.conversation().status).to.equal('Failed')
         expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+      })
+
+      it('reports an AI backend that sent no headers in time as a 504 that says the answer took too long', async () => {
+        const headersTimeout = Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' }),
+        })
+        const r = await run(flow, (ai) => ai.failNetwork(exactPath(flow.aiPath), headersTimeout))
+
+        expect(r.ai.calls).to.have.length(1)
+        expect(r.error()?.statusCode).to.equal(504)
+        expect(r.error()?.message).to.equal(CHAT_ERROR_MESSAGES.timedOut)
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.timedOut)
+      })
+
+      it('passes on the AI backend stopping a run at its deadline as a 504', async () => {
+        const r = await run(flow, (ai) =>
+          ai.reply(exactPath(flow.aiPath), 504, { status: 'error', code: 'timeout', message: 'The answer took too long.' }),
+        )
+
+        expect(r.error()?.statusCode).to.equal(504)
+        expect(r.error()?.message).to.equal(CHAT_ERROR_MESSAGES.timedOut)
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.timedOut)
+      })
+
+      it('aborts the AI call when its client disconnects before the answer', async () => {
+        const r = start(flow, (ai) => ai.hang(exactPath(flow.aiPath)))
+        while (r.ai.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+        expect(r.ai.signals[0]?.aborted).to.equal(false)
+
+        r.res.disconnect()
+        await r.done
+
+        expect(r.ai.calls).to.have.length(1)
+        expect(r.ai.signals[0]?.aborted, 'the Python run must not outlive its caller').to.equal(true)
+        expect(r.conversation().status).to.equal('Failed')
+      })
+
+      it('leaves the AI call alone when the answer is sent normally', async () => {
+        const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Done.')))
+
+        expect(r.next.called, String(r.error()?.message)).to.be.false
+        expect(r.res.writableFinished).to.equal(true)
+        expect(r.ai.signals[0]).to.not.equal(undefined)
+        expect(r.ai.signals[0]?.aborted).to.equal(false)
       })
 
       it('treats a 200 without an answer as a failed turn', async () => {

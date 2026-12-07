@@ -1122,6 +1122,7 @@ export interface RecordedCall {
 type Reply =
   | { kind: 'json'; status: number; body: unknown; headers?: Record<string, string> }
   | { kind: 'reject'; error: Error }
+  | { kind: 'hang' }
   | { kind: 'fn'; build: (call: RecordedCall) => { status: number; body: unknown } }
 
 /**
@@ -1131,6 +1132,8 @@ type Reply =
  */
 export class FakeAIBackend {
   readonly calls: RecordedCall[] = []
+  /** The abort signal each call in `calls` was made with, at the same index. */
+  readonly signals: Array<AbortSignal | undefined> = []
   /** Runs as each request reaches the service, before it is answered; lets a test change the world mid-turn. */
   onRequest?: () => void
   private controller: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -1149,6 +1152,7 @@ export class FakeAIBackend {
       const rawBody = typeof init?.body === 'string' ? init.body : '{}'
       const headers = Object.fromEntries(new Headers(init?.headers).entries())
       this.calls.push({ url, method: init?.method ?? 'GET', headers, body: JSON.parse(rawBody) as Record<string, unknown> })
+      this.signals.push(init?.signal ?? undefined)
       const registered = this.replies.find((r) => r.path.test(url))
       if (registered?.reply.kind === 'fn') {
         const { status, body } = registered.reply.build(this.calls[this.calls.length - 1] as RecordedCall)
@@ -1164,6 +1168,11 @@ export class FakeAIBackend {
       }
       const reply = registered?.reply ?? (isStream ? this.streamReply : null)
       if (reply?.kind === 'reject') return Promise.reject(reply.error)
+      if (reply?.kind === 'hang') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('This operation was aborted', 'AbortError')))
+        })
+      }
       if (reply?.kind === 'json') {
         return Promise.resolve(
           new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json', ...reply.headers } }),
@@ -1207,6 +1216,11 @@ export class FakeAIBackend {
   /** The next stream request is refused before any frame is sent. */
   refuseStream(status: number, body: unknown): void {
     this.streamReply = { kind: 'json', status, body }
+  }
+
+  /** Matching requests never get an answer (a run still thinking); only an abort ends them. */
+  hang(path: RegExp): void {
+    this.replies.push({ path, reply: { kind: 'hang' } })
   }
 
   /** The next requests fail at the network layer (service down or unreachable). */

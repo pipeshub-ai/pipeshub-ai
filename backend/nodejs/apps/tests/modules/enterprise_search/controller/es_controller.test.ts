@@ -144,6 +144,7 @@ function createMockResponse(): any {
     flushHeaders: sinon.stub(),
     headersSent: false,
     on: sinon.stub(),
+    off: sinon.stub(),
   }
   res.status.returns(res)
   res.json.returns(res)

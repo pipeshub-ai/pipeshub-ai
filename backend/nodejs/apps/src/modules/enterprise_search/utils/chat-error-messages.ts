@@ -29,10 +29,11 @@ const INTERRUPTED_CODES = new Set([
   'ECONNABORTED',
   'UND_ERR_SOCKET',
   'UND_ERR_BODY_TIMEOUT',
-  'UND_ERR_HEADERS_TIMEOUT',
   'UND_ERR_ABORTED',
   'ERR_STREAM_PREMATURE_CLOSE',
 ]);
+// No reply began within the time allowed: the answer was too slow, nothing was cut off.
+const TIMED_OUT_CODES = new Set(['UND_ERR_HEADERS_TIMEOUT']);
 const INTERRUPTED_TEXT =
   /\b(terminated|socket hang up|premature close|other side closed|aborted|timed? ?out|econnreset|etimedout|epipe)\b/i;
 
@@ -46,6 +47,12 @@ const errorCodes = (error: ErrorLike): string[] =>
   [error.code, error.cause?.code].filter(
     (code): code is string => typeof code === 'string',
   );
+
+/** Whether the answering service sent no reply before the caller stopped waiting for one. */
+export const isReplyTimeout = (error: unknown): boolean =>
+  error !== null &&
+  typeof error === 'object' &&
+  errorCodes(error).some((code) => TIMED_OUT_CODES.has(code));
 
 /**
  * Turns whatever made a chat answer fail into a message fit for the user.
@@ -66,6 +73,9 @@ export const userFacingChatError = (error: unknown): string => {
     const codes = errorCodes(err);
     if (codes.some((code) => UNREACHABLE_CODES.has(code))) {
       return CHAT_ERROR_MESSAGES.unavailable;
+    }
+    if (isReplyTimeout(error)) {
+      return CHAT_ERROR_MESSAGES.timedOut;
     }
     const message = typeof err.message === 'string' ? err.message : '';
     if (
@@ -91,7 +101,10 @@ export const userFacingStatusError = (
   if (statusCode !== undefined && statusCode < 500 && trimmed !== '') {
     return trimmed;
   }
-  if (statusCode !== undefined && [502, 503, 504].includes(statusCode)) {
+  if (statusCode === 504) {
+    return CHAT_ERROR_MESSAGES.timedOut;
+  }
+  if (statusCode !== undefined && [502, 503].includes(statusCode)) {
     return CHAT_ERROR_MESSAGES.unavailable;
   }
   return CHAT_ERROR_MESSAGES.failed;

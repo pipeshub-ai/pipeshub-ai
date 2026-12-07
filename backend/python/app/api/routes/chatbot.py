@@ -30,7 +30,10 @@ from app.agents.agent_loop.cancellation.registry import (
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
 from app.agents.agent_loop.protocol import AGUIEventType, frame, resolve_protocol
-from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
+from app.agents.agent_loop.protocol.stream_collector import (
+    NON_STREAMING_RUN_DEADLINE_S,
+    collect_stream_outcome,
+)
 from app.agents.agent_loop.skills.graph_store import (
     erase_session_learned_skills,
     erase_session_skill_candidates,
@@ -2918,6 +2921,7 @@ async def askAI(
     ))
     outcome = await collect_stream_outcome(
         stream, request.is_disconnected, keep_events=get_chat_extension().completion_events(),
+        deadline_s=NON_STREAMING_RUN_DEADLINE_S,
     )
     return outcome.to_response()
 

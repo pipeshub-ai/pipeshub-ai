@@ -34,6 +34,7 @@ import { AiChatRequest, ChatTarget } from './ai-chat-payload';
 import { refusalFrom } from './ai-stream';
 import {
   CHAT_ERROR_MESSAGES,
+  isReplyTimeout,
   userFacingAIResponseError,
   userFacingChatError,
   userFacingStatusError,
@@ -128,12 +129,16 @@ const rejectionFor = (statusCode: number, failReason: string): HttpError => {
 /**
  * The error a thrown AI call sends back. A deliberate 4xx keeps its own
  * status and message; an AI service that never answered is the shared 503
- * (504 on a timeout); anything else carries only the user-facing reason.
+ * (504 on a timeout, including no reply headers in time); anything else
+ * carries only the user-facing reason.
  */
 const clientErrorFor = (error: unknown, failReason: string): HttpError => {
   const unanswered = unansweredCallError(error);
   if (unanswered) {
     return unanswered;
+  }
+  if (isReplyTimeout(error)) {
+    return new GatewayTimeoutError(failReason);
   }
   if (error instanceof HttpError && error.statusCode < 500) {
     return error;
@@ -165,6 +170,8 @@ export interface CompleteTurnOptions {
   /** Present for a follow-up turn: stamps the answer and fences its write on the lease. */
   run?: TurnRun;
   answer?: TurnAnswerHooks;
+  /** Aborts the AI call once the client stops waiting, so its run does not go on unread. */
+  signal?: AbortSignal;
 }
 
 export interface CompletedTurn {
@@ -223,6 +230,7 @@ export const completeTurn = async (
       // An LLM run is not idempotent: a retried request would answer twice
       // and repeat any tool side effects.
       maxAttempts: 1,
+      signal: options.signal,
     }).execute();
   } catch (error: unknown) {
     logger.error('AI backend call failed', {
