@@ -662,7 +662,9 @@ class PipesHubPresenter:
             if notice_due_in_events(ending.events):
                 from app.modules.retrieval.retrieved_review import review_notice
 
-                trail_with(data, review_notice())
+                # A review later in the run may have given the answer the notice already (``with_review_notice``).
+                if review_notice() not in str(data.get("answer") or ""):
+                    trail_with(data, review_notice())
         if ending.truncated_by is not None and ending.outcome == "answered":
             # The chat shows the answer with a notice naming the limit that cut the work short (BUDGETEND).
             data["truncatedBy"] = ending.truncated_by

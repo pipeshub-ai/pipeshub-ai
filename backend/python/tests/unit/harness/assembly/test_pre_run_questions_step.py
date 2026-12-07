@@ -382,6 +382,26 @@ async def test_a_run_whose_check_failed_in_a_strict_request_ends_its_answer_with
     assert data["partTexts"][-1] == data["answer"] and str(data).count(DEFAULT_REVIEW_NOTICE) == 2
 
 
+async def test_an_answer_whose_own_review_already_added_the_notice_gets_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A review that failed later in the run gave the answer the notice already: the journal's mark adds no second."""
+    from app.agents.agent_loop import respond
+    from app.modules.retrieval.retrieved_review import DEFAULT_REVIEW_NOTICE
+
+    class Finalizer:
+        def __init__(self, context: Any, *_args: Any) -> None:  # noqa: ANN401
+            self._context = context
+
+        async def run(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+            answer = f"{kwargs['agent_output']}\n\n{DEFAULT_REVIEW_NOTICE}"
+            return {"answer": answer, "parts": self._context.transcript_collector.parts, "citations": []}
+
+    monkeypatch.setattr(respond, "AnswerFinalizer", Finalizer)
+    slot = {**_slot(), "questions": [], NOTICE_DUE_FIELD: True}
+    data = await _answered(_saved(1, **{PRE_RUN_QUESTIONS_SLOT: slot}))
+    assert data["answer"] == f"The answer.\n\n{DEFAULT_REVIEW_NOTICE}"
+    assert data["answer"].count(DEFAULT_REVIEW_NOTICE) == 1
+
+
 @pytest.mark.usefixtures("finalizer")
 async def test_a_run_whose_check_did_not_fail_answers_exactly_as_it_did() -> None:
     plain = await _answered()
