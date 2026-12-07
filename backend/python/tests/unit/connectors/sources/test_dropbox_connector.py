@@ -1192,14 +1192,14 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 1
         assert perms[0].type == PermissionType.WRITE
 
     async def test_folder_no_shared_id_returns_empty(self, dropbox_connector):
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "folder-id", False, "team-member", shared_folder_id=None
+            "folder-id", is_file=False, team_member_id="team-member", shared_folder_id=None
         )
         assert perms == []
 
@@ -1209,7 +1209,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert perms is None  # unread, so the stored grants are kept
 
@@ -1228,7 +1228,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 0
 
@@ -1246,7 +1246,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.GROUP
@@ -2659,6 +2659,21 @@ class TestHandleGroupMembershipEvent:
         assert str(raised.value) == "Could not remove a member from group g1: LookupError"
         assert raised.value.group_id == "g1"
 
+    async def test_failed_group_delete_does_not_carry_the_errors_text(self, connector) -> None:
+        # Logged when the event is queued for the next run; the error's text can quote a member's email.
+        from app.ee.permission_sync.dropbox_team import GroupAccessRemovalError
+
+        gp = _make_group_participant("g1", "TestGroup")
+        event = _make_event("group_delete", participants=[gp])
+        connector.data_entities_processor.on_user_group_deleted.side_effect = LookupError(
+            "member ann@test.com could not be unlinked"
+        )
+
+        with pytest.raises(GroupAccessRemovalError) as raised:
+            await connector._handle_group_deleted_event(event)
+        assert "ann@test.com" not in str(raised.value)
+        assert str(raised.value).endswith(": LookupError") and raised.value.group_deleted is True
+
     async def test_missing_group_id(self, connector):
         up = _make_user_participant("user@test.com", "User")
         event = _make_event("group_add_member", participants=[up])
@@ -3906,8 +3921,8 @@ class TestCheckAndFetchUpdatedRecord:
 
         await connector._check_and_fetch_updated_record("org1", record)
         assert [c.kwargs for c in connector.data_source.files_get_metadata.call_args_list] == [
-            {"path": "ext:1", "team_member_id": "tm:1", "team_folder_id": "ns:1"},
-            {"path": "ext:1", "team_member_id": "tm:2", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:1", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:2", "team_folder_id": "ns:1"},
         ]
         assert connector._process_dropbox_entry.call_args.kwargs["user_id"] == "tm:2"
 

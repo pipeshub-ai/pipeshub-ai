@@ -172,6 +172,7 @@ export function createKnowledgeBaseRouter(
           partialUpload: opts.partialUpload,
           rejectEmptyFiles: opts.rejectEmptyFiles,
           resolveMimeType: (ext: string) => getMimeType(ext),
+          checkContent: true,
         });
         const upload = service.upload();
         upload(req, res, (err: any) => {

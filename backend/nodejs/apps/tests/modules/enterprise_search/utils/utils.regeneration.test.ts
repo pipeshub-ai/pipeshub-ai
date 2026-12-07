@@ -28,6 +28,7 @@ import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/c
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import type { Tx } from '../../../../src/libs/repositories/uow'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import type {
   IAIModel,
@@ -112,10 +113,12 @@ const asRes = (res: FakeResponse): Response => res as unknown as Response
 const written = (res: FakeResponse): string =>
   res.write.getCalls().map((call) => String(call.args[0])).join('')
 
-/** Lets the fire-and-forget persistence inside the stream handler settle. */
+/** The persistence writes the stream handler starts without awaiting, handed out through its `trackWrite` hook. */
+const pendingWrites: Array<Promise<void>> = []
+
+/** Waits for every write the handler started: the writes themselves, not a guess at how many ticks they take. */
 const settle = async (): Promise<void> => {
-  for (let i = 0; i < 10; i++) await Promise.resolve()
-  await new Promise((resolve) => setImmediate(resolve))
+  while (pendingWrites.length > 0) await Promise.all(pendingWrites.splice(0))
 }
 
 const completeAnswer = (overrides: Partial<IAIResponse> = {}): IAIResponse => ({
@@ -153,6 +156,10 @@ const feed = (res: FakeResponse, call: StreamCall): string => {
     call.accumulator,
     call.onUpstreamError,
     call.onAskUserQuestion,
+    undefined,
+    (write) => {
+      pendingWrites.push(write)
+    },
   )
 }
 
@@ -165,6 +172,7 @@ describe('Regenerating an answer (enterprise search utils)', () => {
   })
 
   afterEach(() => {
+    pendingWrites.length = 0
     sinon.restore()
     setConversationRepository()
   })
@@ -583,6 +591,41 @@ describe('Regenerating an answer (enterprise search utils)', () => {
       expect(citationSave.firstCall.args[1]).to.deep.equal({ session: mongoSession })
       expect((ChatSession.updateOne as sinon.SinonStub).firstCall.args[2]).to.deep.equal({ session: mongoSession })
       expect(((findById.firstCall.args as unknown[])[2] as { session: unknown }).session).to.equal(mongoSession)
+    })
+
+    describe('a failed removal of the stale cards beside the replaced answer', () => {
+      const regenerate = async (tx: Tx | null) => {
+        const conversation = makeConversation()
+        const messageId = new mongoose.Types.ObjectId()
+        sinon.stub(ChatSessionMessage, 'findOne').resolves({ _id: messageId, seq: 1 } as never)
+        sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ toObject: () => ({ _id: messageId }) } as never)
+        stubCitationSave()
+        useDocumentAsSession(asDoc(conversation))
+        const { getConversationRepository } = await import('../../../../src/libs/repositories/conversation')
+        const failure = new Error('could not serialize access')
+        sinon.stub(getConversationRepository(), 'retireMessages').rejects(failure)
+        const out = await (utilsModule.handleRegenerationSuccess as any)(
+          completeAnswer(),
+          asDoc(conversation),
+          messageId.toString(),
+          new mongoose.Types.ObjectId().toString(),
+          tx,
+          undefined,
+          undefined,
+          [new mongoose.Types.ObjectId()],
+        ).then(() => 'saved', (error: unknown) => error)
+        return { out, failure }
+      }
+
+      it('in a PostgreSQL transaction, fails the write with its own error, so the unit can retry', async () => {
+        const { out, failure } = await regenerate({ store: 'postgres' } as Tx)
+        expect(out).to.equal(failure)
+      })
+
+      it('with no transaction, is only logged: the answer is saved', async () => {
+        const { out } = await regenerate(null)
+        expect(out).to.equal('saved')
+      })
     })
 
     it('fails without saving the conversation when the message to replace is gone', async () => {

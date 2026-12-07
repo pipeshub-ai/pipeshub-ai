@@ -14,8 +14,9 @@ import asyncio
 import hashlib
 import json
 import secrets
+from collections.abc import Iterable
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from googleapiclient.errors import HttpError
 
@@ -212,8 +213,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         except Exception as e:
             self.logger.warning(f"Workspace domains could not be read; the domain groups only narrow this run: {e}")
             domains, domains_read = set(), False
+        # Outside the try: a licence that cannot be read is never a reach answer, so the groups are not written.
+        unlicensed = await self._copies_no_source_access()
         try:
-            reach = await self._domain_reach(domains, enabled)
+            reach = await self._domain_reach(domains, enabled, unlicensed=unlicensed)
         except Exception as e:
             self.logger.warning(f"Could not settle how far domain shares reach; each reaches its own domain only: {e}")
             reach = {}
@@ -338,7 +341,9 @@ class GoogleDriveWorkspacePermissionsMixin:
             )], replace_members=False)
             self._audience_members[group_id] = held | {(u.email or "").lower() for u in listed}
 
-    async def _domain_reach(self, domains: set[str], enabled: list[AppUser]) -> dict[str, set[str]]:
+    async def _domain_reach(
+        self, domains: set[str], enabled: list[AppUser], *, unlicensed: bool = False
+    ) -> dict[str, set[str]]:
         """For each verified domain D, the other verified domains whose people Google has shown a share with D reaches.
 
         Google documents only that a domain permission refers to its domain, not whether it reaches the account's
@@ -348,6 +353,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         pair without one is asked again on the next run that has a file to ask with. Until then the share reaches D's
         own people only. A check that learns nothing (an error, or no file or person to ask) leaves the stored answer
         as it is and asks again next run, but a yes not answered again within DOMAIN_REACH_KEEP_MAX_MS is dropped.
+        Unlicensed, nothing is asked or written: the stored answers stand as they are, for a licensed run to check.
         """
         if len(domains) < 2:
             return {}
@@ -370,9 +376,9 @@ class GoogleDriveWorkspacePermissionsMixin:
             for other in sorted(domains - {domain}):
                 # [answer, when asked, the people who last said yes, when they did]
                 covered, checked_at, yes_by, yes_at = answers.get(other) or [None, 0, [], 0]
-                if now - int(checked_at) >= DOMAIN_REACH_MAX_AGE_MS or (
+                if not unlicensed and (now - int(checked_at) >= DOMAIN_REACH_MAX_AGE_MS or (
                     covered is None and (int(checked_at) < self._run_started_at or found)
-                ):
+                )):
                     if ordered is None:
                         ordered, candidates = await self._reach_candidates_in_order(domain, candidates, enabled)
                     result, people = await self._reach_pair(domain, other, ordered, enabled, set(yes_by))
@@ -401,7 +407,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         )
                 if covered:
                     reach.setdefault(domain, set()).add(other)
-            if ordered is not None or candidates != list(state.get("candidates") or []):
+            if not unlicensed and (ordered is not None or candidates != list(state.get("candidates") or [])):
                 await self.drive_delta_sync_point.update_sync_point(key, {
                     "domains": sorted(domains), "state": json.dumps({"answers": answers, "candidates": candidates}),
                 })
@@ -656,7 +662,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
         return True
 
-    async def _process_group(self, group: Dict) -> None:
+    async def _process_group(self, group: dict) -> None:
         """
         Process a single group: fetch members and create AppUserGroup with AppUser objects.
 
@@ -727,7 +733,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 user_members.append(m)
 
         # Create AppUser objects for each member
-        app_users: List[AppUser] = []
+        app_users: list[AppUser] = []
         for member in user_members:
             try:
                 member_email = member.get("email", "")
@@ -872,6 +878,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             await self.data_entities_processor.remove_user_grants_from_records(
                 [r.id for r in below if r.id], cut, self.connector_id
             )
+            if await self._copies_no_source_access():
+                return False  # the licence lapsed and the removal was skipped: the folder waits for a licensed run
             state.update(after=None, stripped=True, retry=[])
         read_as = {"inherited_permissions_disabled": False, "inherits_from_drive": True, "item_drive_id": drive_id}
 
@@ -1493,7 +1501,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         Without a licence key nothing is read: no grants, and the record's inherit flag is left alone; the processor
         keeps the stored grants and edges whatever it is handed (``skips_permission_writes``)."""
         new_permissions = []
-        individually_shared_emails: List[str] = []
+        individually_shared_emails: list[str] = []
         permissions_changed = is_updated = metadata_changed = False
         if await self._copies_no_source_access():
             return new_permissions, individually_shared_emails, True, existing_record is not None, False

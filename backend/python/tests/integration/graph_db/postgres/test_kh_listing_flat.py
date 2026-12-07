@@ -1186,6 +1186,91 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_listed(pg_
     assert [r["id"] for r in page["rows"]] == ["n01", "n00", "n02"]      # the separators read as spaces, as before (" " sorts before "-")
 
 
+async def test_a_common_name_search_walks_without_the_trigram_read_and_lists_what_the_walk_lists(pg_db, monkeypatch) -> None:
+    """A search that most of the connector's rows keep, on a connector large enough that it would keep more than twice what the trigram read may hand on: the read
+    would build the bitmap of the whole pattern only for the page to walk the sort order anyway. A sample of the connector's rows tells it first, and a first page
+    walks without the read once the connector's first rows by key prove more matches than the read may hand on (a read bounded by rows). A rare search, a common one
+    the proof does not reach, and one only the row past a wide gap of the keys keeps still read by the index. Every page lists the same rows and total as the walk."""
+    p, org = prov(pg_db), new_org()
+    named = {f"n{i:02d}": (f"item {i} handle" if i % 5 else f"rare {i} note") for i in range(30)}
+    await _seed_named(p, pg_db, org, named)
+    readable = sorted(named)[::2]
+    monkeypatch.setattr(kh_listing, "NAME_SAMPLE", 10)
+    real_fetch = kh_listing.indexed_fetch
+    proofs: list[int] = []
+
+    async def fetch(tx, sql, *v):      # noqa: ANN202
+        got = await real_fetch(tx, sql, *v)
+        if "kg.listing_name_proof" in sql:
+            proofs.append(got[0]["hits"])
+        return got
+    monkeypatch.setattr(kh_listing, "indexed_fetch", fetch)
+
+    hits: list[object] = []          # what each page's index lookup answered (None: it walks)
+    real = kh_listing.KhListingMixin._kh_name_hits
+
+    async def spy(self, *a, **kw) -> object:
+        got = await real(self, *a, **kw)
+        hits.append(got)
+        return got
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", spy)
+
+    async def walked(self, *a, **kw) -> None:
+        return None
+
+    async def both(q: str, sort_dir: str, by_index: bool) -> tuple[list[str], dict, list[str], dict]:
+        kw = {"granted_ids": readable, "sort_dir": sort_dir, "filters": {"search_query": q}}
+        proofs.clear()
+        hits.clear()
+        with monkeypatch.context() as m:
+            if not by_index:      # a proved search never runs the trigram read, on any page
+                m.setattr(kgl, "NAME_NODES", "/* pipeshub:test.name_nodes_never */ SELECT 1 / 0 WHERE $1::text IS NOT NULL AND $2::text IS NOT NULL AND $3::int IS NOT NULL")
+            got, _, first = await walk(p, org, 2, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
+            want, _, old = await walk(p, org, 2, **kw)
+        return got, first, want, old
+    # 24 of 30 keep "item" (6 "rare"): proved past 5 within the first rows read, never past 30 (the read stops at what the sample says it needs, here all 31 rows).
+    for hits_max, q, by_index, sort_dir in ((10, "rare", True, "ASC"), (5, "item", False, "ASC"), (5, "item", False, "DESC"), (30, "item", True, "ASC")):
+        monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", hits_max)
+        got, first, want, old = await both(q, sort_dir, by_index)
+        assert got == want and first["total"] == old["total"], (q, got, want)
+        assert (not proofs or proofs[0] <= hits_max) == by_index, (hits_max, q, sort_dir, proofs)
+        assert hits and all((h is not None) == by_index for h in hits), (hits_max, q, sort_dir, hits)      # read by the index (a list), or walked
+    # A connector whose keys hold a wide gap before one row (keys are shared by every node of the org): the probes that fall in the gap all land on that row, so it is
+    # one row, not most of the sample, and a search that only it keeps still reads by the index (no proof: the sample already refused).
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort) SELECT $1, 9000000000, 3, 'far', 3, k.sk, 'zebra', 'zebra', "
+                 "decode(regexp_replace(encode(convert_to('zebra', 'UTF8'), 'hex'), '(..)', '00\\1', 'g'), 'hex') FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 1)
+    proofs.clear()
+    hits.clear()
+    await walk(p, org, 2, granted_ids=readable, filters={"search_query": "zebra"})
+    assert proofs == [] and hits and hits[0] is not None, (proofs, hits)
+
+
+async def test_the_proof_of_a_common_name_search_reads_no_more_rows_than_its_bound_deleted_ones_included(pg_db) -> None:
+    """The proof that a search matches more than the trigram read may hand on reads the connector's first rows by key up to its bound, live or not: 40 deleted
+    rows that match, ahead of the live ones, are read (and not counted), and the read stops at the bound instead of reading past them to find live rows."""
+    p, org = prov(pg_db), new_org()
+    await _seed_named(p, pg_db, org, {f"n{i:02d}": f"item {i} handle" for i in range(10)})
+    await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, name, name_key, name_sort, deleted) SELECT $1, -1000 + i, 3, 'gone' || i, 3, k.sk, 'item gone', "
+                 "'item gone', decode('006900740065006d00200067006f006e0065', 'hex'), true FROM kg.node_keys k, generate_series(1, 40) i WHERE k.org_id = $1 AND k.coll = 1 AND k.id = 'app1'", org)
+    q = kgl.Params([org, None, 10])
+    sql = kgl.name_proof_sql("item", q)
+
+    async def go(tx) -> tuple[int, dict]:
+        app_sk = await tx.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
+        await tx.fetchrow(kgl.PAGE_PROFILE)
+        got = await tx.fetchval(sql, org, app_sk, 10, *q.values[3:])
+        plan = await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, org, app_sk, 10, *q.values[3:])
+        return got, json.loads(plan) if isinstance(plan, str) else plan
+    with ctx(org):
+        hits, plan = await p._kq(go, None)
+    assert hits == 0                                                                              # the 10 rows read are deleted: no live match counted
+    reads = [n for n in _nodes(plan) if n.get("Relation Name") == "records"]
+    assert reads and all(n["Actual Rows"] <= 10 and not n.get("Rows Removed by Filter") for n in reads), reads
+
+
 async def test_a_name_search_lists_what_the_walk_lists_while_a_rename_waits_for_the_drain(pg_db, monkeypatch) -> None:
     """A record renamed in the graph whose change the drain has not projected yet: kg still holds the old name, and the listing's search condition reads kg's.
     The walk lists it for the old name and not for the new one until the drain; the trigram lookup, which reads the graph's names, must list the same (the

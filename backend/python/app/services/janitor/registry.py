@@ -37,11 +37,13 @@ if TYPE_CHECKING:
 def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -> list[JanitorTask]:  # noqa: ANN401
     """The shared tasks, in the order each tick runs them."""
     from app.services.chat_attachments.abandoned import ChatAbandonedUploadsTask
+    from app.services.chat_attachments.cancelled import ChatCancelledUploadsTask
 
     return [
         HeartbeatTask(),
         PushOrphanSweep(),
         ChatAbandonedUploadsTask(),
+        ChatCancelledUploadsTask(),
         AgentPurgeTask(),
         ProjectPurgeTask(),
         SkillOrphansTask(),

@@ -161,6 +161,7 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
     "modules/agents/service/agent_service.py::update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
+    "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
         "takes back an instance its own create just wrote: it holds no permission edge yet and the create never bumped",
     "connectors/core/base/data_processor/pr_links.py::write_modifies":

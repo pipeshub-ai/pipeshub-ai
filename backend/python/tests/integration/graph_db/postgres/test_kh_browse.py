@@ -612,7 +612,7 @@ async def test_every_browse_statement_reads_by_an_index_and_never_scans_the_orga
         admit = kgl.class_admit("c", q, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})
         arrows = kgl.arrows_sql(admit, kgl.undecided_child(q, [3], app_sk))      # as the listing asks it
         statements += [("children_of", kgl.children_of_sql(""), [org, [sk, g1], 200, hide]), ("children_of_bounded", kgl.children_of_sql(total=True), [org, [sk, g1], 1000, hide, 5000]),
-                       ("held", kgl.HELD, [org, [g1], ["c0001", "fold"]]), ("chain_granted", kgl.CHAIN_GRANTED, [org, ["c0001", "fold"], "app1"]),
+                       ("held", kgl.HELD, [org, [g1], ["c0001", "fold"]]), ("chain_granted", kgl.CHAIN_GRANTED, [org, ["c0001", "fold"], "app1"]), ("chain_order", kgl.CHAIN_ORDER, [org, ["c0001", "fold"], "app1"]),
                        ("chain_rows", kgl.CHAIN_ROWS, [org, ["c0001", "fold"]]), ("chain_by_sk", kgl.CHAIN_BY_SK, [org, [sk, g1]]), ("app_key", kgl.APP_KEY, [org, "app1"]),
                        ("root_chain", grant_marks.ROOT_CHAIN, [org, [sk, *hide], app_sk]), ("keys_of", kgl.KEYS_OF, [org, [sk, *hide]]),
                        ("arrows", arrows, q.values), ("linked_children", kgl.LINKED_CHILDREN, [org, g1, 5001, hide]),
@@ -1654,3 +1654,122 @@ async def test_a_page_read_in_a_callers_transaction_leaves_its_settings_as_they_
             await p.rollback_transaction(t)
     assert page["rows"] and tuple(got.values()) == ("on", "on", "on", "on"), dict(got)
 
+
+
+async def _root_chain_tops(p, pg_db, org: str) -> list[str]:
+    """80 record groups under the App that the viewer may not open, each with a folder and four records in it; the viewer holds two records of each (160 chain-tops under the
+    App) and a folder of its own hanging from the App. The grants, for ``browse_app``."""
+    groups = [f"g{j:02d}" for j in range(80)]
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": g, "groupName": f"Group {g}", "connectorId": "app1", "orgId": org, "accessRule": "OPEN", "permissionModel": "RECORD_LEVEL"}
+                                    for g in groups], "recordGroups")
+        recs = [{"_key": "mine", "recordName": "m mine", "mimeType": "application/vnd.folder"}]
+        rel, inh, bel = [edge("app1", "apps", "mine", "records", relationshipType="PARENT_CHILD")], [], []
+        for k, g in enumerate(groups):
+            recs.append({"_key": f"{g}f", "recordName": f"Folder {g}", "mimeType": "application/vnd.folder"})
+            rel += [edge("app1", "apps", g, "recordGroups", relationshipType="PARENT_CHILD"), edge(g, "recordGroups", f"{g}f", "records", relationshipType="PARENT_CHILD")]
+            inh.append(edge(f"{g}f", "records", g, "recordGroups"))
+            for i in range(4):
+                r = f"{g}r{i}"
+                recs.append({"_key": r, "recordName": f"{'azby'[i]} {k:02d}", "updatedAtTimestamp": 1_000 + (k * 7 + i * 13) % 50})      # names and times that interleave the groups
+                rel.append(edge(f"{g}f", "records", r, "records", relationshipType="PARENT_CHILD"))
+                inh.append(edge(r, "records", f"{g}f", "records"))
+                bel.append(edge(r, "records", g, "recordGroups"))
+        await p.batch_upsert_nodes([{**r, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for r in recs], "records")
+        await p.batch_create_edges(rel, "nodeRelations")
+        await p.batch_create_edges(inh, "inheritPermissions")
+        await p.batch_create_edges(bel, "belongsTo")
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com"}], "users")
+        await p.batch_create_edges([edge("u1", "users", "app1", "apps")], "userAppRelation")
+        granted = ["mine", *(f"{g}r{i}" for g in groups for i in (0, 3))]
+        await p.batch_create_edges([edge("u1", "users", i, "records", type="USER", role="READER") for i in granted], "permission")
+    await flip(pg_db, org)
+    await _admin("UPDATE kg.projection_state SET mode = 'shadow' WHERE org_id = $1 AND app_sk <> 0", org)      # the connector's change log is draining: the walk decides
+    return granted
+
+
+@pytest.mark.parametrize("sort_field", ["name", "updatedAt"])
+async def test_a_browse_of_the_app_kg_does_not_serve_decides_its_chain_tops_a_window_at_a_time_and_pages_the_same_rows(pg_db, monkeypatch, sort_field) -> None:
+    """The walk places 160 chain-tops under the App. With no time left (BUDGET_S 0) each request decides one window of the grants in the page's order, never every grant, and a
+    page ends where its decided grants end: its total is capped and the next page resumes there. Paged at 3, 7 or 50 rows, the browse lists the rows the walk lists with all the
+    time it needs, each once and in order."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+
+    async def pages(size: int) -> list[str]:
+        seen, after = [], None
+        for _ in range(200):
+            page = await browse_app(p, org, "app1", granted, limit=size, after=after, sort_field=sort_field)
+            seen += [r["id"] for r in page["rows"]]
+            if not page["hasMore"]:
+                return seen
+            last = page["rows"][-1] if page["rows"] else None
+            after = page.get("resume") or {"nullRank": last["nullRank"], "sortKey": last["sortKey"], "id": last["id"]}
+        raise AssertionError("the browse did not end")
+    monkeypatch.setattr(kh_browse, "BUDGET_S", 3600.0)
+    whole = await browse_app(p, org, "app1", granted, limit=500, sort_field=sort_field)
+    expected = [r["id"] for r in whole["rows"]]
+    assert len(expected) == 161 and not whole["hasMore"], expected
+    edge = {k: whole["rows"][10][k] for k in ("nullRank", "sortKey", "id")}
+    later = await browse_app(p, org, "app1", granted, limit=500, after=edge, sort_field=sort_field)      # every grant past the boundary decided, those before it left out
+    assert [r["id"] for r in later["rows"]] == expected[11:] and (later.get("totalCapped") is True or later["total"] == 161), (later["total"], later.get("totalCapped"))
+    asked: list[int] = []
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+
+    async def counted(self, app_id, org_id, granted_ids, only_group, transaction) -> object:
+        asked.append(len(granted_ids))
+        return await real(self, app_id, org_id, granted_ids, only_group, transaction)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", counted)
+    monkeypatch.setattr(kh_browse, "BUDGET_S", 0.0)
+    first = await browse_app(p, org, "app1", granted, limit=3, sort_field=sort_field)
+    assert asked == [kh_browse._first_window(3)] and first["totalCapped"] is True and first["hasMore"], (asked, first.get("total"))
+    for size in (3, 7, 50):
+        assert await pages(size) == expected, size
+
+
+async def test_a_browse_of_the_app_in_a_callers_transaction_lists_a_chain_top_that_moved_to_the_front_while_it_was_read(pg_db, monkeypatch) -> None:
+    """A caller's own transaction (read committed) reads each statement at a new commit. A chain-top past the first window whose position changes to the front between the
+    grants' order and the children's read would be in no window and before the page's resume position: there the root's chain-tops are walked whole, and the page lists it among its first rows."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+    whole = await browse_app(p, org, "app1", granted, limit=500, sort_field="updatedAt")
+    moved = [r["id"] for r in whole["rows"] if r["id"] != "mine"][-1]      # past the first window of the grants (100 of 161)
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+    done: list[bool] = []
+
+    async def move_first(self, *a) -> object:
+        if not done:      # after the grants' order is read, before the children are
+            done.append(True)
+            await _admin("UPDATE kg.records SET updated_ms = 1 WHERE org_id = $1 AND id = $2", org, moved)
+        return await real(self, *a)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", move_first)
+    with ctx(org):
+        tid = await p.begin_transaction([], [])
+        try:
+            page = await p.get_knowledge_hub_connector_page_v3(app_id="app1", org_id=org, grantee_ids=["u1"], gated_app_ids=["app1"], granted_ids=granted, limit=3, flatten=False,
+                                                               start_id="app1", start_type="app", include_scope=True, sort_field="updatedAt", transaction=tid)
+        finally:
+            await p.rollback_transaction(tid)
+    assert done and moved in [r["id"] for r in page["rows"]], [r["id"] for r in page["rows"]]
+
+
+async def test_a_browse_of_an_app_that_places_no_chain_tops_reads_no_grant_order_and_keeps_its_total_exact(pg_db, monkeypatch) -> None:
+    """In an App that opens everything (APP_LEVEL) no grant is a chain-top: the root's walk reads none of the grants' order, and a page past a boundary keeps its total exact
+    (no grant is left out of it)."""
+    p, org = prov(pg_db), new_org()
+    granted = await _root_chain_tops(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org, "permissionModel": "APP_LEVEL"}], "apps")
+    asked: list[int] = []
+    real = kh_browse.KhBrowseMixin._kh_v3_chain_top_groups
+
+    async def counted(self, *a) -> object:
+        asked.append(1)
+        return await real(self, *a)
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_v3_chain_top_groups", counted)
+    whole = await browse_app(p, org, "app1", granted, limit=500)
+    edge = {k: whole["rows"][-1][k] for k in ("nullRank", "sortKey", "id")}
+    later = await browse_app(p, org, "app1", granted, limit=3, after=edge)
+    assert whole["rows"] and not whole.get("totalCapped") and not asked, (len(whole["rows"]), asked)
+    assert later["rows"] == [] and not later.get("totalCapped") and later["total"] == whole["total"], (later["total"], later.get("totalCapped"), whole["total"])

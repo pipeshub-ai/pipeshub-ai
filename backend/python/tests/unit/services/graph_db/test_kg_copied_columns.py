@@ -498,7 +498,9 @@ def listing_statements() -> list[str]:
                 kgl.browse_once_sql("name", "ASC", "next", where, None, links, ("$6", "$7", "$8"), ("$9", "$10", "$11", "$12", "$13", "$14")),
                 kgl.browse_classes_sql(where, links), kgl.browse_undecided_probe_sql(where, "$6", links, "$7" if links else None)]
     q = kgl.Params([None, None, None])
-    out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2))]
+    out += [kgl.LINKED_CHILDREN, kgl.CHILD_CLASSES, kgl.children_of_sql(), kgl.children_of_sql(total=True), kgl.arrows_sql(kgl.class_admit("c", q, viewer), kgl.undecided_child(q, [1], 2)),
+            kgl.name_sample_sql("a b", kgl.Params([None, None, None])),
+            kgl.name_proof_sql("a b", kgl.Params([None, None, None]))]
     return out
 
 
@@ -548,9 +550,16 @@ def read_statements() -> list[str]:
     return [r.LITERALS]
 
 
+def gone_statements() -> list[str]:
+    """The cleanup of gone nodes and connectors: composed once, at import, from one list of the columns that can name a key (``kg.gone._NAMED``)."""
+    g = importlib.import_module("app.services.graph_db.postgres.kg.gone")
+    return [g.PAGE_FREE, g.GONE_APPS]
+
+
 READ = "python/app/services/graph_db/postgres/kg/read.py"
+GONE = "python/app/services/graph_db/postgres/kg/gone.py"
 RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
-            KB_FOLDER: kb_folder_statements, READ: read_statements}
+            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:
