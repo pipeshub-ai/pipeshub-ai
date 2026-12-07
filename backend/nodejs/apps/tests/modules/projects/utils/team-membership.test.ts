@@ -79,6 +79,26 @@ describe('resolveCallerTeamIds', () => {
     expect(command.headers.authorization).to.equal('Bearer caller-token');
   });
 
+  it('grants a project role through a joined team and none through a team the caller did not join', async () => {
+    // With membersOnly the connector service answers with the caller's own teams, even for an admin session or a team:read token.
+    const executeStub = sinon
+      .stub(AIServiceCommand.prototype, 'execute')
+      .resolves({ statusCode: 200, data: { teams: [{ id: 'joined' }] } } as any);
+    const { ProjectService } = require('../../../../src/modules/projects/services/project.service');
+    const project = (teamId: string): any => ({
+      orgId: 'o1',
+      userId: 'owner',
+      visibility: 'private',
+      members: [{ principalType: 'team', principalId: teamId, role: 'editor' }],
+    });
+
+    const teamIds = await resolveCallerTeamIds(makeRequest(), appConfig);
+
+    expect((executeStub.firstCall.thisValue as any).uri).to.contain('membersOnly=true');
+    expect(ProjectService.computeRole(project('joined'), 'u1', 'o1', teamIds)).to.equal('editor');
+    expect(ProjectService.computeRole(project('not-joined'), 'u1', 'o1', teamIds)).to.equal('none');
+  });
+
   it('reads every page the connector service reports', async () => {
     const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute');
     executeStub.onFirstCall().resolves({ statusCode: 200, data: { teams: [{ id: 'team-a' }], pagination: { pages: 2 } } } as any);

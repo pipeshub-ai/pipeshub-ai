@@ -1929,13 +1929,18 @@ class TestGetUserTeams:
             req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": token}
         gp = _graph_provider(req)
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
-        gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+        async def teams(**kwargs: object) -> tuple[list[dict], int]:
+            # The admin directory lists every org team; the membership query only the ones the caller joined.
+            rows = [{"id": "joined"}, {"id": "not-joined"}] if kwargs["is_org_admin"] else [{"id": "joined"}]
+            return rows, len(rows)
 
-        kwargs = gp.get_user_teams.await_args.kwargs
-        assert kwargs["is_org_admin"] is False
-        assert kwargs["include_service_accounts"] is False
+        gp.get_user_teams.side_effect = teams
+
+        resp = await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+
+        assert [t["id"] for t in json.loads(resp.body.decode())["teams"]] == ["joined"]
+        assert gp.get_user_teams.await_args.kwargs["include_service_accounts"] is False
 
     @pytest.mark.asyncio
     async def test_empty_results(self):
