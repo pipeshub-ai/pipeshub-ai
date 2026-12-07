@@ -299,7 +299,7 @@ async def test_an_org_with_many_apps_reads_each_grantee_once_not_once_per_app(w:
 
 @pytest.mark.pg_table_lock           # analyses the shared edges and nodes tables
 async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder(w: World, pg_db, org_ctx) -> None:  # noqa: F811
-    """Every read of graph.edges in the apps arm is a seek of edges_app_by_holder by the grantee (graph_0032): the primary key's range of a grantee also holds
+    """Every read of graph.edges in the apps arm is a seek of edges_app_by_grantee by the grantee (graph_0033): the primary key's range of a grantee also holds
     its grants on records, and a read by target holds every grant on an app."""
     await _world(w)
     with org_ctx(w.org):
@@ -317,14 +317,14 @@ async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder(w: World, pg
     # the team rule's lookup of the user's own role in a team (``ut``) is its own read, by the team
     reads = [n for n in plan_gate.scans(ap, "edges") if "'teams'" not in f"{n.get('Index Cond', '')} {n.get('Filter', '')}"]
     assert reads, ap
-    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_holder\w*|edges_app_by_holder\w*") for n in reads), \
+    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_grantee\w*|edges_app_by_grantee\w*") for n in reads), \
         [(n["Node Type"], plan_gate.bounds(n)) for n in reads]
 
 
 @pytest.mark.pg_table_lock           # writes and analyses the planner statistics of the shared edges table
 async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the_statistics_say(w: World, pg_db, org_ctx) -> None:  # noqa: F811
     """Rows written after the last analyse, and every edges leaf as its last analyse left it after a large delete was vacuumed (three rows on all of its pages):
-    the apps arm still reads graph.edges only by seeks of edges_app_by_holder by the grantee, whatever the planner believes of the leaf."""
+    the apps arm still reads graph.edges only by seeks of edges_app_by_grantee by the grantee, whatever the planner believes of the leaf."""
     await _world(w)
     with org_ctx(w.org):
         await _analyse()
@@ -349,5 +349,49 @@ async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the
     ap = next(n for n in plan_gate.nodes(plan) if n.get("Subplan Name") == "CTE ap")
     reads = [n for n in plan_gate.scans(ap, "edges") if "'teams'" not in f"{n.get('Index Cond', '')} {n.get('Filter', '')}"]
     assert reads, ap
-    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_holder\w*|edges_app_by_holder\w*") for n in reads), \
+    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_grantee\w*|edges_app_by_grantee\w*") for n in reads), \
         [(n["Node Type"], plan_gate.bounds(n)) for n in reads]
+
+
+
+# reads of an app's edges, or of every edge of a kind to apps, that state no holder: graph_0032's index served them with the org and the kind alone
+_BY_APP = {
+    "a connector's record groups": "SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'apps' AND e.to_id = $2",
+    "a connector's user links": "SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.to_coll = 'apps' AND e.to_id = $2",
+    "a collection's grants": "SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2",
+    "the first user link": "SELECT e.from_id, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' "
+                           "ORDER BY e.from_id, e.to_id LIMIT 1",
+}
+
+
+@pytest.mark.pg_table_lock           # writes and analyses the planner statistics of the shared edges table
+async def test_a_read_of_an_apps_edges_never_plans_on_the_gates_index_whatever_the_statistics_say(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """Rows written after the last analyse and every edges leaf at three rows over all of its pages: the reads of an app's edges, and of every edge of a kind to
+    apps, never plan on edges_app_by_grantee (the gate's index of the edges to apps by holder): its predicate holds ``from_id >= ''``, which they do not state."""
+    await _world(w)
+    with org_ctx(w.org):
+        await _analyse()
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+            SELECT $1, 'belongsTo', 'recordGroups', 'rg' || i, 'apps', $2, '{}'::jsonb FROM generate_series(0, 4999) i
+            UNION ALL SELECT $1, c, 'users', 'x' || i, 'apps', a.id, jsonb_build_object('type', 'USER', 'role', 'READER')
+              FROM generate_series(0, 1999) i, unnest(ARRAY['permission', 'userAppRelation']) c, (SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps') a""",
+                                              w.org, APP), write=True)
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            await admin.execute("UPDATE pg_class SET reltuples = 3, relpages = greatest(pg_relation_size(oid) / 8192, 1) WHERE relnamespace = 'graph'::regnamespace "
+                                "AND relname ~ '^edges_h[0-9]+$'")
+            plans = {}
+            for what, sql in _BY_APP.items():
+                args = (w.org, APP) if "$2" in sql else (w.org,)
+
+                async def explain(tx, sql: str = sql, args: tuple = args) -> list:
+                    got = await tx.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args)
+                    return json.loads(got) if isinstance(got, str) else got
+                plans[what] = await pg_db.run(explain, isolation="repeatable_read")
+        finally:      # the next tests plan with statistics of the graph they write, not of these rows
+            await admin.close()
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND (from_id LIKE 'x%' OR from_id LIKE 'rg%')", w.org), write=True)
+            await _analyse()
+    for what, plan in plans.items():
+        used = {n.get("Index Name", "") for n in plan_gate.nodes(plan)} | {b[0] for n in plan_gate.scans(plan, "edges") for b in plan_gate.bounds(n)}
+        assert not any("_app_by_" in i for i in used), (what, used)      # graph_0032's edges_app_by_holder or graph_0033's edges_app_by_grantee

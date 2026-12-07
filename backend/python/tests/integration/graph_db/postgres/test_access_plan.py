@@ -90,11 +90,10 @@ async def test_the_membership_read_never_gets_the_generic_plan(kb_world) -> None
             await tx._con.execute("SET LOCAL plan_cache_mode = auto")
             return out
         seen = await p._txn(t).run(plans)
-        # by the asked records: the primary key, or the edges to apps by holder (graph_0032), which holds these membership edges too
-        assert any(n.endswith(("_pkey", "edges_app_by_holder")) for n in seen["force_custom_plan"]) and not any(n.endswith("to_id_idx") for n in seen["force_custom_plan"]), seen
-        # the generic plan reads every membership edge of the app (edges_by_target), or, where the planner finds it, the edges to apps by holder (graph_0032);
-        # the statement is planned for its arguments either way
-        assert any(n.endswith(("to_id_idx", "edges_app_by_holder")) for n in seen["force_generic_plan"]), f"the generic plan reads neither: {seen}"
+        assert any(n.endswith("_pkey") for n in seen["force_custom_plan"]) and not any(n.endswith("to_id_idx") for n in seen["force_custom_plan"]), seen
+        # graph_0033's index of the edges to apps by grantee serves the gate alone (its predicate's ``from_id >= ''``): never this read
+        assert not any("app_by" in n for n in (*seen["force_custom_plan"], *seen["force_generic_plan"])), seen
+        assert any(n.endswith("to_id_idx") for n in seen["force_generic_plan"]), f"the generic plan no longer reads edges_by_target: {seen}"
         # eight checks in the one unit: the sixth and later runs would take the generic plan
         for _ in range(8):
             got = await p._kh_v3_accessible_rows("u", org, asked, [], access=None, transaction=t)
