@@ -38,7 +38,7 @@ def _grant(*keys: str) -> dict:
     return {k: GrantedDocument(f"doc-{k}", "text/plain", "txt") for k in keys}
 
 
-def _service(*, parent_folder_id: str | None = None) -> "KnowledgeBaseService":
+def _service(*, parent_folder_id: str | None = None) -> tuple[KnowledgeBaseService, MagicMock]:
     gp = MagicMock()
     upload_target = "folder" if parent_folder_id else "kb_root"
     gp._validate_upload_context = AsyncMock(return_value={
