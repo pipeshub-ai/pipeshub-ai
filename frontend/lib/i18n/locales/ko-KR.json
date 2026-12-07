@@ -6605,6 +6605,7 @@
     "viewCitations": "인용 보기",
     "preview": "미리보기",
     "fileDetails": "파일 세부 정보",
+    "recordDetails": "레코드 세부 정보",
     "openNamedInSource": "{{name}}을(를) 원본에서 열기"
   },
   "agentBuilder": {

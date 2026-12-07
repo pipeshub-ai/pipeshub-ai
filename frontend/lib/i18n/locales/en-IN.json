@@ -6566,6 +6566,7 @@
     "viewCitations": "View citations",
     "preview": "Preview",
     "fileDetails": "File details",
+    "recordDetails": "Record details",
     "openNamedInSource": "Open {{name}} in source"
   },
   "agentBuilder": {
