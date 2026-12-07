@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -203,6 +205,53 @@ class ParsingPdb(unittest.TestCase):
         self.assertNotIn("autoscaling", done.stderr)
 
 
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class HelmNumberType(unittest.TestCase):
+    """The type Helm gives a number from a values file, read from the Helm that runs the tests.
+
+    Helm 3.18.0 (and only that release: 3.18.1 reverted it) decodes values with ``UseNumber``, so a number is a
+    ``json.Number`` there, whose kind is string. CI runs this file on 3.18.0 with ``HELM_EXPECT_JSON_NUMBER=1``, which
+    turns the probe below into a failure when that Helm does not produce one, so the leg cannot pass without testing it.
+    """
+
+    @staticmethod
+    def helm_version() -> str:
+        return subprocess.run(["helm", "version", "--template", "{{.Version}}"], capture_output=True, text=True, check=True).stdout.strip()
+
+    @staticmethod
+    def number_type() -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "probe"
+            (chart / "templates").mkdir(parents=True)
+            (chart / "Chart.yaml").write_text("apiVersion: v2\nname: probe\nversion: 0.1.0\n", encoding="utf-8")
+            (chart / "values.yaml").write_text("count: 1\n", encoding="utf-8")
+            (chart / "templates" / "t.yaml").write_text('type: {{ typeOf .Values.count }}\n', encoding="utf-8")
+            done = subprocess.run(["helm", "template", "probe", str(chart)], capture_output=True, text=True, check=True)
+        return yaml.safe_load(done.stdout)["type"]
+
+    def test_a_number_is_a_json_number_exactly_on_helm_3_18_0_and_the_chart_renders_either_way(self) -> None:
+        version = self.helm_version()
+        got = self.number_type()
+        if os.environ.get("HELM_EXPECT_JSON_NUMBER") == "1":
+            self.assertTrue(version.startswith("v3.18.0"), version)
+            self.assertEqual(got, "json.Number", f"Helm {version} no longer gives a number as json.Number")
+        elif version.startswith("v3.18.0"):
+            self.assertEqual(got, "json.Number", version)
+        else:
+            self.assertNotEqual(got, "json.Number", version)
+
+    def test_the_default_budget_and_a_number_from_a_values_file_render_and_a_quoted_integer_is_refused(self) -> None:
+        subprocess.run(["helm", "dependency", "build", str(CHART)], check=True, capture_output=True)
+        self.assertEqual(spec().get("maxUnavailable"), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            values = Path(tmp) / "values.yaml"
+            values.write_text("podDisruptionBudget:\n  maxUnavailable: 2\n", encoding="utf-8")
+            self.assertEqual(spec("-f", str(values)).get("maxUnavailable"), 2)
+        done = helm("--set-string", "podDisruptionBudget.maxUnavailable=2")
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn('podDisruptionBudget.maxUnavailable is "2"', done.stderr)
+
+
 class Sources(unittest.TestCase):
     """What a render with the Helm pinned in CI cannot show."""
 
@@ -223,6 +272,10 @@ class Sources(unittest.TestCase):
         self.assertNotIn("Without `--reuse-values` nothing needs to change", note)
         self.assertIn("Adding any `--set` turns that copying off", note)
         self.assertIn("pass your previous values again (`-f values.yaml`)", note)
+        self.assertIn("where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise `replicaCount`)", note)
+        self.assertNotIn("at `replicaCount: 1` the upgrade", note)
+        self.assertIn("`podDisruptionBudget.maxUnavailable: 0`", note)
+        self.assertIn("`--set podDisruptionBudget.maxUnavailable=1`", note)
 
 
 class KindSmokeStep(unittest.TestCase):
