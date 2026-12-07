@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 import app.kh_read_main as kh
 from app.connectors.sources.localKB.api.knowledge_hub_router import knowledge_hub_router
+from tests.support.log_capture import failure_line
 
 
 def test_the_app_mounts_only_the_knowledge_hub_routes_and_health() -> None:
@@ -88,9 +89,7 @@ async def test_a_failed_config_close_is_logged_without_its_text(monkeypatch, cap
     with caplog.at_level("WARNING"):
         async with kh.lifespan(SimpleNamespace(state=SimpleNamespace())):
             pass
-    records = [r for r in caplog.records if r.getMessage() == "kh_read.config_close_failed"]
-    assert records and records[0].exc_info is None
-    assert "SECRET" not in caplog.text and all("SECRET" not in str(vars(r)) for r in records)
+    failure_line(caplog.records, "kh_read.config_close_failed", "internal", logging.WARNING, "SECRET-close-text")
 
 
 def test_the_module_runs_no_setup_step_of_the_connectors_service() -> None:
