@@ -173,6 +173,9 @@ export async function licenseNow(
       ? runningClock() - last.running
       : null;
   const time = licenseTime(clock, mark, [], running);
+  // A removed mark starts licence time again from the clock (how an operator recovers from a clock read far ahead),
+  // so this process forgets the floor it held as well.
+  if (mark === null) saved = null;
   if (last === null || mark === null) return time;
   // While a mark is stored, never earlier than any time this process already gave out, even once another replica
   // has saved a newer mark: a clock read ahead and then set back within reach of the mark would otherwise move
@@ -190,9 +193,10 @@ async function saveMark(
   at: Date,
   clock: Date,
 ): Promise<boolean> {
-  const outcome = { wrote: false };
+  const outcome = { wrote: false, first: false };
   await updateLicenseKey(store, CLOCK_KEY, (current) => {
     const stored = markOf(current)?.at?.getTime();
+    outcome.first = stored === undefined;
     outcome.wrote = stored === undefined || stored <= at.getTime();
     return outcome.wrote
       ? { at: at.toISOString(), clock: clock.toISOString() }
@@ -202,7 +206,10 @@ async function saveMark(
     saved = {
       at: at.getTime(),
       running: runningClock(),
-      highest: Math.max(at.getTime(), saved?.highest ?? at.getTime()),
+      // The floor carries over only while the mark it came from was still stored.
+      highest: outcome.first
+        ? at.getTime()
+        : Math.max(at.getTime(), saved?.highest ?? at.getTime()),
     };
   }
   return outcome.wrote;
