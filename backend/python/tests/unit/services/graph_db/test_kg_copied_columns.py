@@ -742,6 +742,19 @@ def test_a_statement_that_does_not_parse_is_named_not_skipped() -> None:
         reads(["/* pipeshub:kg.broken */ SELECT r.rule FROM kg.records r WHERE ((("])
 
 
+@pytest.mark.parametrize("body, found", [
+    ("BEGIN\n  SELECT array_agg(k.sk), array_agg(k.rule) INTO v_sks, v_rules FROM kg.records k WHERE k.org_id = o;\nEND", {"rule"}),
+    ("BEGIN\n  SELECT array_agg(t.sk), array_agg(c.hdepth) INTO v_sks, v_depths FROM newtab t\n"
+     "    CROSS JOIN LATERAL (SELECT k.hdepth FROM kg.records k WHERE k.sk = t.sk LIMIT 1) c;\nEND", set()),
+    ("BEGIN\n  SELECT k.origin INTO STRICT v_origin FROM kg.records k WHERE k.sk = s;\nEND", {"origin"}),
+])
+def test_a_plpgsql_select_into_several_variables_is_read(body: str, found: set[str]) -> None:
+    """``SELECT ... INTO a, b`` and ``INTO STRICT a`` (PL/pgSQL) write variables: the columns they take are read as in any other statement."""
+    statements = _body_statements(body)
+    assert len(statements) == 1
+    assert reads(statements) == found
+
+
 def test_a_pl_pgsql_select_into_variables_is_read_without_its_targets() -> None:
     body = ("BEGIN\n  SELECT array_agg(r.sk), array_agg(r.rule) INTO v_sks, v_rules FROM kg.records r WHERE r.org_id = p_org;\n"
             "  SELECT r.origin INTO STRICT v_origin FROM kg.records r;\n  SELECT r.sk FROM kg.records r WHERE r.vrid = $1 INTO v_sk;\n"
@@ -752,10 +765,12 @@ def test_a_pl_pgsql_select_into_variables_is_read_without_its_targets() -> None:
 
 
 def test_an_into_in_a_quoted_identifier_or_a_string_is_not_a_target() -> None:
-    body = ('BEGIN\n  SELECT "INTO v FROM src".rule FROM kg.records AS "INTO v FROM src";\n'
-            "  SELECT r.sk INTO v_sk FROM kg.records r WHERE r.name = 'INTO v FROM x' AND r.model = $1;\nEND")
+    """Only INTO tokens are targets: an alias spelled with INTO keeps its name (two aliases do not become one), and a string keeps its text."""
+    body = ('BEGIN\n  SELECT "INTO a, b FROM s".rule FROM graph.nodes AS "INTO a FROM s" JOIN kg.records AS "INTO a, b FROM s" ON true;\n'
+            "  SELECT r.sk INTO v_sk FROM kg.records r WHERE r.name = 'INTO a, b FROM x' AND r.model = $1;\nEND")
     stmts = _body_statements(body)
-    assert stmts[0] == 'SELECT "INTO v FROM src".rule FROM kg.records AS "INTO v FROM src"' and "INTO v_sk" not in stmts[1] and "'INTO v FROM x'" in stmts[1]
+    assert stmts[0] == 'SELECT "INTO a, b FROM s".rule FROM graph.nodes AS "INTO a FROM s" JOIN kg.records AS "INTO a, b FROM s" ON true'
+    assert "INTO v_sk" not in stmts[1] and "'INTO a, b FROM x'" in stmts[1]
     assert reads(stmts) == {"rule", "model"}
 
 
