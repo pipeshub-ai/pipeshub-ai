@@ -22,7 +22,7 @@ from app.utils.chat_helpers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
     from app.modules.retrieval.context.units import Unit
@@ -66,12 +66,14 @@ class KnowledgeContextBuilder:
         is_multimodal_llm: bool,
         max_units: int | None = None,
         include_fk_children: bool = False,
+        withheld: Collection[str] = (),
     ) -> KnowledgeContext:
         """``max_units`` caps the units shown. Hits take it first; neighbours
         get only the slots the hits left, as they always did.
 
         ``include_fk_children`` adds the DDL of tables related by foreign key
-        to any SQL table that was kept.
+        to any SQL table that was kept; never one in ``withheld`` (virtual record
+        ids a review of the search left out).
         """
         records: dict[str, Any] = {}
         units = await get_flattened_results(
@@ -93,7 +95,7 @@ class KnowledgeContextBuilder:
         if include_fk_children:
             await enrich_virtual_record_id_to_result_with_fk_children(
                 records, self._blob_store, self._org_id, self._graph_provider, ranked,
-                user_id=self._user_id, connection_sources=self._connection_sources,
+                user_id=self._user_id, connection_sources=self._connection_sources, withheld=withheld,
             )
         if ranked and self._graph_provider:
             await enrich_records_with_graph_context(

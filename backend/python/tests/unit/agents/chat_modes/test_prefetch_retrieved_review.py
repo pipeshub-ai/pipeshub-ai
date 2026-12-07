@@ -157,6 +157,38 @@ class TestOnlyKeptRecordsAreHeld:
         assert {r["virtualRecordId"] for r in result.tool_records} == {"v0", "v1"}
 
 
+    @pytest.mark.asyncio
+    async def test_a_table_the_review_left_out_does_not_come_back_as_a_kept_tables_relation(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The related tables of a kept SQL table are added with their DDL and sample rows; one the review left out is
+        not among them. The enrichment is told which records the review left out, and adds what it adds otherwise."""
+        install(monkeypatch, lambda r: RetrievalReview(keep_vrids=frozenset({"v0", "v1"})))
+        world, mapper = make_world(), CitationRefMapper()
+        told: list[set[str]] = []
+
+        async def related(records: dict[str, Any], _blob: Any, _org: str, _graph: Any, ranked: list[dict[str, Any]],  # noqa: ANN401
+                          *, withheld: Any = (), **_k: Any) -> None:  # noqa: ANN401
+            told.append(set(withheld))
+            if "v_old" not in withheld:  # as the enrichment adds a related table: its record and a DDL unit
+                records["v_old"] = world.doc("v_old")
+                ranked.append({**ranked[0], "virtual_record_id": "v_old", "content": "CANARY-DDL of the left-out table"})
+
+        kwargs = {
+            "query": "q", "org_id": "o1", "user_id": "u1",
+            "retrieval_service": SimpleNamespace(search_with_filters=world.search_with_filters),
+            "graph_provider": AsyncMock(), "blob_store": MagicMock(), "filters": {"apps": ["app-1"], "kb": []},
+            "limit": 10, "is_multimodal_llm": False, "previous_conversations": None,
+            "logger": logging.getLogger("t"), "ref_mapper": mapper, "review_context": search_state(world),
+        }
+        with Rendering(), patch(f"{BUILDER}.enrich_virtual_record_id_to_result_with_fk_children", new=related):
+            result = await prefetch_retrieval(**kwargs)
+        assert result is not None
+        assert told == [{"v_old"}]
+        for needle in ("CANARY-DDL", "v_old", "r-old1"):
+            assert not holds(result, mapper, needle), needle
+
+
 class TestTheChosenCopyIsCited:
     @pytest.mark.asyncio
     async def test_the_chosen_copy_is_the_one_in_the_context_and_the_records(self, monkeypatch: pytest.MonkeyPatch) -> None:

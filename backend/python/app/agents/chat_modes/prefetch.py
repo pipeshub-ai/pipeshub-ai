@@ -308,6 +308,8 @@ async def prefetch_retrieval(
         virtual_to_record_map,
         is_multimodal_llm=is_multimodal_llm,
         include_fk_children=True,
+        # A table the review left out must not come back as one a kept table names by its keys.
+        withheld=not_kept,
     )
     virtual_record_id_to_result = {
         vrid: record for vrid, record in knowledge.virtual_record_id_to_result.items() if vrid not in not_kept
