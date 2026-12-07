@@ -32,7 +32,7 @@ from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
 PYTHON = Path(__file__).resolve().parents[2] / "python"
 KEY = re.compile(r"^(/services/|/migrations/|state:)")
 # REST paths of the Salesforce API, not key-value keys
-NOT_KEYS = ("app/sources/external/salesforce/", "app/sources/client/salesforce/", "app/connectors/sources/salesforce/")
+NOT_KEYS = ("app/sources/external/salesforce/", "app/sources/client/salesforce/", "app/connectors/sources/salesforce/", "app/ee/permission_sync/salesforce.py")
 
 # the role each service connects as (process_monitor.sh: its own login when set; the configuration-only services use the kv login)
 SERVICES = {
