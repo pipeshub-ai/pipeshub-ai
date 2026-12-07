@@ -130,50 +130,9 @@ def test_r46lane_fu4_compose_hands_the_setting_to_the_app_with_the_product_defau
             assert all(key != name for key, _ in listed), f"{overlay.name} pins {name} over the lane's env file"
 
 
-def _mcp_hub_seed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, manifest_get: Any) -> tuple[ModuleType, list[tuple[str, str, Any]]]:  # noqa: ANN401
-    """The seed with ``call`` stubbed: the hub is on, the manifest GET runs ``manifest_get``, and every call is kept."""
-    seed = _load_seed(monkeypatch, tmp_path)
-    calls: list[tuple[str, str, Any]] = []
-
-    def fake_call(method: str, path: str, body: Any = None, token: str | None = None, **_: Any) -> tuple[Any, dict[str, str]]:  # noqa: ANN401
-        calls.append((method, path, body))
-        if path.startswith("/api/v1/mcp-servers/my-mcp-servers"):
-            return {"mcpHub": True}, {}
-        if method == "GET" and path.endswith("/manifest"):
-            return manifest_get(), {}
-        return None, {}
-
-    monkeypatch.setattr(seed, "call", fake_call)
-    return seed, calls
-
-
-def _puts(calls: list[tuple[str, str, Any]]) -> list[tuple[str, str, Any]]:
-    return [c for c in calls if c[0] == "PUT"]
-
-
-def test_seed_approve_mcp_tools_still_returns_on_the_web_apps_html_from_an_older_server(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    def html() -> Any:  # noqa: ANN401
-        return json.loads("<!doctype html><html></html>")
-
-    seed, calls = _mcp_hub_seed(monkeypatch, tmp_path, html)
-    seed.approve_mcp_tools("tok", "i1")
-    assert _puts(calls) == []
-
-
-def test_seed_approve_mcp_tools_approves_what_a_manifest_lists(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    manifest = {"tools": [{"name": "create_ticket", "digest": "d1", "description": "dropped"}]}
-    seed, calls = _mcp_hub_seed(monkeypatch, tmp_path, lambda: manifest)
-    seed.approve_mcp_tools("tok", "i1")
-    assert _puts(calls) == [("PUT", "/api/v1/mcp-servers/instances/i1/manifest",
-                             {"tools": [{"name": "create_ticket", "digest": "d1"}]})]
-
-
-def _http_stub(monkeypatch: pytest.MonkeyPatch, seed: ModuleType, manifest_status: int, manifest_body: dict[str, Any]) -> list[str]:
-    """Stubs the wire, not ``call``: the hub is on and the manifest GET answers ``manifest_status``."""
+def _http_stub(monkeypatch: pytest.MonkeyPatch, seed: ModuleType, mine: dict[str, Any],
+               manifest_status: int = 200, manifest_body: Any = None) -> list[str]:  # noqa: ANN401
+    """Stubs the wire, not ``call``: /my-mcp-servers answers ``mine`` and the manifest GET ``manifest_status``."""
     import io
     import urllib.error
 
@@ -188,9 +147,9 @@ def _http_stub(monkeypatch: pytest.MonkeyPatch, seed: ModuleType, manifest_statu
     def urlopen(request: Any, timeout: float = 0) -> Answer:  # noqa: ANN401
         sent.append(f"{request.get_method()} {request.selector}")
         if request.selector.startswith("/api/v1/mcp-servers/my-mcp-servers"):
-            return Answer(json.dumps({"mcpHub": True}).encode())
+            return Answer(json.dumps(mine).encode())
         if request.get_method() == "GET" and request.selector.endswith("/manifest"):
-            raw = json.dumps(manifest_body).encode()
+            raw = json.dumps(manifest_body or {}).encode()
             if manifest_status >= 400:
                 raise urllib.error.HTTPError(request.full_url, manifest_status, "x", {}, io.BytesIO(raw))  # type: ignore[arg-type]
             return Answer(raw)
@@ -200,27 +159,85 @@ def _http_stub(monkeypatch: pytest.MonkeyPatch, seed: ModuleType, manifest_statu
     return sent
 
 
-def test_seed_over_the_wire_a_json_404_on_the_manifest_route_is_no_manifest(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+NOT_FOUND = {"error": {"code": "NOT_FOUND", "message": "Cannot GET /x"}}
+
+
+def _gets_manifest(sent: list[str]) -> bool:
+    return any(s.startswith("GET") and s.endswith("/manifest") for s in sent)
+
+
+def _puts(sent: list[str]) -> list[str]:
+    return [s for s in sent if s.startswith("PUT")]
+
+
+@pytest.mark.parametrize("mine", [{"mcpHub": True, "mcpToolApproval": False}, {"mcpHub": True}, {}])
+def test_seed_asks_for_no_manifest_on_a_build_without_tool_approval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mine: dict[str, Any],
 ) -> None:
+    """The capability gates the GET: since #7471 the route a build without approval lacks answers a JSON 404, and a
+    server from before ``mcpToolApproval`` says nothing; neither is sent a manifest request."""
     seed = _load_seed(monkeypatch, tmp_path)
-    sent = _http_stub(monkeypatch, seed, 404, {"error": {"code": "NOT_FOUND", "message": "Cannot GET /x"}})
+    sent = _http_stub(monkeypatch, seed, mine, 404, NOT_FOUND)
     seed.approve_mcp_tools("tok", "i1")
-    assert not [s for s in sent if s.startswith("PUT")]
+    assert not _gets_manifest(sent)
+    assert _puts(sent) == []
 
 
-def test_seed_over_the_wire_a_500_on_the_manifest_route_still_fails_the_seed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+@pytest.mark.parametrize("status", [404, 401, 403, 500])
+def test_seed_raises_on_any_manifest_failure_of_a_build_that_approves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int,
 ) -> None:
+    """A 404 there is a lost instance or a misrouted proxy, so it fails the seed like a 403 or a 500 does."""
     seed = _load_seed(monkeypatch, tmp_path)
-    sent = _http_stub(monkeypatch, seed, 500, {"error": {"code": "INTERNAL", "message": "boom"}})
-    with pytest.raises(seed.SeedError, match="500"):
+    sent = _http_stub(monkeypatch, seed, {"mcpHub": True, "mcpToolApproval": True}, status, NOT_FOUND)
+    with pytest.raises(seed.SeedError, match=str(status)) as raised:
         seed.approve_mcp_tools("tok", "i1")
-    assert not [s for s in sent if s.startswith("PUT")]
+    assert raised.value.status == status
+    assert _puts(sent) == []
 
 
-def test_seed_over_the_wire_a_200_manifest_is_approved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_seed_approves_what_the_manifest_lists_on_a_build_that_approves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
     seed = _load_seed(monkeypatch, tmp_path)
-    sent = _http_stub(monkeypatch, seed, 200, {"tools": [{"name": "create_ticket", "digest": "d1"}]})
+    sent = _http_stub(monkeypatch, seed, {"mcpHub": True, "mcpToolApproval": True}, 200,
+                      {"tools": [{"name": "create_ticket", "digest": "d1", "status": "unapproved"}]})
     seed.approve_mcp_tools("tok", "i1")
-    assert [s for s in sent if s.startswith("PUT")] == ["PUT /api/v1/mcp-servers/instances/i1/manifest"]
+    assert _puts(sent) == ["PUT /api/v1/mcp-servers/instances/i1/manifest"]
+
+
+def test_seed_durable_retries_a_failed_approval_on_the_next_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """The instance id is saved when the server is made, but the approval is marked done only once it went through,
+    so a run that failed in it does not leave the next one skipping it."""
+    seed = _load_seed(monkeypatch, tmp_path)
+    approvals: list[str] = []
+    fail = [True]
+
+    def approve(_token: str, instance_id: str) -> None:
+        approvals.append(instance_id)
+        if fail[0]:
+            raise seed.SeedError("GET /x/manifest -> 500: boom", 500)
+
+    created: list[str] = []
+    monkeypatch.setattr(seed, "sign_in", lambda: "tok")
+    monkeypatch.setattr(seed, "set_flags", lambda *_a, **_k: None)
+    monkeypatch.setattr(seed, "harness_reason", lambda _t: "enabled")
+    monkeypatch.setattr(seed, "call", lambda *_a, **_k: (None, {}))
+    monkeypatch.setattr(seed, "create_mcp_instance", lambda _t: created.append("i1") or "i1")
+    monkeypatch.setattr(seed, "approve_mcp_tools", approve)
+    monkeypatch.setattr(seed, "grant_mcp", lambda *_a, **_k: None)
+    monkeypatch.setattr(seed, "create_tool_agent", lambda *_a, **_k: "agent-1")
+    monkeypatch.setattr(seed.engines, "prepare_org", lambda *_a, **_k: None)
+
+    with pytest.raises(seed.SeedError):
+        seed.seed_durable()
+    fail[0] = False
+    seed.seed_durable()
+
+    assert approvals == ["i1", "i1"]
+    assert created == ["i1"], "the server is made once; only the approval is retried"
+    assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["mcpApproved"] is True
+    seed.seed_durable()
+    assert approvals == ["i1", "i1"], "an approved server is not approved again"

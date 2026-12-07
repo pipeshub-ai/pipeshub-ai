@@ -156,22 +156,17 @@ def create_mcp_instance(token: str) -> str:
 
 
 def approve_mcp_tools(token: str, instance_id: str) -> None:
-    """With the MCP hub on (run.sh E2E_MCP_HUB=1) an agent takes only tools an admin approved: approve what the
-    scripted SaaS lists now, as the admin's MCP server page does. A stack without the hub has nothing to approve, and
-    neither has a build without pre-approval, which has no manifest route. Such a build answers the GET with a JSON
-    404 (``Cannot GET ...``); a server from before that answered it with the web app's HTML page, which is not JSON.
-    Both mean there is no manifest to approve, so both return; any other failure is raised."""
+    """On a build that has an admin approve a server's MCP tools (``mcpToolApproval`` in /my-mcp-servers, an edition's
+    setting), an agent takes only tools an admin approved: approve what the scripted SaaS lists now, as the admin's MCP
+    server page does. A build without it (``mcpToolApproval`` false or absent, as on every server from before the
+    field) has no manifest route, so the GET is never sent; where it is sent, any failure, a 404 included, is raised.
+    The capability is the gate, not the answer's status: since #7471 an unknown GET under /api answers a JSON 404, and
+    before it the web app's HTML page, and neither tells a build with no approval from one whose handler lost the
+    instance."""
     mine, _ = call("GET", "/api/v1/mcp-servers/my-mcp-servers?includeTools=false", token=token)
-    if not (mine or {}).get("mcpHub"):
+    if not (mine or {}).get("mcpToolApproval"):
         return
-    try:
-        manifest, _ = call("GET", f"/api/v1/mcp-servers/instances/{instance_id}/manifest", token=token)
-    except SeedError as error:
-        if error.status != 404:
-            raise
-        return
-    except json.JSONDecodeError:  # an older server: the route fell through to the web app's page
-        return
+    manifest, _ = call("GET", f"/api/v1/mcp-servers/instances/{instance_id}/manifest", token=token)
     tools = [{"name": t["name"], "digest": t["digest"]} for t in (manifest or {}).get("tools") or []]
     call("PUT", f"/api/v1/mcp-servers/instances/{instance_id}/manifest", {"tools": tools}, token=token)
 
@@ -234,6 +229,8 @@ def require_live(token: str, state: dict[str, Any], *, model: bool = False, mcp:
     print(f"E2E seed: re-seeding the lost {what}", file=sys.stderr)
     for key in lost:
         state.pop(key)
+    if "mcpInstanceId" in lost:
+        state.pop("mcpApproved", None)  # a new server has its tools approved afresh
     save_state(state)
 
 
@@ -257,7 +254,11 @@ def seed_durable() -> None:
     if not state.get("mcpInstanceId"):
         state["mcpInstanceId"] = create_mcp_instance(token)
         save_state(state)
+    if not state.get("mcpApproved"):
+        # Marked only once the approval went through, so a run that failed in it is retried by the next one.
         approve_mcp_tools(token, state["mcpInstanceId"])
+        state["mcpApproved"] = True
+        save_state(state)
         # A re-seeded server (E2E_SEED_HEAL) has a new id: the agents seeded before it take it.
         for key in ("engineAgentKey", "toolAgentKey"):
             if state.get(key):
