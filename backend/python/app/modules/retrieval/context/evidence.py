@@ -51,8 +51,9 @@ RERANK_MAX_DOCUMENT_CHARS: Final = 1_600
 # The built-in CPU reranker's cost per passage of up to 1,600 characters: 16-20 ms on its default 4 threads (33-38 ms
 # on 2) on a busy 16-CPU container, so a first stage of 50 takes about 0.8-1.0 s.
 RERANK_MS_PER_DOCUMENT: Final = 18
-# Allowance for a busier host than that, and the fixed cost of one call (placement check, HTTP, tokenizing).
-RERANK_HEADROOM: Final = 2.0
+# Allowance for a busier host than that (a shared host measured 2-3x), and the fixed cost of one call (placement check,
+# HTTP, tokenizing).
+RERANK_HEADROOM: Final = 3.0
 RERANK_CALL_OVERHEAD_S: Final = 0.25
 # The most a rerank may add to the time to the first word, when the mode's budget names none. Past the budget the
 # passages not yet scored keep their retrieval order.
