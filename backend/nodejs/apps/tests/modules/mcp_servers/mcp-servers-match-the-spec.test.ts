@@ -65,7 +65,6 @@ function gateScopes(): Record<string, string[]> {
   return out
 }
 
-/** Every `method path` the spec documents under `/mcp-servers`. */
 /** Routes whose session guard refuses every OAuth token before the scope gate. */
 function sessionOnlyRoutes(): Set<string> {
   return new Set(
@@ -75,6 +74,7 @@ function sessionOnlyRoutes(): Set<string> {
   )
 }
 
+/** Every `method path` the spec documents under `/mcp-servers`. */
 function documentedRoutes(spec: Spec): string[] {
   return Object.entries(spec.paths)
     .filter(([path]) => path.startsWith('/mcp-servers'))
