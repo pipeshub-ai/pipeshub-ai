@@ -6459,7 +6459,7 @@
       "title": "Lizenz",
       "subtitle": "Installieren Sie den Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
-      "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der vor diesem Datum in Kraft tritt, damit sie aktiv bleibt.",
+      "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
       "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "statusTitle": "Status",
       "status": {
@@ -6490,7 +6490,7 @@
       "off": "Aus",
       "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
       "installTitle": "Lizenzschlüssel installieren",
-      "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Von den installierten Schlüsseln wird der neueste verwendet, der bereits gilt.",
+      "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
       "keyPlaceholder": "Lizenzschlüsseldatei hier einfügen",
       "upload": "Datei hochladen",
