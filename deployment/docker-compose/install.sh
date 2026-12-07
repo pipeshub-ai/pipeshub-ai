@@ -2742,9 +2742,9 @@ apply_requested_tag() {
 # --build and PIPESHUB_IMAGE_SOURCE are likewise read only inside the wizard. Without this, `--upgrade --build` sources
 # the old IMAGE_SOURCE (or none, which means prebuilt) back out of .env, then pulls and starts the release image
 # instead of building the checkout it was asked to build.
+_REQUESTED_SOURCE_VARS=()
 apply_requested_image_source() {
   local requested=""
-  _IMAGE_SOURCE_CHANGED=false
   if $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; then
     requested=local
   elif [[ "${PIPESHUB_IMAGE_SOURCE:-}" == prebuilt ]]; then
@@ -2766,21 +2766,34 @@ apply_requested_image_source() {
     die "This install's image tag is \"local\", which only a build makes. Pass --upgrade --version with the release to pull, e.g. --upgrade --version latest."
   fi
   info "Image source: ${IMAGE_SOURCE:-prebuilt} -> ${requested}"
-  IMAGE_SOURCE="$requested"
-  _IMAGE_SOURCE_CHANGED=true
+  _REQUESTED_SOURCE_VARS=("IMAGE_SOURCE=$requested")
+  if [[ "$requested" == local ]]; then
+    # A build has no digest to pin; Compose tags it with the service's image, where a digest is a tag Docker refuses.
+    _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
+    # Compose also tags the build with IMAGE_TAG, so on a release tag it would overwrite the pulled release image, which
+    # a later switch back to prebuilt falls back to when its pull fails. A first --build tags "local" for the same reason.
+    if ! $FLAG_UPGRADE || [[ -z "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ]]; then
+      _REQUESTED_SOURCE_VARS+=(IMAGE_TAG=local)
+      if [[ "${SANDBOX_DOCKER_IMAGE:-}" == pipeshubai/pipeshub-sandbox:* ]]; then
+        _REQUESTED_SOURCE_VARS+=(SANDBOX_DOCKER_IMAGE=pipeshubai/pipeshub-sandbox:local)
+      fi
+    fi
+  fi
+  export_requested_image_source
 }
 
-# Saved only once the run's checks have passed, so a refused upgrade leaves .env as it was, and a later plain
-# --upgrade keeps doing what this run did.
+# Re-applied after every re-read of .env, which still holds the old values until the save below.
+export_requested_image_source() {
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do export "${kv%%=*}=${kv#*=}"; done
+}
+
+# Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
+# MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
 persist_requested_image_source() {
-  ${_IMAGE_SOURCE_CHANGED:-false} || return 0
-  persist_env_var IMAGE_SOURCE "$IMAGE_SOURCE"
-  # A build has no digest to pin, and the command --print-env-only prints would build against the release's pins.
-  if [[ "$IMAGE_SOURCE" == local ]]; then
-    PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
-    persist_env_var PIPESHUB_APP_PINNED ""
-    persist_env_var PIPESHUB_SANDBOX_PINNED ""
-  fi
+  local kv
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do persist_env_var "${kv%%=*}" "${kv#*=}"; done
+  _REQUESTED_SOURCE_VARS=()
 }
 
 # --upgrade always reuses the existing .env. --rotate-signing-secrets does too
@@ -2797,7 +2810,6 @@ if $FLAG_UPGRADE; then
   apply_requested_image_source
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
-  persist_requested_image_source
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   # .env exists and --reconfigure was not requested: always reuse without prompting.
   # Use --reconfigure to overwrite. A newly chosen separate instance must not
@@ -2806,7 +2818,6 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
   apply_requested_image_source
-  persist_requested_image_source
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -3734,6 +3745,7 @@ header "Deployment summary"
 
 # Source .env so all variables are available for display (and for launch)
 set -a; . "$ENV_FILE"; set +a
+export_requested_image_source
 
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
@@ -4060,11 +4072,13 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
   ROTATE_SIGNING_SECRETS="$(gen_secret 16)"
   persist_env_var ROTATE_SIGNING_SECRETS "$ROTATE_SIGNING_SECRETS"
   set -a; . "$ENV_FILE"; set +a
+  export_requested_image_source
   success "Wrote a new ROTATE_SIGNING_SECRETS id. The app will rotate secrets on next start."
 fi
 
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
+  persist_requested_image_source
   _build_flag=""
   [[ "${IMAGE_SOURCE:-prebuilt}" == "local" ]] && _build_flag=" --build"
   printf "\n"
@@ -5440,9 +5454,9 @@ if $_USE_BUILD; then
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
   # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
-  # build with the service's image, and a pinned digest there is a tag Docker refuses.
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
+  # once the run can no longer be declined.
+  export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
   if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
     # The broker runs from the app image, so it is built before the switch.
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
@@ -5452,6 +5466,9 @@ if $_USE_BUILD; then
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  env_file_set PIPESHUB_APP_PINNED ""
+  env_file_set PIPESHUB_SANDBOX_PINNED ""
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   if ! compose_up_with_mongo_heal "up --build" --build; then
@@ -5502,6 +5519,7 @@ else
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
   upgrade_qdrant_storage
   prepare_mongo_for_launch
+  persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
   info "Starting containers..."
