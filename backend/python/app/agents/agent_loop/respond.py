@@ -748,14 +748,14 @@ def _record_answer_generated(
 
 def _keep_turn_citations(text: str, ref_mapper: object, context: Any) -> str:  # noqa: ANN401 - AgentContext
     """In a Private mode, only citations of this turn's evidence survive in ``text`` (`evidence.py`)."""
-    from app.agents.agent_loop.private_turn import turn_profile
+    from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY, turn_profile
     from app.agents.chat_modes.evidence import accept_turn_citations
     from app.utils.chat_helpers import CitationRefMapper
 
     if not text or not turn_profile(context).private:
         return text
     mapper = ref_mapper if isinstance(ref_mapper, CitationRefMapper) else CitationRefMapper()
-    kept, accepted, removed = accept_turn_citations(text, mapper)
+    kept, accepted, removed = accept_turn_citations(text, mapper, context.tool_state.get(SHOWN_STATE_KEY) or ())
     if removed:
         logger.info("citations.private_removed", extra={"kept": accepted, "removed": removed})
     return kept

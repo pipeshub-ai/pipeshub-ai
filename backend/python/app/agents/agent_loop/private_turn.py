@@ -120,8 +120,9 @@ def private_stream_text(context: AgentContext | Any, text: str, *, final: bool) 
     from app.agents.chat_modes.evidence import accept_turn_citations, settled_for_stream
     from app.utils.chat_helpers import CitationRefMapper
 
-    mapper = (getattr(context, "tool_state", None) or {}).get("citation_ref_mapper") or CitationRefMapper()
-    return accept_turn_citations(text if final else settled_for_stream(text), mapper)[0]
+    state = getattr(context, "tool_state", None) or {}
+    mapper = state.get("citation_ref_mapper") or CitationRefMapper()
+    return accept_turn_citations(text if final else settled_for_stream(text), mapper, state.get(SHOWN_STATE_KEY) or ())[0]
 
 
 async def seed_private_history(agent: Agent, context: AgentContext, profile: ChatProfile) -> int:

@@ -15,6 +15,7 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
 from app.agents.agent_loop.compact_prompt import COMPACT_SYSTEM_PROMPT
+from app.agents.chat_modes.prefetch import PrefetchResult
 from app.agents.chat_modes.private_mode import FETCH_TOOL, SEARCH_TOOL
 from app.ai_mode.budget import STARTING_BUDGETS
 from app.ai_mode.tokens import estimate_tokens
@@ -39,6 +40,7 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (
 )
 from tests.integration.test_chat_turn_layout_golden import _ConfigWithoutMode
 from tests.support import chat_turn_fixtures as fx
+from tests.support import scanned_po_turn as po
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
 pytestmark = pytest.mark.usefixtures("loop_caller_verified")
@@ -265,6 +267,42 @@ class TestCitations:
         assert all("evil" not in str(c) for c in result["citations"])
         live = [e["delta"] for e in events.get("TEXT_MESSAGE_CONTENT", [])]
         assert live and all("evil" not in d.lower() for d in live)
+
+
+class _PurchaseOrderModel(_Model):
+    """Answers as the model did on the scanned purchase order: every fact cites the passage it came from."""
+
+    def _next(self, messages: list[BaseMessage]) -> AIMessage:
+        self.calls.append(list(messages))
+        ids = {title: ref for ref, title in re.findall(r'<doc id="(ref\d+)" title="([^"]*)"', _text(messages[-1]))}
+        return AIMessage(content=po.ANSWER.format(
+            po=ids["scan-Purchase-Order-PO-55810"], inventory=ids["inventory-snapshot-2026-10-31"],
+        ))
+
+
+async def _purchase_order_prefetch(**kwargs: Any) -> PrefetchResult:  # noqa: ANN401 - prefetch_retrieval's keywords
+    rendered, records = await po.rendered_units()
+    return PrefetchResult(
+        formatted_context="shown", final_results=rendered.units, virtual_record_id_to_result=records,
+        tool_records=list(records.values()), citation_ref_mapper=kwargs.get("ref_mapper"), is_empty=False,
+        ranked_results=rendered.ranked,
+    )
+
+
+class TestBlockCitations:
+    async def test_each_fact_of_a_passage_of_several_blocks_cites_its_own_block(self) -> None:
+        events = await _turn({"query": po.QUESTION, "chatMode": "internal_search"}, _PurchaseOrderModel(),
+                             prefetch=_purchase_order_prefetch)
+        result = events["RUN_FINISHED"][0]["result"]
+        links = re.findall(r"\[(\d+)\]\(https://[^)]+/record/([^/]+)/preview#blockIndex=(\d+)\)", result["answer"])
+        assert [(record, int(index)) for _, record, index in links] == po.ANSWER_BLOCKS
+        stored = {c["chunkIndex"]: c for c in result["citations"]}
+        for number, record, _ in links:
+            assert stored[int(number)]["metadata"]["recordId"] == record
+        oc12b = next(n for n, record, _ in links if record == po.INVENTORY)
+        assert stored[int(oc12b)]["content"].startswith("sku: OC-12B,")
+        live = "".join(e["delta"] for e in events.get("TEXT_MESSAGE_CONTENT", []))
+        assert "blockIndex=13" in live
 
 
 class TestConversationBinding:

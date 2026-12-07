@@ -8,6 +8,9 @@ of the turn uses.
 An answer may cite only those ids, or a block link of this turn's evidence. Every other link target the model
 writes (another id, a record id, a URL, a path) is reduced to the link's words, and a bare URL outside the set is
 removed, so an answer cannot point at a record the turn did not show.
+
+A passage can hold several blocks (a table's rows, a form's fields) under one id. A citation of such a passage is
+pointed at the block of it that shares the most words with the claim it follows, so the link opens that block.
 """
 
 from __future__ import annotations
@@ -47,6 +50,8 @@ class ShownPassage:
     title: str
     text: str
     tokens: int
+    # A passage of several blocks: each block's link and text, in the order shown. Empty for a single block.
+    blocks: tuple[tuple[str, str], ...] = ()
 
     def rendered(self) -> str:
         return render_doc(self.ref, self.title, self.text)
@@ -58,6 +63,25 @@ def _unit_text(unit: Mapping[str, Any]) -> str:
         return content.strip()
     children = [c.get("content") for c in unit_children(dict(unit)) if isinstance(c, dict)]
     return "\n".join(c.strip() for c in children if isinstance(c, str) and c.strip())
+
+
+_BLOCK_INDEX: Final = "#blockIndex="
+
+
+def _unit_blocks(unit: Mapping[str, Any], url: str) -> tuple[tuple[str, str], ...]:
+    """The link and text of each block a passage of several blocks shows (the unit's children)."""
+    # shortcut: a relative link (no public frontend URL configured) is no citation target `normalize_citations_and_chunks`
+    # reads, so such a passage keeps its one link; resolve the block through the ref mapper if that setup matters.
+    if isinstance(unit.get("content"), str) or _BLOCK_INDEX not in url or not url.startswith(("https://", "http://")):
+        return ()
+    base = url[: url.rindex(_BLOCK_INDEX)]
+    blocks = tuple(
+        (f"{base}{_BLOCK_INDEX}{index}", content.strip())
+        for child in unit_children(dict(unit))
+        if isinstance(index := child.get("block_index"), int) and not isinstance(index, bool)
+        and isinstance(content := child.get("content"), str) and content.strip() and not content.startswith("data:")
+    )
+    return blocks if len(blocks) > 1 else ()
 
 
 def passages_from_units(
@@ -87,7 +111,7 @@ def passages_from_units(
             break
         spent += tokens
         seen.add(url)
-        shown.append(ShownPassage(mapper.get_or_create_ref(url), title, text, tokens))
+        shown.append(ShownPassage(mapper.get_or_create_ref(url), title, text, tokens, _unit_blocks(unit, url)))
     return shown
 
 
@@ -125,11 +149,14 @@ _NUMBER_ONLY_RE: Final = re.compile(r"[\d\s,;.]*")
 _SLOT: Final = "\x00"
 
 
-def accept_turn_citations(text: str, mapper: CitationRefMapper) -> tuple[str, int, int]:
+def accept_turn_citations(
+    text: str, mapper: CitationRefMapper, passages: Iterable[ShownPassage] = (),
+) -> tuple[str, int, int]:
     """``text`` with only citations of this turn's evidence: a link whose target is one of the turn's ids, or one of
     its block links, stays; any other link keeps its words and loses its target (words that are only a label or a
-    number go too); a bracketed or bare id outside the set and a bare URL outside it are removed. Returns the text
-    and the counts kept and removed."""
+    number go too); a bracketed or bare id outside the set and a bare URL outside it are removed. A kept link to one
+    of ``passages`` that holds several blocks then points at the block its claim came from. Returns the text and the
+    counts kept and removed."""
     ref_to_url = mapper.ref_to_url
     urls = set(ref_to_url.values())
     kept_links: list[str] = []
@@ -177,7 +204,59 @@ def accept_turn_citations(text: str, mapper: CitationRefMapper) -> tuple[str, in
     text = _BRACKET_REF_RE.sub(bracket, text)
     text = _BARE_URL_RE.sub(bare_url, _BARE_REF_RE.sub(bare, text))
     text = re.sub(f"{_SLOT}(\\d+){_SLOT}", lambda m: kept_links[int(m.group(1))], text)
-    return text, kept, removed
+    return _cite_blocks(text, passages, ref_to_url), kept, removed
+
+
+# Words of a claim or a block: runs of letters and digits, joined across ".,:/-" inside them ("2026-09-24", "OC-12B",
+# "92,400.00"); digit-group commas dropped so "2,400" meets "2400".
+_WORD_RE: Final = re.compile(r"[^\W_]+(?:[.,:/-][^\W_]+)*")
+_DIGIT_COMMA_RE: Final = re.compile(r"(?<=\d),(?=\d{3})")
+
+
+def _words(text: str) -> set[str]:
+    words = {_DIGIT_COMMA_RE.sub("", w) for w in _WORD_RE.findall(text.lower())}
+    # One- and two-letter words ("a", "of", "is") match too much to say which block a claim came from.
+    return {w for w in words if len(w) > 2 or any(c.isdigit() for c in w)}
+
+
+def _best_block(claim: str, blocks: tuple[tuple[str, str], ...]) -> str | None:
+    """The link of the block sharing the most with ``claim``: each shared word counts more the fewer blocks hold
+    it, and twice when it has a digit. None when no block shares a word; the first block wins a tie."""
+    claimed = _words(claim)
+    held = [_words(text) & claimed for _, text in blocks]
+    spread: dict[str, int] = {}
+    for words in held:
+        for word in words:
+            spread[word] = spread.get(word, 0) + 1
+    scores = [
+        sum((2 if any(c.isdigit() for c in w) else 1) / spread[w] for w in words) for words in held
+    ]
+    best = max(range(len(blocks)), key=lambda i: scores[i])
+    return blocks[best][0] if scores[best] > 0 else None
+
+
+def _claim_before(text: str, start: int) -> str:
+    """The words a citation at ``start`` follows: the last stretch of text with a word in it between the citations
+    before it in the same paragraph. Only text before the citation is read, so a streamed prefix cites the same."""
+    paragraph = text[text.rfind("\n\n", 0, start) + 1: start]
+    stretches = _LINK_RE.split(paragraph)[::5]
+    return next((part for part in reversed(stretches) if re.search(r"[^\W_]", part)), "")
+
+
+def _cite_blocks(text: str, passages: Iterable[ShownPassage], ref_to_url: Mapping[str, str]) -> str:
+    """Each link to a passage of several blocks, pointed at the block its claim came from."""
+    blocks_by_url = {ref_to_url.get(p.ref, ""): p.blocks for p in passages if p.blocks}
+    if not blocks_by_url:
+        return text
+
+    def point(match: re.Match[str]) -> str:
+        space, bang, words, target = match.groups()
+        bare = target[1:-1].strip() if target.startswith("<") else target
+        blocks = blocks_by_url.get(ref_to_url.get(bare, bare))
+        block = _best_block(_claim_before(text, match.start()), blocks) if blocks else None
+        return f"{space}{bang}[{words}]({block})" if block else match.group(0)
+
+    return _LINK_RE.sub(point, text)
 
 
 # A streamed answer is sent only up to where nothing later can change it: before a link still open (up to this many
