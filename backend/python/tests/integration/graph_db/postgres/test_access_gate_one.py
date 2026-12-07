@@ -14,6 +14,7 @@ from app.core.db import DbConfig, KernelDB
 from app.models.permission import RETIRED_ROLES
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import permissions as perm
+from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.permissions import _ROLE_RANK
 from tests.support import plan_gate
 
@@ -197,9 +198,10 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
 
 
 async def _gate_buffers(pg_db, org: str, user: str) -> tuple[int, list[str]]:
-    """The gate statement's buffers for ``user``, and its reads of graph.edges that no grantee or user bounds (for the message)."""
+    """The gate statement's buffers for ``user``, under the settings ``_gate_rows`` reads it with, and its reads of graph.edges that no grantee or user bounds."""
     async def go(tx) -> tuple[int, list[str]]:
-        got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        async with seeks(tx):
+            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
         plan = json.loads(got) if isinstance(got, str) else got
         top = plan[0]["Plan"]
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"], plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")
@@ -217,10 +219,10 @@ async def _analyse() -> None:
 
 async def test_the_gate_reads_the_users_own_app_edges_not_every_grant_on_the_apps(w: World, pg_db, org_ctx) -> None:  # noqa: F811
     """The apps the grantees reach are read from the grantees' edges. Read from each app, every grant edge into it was read to keep the viewer's few (10k buffers per
-    gate at 3k users), so the gate's cost grew with the org's users. Other users' grants on every app, and the viewer's group's grants on records, leave its cost
-    about as it was (the seeks only go one index level deeper), and the answer the same. The users' 100k grants on distinct records make a read by target look
-    cheap to the planner, as in a large org. Judged with the table's statistics: without them every arm of the gate reads by org and kind, the user's own
-    edges included, which no shape of this arm prevents."""
+    gate at 3k users), so the gate's cost grew with the org's users. Other users' grants on every app, and grants on records held by the viewer, its group and its
+    organization (every record shared with the whole org), leave its cost about as it was (the seeks only go one index level deeper), and the answer the same.
+    The users' 100k grants on distinct records make a read by target look cheap to the planner, as in a large org. Judged with the table's statistics: without
+    them every arm of the gate reads by org and kind, the user's own edges included, which no shape of this arm prevents."""
     await _world(w)
     with org_ctx(w.org):
         before = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
@@ -231,16 +233,19 @@ async def test_the_gate_reads_the_users_own_app_edges_not_every_grant_on_the_app
                 (SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps') a
             UNION ALL SELECT $1, 'permission', 'groups', 'g1', 'records', 'r' || i, jsonb_build_object('type', 'GROUP', 'role', 'READER') FROM generate_series(0, 4999) i
             UNION ALL SELECT $1, 'permission', 'users', 'x' || (i % 2000), 'records', 'y' || i, jsonb_build_object('type', 'USER', 'role', 'READER')
-              FROM generate_series(0, 99999) i""",
+              FROM generate_series(0, 99999) i
+            UNION ALL SELECT $1, 'permission', 'organizations', $1, 'records', 'z' || i, jsonb_build_object('type', 'ORG', 'role', 'READER') FROM generate_series(0, 99999) i
+            UNION ALL SELECT $1, 'permission', 'users', 'u', 'records', 'v' || i, jsonb_build_object('type', 'USER', 'role', 'READER') FROM generate_series(0, 4999) i""",
                                               w.org), write=True)
         try:
             await _analyse()
             crowded, reads = await _gate_buffers(pg_db, w.org, "u")
             after = await pg_db.run(lambda tx: w.p._gate_rows(tx, w.org, "u"), isolation="repeatable_read")
         finally:      # the next tests plan with statistics of the graph they write, not of these rows
-            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND (from_id LIKE 'x%' OR from_id = 'g1' AND to_coll = 'records')", w.org), write=True)
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND (from_id LIKE 'x%' OR from_id IN ('g1', 'u', $1) AND to_coll = 'records')", w.org), write=True)
             await _analyse()
     assert _shape(after) == _shape(before), (after, before)
     assert after[3] == before[3]
-    # 2,000 users x 13 apps x 2 edge kinds read from the apps cost tens of thousands of buffers; read from the grantees, a few hundred
+    # read from the apps, 2,000 users x 13 apps x 2 edge kinds cost tens of thousands of buffers; read through each grantee's whole key range, the 100k
+    # records shared with the org cost hundreds of index pages; seeking each app for a grantee that holds many, a few hundred buffers in all
     assert crowded < alone + 500, (alone, crowded, reads)
