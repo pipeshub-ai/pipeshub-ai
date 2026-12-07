@@ -162,8 +162,8 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
     from app.modules.retrieval.retrieval_service import RetrievalService
     from tests.support.settle import settle
 
-    monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "1.0")
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "15.0")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
     retrieval_mod._user_cache.clear()
 
     req = MagicMock()
@@ -201,8 +201,34 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
             blob_store=mock_blob_store,
         )
 
+    real_wait = asyncio.wait
+    timed_out_once = False
+
+    async def _wait_until_access_blocked(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.FIRST_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        nonlocal timed_out_once
+        if not timed_out_once and timeout is not None and timeout <= 5.0:
+            gate = asyncio.create_task(access_blocked.wait())
+            try:
+                done, _ = await real_wait({*fs, gate}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                if not gate.done():
+                    gate.cancel()
+            if gate in done and not (done & set(fs)):
+                timed_out_once = True
+                return set(), set(fs)
+            return done & set(fs), set(fs) - done
+        return await real_wait(fs, timeout=timeout, return_when=return_when)
+
     try:
-        with patch.object(search_route, "_unindexed_matches", AsyncMock(return_value=None)):
+        with (
+            patch.object(search_route, "_unindexed_matches", AsyncMock(return_value=None)),
+            patch.object(asyncio, "wait", side_effect=_wait_until_access_blocked),
+        ):
             response = await settle(search_route.search(
                 request=req,
                 body=search_route.SearchQuery(query="how to roll back", rewriteQuery=False, limit=10),
@@ -218,8 +244,9 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
         assert mock_vector_db_service.query_nearest_points.await_count == 0
     finally:
         never.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        pending = list(retrieval_mod._BACKGROUND_ACCESS_TASKS)
+        if pending:
+            await settle(asyncio.gather(*pending, return_exceptions=True))
         retrieval_mod._user_cache.clear()
     assert access_cancelled.is_set()
     assert retrieval_mod._BACKGROUND_ACCESS_TASKS == set()

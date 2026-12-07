@@ -128,5 +128,5 @@ async def test_access_reads_honor_positive_zero_and_cross_org_bounds_on_postgres
         assert await w.p.get_gated_apps("u", other_org, timeout=5.0) == []
         assert await w.p.get_accessible_virtual_record_ids(uid, other_org, timeout=5.0) == {}
         other_cont = await w.p.get_accessible_containers(uid, other_org, timeout=5.0)
-        assert other_cont.fallback_reason is None
+        assert other_cont.fallback_reason == "user_not_found"
         assert other_cont.app_ids == frozenset()

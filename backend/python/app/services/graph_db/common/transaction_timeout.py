@@ -94,3 +94,14 @@ def accepts_timeout(fn: object) -> bool:
     return "timeout" in sig.parameters or any(
         p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
     )
+
+
+#: Neo4j server transaction-timeout error code prefix (matches both
+#: ``TransactionTimedOut`` and ``TransactionTimedOutClientConfiguration``).
+NEO4J_TRANSACTION_TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOut"
+
+
+def is_neo4j_transaction_timeout(error: BaseException) -> bool:
+    """Return True when ``error`` carries a Neo4j ``TransactionTimedOut*`` status code."""
+    code = getattr(error, "code", None)
+    return isinstance(code, str) and code.startswith(NEO4J_TRANSACTION_TIMED_OUT)

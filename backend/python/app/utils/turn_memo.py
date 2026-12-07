@@ -13,11 +13,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import inspect
+import math
+import time
 import weakref
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, ParamSpec
 
 from app.core.org_context import spawn_in_request
+from app.services.graph_db.common.transaction_timeout import (
+    is_neo4j_transaction_timeout,
+)
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -37,7 +43,37 @@ _turn: ContextVar[dict[Hashable, asyncio.Task] | None] = ContextVar("pipeshub_tu
 _optional: ContextVar[bool] = ContextVar("pipeshub_turn_memo_optional", default=False)
 _shield = asyncio.shield
 _OPTIONAL_TASKS: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
+_TASK_DEADLINES: weakref.WeakKeyDictionary[asyncio.Task[Any], float | None] = weakref.WeakKeyDictionary()
 _DETACHED_TURN_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _is_timeout_failure(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, TimeoutError) or is_neo4j_transaction_timeout(current):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _call_compute(compute: Callable[..., Awaitable[Any]], remaining: float | None) -> Awaitable[Any]:
+    try:
+        params = inspect.signature(compute).parameters
+    except (TypeError, ValueError):
+        return compute()
+    if any(
+        p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for p in params.values()
+    ):
+        return compute(remaining)
+    return compute()
 
 
 def _finish_detached_turn_task(task: asyncio.Task[Any]) -> None:
@@ -97,37 +133,90 @@ async def memo(key: Hashable, compute: Callable[[], Awaitable[Any]]) -> Any:  # 
 async def memo_timeout_isolated(
     shared_key: Hashable,
     timeout: float | None,
-    compute: Callable[[], Awaitable[Any]],
+    compute: Callable[..., Awaitable[Any]],
 ) -> Any:  # noqa: ANN401
-    """Isolate pending tasks by timeout budget while sharing one completed result."""
+    """Coordinate in-flight reads without letting a shorter cutoff starve longer-budget callers.
+
+    Optional reads (inside ``optional_turn_lookups()``) stay separate from required reads, and
+    timed reads stay separate from untimed reads so a finite timeout never blocks an untimed
+    caller. Compatible concurrent required reads share one in-flight task regardless of small
+    timeout jitter; each waiter bounds its wait by its own remaining budget and retries with
+    its own remaining timeout if a shared read fails due to an earlier cutoff while budget
+    remains. Completed results are reused across all callers under ``shared_key``.
+    """
     cache = _turn.get()
     if cache is None:
-        return await compute()
+        return await _call_compute(compute, timeout)
     done_task = cache.get(shared_key)
     if done_task is not None and done_task.done() and not done_task.cancelled() and done_task.exception() is None:
         return done_task.result()
 
+    my_deadline: float | None = None
+    if timeout is not None:
+        if not math.isfinite(timeout) or timeout <= 0.0:
+            raise TimeoutError("Memoized read timeout exhausted")
+        my_deadline = time.monotonic() + timeout
+
     is_optional = _optional.get()
-    inflight_key = (shared_key, timeout, is_optional)
-    task = cache.get(inflight_key)
-    if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
-        async def _run() -> Any:  # noqa: ANN401
-            return await compute()
+    inflight_key = (shared_key, is_optional, timeout is not None)
+    retrying = False
 
-        task = spawn_in_request(_run())
-        if is_optional:
-            _OPTIONAL_TASKS.add(task)
-        cache[inflight_key] = task
+    while True:
+        done_task = cache.get(shared_key)
+        if done_task is not None and done_task.done() and not done_task.cancelled() and done_task.exception() is None:
+            return done_task.result()
 
-        def _on_done(finished: asyncio.Task[Any]) -> None:
-            if cache.get(inflight_key) is finished:
-                del cache[inflight_key]
-            if not finished.cancelled() and finished.exception() is None:
-                cache.setdefault(shared_key, finished)
-                _OPTIONAL_TASKS.discard(finished)
+        task = cache.get(inflight_key)
+        started_by_me = False
+        if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
+            if my_deadline is not None:
+                call_timeout: float | None = (my_deadline - time.monotonic()) if retrying else timeout
+                if call_timeout is None or call_timeout <= 0.0:
+                    raise TimeoutError("Memoized read timeout exhausted")
+            else:
+                call_timeout = None
 
-        task.add_done_callback(_on_done)
-    return await _shield(task)
+            async def _run(limit: float | None = call_timeout) -> Any:  # noqa: ANN401
+                return await _call_compute(compute, limit)
+
+            task = spawn_in_request(_run())
+            _TASK_DEADLINES[task] = my_deadline
+            if is_optional:
+                _OPTIONAL_TASKS.add(task)
+            cache[inflight_key] = task
+            started_by_me = True
+
+            def _on_done(finished: asyncio.Task[Any]) -> None:
+                if cache.get(inflight_key) is finished:
+                    del cache[inflight_key]
+                if not finished.cancelled() and finished.exception() is None:
+                    cache.setdefault(shared_key, finished)
+                    _OPTIONAL_TASKS.discard(finished)
+
+            task.add_done_callback(_on_done)
+
+        owner_deadline = _TASK_DEADLINES.get(task)
+        try:
+            if my_deadline is None:
+                return await _shield(task)
+            wait_left = my_deadline - time.monotonic()
+            if wait_left <= 0.0:
+                raise TimeoutError("Memoized read timeout exhausted")
+            return await asyncio.wait_for(_shield(task), timeout=wait_left)
+        except Exception as exc:
+            if (
+                not started_by_me
+                and _is_timeout_failure(exc)
+                and task.done()
+                and owner_deadline is not None
+                and (my_deadline is None or my_deadline > owner_deadline)
+                and (my_deadline is None or my_deadline > time.monotonic())
+            ):
+                if cache.get(inflight_key) is task:
+                    del cache[inflight_key]
+                retrying = True
+                continue
+            raise
 
 
 async def memo_each(

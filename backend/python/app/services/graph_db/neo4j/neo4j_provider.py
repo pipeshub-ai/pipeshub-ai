@@ -227,6 +227,7 @@ from app.services.graph_db.common.team_grant_role import (
 from app.services.graph_db.common.transaction_timeout import (
     close_unscheduled,
     deadline_after_timeout,
+    is_neo4j_transaction_timeout,
     remaining_timeout,
     run_with_read_timeout,
 )
@@ -1272,10 +1273,7 @@ def _is_access_timeout_error(error: BaseException) -> bool:
     seen: set[int] = set()
     cause: BaseException | None = error
     while cause is not None and id(cause) not in seen:
-        if isinstance(cause, TimeoutError):
-            return True
-        code = getattr(cause, "code", None)
-        if isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
+        if isinstance(cause, TimeoutError) or is_neo4j_transaction_timeout(cause):
             return True
         seen.add(id(cause))
         cause = cause.__cause__ or cause.__context__
@@ -10644,6 +10642,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     except _TransientContainers as e:
                         if not ran_own and e.timed_out and e.deadline is not None:
                             continue
+                        if isinstance(e.__cause__, TimeoutError):
+                            raise e.__cause__ from None
                         return e.result
                 rem = remaining_timeout(deadline)
                 try:
@@ -10657,6 +10657,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         and deadline > e.deadline
                     ):
                         continue
+                    if isinstance(e.__cause__, TimeoutError):
+                        raise e.__cause__ from None
                     return e.result
         except TimeoutError as exc:
             error_class.log_failure(
@@ -22349,7 +22351,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return await memo_timeout_isolated(
             ("kh_access_v3", user_key, org_id),
             timeout,
-            lambda: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=timeout),
+            lambda rem: self._get_knowledge_hub_access_v3(user_key, org_id, timeout=rem),
         )
 
     async def _get_knowledge_hub_access_v3(

@@ -2125,8 +2125,10 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
     assert len(seen) == 1 and seen[0] is not None and 0 < seen[0] <= 4.5
     assert seen[0] == pytest.approx(4.5, abs=0.2)
 
+    started = asyncio.Event()
     blocked = asyncio.Event()
     cancelled = asyncio.Event()
+    allow_cleanup = asyncio.Event()
 
     async def slow_context(
         user_id: str,
@@ -2136,17 +2138,49 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
         exclude_app_ids: list[str] | None = None,
         timeout: float | None = None,
     ) -> dict[str, object]:
+        started.set()
         try:
             await blocked.wait()
         except asyncio.CancelledError:
             cancelled.set()
+            await allow_cleanup.wait()
             raise
         raise AssertionError("slow_context should not complete without cancellation")
 
+    from unittest.mock import patch
+
+    from app.utils import request_deadline as deadline_mod
     from tests.support.settle import settle
 
+    real_wait = asyncio.wait
+
+    async def _expire_outer_once_started(
+        fs: set[asyncio.Task[object]],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.FIRST_COMPLETED,
+    ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
+        if timeout is not None and timeout <= 5.0:
+            await started.wait()
+            return set(), set(fs)
+        return await real_wait(fs, timeout=timeout, return_when=return_when)
+
     graph.get_entity_access_context = AsyncMock(side_effect=slow_context)
-    with pytest.raises(EntityAccessError) as exc_info:
-        await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=0.05)
-    await settle(cancelled.wait())
-    assert isinstance(exc_info.value.__cause__, TimeoutError)
+    try:
+        with patch.object(asyncio, "wait", side_effect=_expire_outer_once_started):
+            with pytest.raises(EntityAccessError) as exc_info:
+                await settle(get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=5.0))
+        assert started.is_set()
+        assert isinstance(exc_info.value.__cause__, TimeoutError)
+        await settle(cancelled.wait())
+        # Cleanup is still blocked when EntityAccessError is raised, proving outer await_bounded
+        # timed out without waiting for the provider's inner wait_for / cancellation cleanup.
+        assert not allow_cleanup.is_set()
+        assert deadline_mod._DETACHED_TIMED_OUT_TASKS
+    finally:
+        allow_cleanup.set()
+        blocked.set()
+        pending = list(deadline_mod._DETACHED_TIMED_OUT_TASKS)
+        if pending:
+            await settle(asyncio.gather(*pending, return_exceptions=True))
+    assert deadline_mod._DETACHED_TIMED_OUT_TASKS == set()

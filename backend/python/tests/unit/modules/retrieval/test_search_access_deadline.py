@@ -465,7 +465,8 @@ async def test_search_lexical_does_not_charge_sparse_embedding_to_access_budget(
     monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
     service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
     now = [100.0]
-    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
 
     async def slow_legs(_queries: list[str]) -> list[tuple[object, str]]:
         now[0] += 10.0
@@ -523,8 +524,9 @@ async def test_record_id_retry_uses_post_vector_allowance_after_pre_budget_spent
 
     monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "1.0")
     now = [100.0]
-    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(deadline_mod.time, "monotonic", lambda: now[0])
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
 
     async def scope_spending_pre_budget(
         *_args: object, **_kwargs: object,
@@ -1101,7 +1103,8 @@ async def test_narrowing_pass_local_budget_timeout_vs_non_timeout_failures(
     assert chunk_res["searchIncomplete"] == mod.SEARCH_DEGRADED_MESSAGE
     assert chunk_res["appliedFilters"] == {"kb": ["kb1"], "kb_count": 1}
     assert [h["metadata"]["virtualRecordId"] for h in chunk_res["searchResults"]] == ["vr1"]
-    assert seen_scopes == [("o1", frozenset({"app1", "kb1"}))] * 3
+    assert vec_calls == 2
+    assert seen_scopes == [("o1", frozenset({"app1", "kb1"}))] * 2
 
     # 2. Fusion pass hits pass-local access budget timeout while narrowing time remains:
     #    Merged Chunk 1 + Chunk 2 verified hits survive with narrowingIncomplete=True.
@@ -1751,3 +1754,126 @@ async def test_narrowing_discarded_pass_does_not_publish_check_unavailable_to_sh
     assert failed["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
     assert failed["accessNotices"] == [{"code": "check_unavailable"}]
     assert notices_when_failed == [{"code": "check_unavailable"}]
+
+
+async def test_remembered_record_id_timeout_preserves_budget_for_container_recovery(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.utils import request_deadline as deadline_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "4.0")
+    monkeypatch.setenv("SEARCH_NARROW_ACCESS_FALLBACK", "1")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(deadline_mod, "time", fake_time)
+
+    memo_key = mod.narrow_access_memo.key("o1", "u1", {})
+    mod.narrow_access_memo.mark(memo_key)
+
+    vrid_timeouts: list[float | None] = []
+    container_timeouts: list[float | None] = []
+
+    async def slow_remembered_vrids(*_a: object, timeout: float | None = None, **_kw: object) -> dict[str, str]:
+        vrid_timeouts.append(timeout)
+        now[0] += timeout or 0.0
+        raise TimeoutError("remembered scope timed out")
+
+    async def fast_containers(*_a: object, timeout: float | None = None, **_kw: object) -> AccessibleContainers:
+        container_timeouts.append(timeout)
+        return AccessibleContainers(app_ids=frozenset({"app1"}))
+
+    service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(side_effect=slow_remembered_vrids)
+    service.graph_provider.get_accessible_containers = AsyncMock(side_effect=fast_containers)
+    service.graph_provider.check_access = AsyncMock(
+        return_value=AccessCheck(node_ids=frozenset({"rec1"}), records_by_vrid={"vr1": "rec1"}),
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
+
+    try:
+        res = await _search(service)
+    finally:
+        mod.narrow_access_memo.forget(memo_key)
+
+    assert res["status"] == Status.SUCCESS.value
+    assert [h["metadata"]["virtualRecordId"] for h in res["searchResults"]] == ["vr1"]
+    assert vrid_timeouts == [pytest.approx(2.0)]
+    assert container_timeouts == [pytest.approx(2.0)]
+
+
+async def test_caused_by_timeout_recognizes_arango_1500_and_neo4j_transaction_timeout() -> None:
+    from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+
+    class _FakeNeo4jError(Exception):
+        def __init__(self, code: str) -> None:
+            super().__init__(code)
+            self.code = code
+
+    arango_timeout = PermissionVerificationUnavailableError("outer")
+    arango_timeout.__cause__ = ArangoQueryError("aql", 410, '{"errorNum": 1500}')
+    assert mod._caused_by_timeout(arango_timeout) is True
+
+    arango_conflict = PermissionVerificationUnavailableError("outer")
+    arango_conflict.__cause__ = ArangoQueryError("aql", 409, '{"errorNum": 1200}')
+    assert mod._caused_by_timeout(arango_conflict) is False
+
+    neo4j_timeout = PermissionVerificationUnavailableError("outer")
+    neo4j_mid = RuntimeError("wrapper")
+    neo4j_mid.__cause__ = _FakeNeo4jError("Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration")
+    neo4j_timeout.__cause__ = neo4j_mid
+    assert mod._caused_by_timeout(neo4j_timeout) is True
+
+    neo4j_other = PermissionVerificationUnavailableError("outer")
+    neo4j_other.__cause__ = _FakeNeo4jError("Neo.ClientError.Statement.SyntaxError")
+    assert mod._caused_by_timeout(neo4j_other) is False
+
+
+async def test_get_user_cached_forwards_remaining_timeout_through_read_ensure_reread(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core import org_context
+    from app.services.graph_db.common import transaction_timeout as tx_timeout_mod
+    from app.utils import user_lookup
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(tx_timeout_mod, "_monotonic", lambda: now[0])
+
+    events: list[tuple[str, float | None]] = []
+
+    async def get_user_with_timeout(
+        user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, timeout: float | None = None,
+    ) -> dict[str, str] | None:
+        assert user_id == "u1" and raise_on_error is True and org_id == "o1"
+        events.append(("read", timeout))
+        now[0] += 1.0
+        if len(events) == 1:
+            return None
+        return {"_key": "uk1", "email": "u1@example.com"}
+
+    async def ensure_with_timeout(org_id: str, user_id: str, *, timeout: float | None = None) -> bool:
+        assert org_id == "o1" and user_id == "u1"
+        events.append(("ensure", timeout))
+        now[0] += 1.5
+        return True
+
+    service.graph_provider.get_user_by_user_id = get_user_with_timeout
+    prev_ensurer = user_lookup.caller_node_ensurer()
+    user_lookup.register_caller_node_ensurer(ensure_with_timeout)
+    try:
+        ctx = org_context.OrgContext(
+            org_id="o1", user_id="u1", kind="user", source="test", request_id="req-1",
+        )
+        with org_context.bind(ctx), mod._access_budget_scope(fresh=True):
+            user = await service._get_user_cached("u1", "o1")
+    finally:
+        if prev_ensurer is None:
+            user_lookup._ensurer.pop("caller_node", None)
+        else:
+            user_lookup.register_caller_node_ensurer(prev_ensurer)
+
+    assert user == {"_key": "uk1", "email": "u1@example.com"}
+    assert [step for step, _ in events] == ["read", "ensure", "read"]
+    assert [t for _, t in events] == [pytest.approx(5.0), pytest.approx(4.0), pytest.approx(2.5)]

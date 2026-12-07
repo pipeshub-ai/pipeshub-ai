@@ -1126,3 +1126,133 @@ async def test_postgres_identity_lookup_forwards_timeout_ms_through_one() -> Non
         provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": [], "by_connector": {}})  # type: ignore[method-assign]
         await provider.get_accessible_virtual_record_ids("u1", "org1", raise_on_error=True, timeout=3.0)
         assert seen_timeout_ms and all(t is not None and 0 < t <= 3000 for t in seen_timeout_ms)
+
+
+@pytest.mark.asyncio
+async def test_memo_timeout_isolated_shares_compatible_required_reads_and_retries_after_earlier_cutoff() -> None:
+    from app.core.org_context import for_org
+    from app.utils.turn_memo import (
+        begin_turn,
+        end_turn,
+        memo_timeout_isolated,
+        optional_turn_lookups,
+    )
+
+    # 1. Compatible required timed reads with slight timeout differences share one in-flight call.
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def shared_read(rem: float | None) -> str:
+        nonlocal calls
+        calls += 1
+        assert rem is not None and rem > 0
+        started.set()
+        await release.wait()
+        return "shared-ok"
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            t1 = asyncio.create_task(memo_timeout_isolated("k1", 4.99, shared_read))
+            await settle(started.wait())
+            t2 = asyncio.create_task(memo_timeout_isolated("k1", 4.98, shared_read))
+            await asyncio.sleep(0)
+            release.set()
+            assert await settle(t1) == "shared-ok"
+            assert await settle(t2) == "shared-ok"
+            assert calls == 1
+        finally:
+            await end_turn(turn_tasks)
+
+    # 2. Longer-budget required waiter retries with its own remaining budget when an earlier-cutoff shared read times out,
+    #    while optional reads stay on a separate in-flight slot.
+    first_started = asyncio.Event()
+    fail_first = asyncio.Event()
+    opt_started = asyncio.Event()
+    release_opt = asyncio.Event()
+    seen_required_timeouts: list[float | None] = []
+
+    async def flaky_required(rem: float | None) -> str:
+        seen_required_timeouts.append(rem)
+        if len(seen_required_timeouts) == 1:
+            first_started.set()
+            await fail_first.wait()
+            raise TimeoutError("earlier cutoff expired")
+        return "retried-ok"
+
+    async def slow_optional(_rem: float | None) -> str:
+        opt_started.set()
+        await release_opt.wait()
+        return "opt-ok"
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            with optional_turn_lookups():
+                opt_task = asyncio.create_task(memo_timeout_isolated("k2", 10.0, slow_optional))
+            await settle(opt_started.wait())
+
+            short_req = asyncio.create_task(memo_timeout_isolated("k2", 2.0, flaky_required))
+            await settle(first_started.wait())
+            long_req = asyncio.create_task(memo_timeout_isolated("k2", 10.0, flaky_required))
+            await asyncio.sleep(0)
+            fail_first.set()
+
+            with pytest.raises(TimeoutError, match="earlier cutoff expired"):
+                await settle(short_req)
+            assert await settle(long_req) == "retried-ok"
+            assert len(seen_required_timeouts) == 2
+            assert seen_required_timeouts[0] is not None and seen_required_timeouts[0] <= 2.0
+            assert seen_required_timeouts[1] is not None and 2.0 < seen_required_timeouts[1] <= 10.0
+
+            release_opt.set()
+            assert await settle(opt_task) == "opt-ok"
+        finally:
+            await end_turn(turn_tasks)
+
+    # 3. Shorter-budget waiter joining a longer-budget shared read times out on its own wait
+    #    without cancelling the shared read for the longer-budget owner.
+    long_started = asyncio.Event()
+    release_long = asyncio.Event()
+    long_calls = 0
+
+    async def long_shared(_rem: float | None) -> str:
+        nonlocal long_calls
+        long_calls += 1
+        long_started.set()
+        await release_long.wait()
+        return "long-ok"
+
+    real_wait_for = asyncio.wait_for
+    shorter_timed_out = False
+
+    async def _expire_shorter_wait(coro: object, timeout: float | None = None) -> object:
+        nonlocal shorter_timed_out
+        if not shorter_timed_out and timeout is not None and timeout <= 2.5:
+            shorter_timed_out = True
+            # Cancel the shielded wrapper (not the underlying task) and raise TimeoutError,
+            # matching asyncio.wait_for expiry deterministically without a wall-clock sleep.
+            task = asyncio.ensure_future(coro)  # type: ignore[arg-type]
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise TimeoutError
+        return await real_wait_for(coro, timeout=timeout)  # type: ignore[arg-type]
+
+    from unittest.mock import patch
+
+    with for_org("org1", job="t"):
+        turn_tasks = begin_turn()
+        try:
+            long_owner = asyncio.create_task(memo_timeout_isolated("k3", 10.0, long_shared))
+            await settle(long_started.wait())
+            with patch("app.utils.turn_memo.asyncio.wait_for", side_effect=_expire_shorter_wait):
+                with pytest.raises(TimeoutError):
+                    await settle(memo_timeout_isolated("k3", 2.0, long_shared))
+            assert shorter_timed_out is True
+            assert not long_owner.done()
+            release_long.set()
+            assert await settle(long_owner) == "long-ok"
+            assert long_calls == 1
+        finally:
+            await end_turn(turn_tasks)

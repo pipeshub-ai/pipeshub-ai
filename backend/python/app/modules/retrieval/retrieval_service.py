@@ -97,7 +97,14 @@ from app.modules.retrieval.source_diversity import (
     record_source,
 )
 from app.modules.transformers.blob_storage import BlobStorage
-from app.services.graph_db.common.transaction_timeout import accepts_timeout
+from app.services.graph_db.arango.arango_http_client import (
+    ArangoQueryError,
+    describe_arango_error,
+)
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    is_neo4j_transaction_timeout,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ALLOWED_FILTER_KEYS,
     CONTAINER_SCOPE_FILTER_KEYS,
@@ -187,6 +194,9 @@ _T = TypeVar("_T")
 # Maximum share of the outer request deadline access checks may claim before
 # failing fast so vector search and response formatting keep their budget.
 _ACCESS_DEADLINE_SHARE = 0.4
+# Share of the initial access budget given to a remembered record-ID lookup so
+# a slow/failing remembered scope leaves time for strict container recovery.
+_REMEMBERED_SCOPE_BUDGET_SHARE = 0.5
 # Minimum seconds still offered to post-vector hit verification even when scope
 # resolution used nearly all of the access budget (scaled for tiny budgets).
 _POST_VECTOR_CHECK_MIN_SECONDS = 2.0
@@ -297,14 +307,19 @@ def _mark_access_budget_timed_out(exc: BaseException | None = None) -> None:
 
 
 def _caused_by_timeout(exc: BaseException) -> bool:
-    """Whether ``exc`` or anything in its ``__cause__`` chain is a wait or statement timeout (``TimeoutError``, ``DbTimeout``).
+    """Whether ``exc`` or anything in its ``__cause__`` chain is a wait or statement timeout.
 
     A store's statement timeout reaches here wrapped more than once (``PermissionVerificationUnavailableError`` from a
-    provider error from ``DbTimeout``), so the whole chain is read; a chain that loops back on itself stops at the repeat."""
+    provider error from ``DbTimeout``, Arango ``ArangoQueryError`` timeout, or Neo4j ``TransactionTimedOut*``), so the
+    whole chain is read; a chain that loops back on itself stops at the repeat."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if isinstance(current, (TimeoutError, DbTimeout)):
+        if (
+            isinstance(current, (TimeoutError, DbTimeout))
+            or (isinstance(current, ArangoQueryError) and describe_arango_error(current)[1] == "timeout")
+            or is_neo4j_transaction_timeout(current)
+        ):
             return True
         seen.add(id(current))
         current = current.__cause__
@@ -378,6 +393,7 @@ async def _run_access_call(
     target: Any = None,  # noqa: ANN401
     *,
     post_vector: bool = False,
+    budget_share: float | None = None,
 ) -> _T:
     """Await ``call(timeout_kw)`` within the active access budget, failing closed on timeout."""
     budget = _ACCESS_BUDGET.get()
@@ -389,6 +405,8 @@ async def _run_access_call(
     if limit <= 0.0:
         _mark_access_budget_timed_out()
         raise PermissionVerificationUnavailableError("Permission verification budget exhausted")
+    if budget_share is not None:
+        limit = min(limit, limit * budget_share)
     timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
     with _access_timeout_as_unavailable():
         return await await_bounded(
@@ -1284,6 +1302,8 @@ class RetrievalService:
                 break
             answers.append(answer)
         merged = merge_chunk_responses(answers, size, incomplete=cut)
+        if cut:
+            return _finish_narrowing(merged)
         candidates = candidate_virtual_ids(answers, _NARROWING_FUSE_CANDIDATES)
         # Only a record-level narrowing can be fused by the records the chunks found; any other key would lose its own condition. Alternatives are fused too:
         # each of their keys is a field every point of a virtual record carries alike (see VectorNarrowing.alternatives), so the points of the records they
@@ -1406,6 +1426,8 @@ class RetrievalService:
                         # the scope and try that once.
                         narrow_access_memo.forget(memo_key)
                         remembered = False
+                        if (budget := _ACCESS_BUDGET.get()) is not None:
+                            budget.timed_out = False
                         log_failure(self.logger, "search.remembered_scope_unreadable", exc, include_error_text=False)
                         containers, accessible_virtual_id_to_record_id, user = (
                             await self._resolve_search_scope(user_id, org_id, filters, time_range)
@@ -2523,10 +2545,11 @@ class RetrievalService:
 
         # Built on demand, never eagerly: an un-awaited coroutine is a
         # RuntimeWarning on every search, and the ON path does not want one.
-        def _legacy():
+        def _legacy(*, budget_share: float | None = None):
             return self._get_accessible_virtual_ids_task(
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
                 exclude_app_ids=excluded,
+                budget_share=budget_share,
             )
 
         # Before the access reads, not beside them: for a brand-new caller this lookup is what writes their graph
@@ -2538,7 +2561,8 @@ class RetrievalService:
         # not serve (``narrow_access_memo``): the record-id path is the exact
         # one, so preferring it never widens what a search may return.
         if excluded or prefer_record_ids:
-            return None, await _legacy(), user
+            share = None if excluded else _REMEMBERED_SCOPE_BUDGET_SHARE
+            return None, await _legacy(budget_share=share), user
 
         # Recognised locally, without asking the graph: no container expresses a
         # date range or a per-record metadata term, so those keep the record-id
@@ -3508,6 +3532,7 @@ class RetrievalService:
         exclude_app_ids: frozenset[str] = frozenset(),
         *,
         post_vector: bool = False,
+        budget_share: float | None = None,
     ) -> dict[str, str]:
         """
         Separate task for getting accessible virtualRecordId -> recordId mapping (optimized version).
@@ -3527,6 +3552,7 @@ class RetrievalService:
                 ),
                 target=graph_provider.get_accessible_virtual_record_ids,
                 post_vector=post_vector,
+                budget_share=budget_share,
             )
         except PermissionVerificationUnavailableError:
             raise
@@ -3635,7 +3661,7 @@ class RetrievalService:
         self.logger.debug(f"User cache miss for user_id: {user_id}")
         try:
             user_data = await _run_access_call(
-                lambda _: get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id),
+                lambda kw: get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id, **kw),
                 target=get_caller_user,
                 post_vector=post_vector,
             )
