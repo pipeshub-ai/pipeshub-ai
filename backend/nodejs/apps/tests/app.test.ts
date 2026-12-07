@@ -1172,6 +1172,8 @@ describe('Application', () => {
         '/api/v1/oauth2/token',
         '/.well-known/nope',
         '/.well-known/oauth-protected-resource',
+        '/.well-known/missing.json',
+        '/api/v1/missing.json',
         '/mcp',
         '/mcp/nope',
       ]) {

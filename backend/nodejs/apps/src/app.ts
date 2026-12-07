@@ -733,6 +733,15 @@ export class Application {
           return;
         }
 
+        // API and discovery clients parse JSON; an HTML shell with 200 reads
+        // as success to them, so an unknown path here must be a JSON 404.
+        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/.test(_req.path)) {
+          res.status(404).json({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
+          });
+          return;
+        }
+
         if (_req.path.startsWith('/_next/') || buildAssetPath.test(_req.path)) {
           res.setHeader('Cache-Control', 'no-store');
           res.status(404).type('text/plain').send('Not Found');
@@ -747,15 +756,6 @@ export class Application {
           this.documentCsp(res, notFound, _req.path);
           res.status(404).sendFile(notFound, {
             headers: { 'Cache-Control': 'no-cache' },
-          });
-          return;
-        }
-
-        // API and discovery clients parse JSON; an HTML shell with 200 reads
-        // as success to them, so an unknown path here must be a JSON 404.
-        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/.test(_req.path)) {
-          res.status(404).json({
-            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
           });
           return;
         }
