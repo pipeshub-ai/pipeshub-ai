@@ -476,57 +476,70 @@ export function createLicenseRouter(
     }
     return { ...result, status: await withSeats(licenseStore, result.status) };
   };
-  const adminPost = (
-    path: string,
-    handle: (body: unknown) => Promise<unknown>,
-    ...checks: RequestHandler[]
-  ): void => {
-    router.post(
-      path,
-      ...admin,
-      ...checks,
-      async (req: Request, res: Response, next: NextFunction) => {
-        try {
-          res.json(await handle(req.body));
-        } catch (error) {
-          next(error);
-        }
-      },
-    );
-  };
+  /** Answers with what `handle` returns for the body; errors go to the error handler. */
+  const respond =
+    (handle: (body: unknown) => Promise<unknown>): RequestHandler =>
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        res.json(await handle(req.body));
+      } catch (error) {
+        next(error);
+      }
+    };
+  // Each route is written out with `...admin` so the admin-route inventory sees it.
   // Body: { license: <the license file's JSON> }. Installs it, or replaces the one in force with a newer one.
-  adminPost(
+  router.post(
     '/',
-    (body) =>
-      install((body as { license?: unknown } | undefined)?.license, 'paste'),
+    ...admin,
     ValidationMiddleware.validate(installBodySchema),
+    respond((body) =>
+      install((body as { license?: unknown } | undefined)?.license, 'paste'),
+    ),
   );
   // The procurement site, server to server, only when an admin presses Start trial or Buy.
-  adminPost('/trial/start', (body) =>
-    startTrial(licenseStore, metricsConfig, body),
+  router.post(
+    '/trial/start',
+    ...admin,
+    respond((body) => startTrial(licenseStore, metricsConfig, body)),
   );
-  adminPost('/trial/verify', async (body) =>
-    install(await verifyTrial(licenseStore, body), 'trial'),
+  router.post(
+    '/trial/verify',
+    ...admin,
+    respond(async (body) =>
+      install(await verifyTrial(licenseStore, body), 'trial'),
+    ),
   );
-  adminPost('/quote', (body) => quote(licenseStore, body));
-  adminPost('/checkout', (body) =>
-    startCheckout(licenseStore, metricsConfig, updateStored, body),
+  router.post(
+    '/quote',
+    ...admin,
+    respond((body) => quote(licenseStore, body)),
   );
-  adminPost('/checkout/claim', async (body) => {
-    const claimed = await claimCheckout(licenseStore, body);
-    // `claim`, not `status`: the install result's `status` is the licence view.
-    if (claimed.status === 'pending') return { claim: 'pending' };
-    const result = await install(claimed.key, 'purchase');
-    // The key is in: a token that could not be forgotten is only a stale entry, never a reason to answer an error.
-    await forgetCheckout(updateStored, claimed.claimToken).catch(
-      (error: unknown) => {
-        logger.warn('Could not forget a claimed checkout', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      },
-    );
-    return { claim: 'issued', ...result };
-  });
+  router.post(
+    '/checkout',
+    ...admin,
+    respond((body) =>
+      startCheckout(licenseStore, metricsConfig, updateStored, body),
+    ),
+  );
+  router.post(
+    '/checkout/claim',
+    ...admin,
+    respond(async (body) => {
+      const claimed = await claimCheckout(licenseStore, body);
+      // `claim`, not `status`: the install result's `status` is the licence view.
+      if (claimed.status === 'pending') return { claim: 'pending' };
+      const result = await install(claimed.key, 'purchase');
+      // The key is in: a token that could not be forgotten is only a stale entry, never a reason to answer an error.
+      await forgetCheckout(updateStored, claimed.claimToken).catch(
+        (error: unknown) => {
+          logger.warn('Could not forget a claimed checkout', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+      return { claim: 'issued', ...result };
+    }),
+  );
   return router;
 }
 

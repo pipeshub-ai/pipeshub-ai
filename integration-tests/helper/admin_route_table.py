@@ -197,6 +197,17 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.
     AdminRoute("POST", "/api/v1/license", admin="admin_body"),
+    # Trial and purchase: an admin's request goes on to the procurement site, server to server.
+    AdminRoute("POST", "/api/v1/license/trial/start",
+        admin=None, why_no_admin="asks the procurement site to start a trial for this install"),
+    AdminRoute("POST", "/api/v1/license/trial/verify",
+        admin=None, why_no_admin="asks the procurement site for the trial key and installs it"),
+    AdminRoute("POST", "/api/v1/license/quote",
+        admin=None, why_no_admin="asks the procurement site for a price"),
+    AdminRoute("POST", "/api/v1/license/checkout",
+        admin=None, why_no_admin="opens a checkout on the procurement site and stores its claim token"),
+    AdminRoute("POST", "/api/v1/license/checkout/claim",
+        admin=None, why_no_admin="claims a purchased key from the procurement site and installs it"),
     # No row for GET /api/v1/license/notice: any signed-in user reads it (ORG_READ, no admin check).
     # No row for GET /api/v1/license/grace: public on purpose, no sign-in; it answers only when the upgrade grace ends.
     # user_management/routes/org.routes.ts
