@@ -19,7 +19,10 @@ import pytest
 
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.salesforce.connector import SalesforceConnector
-from app.connectors.sources.salesforce.eligibility import FROZEN_USERS_SOQL, READERS_SOQL
+from app.connectors.sources.salesforce.eligibility import (
+    FROZEN_USERS_SOQL,
+    READERS_SOQL,
+)
 from app.ee.permission_sync.salesforce import SalesforcePermissionsMixin
 
 SALESFORCE = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources" / "salesforce"
