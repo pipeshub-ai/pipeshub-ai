@@ -152,7 +152,7 @@ BYTES_TREE_PDF: Final = BinaryRow(1084.9, 728.8, 8.204)
 # under-predicted at worst, so 0.9 / 1.07; md, html and txt have no completing 190 MiB point for their dense shapes. ---
 REFUSE_FRACTION: Final[dict[str, float]] = {"csv": 0.84, "json": 0.84, "md": 0.80, "html": 0.80}
 
-# A record whose reservation is above this share of the budget takes all of it, so nothing else reserves beside a record
+# A record whose reservation is above this share of the budget is exclusive: nothing else reserves beside a record
 # that nearly fills the memory.
 EXCLUSIVE_SHARE: Final = 0.5
 

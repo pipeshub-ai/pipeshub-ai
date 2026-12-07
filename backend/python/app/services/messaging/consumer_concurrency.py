@@ -1572,6 +1572,13 @@ class Admission:
     released: bool = False
 
 
+@dataclass
+class MemoryAdmission(Admission):
+    """A record's memory reservation; *exclusive* when the budget admits nothing beside it (``MemoryBudget``)."""
+
+    exclusive: bool = False
+
+
 def _priority_kwargs(host: ConcurrencyHost) -> dict[str, bool]:
     """Gate arguments of the priority lane; none for any other consumer."""
     return {"priority": True} if _lane(host) is not None else {}
@@ -1946,18 +1953,19 @@ async def reserve_record_memory(
     resolved_tier = tier if tier is not None else ParseTier.HEAVY
     cost = kind_reservation_cost(resolved_tier, size_bytes, kind, governor.heavy_working_set)
     estimate = None
+    exclusive = False
     if shape is not None:
         working_set = governor.heavy_working_set
-        cost, estimate = shaped_cost(
+        cost, estimate, exclusive = shaped_cost(
             resolved_tier, size_bytes, cost, shape,
             workers_charged=working_set is not None and working_set.source == "measured",
             budget_limit=governor.memory_budget.limit,
             refusal_memory=_refusal_memory(governor),
         )
     budget = governor.memory_budget
-    info = _reservation_info(shape, size_bytes, estimate) if shape is not None else None
+    info = _reservation_info(shape, size_bytes, estimate, exclusive) if shape is not None else None
     if shape is not None and current is not None and not current.released:
-        return await _resize_reservation(budget, current, cost, info, timeout)
+        return await _resize_reservation(budget, current, cost, info, timeout, exclusive=exclusive)
     if shape is None and current is not None and not current.released and current.cost >= cost:
         return current
     release_admission(current)
@@ -1966,15 +1974,19 @@ async def reserve_record_memory(
     if ctx is not None:
         level = wiring.class_of(ctx, size_bytes)
     held_bytes = (size_bytes or 0) if downloaded else 0
+    # Passed only when set: an unshaped reservation makes exactly the call it always made.
+    only_alone = {"exclusive": True} if exclusive else {}
     if wiring.classes_enabled():
         # A small record's reservation (<= 1 GiB) is served ahead of the big ones queued for memory.
-        reserved = await budget.reserve(cost, timeout, held=held_bytes, ahead=wiring.memory_goes_ahead(level, cost))
+        reserved = await budget.reserve(
+            cost, timeout, held=held_bytes, ahead=wiring.memory_goes_ahead(level, cost), **only_alone
+        )
     else:
-        reserved = await budget.reserve(cost, timeout, held=held_bytes)
+        reserved = await budget.reserve(cost, timeout, held=held_bytes, **only_alone)
     if not reserved:
         raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
-    admission = Admission(tier=tier, cost=cost, _release=lambda: None)
-    _bind_reservation(budget, admission, cost, info)
+    admission = MemoryAdmission(tier=tier, cost=cost, _release=lambda: None)
+    _bind_reservation(budget, admission, cost, info, exclusive=exclusive)
     return admission
 
 
@@ -1984,21 +1996,26 @@ def _refusal_memory(governor: "ResourceGovernor") -> "tuple[int, int] | None":
     return result if isinstance(result, tuple) else None
 
 
-def _reservation_info(shape: "RecordShape | None", size_bytes: int | None, estimate: Any) -> dict[str, Any]:  # noqa: ANN401
+def _reservation_info(
+    shape: "RecordShape | None", size_bytes: int | None, estimate: Any, exclusive: bool = False  # noqa: ANN401, FBT001, FBT002
+) -> dict[str, Any]:
     """What ``/health`` shows of one reservation: scalars only, nothing that names the record."""
     if estimate is None:
         return {
             "reader": shape.reader if shape is not None else None, "basis": "unshaped", "sizeBytes": size_bytes,
-            "estimateBytes": None,
+            "estimateBytes": None, "exclusive": exclusive,
         }
     return {
         "reader": estimate.reader, "basis": estimate.basis, "sizeBytes": size_bytes,
-        "estimateBytes": estimate.tree_bytes,
+        "estimateBytes": estimate.tree_bytes, "exclusive": exclusive,
     }
 
 
-def _bind_reservation(budget: Any, admission: "Admission", cost: int, info: dict[str, Any] | None) -> None:  # noqa: ANN401
-    """Make *admission* hold exactly *cost* of *budget*, shown in the budget's stats until released."""
+def _bind_reservation(
+    budget: Any, admission: "Admission", cost: int, info: dict[str, Any] | None, *, exclusive: bool = False  # noqa: ANN401
+) -> None:
+    """Make *admission* hold exactly *cost* of *budget* (alone, when *exclusive*), shown in the budget's stats until
+    released."""
     token = id(admission)
     if info is not None:
         budget.track(token, {**info, "reservedBytes": cost})
@@ -2006,44 +2023,52 @@ def _bind_reservation(budget: Any, admission: "Admission", cost: int, info: dict
     def _release() -> None:
         if info is not None:
             budget.untrack(token)
-        budget.release(cost)
+        if exclusive:
+            budget.release(cost, exclusive=True)
+        else:
+            budget.release(cost)
 
     admission.cost = cost
+    if isinstance(admission, MemoryAdmission):
+        admission.exclusive = exclusive
     admission._release = _release
 
 
 async def _resize_reservation(
-    budget: Any, current: "Admission", cost: int, info: dict[str, Any] | None, timeout: float | None  # noqa: ANN401
+    budget: Any, current: "Admission", cost: int, info: dict[str, Any] | None, timeout: float | None,  # noqa: ANN401
+    *, exclusive: bool = False,
 ) -> "Admission | None":
-    """Change a held reservation to *cost* with no moment in which it holds nothing: the difference is reserved
-    before anything is given back, and a smaller figure only gives back the difference (the download's size-only
-    figure becomes the shaped one). When the difference does not fit now, the whole reservation is given back and
-    the full figure is queued for (never held while waiting)."""
-    old = current.cost
-    if cost == old:
+    """Change a held reservation to *cost* (and to *exclusive* or not) with no moment in which it holds nothing: the
+    difference is reserved before anything is given back, and a smaller figure only gives back the difference (the
+    download's size-only figure becomes the shaped one). When the difference does not fit now, the whole reservation
+    is given back and the full figure is queued for (never held while waiting)."""
+    old, was_exclusive = current.cost, isinstance(current, MemoryAdmission) and current.exclusive
+    if cost == old and exclusive == was_exclusive:
         _bind_reservation_info(budget, current, info)
         return current
     if cost == 0:
         release_admission(current)
         return None
-    if cost > old:
-        if budget.try_reserve(cost - old):
+    if cost > old or (exclusive and not was_exclusive):
+        if budget.try_reserve(max(0, cost - old), exclusive=exclusive, own=old, own_exclusive=was_exclusive):
             # One atomic step: the old figure is part of the new one, so it is never given back first.
             budget.untrack(id(current))
-            _bind_reservation(budget, current, cost, info)
+            if cost < old:
+                budget.release(old - cost)
+            _bind_reservation(budget, current, cost, info, exclusive=exclusive)
             return current
         # Not now: holding the old figure while waiting for the rest could deadlock two records that each wait for the
         # other's share. The body is on disk, so the record holds no parse memory: give everything back and queue for
-        # the full figure through the ordinary path (same exclusivity). Nothing parses until it is held.
+        # the full figure through the ordinary path. Nothing parses until it is held.
         release_admission(current)
-        if not await budget.reserve(cost, timeout):
+        if not await budget.reserve(cost, timeout, exclusive=exclusive):
             raise MemoryAdmissionTimeout("record_memory", timeout or 0.0)
-        admission = Admission(tier=current.tier, cost=cost, _release=lambda: None)
-        _bind_reservation(budget, admission, cost, info)
+        admission = MemoryAdmission(tier=current.tier, cost=cost, _release=lambda: None)
+        _bind_reservation(budget, admission, cost, info, exclusive=exclusive)
         return admission
     budget.untrack(id(current))
-    budget.release(old - cost)
-    _bind_reservation(budget, current, cost, info)
+    budget.release(old - cost, exclusive=was_exclusive and not exclusive)
+    _bind_reservation(budget, current, cost, info, exclusive=exclusive)
     return current
 
 

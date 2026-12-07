@@ -24,6 +24,7 @@ from app.services.resource_governor.shape_estimate import (
     RecordShape,
 )
 from app.services.resource_governor.shape_estimate import estimate as table_estimate
+from tests.support.eventually import until
 from tests.support.settle import settle
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
@@ -95,7 +96,7 @@ async def test_the_upgrade_to_the_shaped_figure_never_gives_back_first(host, gov
     before = first.cost
     seen: list[int] = []
     real_release = budget.release
-    budget.release = lambda n: (seen.append(budget.stats()["reserved_bytes"]), real_release(n))  # type: ignore[method-assign]
+    budget.release = lambda n, **k: (seen.append(budget.stats()["reserved_bytes"]), real_release(n, **k))  # type: ignore[method-assign]
     dense = _parse(density=0.0235)
     reserved_blocking: list[int] = []
     real_reserve = budget.reserve
@@ -168,7 +169,7 @@ async def test_a_failed_scan_reserves_the_dense_end_and_is_never_refused(host, g
     memory = await _reserve(host, size, _parse("csv", None, "timeout"))
     assert memory is not None
     assert governor.memory_budget.stats()["estimates"][0]["basis"] == "dense_end"
-    assert memory.cost >= governor.memory_budget.limit  # the dense end is above the budget: it runs alone
+    assert memory.cost >= governor.memory_budget.limit and memory.exclusive  # the dense end is above the budget: it runs alone
     cc.release_admission(memory)
 
 
@@ -180,18 +181,69 @@ async def test_a_reader_the_table_does_not_cover_is_unshaped_and_never_refused(h
 
 
 async def test_a_record_above_half_the_budget_runs_alone(host, governor) -> None:  # exclusivity
+    budget = governor.memory_budget
     size = 150 * MIB
     big = await _reserve(host, size, _parse("csv", 0.0089), downloaded=True)
-    assert big.cost == governor.memory_budget.limit, "above 0.5 of the budget: it takes all of it"
+    assert big.exclusive and budget.limit / 2 < big.cost < budget.limit, "above 0.5 of the budget: it runs alone"
+    assert budget.stats()["reserved_bytes"] == big.cost, "it holds what it is estimated to need, not the limit"
     # Even a record with no reservation of its own to make waits: a small reserving record queues behind it.
     small = asyncio.ensure_future(cc.reserve_record_memory(host, ParseTier.LIGHT, 30 * MIB, timeout=None))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    assert await until(lambda: budget.stats()["waiting"] == 1)
     assert not small.done()
     cc.release_admission(big)
     got = await settle(small)
     assert got is not None
     cc.release_admission(got)
+    assert budget.stats()["reserved_bytes"] == 0
+
+
+async def test_a_raised_limit_does_not_let_anything_in_beside_an_exclusive_record(host, governor) -> None:
+    """The limit is resampled from free memory while the record parses: a higher one must not admit a second record
+    beside a record that was admitted to run alone (it charged the old limit, so the new one had room)."""
+    budget = governor.memory_budget
+    big = await _reserve(host, 150 * MIB, _parse("csv", 0.0089), downloaded=True)
+    assert big.exclusive
+    budget.limit = 2 * budget.limit
+    small = asyncio.ensure_future(cc.reserve_record_memory(host, ParseTier.LIGHT, 30 * MIB, timeout=None))
+    assert await until(lambda: budget.stats()["waiting"] == 1)
+    assert not small.done()
+    cc.release_admission(big)
+    got = await settle(small)
+    assert got is not None
+    cc.release_admission(got)
+    assert budget.stats()["reserved_bytes"] == 0
+
+
+async def test_an_exclusive_record_waits_for_everything_else_to_be_released(host, governor) -> None:
+    budget = governor.memory_budget
+    one = await _reserve(host, 30 * MIB, _parse("csv", 0.0089))
+    big = asyncio.ensure_future(_reserve(host, 150 * MIB, _parse("csv", 0.0089), downloaded=True))
+    assert await until(lambda: budget.stats()["waiting"] == 1)
+    assert not big.done()
+    cc.release_admission(one)
+    got = await settle(big)
+    assert got.exclusive
+    cc.release_admission(got)
+    assert budget.stats()["reserved_bytes"] == 0
+
+
+async def test_an_exclusive_upgrade_takes_the_budget_only_once_it_is_the_only_holder(host, governor) -> None:
+    """The size-only figure before the download is not exclusive; the shaped one after it is. The upgrade keeps the held
+    figure (never gives it back first) when nothing else is reserved, and becomes exclusive in the same step."""
+    budget = governor.memory_budget
+    first = await _reserve(host, 80 * MIB, _download())
+    assert not first.exclusive
+    second = await _reserve(host, 80 * MIB, _parse("csv", 0.0148), downloaded=True, current=first)
+    assert second is first and second.exclusive
+    other = asyncio.ensure_future(cc.reserve_record_memory(host, ParseTier.LIGHT, 30 * MIB, timeout=None))
+    assert await until(lambda: budget.stats()["waiting"] == 1)
+    # Sparse after all: a smaller, non-exclusive figure gives back the difference and the exclusivity at once.
+    third = await _reserve(host, 80 * MIB, _parse("csv", 0.0013), downloaded=True, current=second)
+    assert third is first and not third.exclusive
+    got = await settle(other)
+    cc.release_admission(got)
+    cc.release_admission(third)
+    assert budget.stats()["reserved_bytes"] == 0
 
 
 async def test_two_records_that_fit_together_are_admitted_together(host, governor) -> None:
@@ -247,10 +299,12 @@ async def test_two_upgrades_that_each_need_the_others_share_both_finish_in_order
     a = await _reserve(host, size, _download())
     b = await _reserve(host, size, _download())
     dense = _parse(density=0.0235)  # each needs more than the budget minus the other's pre-download figure
+    budget = governor.memory_budget
     ta = asyncio.ensure_future(cc.reserve_record_memory(host, ParseTier.LIGHT, size, shape=dense, downloaded=True, current=a))
-    await asyncio.sleep(0)
+    assert await until(lambda: budget.stats()["waiting"] == 1), "the first gave its figure back and queued for the whole"
     tb = asyncio.ensure_future(cc.reserve_record_memory(host, ParseTier.LIGHT, size, shape=dense, downloaded=True, current=b))
     first = await settle(ta)
+    assert await until(lambda: budget.stats()["waiting"] == 1)
     assert not tb.done(), "the second waits for the first's whole figure"
     assert first.cost > governor.memory_budget.limit // 2
     cc.release_admission(first)

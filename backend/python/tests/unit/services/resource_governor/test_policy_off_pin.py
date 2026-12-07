@@ -50,7 +50,10 @@ EDITED = {
         # threshold gets the flat figure back from shaped_cost (test_shaped_reservation.py::test_below_the_spool_threshold_...).
         # stats() lists the estimates only while something is reserved, so an idle budget reports what it did.
         "shaped_cost", "_assumed_bytes", "MemoryBudget.track", "MemoryBudget.untrack", "MemoryBudget.try_reserve", "MemoryBudget.stats", "assign:_MAX_TRACKED_SHOWN",
-        "MemoryBudget._enqueue", "MemoryBudget.reserve", "MemoryBudget.__init__", "MemoryBudget:Expr",  # __init__: the set of ahead waiters (empty unless ahead is passed)
+        "MemoryBudget._enqueue", "MemoryBudget.reserve", "MemoryBudget.__init__", "MemoryBudget:Expr",
+        # Exclusivity of a shaped reservation above half the budget: `exclusive` defaults to False and only shaped_cost
+        # sets it, so an unshaped reservation fits and releases as before (the consumer trace below).
+        "MemoryBudget._fits", "MemoryBudget._take", "MemoryBudget.release",  # __init__: the set of ahead waiters (empty unless ahead is passed)
         # PARSE_ADMISSION=classes: one keyword (ahead, default False); without it the queue order is unchanged (test_memory_ahead_off_is_unchanged)
     },
     "consumer_concurrency.py": {
@@ -60,6 +63,7 @@ EDITED = {
         # `shape` argument. The consumers always pass one, and shaped_cost answers the flat figure for a record below the spool
         # threshold or not spooled; without a shape reserve_record_memory runs the old path
         # (test_shaped_reservation.py::test_without_a_shape_nothing_changes, ::test_below_the_spool_threshold_...).
+        "class MemoryAdmission", "MemoryAdmission.exclusive", "MemoryAdmission:Expr",  # a shaped reservation's exclusivity
         "record_shape", "_refusal_memory", "_reservation_info", "_bind_reservation", "_bind_reservation_info", "_resize_reservation",
         "wait_out_held_service",  # new; waits out a held service's pause before the parse permit and reserves nothing (test_docling_hold_recheck)
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
