@@ -6,7 +6,8 @@ so the function first checks every unit against the readable records and drops (
 is not among them. Then, in this order:
 
 1. the first stage: the best ``first_stage`` units by retrieval score;
-2. rerank: the best ``rerank_top_n`` of those, re-ordered by a cross-encoder, for English queries only;
+2. rerank, for English queries only: a cross-encoder scores every first-stage unit (up to what it takes in one
+   call) and the best ``rerank_top_n`` are kept;
 3. the score floor: units whose reranker score is under the language's floor are dropped (never all of them);
 4. ``keep_max`` units at most;
 5. the token budget: units are kept in order while the rendered evidence stays within ``evidence_tokens``.
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
 from app.modules.retrieval.context.units import unit_children
@@ -43,7 +45,8 @@ logger = logging.getLogger(__name__)
 RERANK_SCORE_KEY: Final = "rerank_score"
 # Characters of one passage sent to the reranker: about its 320-token window, the record name included.
 RERANK_MAX_DOCUMENT_CHARS: Final = 1_600
-# A local rerank of 16 passages takes about 0.5 s on 2 cores; past this the retrieval order is used.
+# A local rerank of 16 passages takes about 0.5 s on 2 cores (so about 1.6 s for a first stage of 50); past this the
+# retrieval order is used.
 RERANK_TIMEOUT_S: Final = 2.5
 # Room left for what a real render adds that a measuring render cannot know (longer citation refs further into a
 # conversation): the cut keeps the measured evidence this far under the budget.
@@ -209,9 +212,11 @@ async def select_evidence(
     result.counts["first_stage"] = len(ranked)
     started = time.perf_counter()
     if plan.language == "en" and plan.rerank_top_n:
-        reranked = await _rerank(plan, ranked[: plan.rerank_top_n], records)
+        # The reranker scores the whole first stage (as many as it takes), then the best N are kept: a larger K
+        # reaches the model only this way.
+        reranked = await _rerank(plan, ranked[:MAX_RERANK_DOCUMENTS], records)
         if reranked is not None:
-            ranked = reranked
+            ranked = reranked[: plan.rerank_top_n]
             result.reranked = True
             result.top_score = max(unit[RERANK_SCORE_KEY] for unit in ranked)
     reranked_at = time.perf_counter()

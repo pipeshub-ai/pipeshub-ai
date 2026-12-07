@@ -9,6 +9,9 @@ on:
     paths:
       - 'backend/python/app/services/openvino/**'
       - 'backend/python/app/modules/reranker/**'
+      - 'backend/python/app/embedding_main.py'
+      - 'backend/python/app/utils/embedding_precision.py'
+      - 'backend/python/app/modules/retrieval/context/evidence_floors.json'
       - 'backend/python/tests/perf/test_local_cpu_models.py'
       - 'backend/python/tests/perf/data/local_models_sample.json'
       - '.github/workflows/local-cpu-models.yml'

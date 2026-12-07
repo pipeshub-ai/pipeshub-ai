@@ -161,12 +161,43 @@ class TestRerank:
         assert all(RERANK_SCORE_KEY in u for u in chosen.units)
 
     @pytest.mark.asyncio
-    async def test_only_the_top_n_are_reranked_and_kept(self) -> None:
+    async def test_the_reranker_scores_the_whole_first_stage_and_the_top_n_are_kept(self) -> None:
         units, records, access = _world(readable=40, denied=0)
         spy = SpyReranker()
         chosen = await select_evidence(units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16))
-        assert len(spy.seen) == 16
+        assert len(spy.seen) == 40
         assert len(chosen.units) == 16
+
+    async def test_the_best_passage_below_rank_n_in_the_first_stage_still_reaches_the_model(self) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        # Retrieval ranks it 35th; it is the only passage that holds both query words.
+        units[35] = _unit("r35", 1, "the tides follow the moon", 0.5 - 35 / 1000)
+        chosen = await select_evidence(
+            units, readable=access, records=records, plan=_plan(reranker=SpyReranker(), rerank_top_n=16),
+        )
+        assert chosen.units[0]["virtual_record_id"] == "r35"
+
+    async def test_raising_k_past_n_changes_what_is_kept(self) -> None:
+        units, records, access = _world(readable=40, denied=0)
+        units[30] = _unit("r30", 1, "the tides follow the moon", 0.5 - 30 / 1000)
+        kept = {}
+        for k in (16, 40):
+            chosen = await select_evidence(
+                units, readable=access, records=records,
+                plan=_plan(reranker=SpyReranker(), rerank_top_n=16, first_stage=k),
+            )
+            kept[k] = {u["virtual_record_id"] for u in chosen.units}
+        assert "r30" not in kept[16] and "r30" in kept[40]
+
+    async def test_the_reranker_is_never_sent_more_passages_than_it_takes(self) -> None:
+        from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
+
+        units, records, access = _world(readable=100, denied=0)
+        spy = SpyReranker()
+        await select_evidence(
+            units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16, first_stage=100),
+        )
+        assert len(spy.seen) == MAX_RERANK_DOCUMENTS
 
     @pytest.mark.asyncio
     async def test_other_languages_keep_the_retrieval_order(self) -> None:
