@@ -15,13 +15,15 @@ import logging
 import os
 import signal
 import time
-from collections.abc import Coroutine
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import status
 from fastapi.responses import JSONResponse
 
 from app.services.parsing.interface import DRAIN_MARK_HEADER, ParseErrorCode
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
 from app.utils.logging_fields import log_event
 
 logger = logging.getLogger(__name__)

@@ -7,13 +7,17 @@ every later one. The handler is the real ``EventProcessor._orchestrate_via_servi
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
 import logging
-import os
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.services.messaging.config import IndexingEvent, PipelineEvent, PipelineEventData, RedisStreamsConfig
+from app.services.messaging.config import (
+    IndexingEvent,
+    PipelineEvent,
+    PipelineEventData,
+    RedisStreamsConfig,
+)
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.queue import Delivery
 from app.services.parsing.client import ParsingClient
@@ -51,7 +55,10 @@ async def drive(
     parse_error: BaseException | None = None,
 ) -> dict[str, Any]:
     from app.services.messaging.worker_loop import WorkerLoop
-    from tests.unit.events.test_orchestrator_flow import _indexing_sink, _make_event_processor
+    from tests.unit.events.test_orchestrator_flow import (
+        _indexing_sink,
+        _make_event_processor,
+    )
 
     client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=2, retry_delay=0.0, config_service=_Secrets())
     if parse_error is not None:
@@ -127,7 +134,10 @@ async def one_delivery(
     parse_error: BaseException | None = None,
 ) -> BaseException | None:
     """One delivery's parse; the error it raises (None when it parsed)."""
-    from tests.unit.events.test_orchestrator_flow import _indexing_sink, _make_event_processor
+    from tests.unit.events.test_orchestrator_flow import (
+        _indexing_sink,
+        _make_event_processor,
+    )
 
     kwargs = {"max_retries": 2, "retry_delay": 0.0, **(client_kwargs or {})}
     client = ParsingClient(service_url="http://fake-parsing:8092", config_service=_Secrets(), **kwargs)
@@ -148,7 +158,7 @@ async def one_delivery(
                 file_content=file_content,
             ):
                 pass
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             exc.sends = len(script.requests)  # type: ignore[attr-defined]
             return exc
     return None

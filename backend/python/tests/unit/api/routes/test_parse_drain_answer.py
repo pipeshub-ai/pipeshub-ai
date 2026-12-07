@@ -5,15 +5,18 @@ The notice is set directly here (the signal wiring is covered with a real uvicor
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
-from app.services.parsing.drain import reset_drain_notice
+from app.services.parsing.drain import DrainNotice, reset_drain_notice
 from app.services.parsing.registry import ParserRegistry
 from tests.unit.api.routes.test_parsing_routes import _build_app, _ok_result
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 POST = {
     "files": {"file": ("s.pdf", b"%PDF-1.4 x", "application/pdf")},
@@ -22,7 +25,7 @@ POST = {
 
 
 @pytest.fixture(autouse=True)
-def _fresh_notice():
+def _fresh_notice() -> Iterator[DrainNotice]:
     notice = reset_drain_notice()
     yield notice
     reset_drain_notice()

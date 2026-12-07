@@ -18,7 +18,7 @@ from app.services.base_client import ServiceUnavailableError
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.fail_safe_retry_tracker import FailSafeRetryTracker
 from app.services.messaging.retry_manager import RetryManager
-from tests.support.parse_deliveries import bare_503, drive, marked, ok, one_delivery
+from tests.support.parse_deliveries import drive, marked, ok, one_delivery
 
 LOGGER = logging.getLogger("parse-drained")
 CONNECT = httpx.ConnectError("refused")
