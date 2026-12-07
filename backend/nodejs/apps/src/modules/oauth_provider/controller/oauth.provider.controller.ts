@@ -23,7 +23,6 @@ import {
   AccessDeniedError,
   InvalidRedirectUriError,
   DeviceGrantError,
-  UnauthorizedClientError,
 } from '../../../libs/errors/oauth.errors';
 import {
   BadRequestError,

@@ -85,7 +85,7 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
     })
 
     it('creates a client_credentials app without a limit', async () => {
-      const createStub = sinon.stub(OAuthApp, 'create').resolves({ _id: new Types.ObjectId() } as any)
+      const createStub = sinon.stub(OAuthApp, 'create').resolves({ _id: new Types.ObjectId(), allowedScopes: ['org:read'] } as any)
 
       await create([OAuthGrantType.CLIENT_CREDENTIALS])
 
@@ -105,7 +105,7 @@ describe('OAuthAppService - knowledge limit on client_credentials apps', () => {
     })
 
     it('creates an authorization_code app with a limit', async () => {
-      const createStub = sinon.stub(OAuthApp, 'create').resolves({ _id: new Types.ObjectId() } as any)
+      const createStub = sinon.stub(OAuthApp, 'create').resolves({ _id: new Types.ObjectId(), allowedScopes: ['org:read'] } as any)
 
       await create([OAuthGrantType.AUTHORIZATION_CODE], limit)
 
