@@ -12,7 +12,7 @@ company-wide connector reads none of this (the processor's licence gate).
 """
 
 import asyncio
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -38,7 +38,7 @@ class BookStackPermissionsMixin:
         the run."""
         return await self.data_entities_processor.skips_permission_writes(self.connector_id)
 
-    async def list_roles_with_details(self) -> Dict[int, Dict]:
+    async def list_roles_with_details(self) -> dict[int, dict]:
         """
         Gets a list of all roles with their detailed information, including
         permissions and assigned users.
@@ -110,7 +110,7 @@ class BookStackPermissionsMixin:
         self._rows_cache[key] = rows
         return rows
 
-    async def _access(self, kind: str, item: Dict) -> Optional[ItemAccess]:
+    async def _access(self, kind: str, item: dict) -> Optional[ItemAccess]:
         """Who may view one book, chapter or page, as permissions; None when it cannot be worked out."""
         if await self._copies_no_source_access():
             return ItemAccess()
@@ -137,7 +137,7 @@ class BookStackPermissionsMixin:
             target.discard(key)
         return access
 
-    async def _handle_user_upsert_event(self, user_upsert_events: List[Dict], app_users: List[AppUser]) -> bool:
+    async def _handle_user_upsert_event(self, user_upsert_events: list[dict], app_users: list[AppUser]) -> bool:
         """Re-sync the roles of each user named in the events.
 
         Returns False when a user's roles could not be read in full; that user's
@@ -414,7 +414,7 @@ class BookStackPermissionsMixin:
             return False
         return True
 
-    async def _fetch_all_roles_with_details(self) -> List[Dict]:
+    async def _fetch_all_roles_with_details(self) -> list[dict]:
         """
         Helper to fetch all roles and then get their detailed profiles,
         including assigned users, concurrently.
@@ -448,7 +448,7 @@ class BookStackPermissionsMixin:
         self.logger.info(f"Successfully fetched details for {len(detailed_roles)} roles.")
         return detailed_roles
 
-    async def _fetch_all_roles(self) -> List[Dict]:
+    async def _fetch_all_roles(self) -> list[dict]:
         """Helper to fetch all roles with pagination; whether it got to the end is left in ``self._roles_read``."""
         self.logger.info("Fetching all roles from BookStack...")
         all_roles, self._roles_read = await self._read_listing(self.data_source.list_roles, "roles")
@@ -456,7 +456,7 @@ class BookStackPermissionsMixin:
         self._role_list_refused = self._roles_read is ReadOutcome.REFUSED
         return all_roles
 
-    async def _fetch_all_users_with_details(self) -> List[Dict]:
+    async def _fetch_all_users_with_details(self) -> list[dict]:
         """Helper to fetch all users and then get detailed profiles concurrently.
 
         Whether every user was read is left in ``self._users_read``.

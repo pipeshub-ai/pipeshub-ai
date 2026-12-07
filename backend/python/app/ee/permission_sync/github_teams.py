@@ -14,7 +14,7 @@ overrides ``_sync_repo_members`` and ``_visibility_permissions``, so it reads no
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from app.connectors.sources.github_teams.constants import AFFILIATION_ALL
 from app.models.permission import EntityType, Permission, PermissionType
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
 
 
-def _highest_role_from_collaborator_permissions(perms: Any) -> str | None:
+def _highest_role_from_collaborator_permissions(perms: object) -> str | None:
     """Reduce a collaborator ``permissions`` object to a single role string.
 
     Checked in descending order of privilege since the payload carries
