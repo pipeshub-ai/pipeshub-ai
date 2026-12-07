@@ -124,10 +124,10 @@ def _capture_queries(provider: Neo4jProvider) -> list[tuple[str, dict[str, Any]]
     real = provider.client.execute_query
 
     async def recording(
-        query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None,
+        query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None, **kw: Any,  # noqa: ANN401
     ) -> list[dict[str, Any]]:
         captured.append((query, dict(parameters or {})))
-        return await real(query, parameters=parameters, txn_id=txn_id)
+        return await real(query, parameters=parameters, txn_id=txn_id, **kw)
 
     provider.client.execute_query = recording  # type: ignore[method-assign]
     return captured
@@ -1056,6 +1056,19 @@ class TestRecordPeopleEdges:
 
     async def test_arango(self, arango) -> None:
         provider, org_id = arango
+        from app.config.constants.arangodb import Connectors, OriginTypes
+        from app.models.entities import Record, RecordType
+
+        # A person-role edge is refused for a record the graph cannot read: its pair could not be noted.
+        record = Record(
+            id=f"{org_id}-rec", org_id=org_id, record_name="doc", record_type=RecordType.FILE,
+            external_record_id=f"ext-{org_id}", version=0, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.KNOWLEDGE_BASE, connector_id="c-it",
+        ).to_arango_base_record()
+        record.pop("reason", None)
+        await provider.http_client.execute_aql(
+            f"INSERT @doc INTO {CollectionNames.RECORDS.value}", {"doc": record},
+        )
         edges = [
             {"_from": f"records/{org_id}-rec", "_to": f"users/{org_id}-user", "edgeType": t,
              "createdAtTimestamp": 1, "itOrg": org_id}

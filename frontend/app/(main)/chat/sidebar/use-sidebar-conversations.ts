@@ -11,6 +11,7 @@ import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { RAIL_UNPINNED_ROWS, SIDEBAR_CONVERSATIONS_PAGE_SIZE, SIDEBAR_LISTS_STALE_MS } from '../constants';
 import { anyWorking, onJobListsRefresh, useJobListsRefresh } from '@/lib/harness-jobs/swr-keys';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 let inFlight: Promise<void> | null = null;
 /** Something changed after the load in flight started, so it runs once more when that one ends. */
@@ -124,7 +125,7 @@ async function loadListsOnce(): Promise<void> {
       console.error('Failed to fetch conversations:', error);
       useChatStore
         .getState()
-        .setConversationsError(error instanceof Error ? error.message : 'Failed to fetch conversations');
+        .setConversationsError(getUserFacingErrorMessage(error, 'Failed to fetch conversations'));
     }
   } finally {
     // Only this person's load ends their skeleton: the last person's, landing late, leaves the next person's on. A

@@ -996,3 +996,178 @@ functions:
     body: |
       INSERT INTO kg.analyze_requests (org_id, app_sk) VALUES (v_org, p_app_sk) ON CONFLICT (org_id) DO UPDATE SET requested_at = excluded.requested_at;
         RETURN true;
+
+  # What kg keeps of a node or a connector after it is gone from the graph and nothing in kg names it any more (kg.gone, kg_0033): its surrogate key, and a connector's
+  # projection state and classes. The caller holds the org's kg lock exclusively and checks that nothing refers to them; these only delete by key.
+  - name: kg.w_node_keys_delete
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "delete", "rel": "kg.node_keys", "key": ["coll", "id"]}]
+    args:
+      - {"name": "p_colls", "type": "smallint[]", "max_items": 5000, "item_not_null": true, "item_range": [1, 8]}
+      - {"name": "p_ids", "type": "text[]", "max_items": 5000, "item_not_null": true, "item_length": [1, 256]}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.node_keys"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        IF cardinality(p_colls) <> cardinality(p_ids) THEN
+          RAISE EXCEPTION 'the arrays differ in length' USING ERRCODE = '22023';
+        END IF;
+        -- Sorted by key (locks are taken in key order) and a key named twice keeps its last item
+        SELECT array_agg(s.c1 ORDER BY s.c1, s.c2), array_agg(s.c2 ORDER BY s.c1, s.c2) INTO p_colls, p_ids FROM (SELECT DISTINCT ON (k.c1, k.c2) k.c1, k.c2 FROM unnest(p_colls, p_ids) WITH ORDINALITY AS k(c1, c2, n) ORDER BY k.c1, k.c2, k.n DESC) s;
+        DELETE FROM kg.node_keys t USING unnest(p_colls, p_ids) AS k(a, b) WHERE t.org_id = v_org AND t.coll = k.a AND t.id = k.b;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;
+
+  - name: kg.w_projection_delete
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "delete", "rel": "kg.projection_state", "key": ["app_sk"]}]
+    args:
+      - {"name": "p_app_sk", "type": "bigint", "range": [0, 9223372036854775807]}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.projection_state"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        DELETE FROM kg.projection_state t WHERE t.org_id = v_org AND t.app_sk = p_app_sk;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;
+
+  - name: kg.w_classes_delete
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "delete", "rel": "kg.scope_classes", "key": ["id"]}]
+    args:
+      - {"name": "p_ids", "type": "bigint[]", "max_items": 5000, "item_not_null": true}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.scope_classes"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        -- Sorted by key (locks are taken in key order) and a key named twice keeps its last item
+        SELECT array_agg(s.c1 ORDER BY s.c1) INTO p_ids FROM (SELECT DISTINCT ON (k.c1) k.c1 FROM unnest(p_ids) WITH ORDINALITY AS k(c1, n) ORDER BY k.c1, k.n DESC) s;
+        DELETE FROM kg.scope_classes t USING unnest(p_ids) AS k(a) WHERE t.org_id = v_org AND t.id = k.a;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;
+
+  - name: kg.w_class_literals_delete
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "delete", "rel": "kg.class_literals", "key": ["anchor_sk", "class_id"]}]
+    args:
+      - {"name": "p_anchors", "type": "bigint[]", "max_items": 5000, "item_not_null": true}
+      - {"name": "p_classes", "type": "bigint[]", "max_items": 5000, "item_not_null": true}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.class_literals"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        IF cardinality(p_classes) <> cardinality(p_anchors) THEN
+          RAISE EXCEPTION 'the arrays differ in length' USING ERRCODE = '22023';
+        END IF;
+        -- Sorted by key (locks are taken in key order) and a key named twice keeps its last item
+        SELECT array_agg(s.c1 ORDER BY s.c1, s.c2), array_agg(s.c2 ORDER BY s.c1, s.c2) INTO p_anchors, p_classes FROM (SELECT DISTINCT ON (k.c1, k.c2) k.c1, k.c2 FROM unnest(p_anchors, p_classes) WITH ORDINALITY AS k(c1, c2, n) ORDER BY k.c1, k.c2, k.n DESC) s;
+        DELETE FROM kg.class_literals t USING unnest(p_anchors, p_classes) AS k(a, b) WHERE t.org_id = v_org AND t.anchor_sk = k.a AND t.class_id = k.b;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;
+
+  # kg_0035: a recompute's depths of the rows of a connector (kg/depth.py), written under the connector's projection lock after the caller has checked that its pending
+  # token still stands (no hierarchy change since the walk began). 0: the walk from the connector does not reach the row.
+  - name: kg.w_depth_set
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "upsert", "rel": "kg.records", "set": ["hdepth"]}]
+    args:
+      - {"name": "p_sks", "type": "bigint[]", "max_items": 5000, "item_not_null": true}
+      - {"name": "p_colls", "type": "smallint[]", "max_items": 5000, "item_not_null": true, "item_range": [1, 3]}
+      - {"name": "p_ids", "type": "text[]", "max_items": 5000, "item_not_null": true, "item_length": [1, 256]}
+      - {"name": "p_kinds", "type": "smallint[]", "max_items": 5000, "item_not_null": true, "item_range": [1, 3]}
+      - {"name": "p_depths", "type": "smallint[]", "max_items": 5000, "item_not_null": true, "item_range": [0, 32767]}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.records"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        IF cardinality(p_colls) <> cardinality(p_sks) OR cardinality(p_ids) <> cardinality(p_sks) OR cardinality(p_kinds) <> cardinality(p_sks) OR cardinality(p_depths) <> cardinality(p_sks) THEN
+          RAISE EXCEPTION 'the arrays differ in length' USING ERRCODE = '22023';
+        END IF;
+        -- Sorted by key (locks are taken in key order) and a key named twice keeps its last item
+        SELECT array_agg(s.c1 ORDER BY s.c1), array_agg(s.c2 ORDER BY s.c1), array_agg(s.c3 ORDER BY s.c1), array_agg(s.c4 ORDER BY s.c1), array_agg(s.c5 ORDER BY s.c1) INTO p_sks, p_colls, p_ids, p_kinds, p_depths FROM (SELECT DISTINCT ON (k.c1) k.c1, k.c2, k.c3, k.c4, k.c5 FROM unnest(p_sks, p_colls, p_ids, p_kinds, p_depths) WITH ORDINALITY AS k(c1, c2, c3, c4, c5, n) ORDER BY k.c1, k.n DESC) s;
+        INSERT INTO kg.records (org_id, sk, coll, id, kind, hdepth) SELECT v_org, k.a, k.b, k.c, k.d, k.e FROM unnest(p_sks, p_colls, p_ids, p_kinds, p_depths) AS k(a, b, c, d, e)
+          ON CONFLICT (org_id, sk) DO UPDATE SET hdepth = excluded.hdepth;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;
+
+  # kg_0035: a recompute's pending token (negative) for a connector, written before its walk: kg.depth_stale() clears it on any hierarchy change, so
+  # w_depth_ready finds it only if nothing changed meanwhile. An update only: a connector with no projection_state row has no depths to compute.
+  - name: kg.w_depth_pending
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "update", "rel": "kg.projection_state"}]
+    args:
+      - {"name": "p_app_sk", "type": "bigint", "range": [1, 9223372036854775807]}
+      - {"name": "p_token", "type": "bigint", "range": [-9223372036854775807, -1]}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.projection_state"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        UPDATE kg.projection_state s SET depth_ready = p_token WHERE s.org_id = v_org AND s.app_sk = p_app_sk;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;
+
+  # kg_0035: a recompute's end: its token, positive, in place of its pending one, only where the pending one still stands (one statement, so a hierarchy change
+  # that commits before it leaves the connector not ready, and one that commits after clears it). 1 when the depths may be read, 0 when the walk is to be run again.
+  - name: kg.w_depth_ready
+    class: write
+    scope: org
+    writer: pipeshub_connectors
+    custom_plan: true
+    callers: ["python/app/services/graph_db/postgres/kg"]
+    pins: [{"op": "update", "rel": "kg.projection_state"}]
+    args:
+      - {"name": "p_app_sk", "type": "bigint", "range": [1, 9223372036854775807]}
+      - {"name": "p_pending", "type": "bigint", "range": [-9223372036854775807, -1]}
+      - {"name": "p_token", "type": "bigint", "range": [1, 9223372036854775807]}
+    returns: "int"
+    no_org: "0"
+    reads: ["kg.projection_state"]
+    body: |
+      DECLARE v_n integer;
+      BEGIN
+        UPDATE kg.projection_state s SET depth_ready = p_token WHERE s.org_id = v_org AND s.app_sk = p_app_sk AND s.depth_ready = p_pending;
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        RETURN v_n;
+      END;

@@ -16,8 +16,11 @@ export const TELEMETRY_DEFAULT_ENABLED = true;
  */
 export const VECTOR_STORE_REBUILD_AVAILABLE = true;
 
-/** Sign-in methods this edition does not offer; saved policies that name them are rewritten. */
-export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['samlSso', 'oauth'];
+/**
+ * Sign-in methods this edition does not offer; saved policies that name them are rewritten. SAML is offered while the
+ * licence covers it (the edition boot's `signInGate`), so a saved SAML policy is kept.
+ */
+export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['oauth'];
 
 /** Sign-in methods this edition offers under another name. */
 export const RENAMED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
@@ -134,6 +137,20 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
  */
 export function checkStartup(): void {
   return;
+}
+
+/**
+ * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).
+ * Editions keep their configuration in different layouts, so a build reading another edition's data finds it empty.
+ */
+export const DATA_EDITION = 'community';
+
+/**
+ * Whether this build may start on data stamped with `stamp`. An edition that converts another's data on boot (an upgrade)
+ * accepts that edition here and rewrites the stamp itself once the data is converted. This build reads only its own.
+ */
+export function opensDataEditionOf(stamp: string): boolean {
+  return stamp === DATA_EDITION;
 }
 
 /**

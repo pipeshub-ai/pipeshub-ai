@@ -87,6 +87,8 @@ function sanitizeString(value: string, budget?: MarkupBudget): string {
 // As the router matches: a trailing slash and any letter case reach the same handler.
 const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
+// The license install route matches the same way.
+const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
@@ -197,6 +199,22 @@ const SEARCH_QUESTION_ROUTES = new Map<string, readonly string[]>([
   ['/api/v1/graph/resolve', ['qualifiedName', 'filePath']],
 ]);
 
+// Exact paths: creating a prompt, and editing one by its id.
+const PROMPT_CREATE_PATH = /^\/api\/v1\/prompt-library\/?$/;
+const PROMPT_UPDATE_PATH = /^\/api\/v1\/prompt-library\/[0-9a-fA-F]{24}\/?$/;
+
+/**
+ * A saved prompt is a chat question kept for later, so its text is free text like the question itself: "explain
+ * List<String>" must be stored as typed. The web app shows it only as React text and in the composer's textarea.
+ * Published prompts reach other people, so it must never be rendered as HTML. The title is still checked.
+ */
+function isPromptWrite(req: Request): boolean {
+  return (
+    (req.method === 'POST' && PROMPT_CREATE_PATH.test(req.path)) ||
+    (req.method === 'PATCH' && PROMPT_UPDATE_PATH.test(req.path))
+  );
+}
+
 /** Where a schedule is made; its `input.query` is the prompt each firing's run asks. */
 const SCHEDULES_PATH = '/api/v1/agent-harness/schedules';
 
@@ -233,10 +251,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * case-sensitive, so a request that does not match is checked as before.
  */
 function findQuestionField(req: Request): QuestionField | undefined {
-  if (req.method !== 'POST' || !isPlainObject(req.body)) {
+  if (!isPlainObject(req.body)) {
     return undefined;
   }
   const body = req.body;
+
+  if (isPromptWrite(req)) {
+    return { holders: new Map([[body, ['content']]]) };
+  }
+  if (req.method !== 'POST') {
+    return undefined;
+  }
 
   // The search route MCP's pipeshub_search calls, and the web search box.
   const routeFields = SEARCH_QUESTION_ROUTES.get(req.path.replace(/\/$/, ''));
@@ -557,6 +582,13 @@ export const xssSanitizationMiddleware = (
         req.path.startsWith('/api/v1/api-toolsets/')) &&
       (req.method === 'POST' || req.method === 'PUT')
     ) {
+      next();
+      return;
+    }
+
+    // A license file is checked against its signature, so it must arrive byte for byte (sanitizing turns the
+    // `/` of its web address into `&#x2F;`). Only a file PipesHub signed is installed; its text is shown as React text.
+    if (LICENSE_INSTALL_PATH.test(req.path) && req.method === 'POST') {
       next();
       return;
     }

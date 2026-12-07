@@ -134,6 +134,9 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect((await repo.findVisible(org, alice, s._id, { archived: true }))!._id).to.equal(s._id);
       const live = await make(org, alice);
       expect(await repo.findVisible(org, alice, live._id, { archived: true })).to.equal(null);
+      expect((await repo.findVisible(org, alice, s._id, { archived: 'any' }))!._id).to.equal(s._id);
+      expect((await repo.findVisible(org, alice, live._id, { archived: 'any' }))!._id).to.equal(live._id);
+      expect(await repo.findVisible(org, bob, s._id, { archived: 'any' })).to.equal(null);
     });
   });
 
@@ -365,6 +368,15 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect(await fx.countHits(hitIds)).to.equal(0);
     });
 
+    it('deletes an archived search by id', async () => {
+      const s = await make(org, alice);
+      await repo.archive(s._id, alice);
+      expect(await repo.delete(org, bob, s._id)).to.equal(null);
+      expect((await repo.delete(org, alice, s._id))!._id).to.equal(s._id);
+      expect(await repo.findVisible(org, alice, s._id, { archived: true })).to.equal(null);
+      expect(await fx.countHits(s.citationIds as string[])).to.equal(0);
+    });
+
     it('leaves other searches hits alone', async () => {
       const a = await make(org, alice);
       const b = await make(org, alice);
@@ -404,7 +416,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect(await repo.findVisible(org, bob, shared._id)).to.equal(null);
     });
 
-    it('respects the date range and skips archived searches', async () => {
+    it('respects the date range', async () => {
       const old = await make(org, alice);
       const archived = await make(org, alice);
       await fx.setCreatedAt(old._id, new Date('2020-01-01T00:00:00Z'));
@@ -412,6 +424,15 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       await make(org, alice);
       expect(await repo.deleteVisible(org, alice, { endDate: new Date('2021-01-01') })).to.equal(1);
       expect(await repo.findVisible(org, alice, archived._id, { archived: true })).to.not.equal(null);
+    });
+
+    it('removes archived searches and their hits too', async () => {
+      const archived = await make(org, alice);
+      await repo.archive(archived._id, alice);
+      await make(org, alice);
+      expect(await repo.deleteVisible(org, alice, { shared: false })).to.equal(2);
+      expect(await repo.findVisible(org, alice, archived._id, { archived: true })).to.equal(null);
+      expect(await fx.countHits(archived.citationIds as string[])).to.equal(0);
     });
 
     it('works inside a unit of work', async () => {

@@ -42,6 +42,12 @@ export interface FileProcessorConfiguration {
    * generic middleware decoupled from any concrete MIME table.
    */
   resolveMimeType?: (extension: string) => string | null | undefined;
+  /**
+   * Refuse a file whose leading bytes do not match the type it will be stored
+   * and served as (see `contentMatchesType`). Per-file in partial-upload mode,
+   * a 400 for the request otherwise.
+   */
+  checkContent?: boolean;
 }
 
 /** A file dropped during processing, with a machine-readable reason. */

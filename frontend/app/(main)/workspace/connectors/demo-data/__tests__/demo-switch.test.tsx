@@ -13,7 +13,8 @@ import { DemoDataSection } from '@/app/(main)/workspace/profile/components/demo-
 import { DemoDataRemovalNotice } from '../components/demo-data-removal-notice';
 import type { Connector } from '../../types';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
     t: (key: string) => {
       let cur: unknown = en;

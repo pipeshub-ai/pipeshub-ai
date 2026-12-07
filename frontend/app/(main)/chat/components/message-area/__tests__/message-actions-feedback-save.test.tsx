@@ -3,6 +3,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import { nodeError, serverRefusal } from '@/lib/api/__tests__/server-refusal';
 
 const h = vi.hoisted(() => ({
   submitFeedback: vi.fn(),
@@ -68,7 +69,7 @@ describe('a rating that could not be saved', () => {
     h.submitFeedback.mockRejectedValue(Object.assign(new Error('Conversation not found'), { statusCode: 404 }));
     renderActions();
     await rate('chat.like', 'chat.feedbackCategoryExcellentAnswer');
-    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError'));
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError', expect.anything()));
     expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('false');
     expect(h.toastSuccess).not.toHaveBeenCalled();
   });
@@ -79,9 +80,25 @@ describe('a rating that could not be saved', () => {
     await rate('chat.like', 'chat.feedbackCategoryExcellentAnswer');
     await waitFor(() => expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true'));
     await rate('chat.dislike', 'chat.feedbackCategoryIncorrectInfo');
-    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError'));
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError', expect.anything()));
     expect(screen.getByLabelText('chat.dislike').getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByLabelText('chat.like').getAttribute('aria-pressed')).toBe('true');
+  });
+});
+
+describe("a rating the server refused says why (E10a)", () => {
+  it("puts the server's reason and reference under the title", async () => {
+    h.submitFeedback.mockRejectedValue(
+      serverRefusal(403, nodeError('HTTP_FORBIDDEN', 'Only participants of this chat can rate its answers', 'req-fb-1')),
+    );
+    renderActions();
+    await rate('chat.like', 'chat.feedbackCategoryExcellentAnswer');
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith('chat.feedbackError', {
+        description: 'Only participants of this chat can rate its answers. Reference: req-fb-1',
+        showCloseButton: true,
+      }),
+    );
   });
 });
 

@@ -1,4 +1,6 @@
 import { editionBoot } from '../src/config';
+import { setSeatGuard } from '../src/libs/edition/seat-guard';
+import { setSignInGate } from '../src/libs/edition/sign-in-gate';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -17,6 +19,7 @@ import { Logger } from '../src/libs/services/logger.service';
 import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
 import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
+import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
 import { MigrationService } from '../src/modules/configuration_manager/services/migration.service';
 import { NotificationService } from '../src/modules/notification/service/notification.service';
@@ -72,7 +75,6 @@ import * as agentRegistrationRoutes from '../src/modules/oauth_provider/routes/a
 import * as oauthClientsRoutes from '../src/modules/oauth_provider/routes/oauth.clients.routes';
 import * as patRoutes from '../src/modules/oauth_provider/routes/pat.routes';
 import * as mcpRoutes from '../src/modules/mcp/routes/mcp.routes';
-import * as agentActivityRoutes from '../src/modules/agent_activity/agent-activity.routes';
 import {
   MCP_BODY_TOO_LARGE_MESSAGE,
   MCP_JSON_BODY_LIMIT_BYTES,
@@ -240,7 +242,6 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
     .returns(dummyRouter);
   sandbox.stub(patRoutes, 'createPatRouter').returns(dummyRouter);
   sandbox.stub(mcpRoutes, 'createMCPRouter').returns(dummyRouter);
-  sandbox.stub(agentActivityRoutes, 'createAgentActivityRouter').returns(dummyRouter);
   sandbox.stub(oidcRoutes, 'createOIDCDiscoveryRouter').returns(dummyRouter);
   sandbox.stub(oidcRoutes, 'createAuthMdRouter').returns(dummyRouter);
   sandbox.stub(apiDocsRoutes, 'createApiDocsRouter').returns(dummyRouter);
@@ -419,6 +420,7 @@ describe('Application', () => {
     sandbox.stub(Logger.prototype, 'error');
     sandbox.stub(Logger.prototype, 'warn');
     sandbox.stub(Logger.prototype, 'debug');
+    sandbox.stub(dataEditionModule, 'enforceDataEdition').resolves();
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
@@ -426,6 +428,9 @@ describe('Application', () => {
 
   afterEach(() => {
     sandbox.restore();
+    // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
+    setSeatGuard();
+    setSignInGate();
   });
 
   // =========================================================================
@@ -1145,6 +1150,7 @@ describe('Application', () => {
           setHeader: sinon.stub(),
           type: sinon.stub().returnsThis(),
           send: sinon.stub(),
+          json: sinon.stub(),
         };
         layer.route.stack[0].handle({ path: reqPath }, res, () => {});
         return res;
@@ -1162,11 +1168,36 @@ describe('Application', () => {
         });
       }
 
-      it('still serves the root shell for other unknown URLs', () => {
-        const res = callFallback('/sign-in');
-        expect(res.statusCode).to.equal(200);
-        expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
-      });
+      for (const reqPath of [
+        '/api',
+        '/api/v1/does-not-exist',
+        '/api/v1/oauth2/token',
+        '/.well-known/nope',
+        '/.well-known/oauth-protected-resource',
+        '/.well-known/missing.json',
+        '/api/v1/missing.json',
+        '/mcp',
+        '/mcp/nope',
+        '/MCP/nope',
+        '/API/v1/does-not-exist',
+      ]) {
+        it(`answers a JSON 404, not the shell, for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(404);
+          expect(res.sendFile.called).to.be.false;
+          expect(res.json.firstCall.args[0]).to.deep.equal({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${reqPath}` },
+          });
+        });
+      }
+
+      for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
+        it(`still serves the root shell for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(200);
+          expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
+        });
+      }
     });
   });
 

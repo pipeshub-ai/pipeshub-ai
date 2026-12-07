@@ -466,6 +466,54 @@ class TestConnectorsOfASelection:
         graph.get_org_apps.assert_not_awaited()
 
 
+class TestHiddenCollections:
+    """A project's file collection (an App with isHidden) is reached only by a
+    turn that names it, as semantic search reaches it."""
+
+    @staticmethod
+    def _graph() -> MagicMock:
+        graph = MagicMock()
+        graph.get_org_apps = AsyncMock(return_value=[
+            {"_key": "app-1", "type": "SLACK"},
+            {"_key": "kb-visible", "type": "KB", "isHidden": False},
+            {"_key": "kb-project", "type": "KB", "isHidden": True},
+            {"_key": "kb-legacy", "type": "KB"},
+        ])
+        return graph
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filters", [None, {}, {"apps": [], "kb": []}])
+    async def test_an_unscoped_grep_leaves_out_a_hidden_collection(self, filters) -> None:
+        connectors = await resolve_connector_ids_for_search(self._graph(), "o", filters)
+
+        assert connectors == ["app-1", "kb-visible", "kb-legacy"]
+
+    @pytest.mark.asyncio
+    async def test_a_project_chat_greps_its_own_hidden_collection(self) -> None:
+        graph = self._graph()
+
+        connectors = await resolve_connector_ids_for_search(
+            graph, "o", {"apps": [], "kb": ["kb-project"], "strictScope": True},
+        )
+
+        assert connectors == ["kb-project"]
+        graph.get_org_apps.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unscoped_chat_never_scans_a_hidden_collection(self) -> None:
+        from app.utils import pattern_match as pm
+
+        scan = AsyncMock(return_value=[])
+        with patch.object(pm, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+                patch.object(pm, "run_pattern_match", scan):
+            await pm.execute_pattern_match_pipeline(
+                query="zephyrquokka7741 budget", config_service=MagicMock(), org_id="o", user_id="u",
+                graph_provider=self._graph(), filters={"apps": [], "kb": []}, logger_instance=MagicMock(),
+            )
+
+        assert "kb-project" not in scan.await_args.kwargs["connector_ids"]
+
+
 class TestMergeAdjudication:
     """merge_pattern_match_results adjudicates exactly as semantic search does."""
 
@@ -473,6 +521,8 @@ class TestMergeAdjudication:
         from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(
             app_ids_trusted=frozenset(trusted_apps),
             record_group_ids_trusted=frozenset(trusted_groups),
@@ -509,6 +559,8 @@ class TestMergeAdjudication:
             filters={"apps": [], "kb": [], "records": ["folder-1"], "allowedApps": ["app-1"]},
         )
 
+        # A person in two orgs has a user in each; the scope is built from this org's.
+        assert graph.get_user_by_user_id.await_args.kwargs.get("org_id") == "o"
         call = graph.filter_accessible_virtual_record_ids.await_args.kwargs
         assert call["scope_connector_ids"] == frozenset({"app-1"})
         selection, allowed = call["scopes"]
@@ -696,6 +748,8 @@ class TestMergeMatchesFetchRules:
     @staticmethod
     def _graph(records):
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             return_value={"v-ok": "r-ok", "v-demo": "r-demo", "v-new": "r-new"},
@@ -764,6 +818,8 @@ class TestOneGrepForAllConnectors:
             (base / cid / "doc").mkdir(parents=True)
             (base / cid / "doc" / f"record_{vrid}.json").write_text(_record_json(cid, "pipeshub valuation"))
         graph = MagicMock()
+        # The merge resolves the caller before it reads access (a scope an edition adds needs the user).
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "u-key", "userId": "u1"})
         graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers())
         graph.filter_accessible_virtual_record_ids = AsyncMock(
             side_effect=lambda vrids, *_a, **_k: {v: f"rec-{v}" for v in vrids}

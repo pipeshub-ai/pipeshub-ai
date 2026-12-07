@@ -60,6 +60,7 @@ def _make_mock_deps():
     logger = logging.getLogger("test.outlook")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-outlook-1"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -2460,6 +2461,7 @@ def _make_mock_deps_fullcov():
     logger = logging.getLogger("test.outlook.full")
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-outlook-1"
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     data_entities_processor.on_new_app_users = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
@@ -4072,9 +4074,8 @@ class TestGetGroupOptions:
             side_effect=RuntimeError("connection timeout")
         )
 
-        result = await connector._get_group_options(1, 20, None)
-        assert result.success is False
-        assert "connection timeout" in result.message
+        with pytest.raises(RuntimeError, match="connection timeout"):
+            await connector._get_group_options(1, 20, None)
 
     @pytest.mark.asyncio
     async def test_has_more_with_next_link(self):

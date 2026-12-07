@@ -173,6 +173,11 @@ def get_mcp_user_tool_rules_path(user_id: str, instance_id: str) -> str:
     return f"{MCP_ROOT}/user-tool-rules/{user_id}/{instance_id}"
 
 
+def get_mcp_user_tool_rules_prefix(user_id: str | None = None) -> str:
+    """Every user's tool rules, or `user_id`'s when given."""
+    return f"{MCP_ROOT}/user-tool-rules/{user_id}/" if user_id else f"{MCP_ROOT}/user-tool-rules/"
+
+
 def get_mcp_tool_approval_path(approval_id: str) -> str:
     return f"{MCP_ROOT}/tool-approvals/pending/{approval_id}"
 

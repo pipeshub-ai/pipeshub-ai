@@ -2,20 +2,26 @@ require:
   - 'reflect-metadata'
   - 'ts-node/register'
   - './tests/helpers/telemetry-env-global.ts'
+  - './tests/helpers/janitor-off-global.ts'
   - './tests/helpers/mock-ioredis-global.ts'
   - './tests/helpers/mock-kafkajs-global.ts'
   - './tests/helpers/mock-mcp-global.ts'
+  - './tests/helpers/org-active-global.ts'
   - './tests/helpers/keep-worker-coverage.ts'
   - './tests/helpers/no-network-global.ts'
   - './tests/helpers/journal-history-hooks.ts'
   - './tests/helpers/policy-write-observers-hooks.ts'
   - './tests/helpers/org-lifecycle-hooks.ts'
+  - './tests/helpers/org-liveness-hooks.ts'
   - './tests/helpers/session-family-hooks.ts'
   - './tests/helpers/harness-switch-env-global.ts'
   - './tests/helpers/logger-isolation-global.ts'
   - './tests/helpers/stray-async-errors-global.ts'
   - './tests/helpers/access-breakers-hooks.ts'
-spec: 'tests/**/*.test.ts'
+spec:
+  - 'tests/**/*.test.ts'
+  # Tests of the ee/ features this repository ships under their own paths (SAML).
+  - 'ee/tests/**/*.test.ts'
 timeout: 10000
 recursive: true
 exit: true

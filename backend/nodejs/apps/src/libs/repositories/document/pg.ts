@@ -26,6 +26,7 @@ import type {
 } from '../../../modules/storage/types/storage.service.types';
 import type {
   ArtifactFence,
+  ConnectorDocumentRow,
   ConnectorScope,
   DocumentPatch,
   DocumentRepository,
@@ -33,6 +34,7 @@ import type {
   DocumentTreeRow,
   IdempotencyClaim,
   NewDocument,
+  UnderPrefixRow,
   UpdateOptions,
 } from './types';
 import { DocumentBusy, ENVELOPE_PREFIXES } from './types';
@@ -169,6 +171,7 @@ function treeOf(r: Partial<Row>): DocumentTreeRow {
   if (r.version_history !== undefined) o.versionHistory = r.version_history;
   if (r.custom_metadata !== undefined) o.customMetadata = r.custom_metadata;
   if (r.is_deleted !== undefined) o.isDeleted = r.is_deleted;
+  if (r.local !== undefined && r.local !== null) o.local = r.local;
   return o as unknown as DocumentTreeRow;
 }
 
@@ -182,6 +185,7 @@ const VERSION_FIELDS = [
   'createdAt',
   'initiatedByUserId',
   'size',
+  'prunedAt',
 ] as const;
 const keep = (o: unknown, fields: readonly string[]): Record<string, unknown> =>
   Object.fromEntries(
@@ -1034,7 +1038,7 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
       const org = p.add(k.orgId);
       const { rows } = await k.query<Row>(
         fill(
-          `/* pipeshub:content.document_subtree */ SELECT @{TREE_COLS}, is_deleted FROM content.documents WHERE org_id = @{B} AND @{C}`,
+          `/* pipeshub:content.document_subtree */ SELECT @{TREE_COLS}, is_deleted, local FROM content.documents WHERE org_id = @{B} AND @{C}`,
           { TREE_COLS, B: org, C: underPrefix(p, path) },
         ),
         p.values,
@@ -1312,6 +1316,50 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     });
   }
 
+  async pageConnectorDocuments(
+    orgId: string,
+    scope: ConnectorScope,
+    after: string | undefined,
+    limit: number,
+    documentPath?: string,
+  ): Promise<ConnectorDocumentRow[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const p = new Params();
+      const org = p.add(k.orgId);
+      const { tagged, under } = connectorCondition(p, scope);
+      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.document_page_connector_documents */ SELECT id, document_name, document_path, created_at, custom_metadata
+          FROM content.documents
+          WHERE org_id = @{A} AND NOT is_deleted AND (@{B} OR @{C})@{D}@{F}
+          ORDER BY id LIMIT @{E}`,
+          {
+            A: org,
+            B: tagged,
+            C: under,
+            D:
+              documentPath === undefined
+                ? ''
+                : ` AND document_path = ${p.add(documentPath)}`,
+            F: afterId === undefined ? '' : ` AND id > ${p.add(afterId)}`,
+            E: p.add(limit),
+          },
+        ),
+        p.values,
+      );
+      return rows.map((r) => ({
+        _id: r.id,
+        documentName: r.document_name,
+        ...(r.document_path === null ? {} : { documentPath: r.document_path }),
+        createdAt: r.created_at.getTime(),
+        customMetadata:
+          r.custom_metadata as ConnectorDocumentRow['customMetadata'],
+      }));
+    });
+  }
+
   async *streamTaggedOutsidePrefixes(
     orgId: string,
     scope: ConnectorScope,
@@ -1362,6 +1410,143 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         p.values,
       );
       return r.rowCount ?? 0;
+    });
+  }
+
+  async pageUnderPrefix(
+    orgId: string,
+    prefix: string,
+    after: { documentPath: string; _id: string } | undefined,
+    scan: number,
+    createdAfter: number,
+    createdBefore: number,
+  ): Promise<{
+    items: UnderPrefixRow[];
+    next: { documentPath: string; _id: string } | null;
+  }> {
+    const rows = await inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const p = new Params();
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.document_page_under_prefix */ SELECT id, document_path, created_at, awaiting_direct_upload, custom_metadata
+          FROM content.documents WHERE org_id = @{A} AND document_path >= @{B} AND document_path < @{C}@{D}
+          ORDER BY document_path, id LIMIT @{E}`,
+          {
+            A: p.add(k.orgId),
+            B: p.add(prefix),
+            C: p.add(`${prefix.slice(0, -1)}0`),
+            D: after
+              ? ` AND (document_path, id) > (${p.add(after.documentPath)}, ${p.add(oidOf(after._id) ?? '')})`
+              : '',
+            E: p.add(scan),
+          },
+        ),
+        p.values,
+      );
+      return rows;
+    });
+    const items: UnderPrefixRow[] = [];
+    for (const r of rows) {
+      const createdAt = r.created_at.getTime();
+      if (createdAt < createdAfter || createdAt >= createdBefore) continue;
+      items.push({
+        _id: r.id,
+        documentPath: r.document_path ?? '',
+        createdAt,
+        ...(r.awaiting_direct_upload === null
+          ? {}
+          : { awaitingDirectUpload: r.awaiting_direct_upload }),
+        customMetadata: r.custom_metadata as UnderPrefixRow['customMetadata'],
+      });
+    }
+    const last = rows[rows.length - 1];
+    return {
+      items,
+      next:
+        rows.length < scan || !last
+          ? null
+          : { documentPath: last.document_path ?? '', _id: last.id },
+    };
+  }
+
+  async removeIfWriteSeq(
+    orgId: string,
+    id: string,
+    writeSeq: number,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (!oid) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const r = await k.query(
+        '/* pipeshub:content.document_remove_if_write_seq */ DELETE FROM content.documents WHERE org_id = $1 AND id = $2 AND write_seq = $3',
+        [k.orgId, oid, writeSeq],
+      );
+      return r.rowCount === 1;
+    });
+  }
+
+  async markVersionsPruned(
+    orgId: string,
+    id: string,
+    versions: number[],
+    prunedAt: number,
+    storedAt?: Record<number, string>,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (!oid) return false;
+    if (versions.length === 0) return true;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const r = await k.query(
+        `/* pipeshub:content.document_mark_versions_pruned */ UPDATE content.documents SET version_history = (
+          SELECT COALESCE(jsonb_agg(CASE WHEN e->>'version' = ANY($3::text[])
+            AND ($5::jsonb IS NULL OR $5::jsonb->>(e->>'version') IN (
+              COALESCE(e->'s3'->>'localPath', e->'s3'->>'url'),
+              COALESCE(e->'azureBlob'->>'localPath', e->'azureBlob'->>'url'),
+              COALESCE(e->'local'->>'localPath', e->'local'->>'url')))
+            THEN (e - 's3' - 'azureBlob' - 'local') || jsonb_build_object('prunedAt', $4::bigint) ELSE e END ORDER BY i), '[]'::jsonb)
+          FROM jsonb_array_elements(version_history) WITH ORDINALITY AS t(e, i))
+        WHERE org_id = $1 AND id = $2`,
+        [
+          k.orgId,
+          oid,
+          versions.map(String),
+          prunedAt,
+          storedAt === undefined ? null : JSON.stringify(storedAt),
+        ],
+      );
+      return r.rowCount === 1;
+    });
+  }
+
+  async pageOverVersioned(
+    orgId: string,
+    keep: number,
+    after: string | undefined,
+    limit: number,
+  ): Promise<DocumentRow[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const p = new Params();
+      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const { rows } = await k.query<Row>(
+        fill(
+          `/* pipeshub:content.document_page_over_versioned */ SELECT @{COLS} FROM content.documents
+          WHERE org_id = @{A} AND is_versioned_file AND NOT is_deleted AND jsonb_array_length(version_history) > @{B}@{C}
+          ORDER BY id LIMIT @{D}`,
+          {
+            COLS,
+            A: p.add(k.orgId),
+            B: p.add(keep),
+            C: afterId === undefined ? '' : ` AND id > ${p.add(afterId)}`,
+            D: p.add(limit),
+          },
+        ),
+        p.values,
+      );
+      return rows.map(docOf);
     });
   }
 }

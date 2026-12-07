@@ -83,6 +83,18 @@ class TestSaveTimeUrlCheck:
 
         assert store.data["/services/mcp/instances/inst-1"] == original
 
+    @pytest.mark.parametrize(
+        "host", ["2852039166", "0xA9FEA9FE", "0251.0376.0251.0376", "169.254.43518", "127.1"],
+    )
+    async def test_create_with_a_numeric_spelling_of_a_blocked_address_is_rejected(self, host: str) -> None:
+        # Reported: http://2852039166/ (169.254.169.254) was saved; only the connection refused it.
+        store = FakeConfigService()
+
+        with patch("socket.getaddrinfo", side_effect=AssertionError("no DNS at save time")):
+            await _assert_bad_request(create_instance(route_request(store), _payload(url=f"http://{host}/")))
+
+        assert store.writes == []
+
     async def test_create_with_a_public_url_is_saved_without_a_dns_lookup(self) -> None:
         store = FakeConfigService()
 

@@ -901,6 +901,14 @@ export const deleteConnectorInstance =
             logger.error('Failed to remove sync schedule after connector deletion', {
               error: err,
             });
+            // The repair pass removes the schedules of a pending connector that is gone.
+            await scheduler
+              .markReconcilePending(connectorId, String(orgId))
+              .catch((markErr: unknown) => {
+                logger.error('Could not mark the schedule removal for retry', {
+                  error: markErr,
+                });
+              });
           }
         });
       }
@@ -1071,13 +1079,17 @@ export const handleOAuthCallback =
 
       // Handle JSON responses with redirect URL
       if (connectorResponse && connectorResponse.data) {
-        const responseData = connectorResponse.data as any;
-        const redirectUrlFromJson = responseData.redirect_url as
-          | string
-          | undefined;
+        const responseData = connectorResponse.data as {
+          redirect_url?: string;
+          success?: boolean;
+          error?: string;
+          error_message?: string;
+        };
+        const redirectUrlFromJson = responseData.redirect_url;
 
         if (redirectUrlFromJson) {
           const result: Record<string, unknown> = { redirectUrl: redirectUrlFromJson };
+          let status = 200;
           if (responseData.success === true) {
             result.success = true;
           } else if (responseData.success === false) {
@@ -1088,8 +1100,15 @@ export const handleOAuthCallback =
             if (responseData.error_message) {
               result.errorMessage = responseData.error_message;
             }
+            // A failed sign-in must not look like a success to monitors and API clients.
+            // `server_error` also covers a provider refusing the code, so it is not answered as a 5xx.
+            status = responseData.error === 'temporarily_unavailable' ? 503 : 400;
+            // The web client reads `message` from error bodies.
+            result.message =
+              responseData.error_message ??
+              'Authentication failed. Please try again or contact your administrator.';
           }
-          res.status(200).json(result);
+          res.status(status).json(result);
           return;
         }
       }
@@ -1162,7 +1181,7 @@ export const getFilterFieldOptions =
   ): Promise<void> => {
     try {
       const { connectorId, filterKey } = req.params;
-      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath } = req.query;
+      const { page, limit, search, cursor, contextGroupPath, excludeContextGroupPath, ids } = req.query;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -1197,6 +1216,9 @@ export const getFilterFieldOptions =
         excludeContextGroupPath.trim()
       ) {
         queryParams.append('excludeContextGroupPath', excludeContextGroupPath.trim());
+      }
+      for (const id of Array.isArray(ids) ? ids : [ids]) {
+        if (typeof id === 'string' && id.trim()) queryParams.append('ids', id);
       }
       const queryString = queryParams.toString() ? `?${queryParams.toString()}` : '';
 
@@ -1312,6 +1334,10 @@ export const toggleConnectorInstance =
           headers,
           { timeoutMs: CONNECTOR_TOGGLE_READ_TIMEOUT_MS },
         );
+        // Only a delete refuses here: turning a running sync off must still work.
+        if ((instance.status ?? '').toUpperCase() === 'DELETING') {
+          throw new ConflictError(DELETING_MESSAGE);
+        }
         ownerDeviceName = instance.ownerDeviceName;
         // An off connector asked to stay off is left alone by the service, so
         // only a real enable needs a device that can serve the pull.
@@ -1596,6 +1622,31 @@ export const getPermissionStatus =
       );
     } catch (error) {
       next(handleBackendError(error, 'get permission status'));
+    }
+  };
+
+/** How far a connector's removal has got. The connector service applies the delete's gate (an admin or the creator). */
+export const getConnectorDeletionStatus =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const response = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(req.params.connectorId as string)}/deletion`,
+        HttpMethod.GET,
+        buildProxyHeaders(req),
+      );
+      handleConnectorResponse(
+        response,
+        res,
+        'Getting connector deletion status',
+        'Connector not found',
+      );
+    } catch (error) {
+      next(handleBackendError(error, 'get connector deletion status'));
     }
   };
 
@@ -2089,11 +2140,13 @@ const validateActiveConnector = async (
   });
 };
 
+const DELETING_MESSAGE = 'This connector is being deleted.';
+
 const LOCK_MESSAGES: Record<string, string> = {
   FULL_SYNCING: 'A full sync is in progress. Please wait and try again.',
   SYNCING: 'A sync is already in progress. Please wait and try again.',
   QUEUED: 'A sync is already queued for this connector and will start shortly.',
-  DELETING: 'This connector is being deleted.',
+  DELETING: DELETING_MESSAGE,
 };
 
 const assertConnectorNotLocked = (

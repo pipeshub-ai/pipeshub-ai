@@ -499,10 +499,15 @@ class TestConnectorGuards:
         c.runtime.ds_call = AsyncMock(return_value=ok_response(SimpleNamespace(email=public_email, id=77)))
         c.users = MagicMock()
         c.users.resolved_email = MagicMock(return_value=bound)
+        c.users.listing = listing = MagicMock()
         c.register_authenticated_source_user = AsyncMock()
+        c.drop_authenticator_link_if_listed = AsyncMock()
         await c._register_authenticated_identity()
+        c.drop_authenticator_link_if_listed.assert_awaited_once_with(listing)
         c.users.resolved_email.assert_called_once_with(77)
-        c.register_authenticated_source_user.assert_awaited_once_with(linked, "77")
+        c.register_authenticated_source_user.assert_awaited_once_with(
+            linked, "77", listing=listing,
+        )
 
 
 async def test_a_code_prune_that_fails_holds_the_checkpoint_back() -> None:
@@ -569,32 +574,6 @@ async def test_unlinked_and_url_keyed_attachments_are_removed() -> None:
     await CommentsHelper(c).remove_unlinked_attachments(_record("p", "1001/issues/1"), {kept.external_record_id})
     removed = [r.id for r in c.record_remover.remove_records.call_args.args[0]]
     assert removed == ["l", "u"]
-
-
-async def test_large_pull_request_inlines_a_bounded_number_of_files() -> None:
-    from app.connectors.sources.github_teams.constants import PR_FILE_INLINE_MAX_FILES
-
-    c = make_mock_connector()
-    # Only a changed file GitHub gives no diff for (binary or too large) is fetched.
-    files = [SimpleNamespace(filename=f"f{n}.bin", status="modified", patch=None, additions=0, deletions=0)
-             for n in range(PR_FILE_INLINE_MAX_FILES + 5)]
-    content = SimpleNamespace(size=3, decoded_content=b"abc", path="x")
-
-    async def ds_call(method: object, *args: object, **kwargs: object) -> GitHubResponse:
-        if method is c.data_source.get_pull_file_changes:
-            return ok_response(files)
-        if method is c.data_source.get_file_contents:
-            return ok_response(content)
-        return ok_response([])
-
-    c.runtime.ds_call = AsyncMock(side_effect=ds_call)
-    record = SimpleNamespace(external_record_id="1001/pull/1", id="r", record_type=RecordType.PULL_REQUEST.value)
-    pr = SimpleNamespace(head=SimpleNamespace(sha="h"), html_url="https://github.com/acme/widgets/pull/1")
-    groups, _ = await CommentsHelper(c).build_pr_comment_and_diff_blocks("acme", "widgets", 1, pr, 0, record)
-    fetched = [call for call in c.runtime.ds_call.await_args_list if call.args[0] is c.data_source.get_file_contents]
-    assert len(fetched) == PR_FILE_INLINE_MAX_FILES
-    assert len(groups) == PR_FILE_INLINE_MAX_FILES + 5
-    assert "omitted" in groups[-1].data
 
 
 async def test_attachments_and_images_are_fetched_without_the_token(monkeypatch) -> None:

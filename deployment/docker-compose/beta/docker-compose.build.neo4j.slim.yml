@@ -23,6 +23,9 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL]
     image: pipeshub-ai:latest
     restart: always
+    # Indexing and durable agent runs drain on stop: the process monitor waits up
+    # to 40 s for them, then Node has up to 20 s (see docker-compose.yml).
+    stop_grace_period: 60s
     build:
       context: ../../../
       dockerfile: Dockerfile
@@ -549,6 +552,7 @@ services:
       - NEO4J_dbms_memory_heap_max__size=2G
       - NEO4J_dbms_cypher_min__replan__interval=30m
       - NEO4J_dbms_memory_pagecache_size=1G
+      - NEO4J_db_tx__log_rotation_retention__policy=2 files
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs

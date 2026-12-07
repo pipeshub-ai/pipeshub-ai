@@ -23,7 +23,16 @@ from typing import TYPE_CHECKING, Final, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 4
+REGISTRY_VERSION: Final = 5
+# An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
+# again for it so a record the gate refused before is taken back, with no change to the type's own routing.
+EXTENSION_ADDED_IN: Final = {
+    "markdown": 5,
+    # The line-based source types a repository reads as line spans: refused before, taken whole now.
+    **dict.fromkeys(("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"), 5),
+}
+TEXT_PLAIN_MIME: Final = "text/plain"
+LINE_SPAN_SERVICE_EXTENSION: Final = "code_lines"
 
 Tier = Literal["heavy", "light"]
 MimeRole = Literal["gate", "parse", "tier", "kind", "ext_hint", "code", "reconcile", "ooxml"]
@@ -110,6 +119,11 @@ class FileType:
     ext_wins: bool = False  # the extension decides over any mime, text/plain included
     odf_container: bool = False  # its encrypted form is a zip whose manifest lists encryption data
     blocks_like: str | None = None  # the extension its blocks are cited as (sheet rows, pages)
+    # The language a repository file with this extension is read as by line spans when no tree-sitter
+    # grammar exists for it: a CODE_FILE the code tools can open, with no symbols.
+    code_language: str | None = None
+    # A connector that decides by extension stores it as text/plain, whatever an OS mime table guesses.
+    plain_text: bool = False
     since: int = 1  # the REGISTRY_VERSION that made it indexable
     route_since: int = 1  # the REGISTRY_VERSION that gave its extension a dispatch branch
     # A FILE stored as text/plain is read as this type, not as text: what was read as text before
@@ -118,6 +132,12 @@ class FileType:
     # Checked for a password by its extension or mime wherever it is routed. Off for dotx/potx,
     # which are checked only when read as themselves, so a cell read as another type stays as it was.
     password_check_by_name: bool = True
+    # A chat message takes it as an attachment of up to this many bytes. The chat types not yet
+    # here (PDF, DOCX, XLSX, CSV, text, images) keep their own lists until they move.
+    chat_max_bytes: int | None = None
+    # A repository file of this type read as its own lines is packed by line in the vector store (``source_text``):
+    # data, where per-line points cost ~1 GB a repository. Prose-like markup keeps a point per line for exact lookups.
+    packs_source_lines: bool = False
 
     @property
     def indexable(self) -> bool:
@@ -136,6 +156,7 @@ _DOCM = "application/vnd.ms-word.document.macroEnabled.12"
 _XLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _OCTET = "application/octet-stream"
+_MIB = 1024 * 1024
 
 
 def _roles(*names: MimeRole) -> frozenset[MimeRole]:
@@ -289,6 +310,16 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
+def requeue_extensions_since(version: int) -> frozenset[str] | None:
+    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+
+    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
+    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
+    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
+        return None
+    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+
+
 def _offer(**kw: object) -> FileType:
     """An indexable type the extension filter offers."""
     return FileType(**{"ext_indexable": True, "filter": FilterRole.OFFER, "preview": True, **kw})  # type: ignore[arg-type]
@@ -320,12 +351,23 @@ def _new(**kw: object) -> FileType:
     })
 
 
-def _repo_text(key: str, mime: str | None = None) -> FileType:
-    """A repository source file read as text; only a repository's extension filter offers it."""
+def _repo_text(key: str, mime: str | None = None, *, code_language: str | None = None,
+               extensions: tuple[str, ...] | None = None, fmt: str = "txt", packs_source_lines: bool = False) -> FileType:
+    """A repository source file read as text; only a repository's extension filter offers it.
+
+    With *code_language*, a repository file is a CODE_FILE read as line spans (no grammar). Its parse
+    format stays text: another connector's file of that extension is still text, and a repository
+    file is sent to the parsing service under ``LINE_SPAN_SERVICE_EXTENSION``."""
     return FileType(
-        key=key, format="txt", extensions=(key,), mimes=(mime,) if mime else (),
-        repo_code=True, upload=mime is not None, filter=FilterRole.OFFER_REPOSITORY,
+        key=key, format=fmt, extensions=extensions or (key,),
+        mimes=(mime,) if mime else (), repo_code=True, upload=mime is not None, filter=FilterRole.OFFER_REPOSITORY,
+        plain_text=True, code_language=code_language, packs_source_lines=packs_source_lines,
     )
+
+
+def _plain(key: str, extensions: tuple[str, ...] | None = None) -> FileType:
+    """Text a connector deciding by extension stores as text/plain; nothing else about its reading changes."""
+    return FileType(key=key, extensions=extensions or (key,), plain_text=True)
 
 
 def _exclude(key: str, mime: str | None = None, *, alias: str | None = None,
@@ -371,13 +413,13 @@ FILE_TYPES: tuple[FileType, ...] = (
     _offer(key="pptx", format="pptx", extensions=("pptx",), mimes=(_PPTX, f"{_PPTX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="docling_docx",
            mime_kind="docling_docx", route=Route.PPTX, ooxml_container=True, docling_name_ext=".pptx",
-           legacy_parser=True, file_mime_map=True, upload=True),
+           legacy_parser=True, file_mime_map=True, upload=True, chat_max_bytes=25 * _MIB),
     _offer(key="ppt", format="ppt", extensions=("ppt",),
            mimes=("application/vnd.ms-powerpoint", "application/x-mspowerpoint", "application/powerpoint",
                   "application/x-ppt", "zz-application/zz-winassoc-ppt"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="docling_docx",
            mime_kind="docling_docx", route=Route.PPT, libreoffice_from="ppt", docling_name_ext=".pptx",
-           legacy_parser=True, file_mime_map=True, upload=True),
+           legacy_parser=True, file_mime_map=True, upload=True, chat_max_bytes=25 * _MIB),
     _offer(key="xlsx", format="xlsx", extensions=("xlsx",), mimes=(_XLSX, f"{_XLSX}+xml"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", kind="excel_load",
            mime_kind="excel_load", route=Route.XLSX, reconcile=True, ooxml_container=True, legacy_parser=True,
@@ -402,7 +444,7 @@ FILE_TYPES: tuple[FileType, ...] = (
            mimes=("text/plain", "text/x-text", "text/txt", "application/text", "application/txt"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
            route=Route.TXT, reconcile=True, file_mime_map=True, upload=True),
-    _offer(key="md", format="md", extensions=("md",),
+    _offer(key="md", format="md", extensions=("md", "markdown"),
            mimes=("text/markdown", "text/x-markdown", "text/x-md", "application/markdown",
                   "application/x-markdown"),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
@@ -455,6 +497,10 @@ FILE_TYPES: tuple[FileType, ...] = (
     # The tree-sitter parser's own key in the in-process parser set, not an extension.
     FileType(key="code", extensions=("code",), filter=FilterRole.OFFER_LEGACY, preview=True,
              legacy_parser=True, internal=True),
+    # The extension a repository source with no grammar is sent to the parsing service under, so the
+    # code parser reads it: an extension of its own would also decide other connectors' files.
+    FileType(key=LINE_SPAN_SERVICE_EXTENSION, format="code", extensions=(LINE_SPAN_SERVICE_EXTENSION,),
+             internal=True),
     _code("py", ("text/x-python", "text/x-python-script", "text/x-script.python")),
     _code("js", ("application/javascript", "text/javascript"), extensions=("js", "jsx", "mjs", "cjs")),
     _code("ts", ("application/typescript",), extensions=("ts", "tsx")),
@@ -485,11 +531,11 @@ FILE_TYPES: tuple[FileType, ...] = (
              filter=FilterRole.OFFER_LEGACY, preview=True, internal=True),
     _offer(key="json", format="json", extensions=("json",), mimes=("application/json",),
            mime_indexable=True, tier="light", mime_tier="light", kind="text", mime_kind="text",
-           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True),
+           route=Route.JSON, legacy_parser=True, file_mime_map=True, upload=True, packs_source_lines=True),
     _offer(key="yaml", format="yaml", extensions=("yaml", "yml"),
            mimes=("application/yaml", "application/x-yaml", "text/yaml"), mime_indexable=True,
            tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.YAML,
-           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml"),
+           legacy_parser=True, file_mime_map=True, upload=True, upload_mime="application/x-yaml", packs_source_lines=True),
     _new(key="msg", format="msg", extensions=("msg",), mimes=("application/vnd.ms-outlook",),
          tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.MSG,
          blocks_like="html"),
@@ -567,10 +613,22 @@ FILE_TYPES: tuple[FileType, ...] = (
     _exclude("ogg", "application/ogg"),
     # Repository sources read as text; offered by the repository extension filter only.
     *(_repo_text(k) for k in ("vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs",
-                              "zsh", "fish", "ps1", "scss", "sass", "less", "proto", "graphql", "gql",
-                              "tf", "tfvars")),
-    _repo_text("css", "text/css"),
+                              "zsh", "fish", "ps1", "scss", "sass", "less")),
+    _repo_text("proto", code_language="protobuf"),
+    *(_repo_text(k) for k in ("graphql", "gql", "tf", "tfvars")),
+    _repo_text("css", "text/css", packs_source_lines=True),
     _repo_text("sql", "application/sql"),
+    # Source with no tree-sitter grammar: a CODE_FILE read as line spans.
+    _repo_text("objc", code_language="objective-c", extensions=("m",)),
+    _repo_text("objcpp", code_language="objective-cpp", extensions=("mm",)),
+    _repo_text("gn", code_language="gn", extensions=("gn", "gni")),
+    _repo_text("mojom", code_language="mojom", extensions=("mojom", "test-mojom")),
+    _repo_text("idl", code_language="idl", extensions=("idl", "webidl")),
+    _repo_text("pdl", code_language="pdl"),
+    _repo_text("grdp", code_language="grdp"),
+    # Text the OS mime table guesses a type for that no reader takes.
+    *(_plain(k) for k in ("toml", "patch", "diff", "grd", "bat", "rst", "info", "nc", "webmanifest",
+                          "fbs", "dot", "tpl")),
     # PipesHub's own types: connectors write these mimes, no file carries them.
     _internal("gmail", "text/gmail_content", "application/vnd.google-apps.gmail", format="html",
               mime_indexable=True, mime_tier="light", route=Route.GMAIL),
@@ -612,7 +670,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("ods", "application/vnd.oasis.opendocument.spreadsheet"),
     _stored("odp", "application/vnd.oasis.opendocument.presentation"),
     FileType(key="xml", extensions=("xml",), mimes=("application/xml",), file_mime_map=True, upload=True,
-             upload_mime="text/xml"),
+             upload_mime="text/xml", plain_text=True),
     _stored("appmdx", alias="application/mdx"),
     _stored("zst", "application/zstd"),
     _stored("cab", "application/vnd.ms-cab-compressed"),
@@ -714,6 +772,20 @@ def by_mime(mime_type: str | None) -> FileType | None:
     return _BY_MIME.get(normalize_mime(mime_type))
 
 
+def mime_for_extension(extension: str | None) -> str | None:
+    """The mime a connector that files by extension stores for it, or None when the registry has no say.
+
+    Only text and source the registry maps to one reader are text/plain, whatever an OS mime table
+    guesses for them. Every other extension keeps the connector's own rule: a type that owns a mime
+    may share its extension with a file of another reader (.pot, .dat, .gdoc), and a changed mime
+    spelling would send the record to the indexer again.
+    """
+    ft = by_extension(extension)
+    if ft is not None and not ft.internal and (ft.plain_text or ft.code_language):
+        return TEXT_PLAIN_MIME
+    return None
+
+
 def mime_roles(mime: str) -> frozenset[MimeRole]:
     return _MIME_ROLES.get(mime, frozenset())
 
@@ -792,6 +864,9 @@ GATE_EXTENSIONS: Final = tuple(sorted(_extensions(ft for ft in FILE_TYPES if ft.
 
 REPO_CODE_EXTENSIONS: Final = frozenset(_extensions(ft for ft in FILE_TYPES if ft.repo_code))
 GRAMMAR_EXTENSIONS: Final = frozenset(_extensions(ft for ft in FILE_TYPES if ft.grammar))
+CODE_LANGUAGE_BY_EXTENSION: Final = {
+    ext: ft.code_language for ft in FILE_TYPES if ft.code_language for ext in ft.extensions
+}
 CODE_MIMES: Final = frozenset(m for m, _ in _spellings("code"))
 
 EXCLUDE_ONLY_EXTENSIONS: Final = tuple(
@@ -894,12 +969,18 @@ _MAIN_CHAIN_EXTENSIONS: Final = {
 }
 
 
+# The table mimes a source can put on a log or config file (Jira keeps the uploader's label).
+_TABULAR_TEXT_MIMES: Final = frozenset(m for ft in FILE_TYPES if ft.route in (Route.CSV, Route.TSV) for m in ft.mimes)
+
+
 def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool = False) -> bool:
     """Whether a type the extension decides is read as itself rather than as its stored mime.
 
     Only where the dispatch read nothing before: a mime it had a branch for keeps that branch
     (a .log stored as application/json stays JSON), except text/plain for the packages whose raw
-    bytes were read as text. A CODE_FILE was judged on its extension and refused, so it is free.
+    bytes were read as text, and a table mime on a .log or .cfg: read as a table, every blank line
+    of a log opened a new table with its own model calls. A CODE_FILE was judged on its extension
+    and refused, so it is free.
     """
     if is_code_file_record or not isinstance(mime_type, str):
         return True
@@ -907,6 +988,8 @@ def _new_type_wins(ft: FileType, mime_type: object, *, is_code_file_record: bool
         return False
     if mime_type == "text/plain":
         return ft.wins_over_text_plain
+    if ft.route is Route.PLAIN_TEXT and mime_type in _TABULAR_TEXT_MIMES:
+        return True
     return mime_type not in _MAIN_CHAIN_MIMES
 
 
@@ -1485,12 +1568,35 @@ def node_indexable_extensions() -> tuple[str, ...]:
     )))
 
 
+def chat_attachment_types() -> tuple[FileType, ...]:
+    """The types a chat message takes through this registry (``chat_max_bytes``), in registry order."""
+    return tuple(ft for ft in FILE_TYPES if ft.chat_max_bytes and not ft.internal)
+
+
+def chat_attachment_max_bytes() -> dict[str, int]:
+    """Each mime spelling of a registry chat type, lower case, to that type's byte cap."""
+    return {mime.lower(): ft.chat_max_bytes for ft in chat_attachment_types() for mime in ft.mimes if ft.chat_max_bytes}
+
+
 # --------------------------------------------------------------------------- Node emit
 
 NODE_GENERATED_PATH: Final = (
     Path(__file__).resolve().parents[3]
     / "nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts"
 )
+
+
+def node_chat_tables() -> dict[str, dict[str, object]]:
+    """Node's chat-attachment tables: each mime spelling to its type's canonical mime, each extension to it, and each
+    canonical mime to its byte cap."""
+    types = chat_attachment_types()
+    return {
+        "CHAT_ATTACHMENT_MIME_TO_CANONICAL": {
+            mime.lower(): ft.mimes[0] for ft in types for mime in ft.mimes
+        },
+        "CHAT_ATTACHMENT_EXTENSION_TO_MIME": {ext: ft.mimes[0] for ft in types for ext in ft.extensions},
+        "CHAT_ATTACHMENT_MAX_BYTES": {ft.mimes[0]: ft.chat_max_bytes for ft in types},
+    }
 
 
 def node_tables() -> dict[str, object]:
@@ -1502,6 +1608,7 @@ def _node_tables(upload: dict[str, str], indexable: tuple[str, ...]) -> dict[str
         "REGISTRY_VERSION": REGISTRY_VERSION,
         "UPLOAD_EXTENSION_TO_MIME": upload,
         "INDEXABLE_EXTENSIONS": list(indexable),
+        **node_chat_tables(),
     }
 
 
@@ -1514,12 +1621,13 @@ def _ts_key(key: str) -> str:
     return key if re.fullmatch(r"[A-Za-z_$][\w$]*", key) else f"'{key}'"
 
 
-def _ts_property(key: str, value: str) -> str:
+def _ts_property(key: str, value: str | int) -> str:
     """One property as prettier (printWidth 80) lays it out: a long one breaks after a key of 5+."""
-    line = f"  {key}: '{value}',"
-    if len(line) <= 80 or len(key) < 5:
+    literal = str(value) if isinstance(value, int) else f"'{value}'"
+    line = f"  {key}: {literal},"
+    if len(line) <= 80 or len(key) < 5 or isinstance(value, int):
         return line
-    return f"  {key}:\n    '{value}',"
+    return f"  {key}:\n    {literal},"
 
 
 def render_node() -> str:
@@ -1539,11 +1647,32 @@ def render_node() -> str:
         *(f"  '{ext}'," for ext in indexable),
         "];",
         "",
+        *_ts_chat_tables(),
         "export const CONTENT_SHA256 =",
         f"  '{content_sha256(tables)}';",
         "",
     ]
     return "\n".join(lines)
+
+
+def _ts_chat_tables() -> list[str]:
+    chat = node_chat_tables()
+    lines = ["// Chat attachments: the types a chat message takes through this registry (`chat_max_bytes`)."]
+    for name, value_type in (
+        ("CHAT_ATTACHMENT_MIME_TO_CANONICAL", "string"),
+        ("CHAT_ATTACHMENT_EXTENSION_TO_MIME", "string"),
+        ("CHAT_ATTACHMENT_MAX_BYTES", "number"),
+    ):
+        declaration = f"export const {name}: Readonly<Record<string, {value_type}>> = {{"
+        if len(declaration) > 80:
+            declaration = f"export const {name}: Readonly<\n  Record<string, {value_type}>\n> = {{"
+        lines += [
+            declaration,
+            *(_ts_property(_ts_key(key), value) for key, value in chat[name].items()),  # type: ignore[arg-type]
+            "};",
+            "",
+        ]
+    return lines
 
 
 def _main(argv: list[str]) -> int:

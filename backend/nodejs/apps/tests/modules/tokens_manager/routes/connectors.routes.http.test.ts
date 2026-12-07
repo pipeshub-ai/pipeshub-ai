@@ -62,6 +62,33 @@ describe('Connector routes over HTTP', () => {
       })
     }
 
+    // A-11: a 2xx without a usable body is relayed, not turned into "not found".
+    it('relays an empty 204 from the connector service as 204', async () => {
+      h.backend.on('POST', '/api/v1/connectors/vector-store/cleanup', { status: 204, raw: '' })
+
+      const r = await call(h, 'POST', '/vector-store/cleanup', sessionToken(h, admin))
+
+      expect(r.status).to.equal(204)
+      expect(r.body).to.deep.equal({})
+    })
+
+    it('relays a JSON `false` from the connector service as 200 false', async () => {
+      h.backend.on('POST', '/api/v1/connectors/vector-store/cleanup', { status: 200, body: false })
+
+      const r = await call(h, 'POST', '/vector-store/cleanup', sessionToken(h, admin))
+
+      expect(r.status).to.equal(200)
+      expect(r.body).to.equal(false)
+    })
+
+    it('still answers 404 for a 200 whose JSON is null', async () => {
+      h.backend.on('POST', '/api/v1/connectors/vector-store/cleanup', { status: 200, body: null })
+
+      const r = await call(h, 'POST', '/vector-store/cleanup', sessionToken(h, admin))
+
+      expect(r.status).to.equal(404)
+    })
+
     it('refuses an admin OAuth app token that lacks the connector:sync scope', async () => {
       const r = await call(h, 'POST', '/vector-store/cleanup', oauthToken(h, admin, 'connector:read'))
 
@@ -160,6 +187,36 @@ describe('Connector routes over HTTP', () => {
 
       expect(r.status).to.equal(503)
       expect(errorMessage(r)).to.equal(SERVICE_UNAVAILABLE_MESSAGE)
+    })
+  })
+
+  describe('GET /:connectorId/deletion', () => {
+    const PATH = `/api/v1/connectors/${CONNECTOR_ID}/deletion`
+
+    it('forwards the call with the caller\'s own token and returns the progress as it comes', async () => {
+      const progress = { connectorId: CONNECTOR_ID, status: 'DELETING', startedAt: 1, recordsLeft: 40, retry: null }
+      h.backend.on('GET', PATH, { status: 200, body: progress })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, admin))
+
+      expect(r.status).to.equal(200)
+      expect(r.body).to.deep.equal(progress)
+      expect(single(h.backend.callsTo('GET', PATH)).headers.authorization).to.match(/^Bearer /)
+    })
+
+    it('passes on the 404 of a connector that is gone', async () => {
+      h.backend.on('GET', PATH, { status: 404, body: { detail: 'This connector was removed, or you no longer have access.' } })
+
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`, sessionToken(h, member))
+
+      expect(r.status).to.equal(404)
+    })
+
+    it('rejects a request with no token without asking the connector service', async () => {
+      const r = await call(h, 'GET', `/${CONNECTOR_ID}/deletion`)
+
+      expect(r.status).to.equal(401)
+      expect(h.backend.calls).to.have.length(0)
     })
   })
 
@@ -457,6 +514,55 @@ describe('Connector routes over HTTP', () => {
       expect(forwarded.query.get('limit')).to.equal('50')
     })
 
+    it('forwards saved values to look up as repeated ids, one or many', async () => {
+      h.backend.on('GET', `/api/v1/connectors/${CONNECTOR_ID}/filters/folders/options`, {
+        status: 200,
+        body: { options: [], missing: ['9'] },
+      })
+
+      const one = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?ids=101`, sessionToken(h, member))
+      const many = await call(
+        h,
+        'GET',
+        `/${CONNECTOR_ID}/filters/folders/options?ids=101&ids=a%40b.test&ids=`,
+        sessionToken(h, member),
+      )
+
+      expect([one.status, many.status]).to.deep.equal([200, 200])
+      const [first, second] = h.backend.calls
+      expect(first.query.getAll('ids')).to.deep.equal(['101'])
+      expect(second.query.getAll('ids')).to.deep.equal(['101', 'a@b.test'])
+    })
+
+    // Express's query parser gives an object keyed by index, not an array, for more than 20 values of one key.
+    for (const form of ['repeated', 'bracketed']) {
+      for (const n of [20, 21, 100]) {
+        it(`forwards ${n} ${form} ids in order (the documented limit is 100)`, async () => {
+          h.backend.on('GET', `/api/v1/connectors/${CONNECTOR_ID}/filters/folders/options`, {
+            status: 200,
+            body: { options: [], missing: [] },
+          })
+          const key = form === 'bracketed' ? 'ids%5B%5D' : 'ids'
+          const sent = Array.from({ length: n }, (_, i) => String(1000 + i))
+          const q = sent.map((id) => `${key}=${id}`).join('&')
+
+          const r = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?${q}`, sessionToken(h, member))
+
+          expect(r.status, JSON.stringify(r.body)).to.equal(200)
+          expect(single(h.backend.calls).query.getAll('ids')).to.deep.equal(sent)
+        })
+      }
+    }
+
+    it('refuses more than 100 ids, or ids keyed by anything but an index, and forwards nothing', async () => {
+      const tooMany = Array.from({ length: 101 }, (_, i) => `ids=${i + 1}`).join('&')
+      const over = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?${tooMany}`, sessionToken(h, member))
+      const named = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?ids%5Ba%5D=1`, sessionToken(h, member))
+
+      expect([over.status, named.status]).to.deep.equal([400, 400])
+      expect(h.backend.calls).to.have.length(0)
+    })
+
     it('refuses a page size above 100, which the connector service would not accept, with a clear message', async () => {
       const r = await call(h, 'GET', `/${CONNECTOR_ID}/filters/folders/options?limit=150`, sessionToken(h, member))
 
@@ -487,18 +593,38 @@ describe('Connector routes over HTTP', () => {
 
       const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1&baseUrl=https%3A%2F%2Fapp.acme.test', sessionToken(h, member))
 
-      expect(r.status).to.equal(200)
+      expect(r.status).to.equal(400)
       expect(r.body).to.deep.equal({
         redirectUrl: 'https://app.acme.test/connectors/done',
         success: false,
         error: 'invalid_state',
         errorMessage: 'The sign-in link expired. Start connecting again.',
+        message: 'The sign-in link expired. Start connecting again.',
       })
       const forwarded = single(h.backend.calls)
       expect(forwarded.query.get('code')).to.equal('c1')
       expect(forwarded.query.get('state')).to.equal('s1')
       expect(forwarded.query.get('base_url')).to.equal('https://app.acme.test')
     })
+
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503]] as const) {
+      it(`answers ${status}, not 200, when the connector service reports ${error}`, async () => {
+        h.backend.on('GET', '/api/v1/connectors/oauth/callback', {
+          status: 200,
+          body: {
+            redirect_url: 'https://app.acme.test/connectors/oauth/callback?oauth_error=' + error,
+            success: false,
+            error,
+            error_message: 'The sign-in could not be completed.',
+          },
+        })
+
+        const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1', sessionToken(h, member))
+
+        expect(r.status).to.equal(status)
+        expect(r.body).to.include({ success: false, error, message: 'The sign-in could not be completed.' })
+      })
+    }
 
     it('marks a successful sign-in', async () => {
       h.backend.on('GET', '/api/v1/connectors/oauth/callback', {

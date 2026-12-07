@@ -28,6 +28,8 @@ import {
   useFormValidation,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from '../api';
 import { ServiceAccountsApi } from '../../../service-accounts/api';
 import type {
@@ -36,7 +38,7 @@ import type {
 } from '../types';
 import {
   isValidHttpUrl,
-  isValidOAuthRedirectUri,
+  redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
@@ -291,9 +293,9 @@ export function CreateOAuthApplicationPanel({
       try {
         const data = await Oauth2Api.getScopes();
         if (!cancelled) applyLoadedScopes(data.scopes ?? {});
-      } catch {
+      } catch (err: unknown) {
         if (!cancelled) {
-          setScopesError(t('workspace.oauth2.create.scopesLoadError'));
+          setScopesError(loadFailureText(t('workspace.oauth2.create.scopesLoadError'), err));
         }
       } finally {
         if (!cancelled) setScopesLoading(false);
@@ -324,6 +326,7 @@ export function CreateOAuthApplicationPanel({
           duration: 2500,
         });
       } catch {
+        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
         addToast({
           variant: 'error',
           title: t('workspace.oauth2.manageApplication.copyErrorTitle'),
@@ -378,9 +381,7 @@ export function CreateOAuthApplicationPanel({
       ? undefined
       : cleanRedirectUris.length === 0
         ? t('workspace.oauth2.create.errorRedirectRequired')
-        : cleanRedirectUris.some((u) => !isValidOAuthRedirectUri(u))
-          ? t('workspace.oauth2.create.errorRedirectInvalid')
-          : undefined,
+        : redirectUriProblemMessage(cleanRedirectUris, t),
     serviceAccount:
       grantTypes.has('client_credentials') && !serviceAccountId
         ? t('workspace.oauth2.create.errorServiceAccountRequired')
@@ -427,12 +428,12 @@ export function CreateOAuthApplicationPanel({
             .filter((a) => !a.isDisabled)
             .map((a) => ({ id: a.id, fullName: a.fullName, email: a.email }))
         );
-      } catch {
+      } catch (err: unknown) {
         if (cancelled) return;
         // The list is left null, so "we could not ask" stays distinct from
         // "there are none" — only one of those means go and make one.
         setServiceAccountsError(
-          t('workspace.oauth2.create.serviceAccountLoadError')
+          loadFailureText(t('workspace.oauth2.create.serviceAccountLoadError'), err)
         );
       }
     })();
@@ -527,12 +528,8 @@ export function CreateOAuthApplicationPanel({
             : null,
       });
       onCreated?.();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.oauth2.create.errorCreateTitle'),
-        duration: 5000,
-      });
+    } catch (err: unknown) {
+      toastApiFailure(err, t('workspace.oauth2.create.errorCreateTitle'));
     } finally {
       setIsCreating(false);
     }
@@ -1176,8 +1173,8 @@ export function CreateOAuthApplicationPanel({
                       setScopesLoading(true);
                       void Oauth2Api.getScopes()
                         .then((data) => applyLoadedScopes(data.scopes ?? {}))
-                        .catch(() =>
-                          setScopesError(t('workspace.oauth2.create.scopesLoadError'))
+                        .catch((err: unknown) =>
+                          setScopesError(loadFailureText(t('workspace.oauth2.create.scopesLoadError'), err))
                         )
                         .finally(() => setScopesLoading(false));
                     }}

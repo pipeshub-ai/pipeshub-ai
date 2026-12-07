@@ -34,6 +34,7 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.modules.parsers.worker_deaths import is_retrying_death
 from app.services.base_client import ServiceCallError
+from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.parsing.interface import ParseErrorCode
 from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
@@ -94,6 +95,7 @@ ENRICHMENT_STOPPED_CONNECTOR_REMOVED = (
     "finished adding extra details such as its topics and categories."
 )
 FOLDER_NOTHING_TO_INDEX = "Folders have no content of their own to index."
+FIELDS_ONLY_NOTHING_TO_INDEX = "Releases and iterations are found by their fields; they have no content of their own to index."
 ENRICHMENT_FAILED = (
     "This file is searchable, but PipesHub couldn't add extra details such as its "
     "topics and categories. Try Reindex to add them."
@@ -229,6 +231,27 @@ PDF_PAGE_LIMIT_NOTE = (
 # The record field for a note on how a record was indexed (shown on a COMPLETED record), kept apart
 # from `reason`, which says why a record or one of its stages was not done.
 INDEXING_NOTE_FIELD = "indexingNote"
+
+
+_UNREADABLE_PAGES_SUFFIX = "could not be fully read and may be missing from search and chat."
+
+
+def unreadable_pages_note(pages: list[int]) -> str:
+    """The note on a record whose OCR read some pages only in part or not at all, naming them as ranges (``1, 3–5``)."""
+    numbers = sorted(set(pages))
+    runs: list[list[int]] = []
+    for number in numbers:
+        if runs and number == runs[-1][-1] + 1:
+            runs[-1].append(number)
+        else:
+            runs.append([number])
+    named = ", ".join(str(run[0]) if len(run) == 1 else f"{run[0]}–{run[-1]}" for run in runs)
+    label = "page" if len(numbers) == 1 else "pages"
+    return f"Text on {label} {named} {_UNREADABLE_PAGES_SUFFIX}"
+
+
+def is_unreadable_pages_note(value: object) -> bool:
+    return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
 
 def partly_indexed_text() -> str:
@@ -413,6 +436,11 @@ def _ai_messages(model: str) -> dict[str, str]:
             f"The {model}'s provider account is out of credit, so this file wasn't indexed. "
             "An admin can add credit with the provider or choose another model in "
             "Workspace → AI Models, then Reindex the file."
+        ),
+        "budget_exceeded": (
+            f"The {model}'s usage limit has been reached, so this file wasn't indexed. It is tried "
+            "again on its own; an admin can raise the limit or choose another model in "
+            "Workspace → AI Models."
         ),
         "auth_error": (
             f"The {model} rejected PipesHub's API key, so this file wasn't indexed. An "
@@ -607,6 +635,10 @@ def _provider_code(chain: list[BaseException]) -> str:
     chars") that read as status codes, and their status codes are ours.
     """
     theirs = [e for e in chain if not _ours(e)]
+    # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
+    # by gateway version), before any status advice that would blame the file or the settings.
+    if chain and is_budget_refusal(chain[0]):
+        return "budget_exceeded"
     for e in theirs:
         # Bedrock documents NotAuthorized, a missing permission, as HTTP 400,
         # which would otherwise read as a request the model could not process.

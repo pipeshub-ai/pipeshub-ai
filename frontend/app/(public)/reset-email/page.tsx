@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
 import { useAuthStore } from '@/config';
 import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
-import { getUserAccountApiErrorMessage } from '@/lib/api/user-account-api-error';
+import { getUserAccountServerReason } from '@/lib/api/user-account-api-error';
 import AuthHero from '../components/auth-hero';
 import FormPanel from '../components/form-panel';
 import { AuthApi } from '../api';
@@ -53,8 +53,8 @@ function ResetEmailContent() {
         router.replace(buildLoginWithVerifyParams('success'));
       })
       .catch((err: unknown) => {
-        const msg = getUserAccountApiErrorMessage(err);
-        router.replace(buildLoginWithVerifyParams('error', msg));
+        // Only the server's own reason: without one the login page says it in the reader's language.
+        router.replace(buildLoginWithVerifyParams('error', getUserAccountServerReason(err)));
       });
   }, [isHydrated, urlReady, token, router]);
 
