@@ -154,6 +154,23 @@ describe('PUT /ai-mode: the change stream', function () {
     expect(r.text).to.not.contain('sk-mk-cloud-secret')
   })
 
+  it('GET /ai-mode names the document it read with the digest a preview and the job use', async () => {
+    const read = async () => {
+      const r = await call(s, 'GET', '/ai-mode')
+      expect(r.status, r.text).to.equal(200)
+      return r.json
+    }
+    const before = await read()
+    const p = await preview('cpu')
+    expect(before.docDigest).to.equal(p.docDigest)
+    expect(before.docDigest).to.equal(docDigest(kv.values.get(configPaths.aiModels)))
+    const done = sseEvents((await put('cpu', p.diffHash)).text).at(-1)!
+    const after = await read()
+    expect(after.stored.mode).to.equal('cpu')
+    expect(after.docDigest).to.equal(done.data.docDigest)
+    expect(after.docDigest).to.not.equal(before.docDigest)
+  })
+
   it('answers a repeat of the stored mode with one done{changed:false}, whatever the hash, and writes nothing', async () => {
     const p = await preview('cpu')
     await put('cpu', p.diffHash)

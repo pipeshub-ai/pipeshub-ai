@@ -240,7 +240,9 @@ export const getAiMode =
   async (_req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
       const floor = floorOf(env);
-      const doc = await new AiModelsConfigRepository(store).read();
+      const { config: doc, digest } = await new AiModelsConfigRepository(
+        store,
+      ).readWithDigest();
       const stored = storedAiMode(doc);
       // A stored mode this version cannot read is reported as unknown (an extensible `source`), never as cloud.
       const unreadable = stored ? null : unreadableStoredMode(doc);
@@ -282,6 +284,8 @@ export const getAiMode =
         custom:
           Object.keys(stored?.overrides ?? {}).length > 0 ||
           (isPrivateMode(current.mode) && hasNonLocalSelection(doc)),
+        // The same name a preview gives the document, so a client can tell two reads saw one document.
+        docDigest: digest,
       });
     } catch (error) {
       next(error);
