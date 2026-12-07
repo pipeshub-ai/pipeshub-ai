@@ -713,6 +713,11 @@ export interface RedactOptions<M> {
   checkFailed?: boolean;
   /** Show no record's name on a card (model history): every option keeps its neutral name. */
   noNames?: boolean;
+  /**
+   * Only each reader's own options of every card and block of answer choices (and the owner's reply to a card of
+   * records): for rows whose text another rule decided, which still must not show an option the reader cannot open.
+   */
+  cardsOnly?: boolean;
 }
 
 // A classified failure is stored as the turn's answer with type `error`, and still carries what it said.
@@ -805,9 +810,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     isOthers(m) && opts.citationsDecided?.(m) === true;
   // The user's own files and filters (the question's, and a card reply's) are used by the turn's
   // answer too; a stopped answer stores none.
-  const checked = messages.filter(
-    (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
-  );
+  const checked =
+    opts.cardsOnly === true
+      ? []
+      : messages.filter(
+          (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
+        );
   // Card options that name a record, on any row: each reader sees only the ones they can read.
   const cardRecordIds = [
     ...messages.flatMap(cardOptionRecordIds),
@@ -1089,6 +1097,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const m: M = isOthers(stored)
       ? withoutAnswerChoices(cards)
       : withReadableAnswerChoices(cards, cardOk);
+    if (opts.cardsOnly === true) {
+      if (isOthers(m) || m.messageType !== 'user_query') return m;
+      const reply = readableCardReply(messages, i, cardOk);
+      return reply === undefined || reply.content === m.content
+        ? m
+        : { ...m, content: reply.content };
+    }
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
       if (v !== null) return hiddenFor(m, v);

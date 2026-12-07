@@ -6032,6 +6032,23 @@ export async function readerView<M extends object>(
       viewed[i] = out[n];
     });
   }
+  // A row whose text its label decides still shows each reader only the card and answer-choice options they can open,
+  // and someone else's answer no block: read over the whole page, so a reply finds the card it answers.
+  if (through.length < rows.length) {
+    const present = rows
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => !isAbsentFor(m as unknown as ReaderRow));
+    const carded = (await redactMessagesFor(
+      appConfig as AppConfig,
+      viewer,
+      present.map(({ m }) => m) as unknown as ViewerMessage[],
+      (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
+      { known, cardsOnly: true },
+    )) as unknown as M[];
+    present.forEach(({ i }, n) => {
+      viewed[i] ??= carded[n];
+    });
+  }
   const replies = await replyVerdicts(viewer, session, asRows, verdicts, {
     ...opts,
     known,
