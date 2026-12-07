@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import * as userAdminService from '../../../src/modules/user_management/services/user-admin.service'
@@ -329,6 +330,8 @@ describe('PUT /ai-mode: the change stream', function () {
   })
 
   it('a client that leaves while the settings are first read stops the job before anything is saved', async () => {
+    // The handler is called directly, so the response's close is emitted while the first read is held, and the
+    // assertions run after the handler has returned.
     const p = await preview('cpu')
     const before = kv.values.get(configPaths.aiModels)
     const realGet = kv.get.bind(kv)
@@ -336,31 +339,41 @@ describe('PUT /ai-mode: the change stream', function () {
     const started = new Promise<void>((resolve) => (reading = resolve))
     let release!: () => void
     const held = new Promise<void>((resolve) => (release = resolve))
+    let first = true
     sinon.stub(kv, 'get').callsFake(async (key: string) => {
-      if (key === configPaths.aiModels && reading) {
-        const first = reading
-        reading = undefined as never
-        first()
+      if (first) {
+        first = false
+        reading()
         await held
       }
       return realGet(key)
     })
-    const controller = new AbortController()
-    const sent = fetch(`${s.origin}/api/v1/configurationManager/ai-mode`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: p.diffHash }),
-      signal: controller.signal,
-    }).catch(() => undefined)
+    sinon.stub(health, 'healthCheckModel').resolves({ ok: true, message: 'healthy' } as never)
+    const res: any = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      setHeader: () => undefined,
+      flushHeaders: () => undefined,
+      write: () => true,
+      end: () => {
+        res.writableEnded = true
+      },
+    })
+    const save = sinon.stub().resolves(true)
+    const events = { start: sinon.stub().resolves(), publishEvent: sinon.stub().resolves(), stop: sinon.stub().resolves() }
+    const handler = updateAiMode(kv as never, save, events as never, buildConfig('http://127.0.0.1:1') as never)
+    const req: any = { user: { userId: ADMIN, orgId: 'o' }, headers: {}, body: { mode: 'cpu', overrides: {}, contractVersion: 1, confirmDiffHash: p.diffHash } }
+    const next = sinon.stub()
+    const done = runWithOrgContext(makeOrgContext({ orgId: 'o', userId: ADMIN, kind: 'user', source: 'jwt' }), () =>
+      handler(req, res, next as never),
+    )
     await started
-    controller.abort()
-    await sent
-    // Let the server see the socket close before the read returns.
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    res.emit('close')
     release()
-    await new Promise((resolve) => setTimeout(resolve, 800))
+    await done
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    expect(save.called).to.equal(false)
     expect(kv.values.get(configPaths.aiModels)).to.equal(before)
-    expect(published()).to.deep.equal([])
+    expect(events.publishEvent.called).to.equal(false)
   })
 
   describe('a save whose reply was lost', () => {
