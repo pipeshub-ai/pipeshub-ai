@@ -250,7 +250,9 @@ class Meter:
 
     def wrap_connector(self, connector: Any) -> None:  # noqa: ANN401
         for label, attr, method in self.PHASES:
-            obj = getattr(connector, attr)
+            obj = getattr(connector, attr, None)
+            if obj is None:  # a connector without this phase (e.g. no milestone sync yet)
+                continue
             if not getattr(getattr(obj, method), "_s1", False):
                 w = self._timed("phase_s", label, getattr(obj, method))
                 w._s1 = True
