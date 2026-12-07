@@ -669,8 +669,9 @@ class AnswerFinalizer:
         cpu = profile.private and profile.resolved is not None and profile.resolved.mode == "cpu"
         timed_out = model_failure_answer(error_code=error_code, cut_off_text=cut_off_text, cpu=cpu)
         error_code, user_message = timed_out or classify_error(error_msg)
-        if timed_out is None and error_code == "timeout":
-            # Something other than the model call timed out (a tool, an MCP server): no words that blame the model.
+        if timed_out is None and error_code == "timeout" and not error_msg.startswith(_MODEL_CALL_FAILED):
+            # Something other than the model call timed out (a tool, an MCP server): no words that blame the model. A
+            # model call's timeout of a type `model_call_failure_kind` does not know keeps the model's words.
             error_code, user_message = "unknown", _USER_MESSAGES["unknown"]
         answer, citations = user_message, []
         if error_code.startswith("answer_cut_off"):
@@ -722,6 +723,9 @@ class AnswerFinalizer:
             web_records=self._collector.web_records,
         )
 
+
+# How the agent kernel starts the error of a failed model call (`Agent.fail(..., error_detail=f"LLM call failed: {e}")`).
+_MODEL_CALL_FAILED = "LLM call failed:"
 
 __all__ = ["AnswerFinalizer"]
 

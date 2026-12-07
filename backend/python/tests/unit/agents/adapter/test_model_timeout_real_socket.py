@@ -356,3 +356,75 @@ async def test_every_saved_text_part_of_a_failed_answer_is_sanitized() -> None:
     )
     assert completion["errorCode"] == "answer_cut_off"
     assert "::download_conversation_task[" not in json.dumps(completion["parts"])
+
+
+def _sdk_failures() -> dict[str, list[tuple[str, BaseException]]]:
+    """A timeout or a failed connect as each model SDK this repo builds clients with raises it."""
+    import aiohttp
+    import anthropic
+    import botocore.exceptions as boto
+    import google.api_core.exceptions as google
+    import openai
+    import requests.exceptions as rq
+    import urllib3.exceptions as u3
+
+    request = httpx.Request("POST", "http://llm.internal/v1/chat/completions")
+    bedrock = "https://bedrock-runtime.us-east-1.amazonaws.com"
+    return {
+        "model_timeout": [
+            ("openai", openai.APITimeoutError(request=request)),
+            ("anthropic", anthropic.APITimeoutError(request=request)),
+            ("botocore (Bedrock)", boto.ReadTimeoutError(endpoint_url=bedrock)),
+            ("requests", rq.ReadTimeout("read timed out")),
+            ("urllib3", u3.ReadTimeoutError(None, "/model/invoke", "read timed out")),
+            ("google-api", google.DeadlineExceeded("deadline exceeded")),
+            ("aiohttp", aiohttp.ServerTimeoutError("timeout on reading data")),
+            ("httpx", httpx.ReadTimeout("x")),
+            ("asyncio / langchain stream chunk", TimeoutError()),
+        ],
+        "model_unreachable": [
+            ("botocore (Bedrock) connect timeout", boto.ConnectTimeoutError(endpoint_url=bedrock)),
+            ("botocore (Bedrock) endpoint", boto.EndpointConnectionError(endpoint_url=bedrock)),
+            ("requests", rq.ConnectTimeout("connect timed out")),
+            ("urllib3 connect timeout", u3.ConnectTimeoutError("connect timed out")),
+            ("urllib3 refused", u3.NewConnectionError(None, "Failed to establish a new connection")),
+            ("httpx", httpx.ConnectError("All connection attempts failed")),
+            ("socket", ConnectionRefusedError(111, "Connection refused")),
+        ],
+    }
+
+
+@pytest.mark.parametrize(("kind", "index"), [("model_timeout", i) for i in range(9)]
+                         + [("model_unreachable", i) for i in range(7)])
+def test_every_model_sdk_timeout_and_connect_failure_is_classified(kind: str, index: int) -> None:
+    name, exc = _sdk_failures()[kind][index]
+    assert model_call_failure_kind(exc) == kind, name
+    # Through the SDK wrapper the transport sees too.
+    assert model_call_failure_kind(_chained(RuntimeError("wrapped"), exc)) == kind, name
+
+
+async def test_a_bare_refused_connection_reaches_the_answer_as_unreachable() -> None:
+    """A model client that lets the socket's own `ConnectionRefusedError` through (no SDK type around it)."""
+    completion, _ = await _turn_with(_FailingModel([], lambda: ConnectionRefusedError(111, "Connection refused")), "cpu")
+    assert completion["errorCode"] == "model_unreachable"
+
+
+async def test_a_bedrock_read_timeout_reaches_the_answer_as_a_model_timeout() -> None:
+    import botocore.exceptions as boto
+
+    def timed_out() -> Exception:
+        return boto.ReadTimeoutError(endpoint_url="https://bedrock-runtime.us-east-1.amazonaws.com")
+
+    completion, _ = await _turn_with(_FailingModel([], timed_out), "cpu")
+    assert completion["errorCode"] == "model_timeout_cpu"
+
+
+async def test_a_model_call_timeout_of_an_unknown_type_keeps_the_model_words() -> None:
+    """A model SDK whose timeout type is not in the table still reads as the model's timeout (base behaviour), not the
+    generic failure a tool's timeout gets."""
+    context = _context(None)
+    completion = await AnswerFinalizer(context, CitationCollector(context)).run(
+        agent_success=False, agent_error="LLM call failed: LangChain transport error (stream): SomeSdkTimeout: timed out",
+        agent_error_code=None, event_sink=_Sink(), cut_off_answer="",
+    )
+    assert completion["errorCode"] == "timeout"

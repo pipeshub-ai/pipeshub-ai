@@ -408,8 +408,21 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
 MODEL_BUSY = "model_busy"
 MODEL_TIMEOUT = "model_timeout"
 MODEL_UNREACHABLE = "model_unreachable"
-# Connection failures before any answer: a refused port, an unknown host, a connect that never completed.
-_CONNECT_FAILURE_NAMES = frozenset({"ConnectError", "ConnectTimeout", "ClientConnectorError", "gaierror"})
+# Connection failures before any answer, by class name across the model SDKs (any class in the exception's MRO):
+# httpx, aiohttp, requests/urllib3 (and botocore, which subclasses them), a refused port, an unknown host.
+_CONNECT_FAILURE_NAMES = frozenset({
+    "ConnectError", "ConnectTimeout", "ClientConnectorError", "gaierror",
+    "ConnectTimeoutError", "NewConnectionError", "EndpointConnectionError",
+})
+# A model call that ran out of time, by class name: openai/anthropic `APITimeoutError`, requests/urllib3/botocore
+# read timeouts, google-api `DeadlineExceeded`, aiohttp `ServerTimeoutError`.
+_TIMEOUT_NAMES = frozenset({
+    "APITimeoutError", "ReadTimeout", "ReadTimeoutError", "DeadlineExceeded", "ServerTimeoutError",
+})
+
+
+def _named(link: BaseException, names: frozenset[str]) -> bool:
+    return any(cls.__name__ in names for cls in type(link).__mro__)
 
 
 def _answered_status(link: BaseException) -> int | None:
@@ -437,9 +450,9 @@ def model_call_failure_kind(exc: BaseException) -> str | None:
     if any(_answered_status(link) is not None for link in links):
         return None
     if any(isinstance(link, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionRefusedError))
-           or type(link).__name__ in _CONNECT_FAILURE_NAMES for link in links):
+           or _named(link, _CONNECT_FAILURE_NAMES) for link in links):
         return MODEL_UNREACHABLE
-    if any(isinstance(link, (TimeoutError, httpx.TimeoutException)) or type(link).__name__ == "APITimeoutError"
+    if any(isinstance(link, (TimeoutError, httpx.TimeoutException)) or _named(link, _TIMEOUT_NAMES)
            for link in links):
         return MODEL_TIMEOUT
     return None
