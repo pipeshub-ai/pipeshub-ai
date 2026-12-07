@@ -71,7 +71,10 @@ def test_the_cross_connector_grant_is_one_list_membership_per_test_never_a_patte
     listed = Neo4jProvider._kh_grants_cross(rule)
     assert listed.count("$kh_cross") == tests
     assert listed.count("EXISTS") == rule.count("EXISTS") and ":PERMISSION]" not in listed
-    assert len(listed) - len(rule) <= tests * len("( OR c.id IN $kh_cross)")
+    # Six of the tests are grant tests of the below-a-seed walk (the check's hop and the seed hop, over two grant tests each, and the walk's own seed test twice),
+    # written over the walk's own five-character node names (`kh_zc`, `kh_yc`, so that no name meets the statement's): four characters longer than `c` each.
+    walk_names = 6 * (len("kh_zc") - len("c"))
+    assert len(listed) - len(rule) <= tests * len("( OR c.id IN $kh_cross)") + walk_names
     probed = Neo4jProvider._kh_grants_by_probe(rule)
     assert probed.count(":PERMISSION]") == tests and probed.count("$kh_cross") == tests
 
@@ -134,3 +137,15 @@ def test_the_grantees_of_the_probe_are_the_grantees_of_the_grant_list() -> None:
         assert fragment.replace("{{", "{").replace("}}", "}") in grants, fragment
     # The source account's organization grants nothing in either.
     assert "(kh_src)-[:BELONGS_TO]" not in grants and "(kh_src)-[:BELONGS_TO]" not in grantees
+
+
+def test_the_below_a_seed_walk_binds_no_name_the_frontier_binds() -> None:
+    """The inline form of `_kh_v3_below_a_seed` is written inside the frontier's quantified pattern, which binds `fp` (and `kh_fs`): a walk that reused one of
+    those names would be constrained to the frontier's node and never climb. Written for the parent `fp` and for another name, the text differs by that
+    name alone."""
+    provider = Neo4jProvider.__new__(Neo4jProvider)
+    for state in (False, True):
+        for inline in (False, True):
+            as_fp = provider._kh_v3_below_a_seed("fp", state=state, inline=inline)
+            as_other = provider._kh_v3_below_a_seed("zzparent", state=state, inline=inline)
+            assert as_fp.replace("fp", "zzparent") == as_other, (state, inline)

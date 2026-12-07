@@ -519,6 +519,24 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(rows.map((r) => r.role)).to.deep.equal(['member', 'admin']);
     });
 
+    it('createMany refuses a batch holding a reserved address for a person, and writes none of it', async () => {
+      const org = await fx.newOrg();
+      const personEmail = email();
+      let err: unknown;
+      try {
+        await users.createMany(org, [
+          { email: svcEmail(org), isDeleted: false, hasLoggedIn: false, role: 'member' },
+          { email: personEmail, isDeleted: false, hasLoggedIn: false, role: 'member' },
+        ]);
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).to.equal(
+        'Only a service account can use an address at service.pipeshub.internal',
+      );
+      expect(await users.listByEmails(org, [personEmail])).to.deep.equal([]);
+    });
+
     it('restoreByEmails restores only removed accounts of that organisation', async () => {
       const [o1, o2] = [await fx.newOrg(), await fx.newOrg()];
       const gone = await person(o1);
@@ -1177,6 +1195,18 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.countActiveAdmins(await fx.newOrg())).to.equal(0);
     });
 
+    it('countLive counts accounts not removed, invited ones too, and service accounts only when asked', async () => {
+      const org = await fx.newOrg();
+      await person(org, { role: 'admin' });
+      await person(org, { hasLoggedIn: false });
+      const gone = await person(org);
+      await users.create(org, { email: svcEmail(org), kind: 'service', fullName: 's' });
+      await users.markDeleted(org, gone._id);
+      expect(await users.countLive(org, false)).to.equal(2);
+      expect(await users.countLive(org, true)).to.equal(3);
+      expect(await users.countLive(await fx.newOrg(), false)).to.equal(0);
+    });
+
     it('setRole changes the role of a not-removed account', async () => {
       const org = await fx.newOrg();
       const u = await person(org);
@@ -1587,6 +1617,16 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const again = email();
       await users.correctEmail(u._id, again);
       expect((await users.getLive(org, u._id))!.email).to.equal(again);
+    });
+
+    it('changeEmail with onlyLive leaves a removed account as it is', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const next = email();
+      expect((await users.changeEmail(u._id, next, { onlyLive: true }))!.email).to.equal(next);
+      await users.markDeleted(org, u._id);
+      expect(await users.changeEmail(u._id, email(), { onlyLive: true })).to.equal(null);
+      expect(await users.getAny(org, u._id)).to.include({ email: next, isDeleted: true });
     });
   });
 

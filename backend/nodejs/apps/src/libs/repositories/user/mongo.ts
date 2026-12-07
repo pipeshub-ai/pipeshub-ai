@@ -8,6 +8,10 @@ import { UserGroups } from '../../../modules/user_management/schema/userGroup.sc
 import { Org } from '../../../modules/user_management/schema/org.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+import {
+  assertReservedEmailDomainBelongsToServiceAccount,
+  assertServiceAccountRole,
+} from '../../../modules/user_management/constants/service-account.constants';
 import { asQueryFilter } from '../../utils/mongo-filter';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
@@ -774,6 +778,17 @@ export class MongoUserRepository implements UserRepository {
     return session ? query.session(session) : query;
   }
 
+  async countLive(
+    orgId: string,
+    withServiceAccounts: boolean,
+  ): Promise<number> {
+    return Users.countDocuments({
+      orgId,
+      isDeleted: { $ne: true },
+      ...(withServiceAccounts ? {} : NOT_A_SERVICE_ACCOUNT),
+    });
+  }
+
   async existsLiveEmail(email: string): Promise<boolean> {
     return !!(await Users.findOne({ email, isDeleted: false }));
   }
@@ -816,6 +831,21 @@ export class MongoUserRepository implements UserRepository {
     rows: UserFields[],
     tx?: Tx,
   ): Promise<UserDto[]> {
+    // Outside a transaction `create` saves each row on its own, so a row the
+    // schema hook refuses fails after the others are stored. PostgreSQL writes
+    // the batch in one transaction; checking every row first gives the same
+    // all-or-nothing answer.
+    for (const r of rows) {
+      const kind = typeof r.kind === 'string' ? r.kind : 'human';
+      assertServiceAccountRole(
+        kind,
+        typeof r.role === 'string' ? r.role : undefined,
+      );
+      assertReservedEmailDomainBelongsToServiceAccount(
+        kind,
+        typeof r.email === 'string' ? r.email.toLowerCase().trim() : undefined,
+      );
+    }
     const session = sessionOf(tx);
     const docs = rows.map((r) => ({ ...r, orgId }));
     try {
@@ -1158,9 +1188,13 @@ export class MongoUserRepository implements UserRepository {
     return result.modifiedCount;
   }
 
-  async changeEmail(id: string, email: string): Promise<UserDto | null> {
-    const row = await Users.findByIdAndUpdate(
-      id,
+  async changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null> {
+    const row = await Users.findOneAndUpdate(
+      { _id: id, ...(extra?.onlyLive ? { isDeleted: { $ne: true } } : {}) },
       { email },
       { returnDocument: 'after' },
     );

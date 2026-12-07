@@ -121,3 +121,41 @@ async def test_the_org_answer_is_cached_and_a_failed_read_is_not_a_deletion() ->
         await deleted_org.org_deleted(graph, ORG)
     graph.get_document = AsyncMock(return_value=None)
     assert await deleted_org.org_deleted(graph, ORG) is False
+
+
+class _KeyedRecords:
+    """Records read by the provider's ``get_documents_paginated`` (a filter, order by key, a skip or a cursor after a key); ``on_read`` runs after each read."""
+
+    def __init__(self, rows: dict[str, dict], on_read: object = None) -> None:
+        self.rows = rows
+        self.on_read = on_read
+        self.reads = 0
+
+    async def get_documents_paginated(self, collection, skip=0, limit=50, filters=None, sort_field=None, after_key=None, **_) -> list[dict]:
+        matching = [dict(r) for k, r in sorted(self.rows.items()) if all(r.get(f) == v for f, v in (filters or {}).items())]
+        if after_key is not None:
+            matching = [r for r in matching if r["_key"] > after_key]
+        else:
+            matching = matching[skip:]
+        page = matching[:limit]
+        if page:
+            self.reads += 1       # the reads that returned rows
+        if callable(self.on_read):
+            self.on_read(self)
+        return page
+
+    async def update_node(self, key, collection, updates) -> bool:
+        self.rows[key].update(updates)
+        return True
+
+
+async def test_a_record_deleted_mid_walk_does_not_make_the_walk_skip_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The walk reads by key: a record left behind (a run not stale yet) that is deleted after its page was read must not shift the rows after it."""
+    monkeypatch.setattr(deleted_org, "_PAGE", 2)
+    running = {"indexingStatus": ProgressStatus.IN_PROGRESS.value, "processingStartedAt": OLD}
+    rows = {k: _rec(k, **running) for k in "abcd"}
+    graph = _KeyedRecords(rows, on_read=lambda g: g.rows.pop("a", None) if g.reads == 1 else None)
+
+    settled = await deleted_org.settle_deleted_org_records(graph, ORG, lambda record: record["_key"] != "a", AsyncMock())
+
+    assert settled == 3 and all(rows[k]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value for k in "bcd"), rows

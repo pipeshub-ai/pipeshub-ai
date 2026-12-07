@@ -1955,6 +1955,47 @@ describe('UserController', () => {
       expect(res.json.called).to.be.false;
     });
 
+    it('refuses to make a service account an administrator with a 400, before writing anything', async () => {
+      const targetId = '507f1f77bcf86cd799439013';
+      req.params.id = targetId;
+      req.body = { role: 'admin', designation: 'Bot' };
+
+      const mockUser = {
+        _id: targetId,
+        orgId: new mongoose.Types.ObjectId(req.user.orgId),
+        fullName: 'nightly-sync',
+        email: `svc-nightly-sync-${req.user.orgId}@service.pipeshub.internal`,
+        role: 'member',
+        kind: 'service',
+        save: sinon.stub().resolves(),
+        toObject() {
+          const { ...rest } = this as any;
+          delete rest.save;
+          delete rest.toObject;
+          return { ...rest };
+        },
+      };
+
+      const findOneStub = sinon.stub(Users, 'findOne');
+      findOneStub.onFirstCall().returns({
+        select: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves({ role: 'admin' }),
+      } as any);
+      findOneStub.resolves(mockUser as any);
+      const updates = sinon.stub(Users, 'findOneAndUpdate');
+      sinon.stub(Users, 'countDocuments').resolves(1);
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.calledOnce).to.be.true;
+      const err = next.firstCall.args[0];
+      expect(err).to.be.instanceOf(BadRequestError);
+      expect(err.message).to.equal('A service account cannot be an administrator');
+      expect(mockUser.save.called).to.be.false;
+      expect(updates.called).to.be.false;
+      expect(mockUser.role).to.equal('member');
+    });
+
     it('should reject demoting the last admin when replica set is available', async () => {
       mockConfig.rsAvailable = 'true';
       const targetId = '507f1f77bcf86cd799439013';
@@ -3371,6 +3412,40 @@ describe('UserController', () => {
       const error = next.firstCall.args[0];
       expect(error.message).to.equal('Please provide an array of email addresses');
     });
+
+    // The person in such a batch used to be stored without an invite while the request answered 500.
+    it('refuses a batch holding a service-account address with a 400, before reading or writing any user', async () => {
+      req.body = {
+        emails: ['nightly-sync@service.pipeshub.internal', 'Alice@example.test'],
+      };
+      const repositoryCalls: string[] = [];
+      setUserRepository(
+        new Proxy({} as never, {
+          get: (_target, method) => () => {
+            repositoryCalls.push(String(method));
+            return Promise.resolve([]);
+          },
+        }),
+      );
+      const created = sinon.stub(Users, 'create');
+      const inserted = sinon.stub(Users, 'insertMany');
+
+      try {
+        await controller.addManyUsers(req, res, next);
+      } finally {
+        setUserRepository();
+      }
+
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(BadRequestError);
+      expect(error.message).to.equal('Addresses reserved for service accounts cannot be invited.');
+      expect(error.message).to.not.include('nightly-sync');
+      expect(error.message).to.not.include('alice');
+      expect(repositoryCalls).to.deep.equal([]);
+      expect(created.called).to.be.false;
+      expect(inserted.called).to.be.false;
+    });
   });
 
   describe('resendInvite (additional)', () => {
@@ -3699,6 +3774,29 @@ describe('UserController', () => {
           },
         });
       }
+    });
+
+    it('a verification mail the mail service could not send is recorded as failed, not answered as an error', async () => {
+      req.params.id = '507f1f77bcf86cd799439011';
+      req.body = { email: 'newemail@test.com' };
+      const mockUser = {
+        _id: '507f1f77bcf86cd799439011',
+        orgId: req.user.orgId,
+        email: 'oldemail@test.com',
+        fullName: 'Test User',
+        save: sinon.stub().resolves(),
+        toObject: sinon.stub().returns({ _id: '507f1f77bcf86cd799439011', email: 'oldemail@test.com' }),
+      };
+      // The account by id; no other account has the new address.
+      sinon.stub(Users, 'findOne').callsFake(((query: { email?: unknown }) =>
+        Promise.resolve(query?.email === undefined ? mockUser : null)) as any);
+      sinon.stub(Org, 'findOne').resolves({ shortName: 'Acme' } as any);
+      mockMailService.sendMail.resolves({ statusCode: 503, data: 'down' });
+
+      await controller.updateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(res.json.firstCall.args[0].meta).to.deep.equal({ emailChangeMailStatus: 'failed' });
     });
 
     it('lets an admin edit another user when the request carries their address unchanged', async () => {
@@ -4749,9 +4847,12 @@ describe('UserController', () => {
 
       await controller.addManyUsers(req, res, next);
 
-      expect(res.status.calledWith(503)).to.be.true;
-      const jsonArg = res.json.firstCall.args[0];
-      expect(jsonArg.message).to.include('Error sending mail');
+      // The error envelope with the mail service's status, not a bare `{ message }` answered here.
+      expect(res.status.called).to.be.false;
+      const error = next.firstCall.args[0];
+      expect(error).to.have.property('statusCode', 503);
+      expect(error.message).to.include('send the invitations');
+      expect(error.message).not.to.include('SMTP error');
     });
   });
 
@@ -5832,6 +5933,15 @@ describe('UserController', () => {
     });
   });
 
+  describe('emailChange', () => {
+    it('answers a failure it caught as our 500, without throwing (updateUser only records it)', async () => {
+      const result = await controller.emailChange('', 'alice@new.example', {});
+
+      expect(result).to.deep.equal({ statusCode: 500, data: 'Failed to send email' });
+      expect(mockMailService.sendMail.called).to.be.false;
+    });
+  });
+
   describe('sendValidateEmailIdEmail', () => {
     const user = () => ({ _id: '507f1f77bcf86cd799439011', orgId: '507f1f77bcf86cd799439012', email: 'alice@old.example', fullName: 'Alice' });
 
@@ -5896,8 +6006,19 @@ describe('UserController', () => {
 
       const result = await controller.sendValidateEmailIdEmail(user(), 'alice@new.example');
 
-      expect(result.statusCode).to.equal(400);
+      // The send's own answer, not a fixed 400.
+      expect(result).to.deep.equal({ statusCode: 500, data: 'no' });
       expect(mockMailService.sendMail.calledOnce).to.be.true;
+    });
+
+    it('names the registered organisation in the notice when the org has an empty short name', async () => {
+      sinon.stub(Org, 'findOne').resolves({ shortName: '', registeredName: 'Acme Corp' } as any);
+
+      await controller.sendValidateEmailIdEmail(user(), 'alice@new.example');
+
+      const notice = mockMailService.sendMail.secondCall.args[0];
+      expect(notice.emailTemplateType).to.equal('emailChangeNotice');
+      expect(notice.templateData.orgName).to.equal('Acme Corp');
     });
   });
 
@@ -5918,6 +6039,43 @@ describe('UserController', () => {
       expect(mockUser.email).to.equal('old@test.com');
       expect(mockUser.save.called).to.be.false;
     });
+
+    it('refuses a service-account address for a person with a 400, before mailing it', async () => {
+      req.params.id = '507f1f77bcf86cd799439011';
+      req.body = { email: 'svc-x-507f1f77bcf86cd799439012@service.pipeshub.internal' };
+      const findOneStub = sinon.stub(Users, 'findOne');
+      findOneStub.onFirstCall().resolves({ _id: '507f1f77bcf86cd799439011', orgId: req.user.orgId, email: 'old@test.com', kind: 'human', save: sinon.stub() } as any);
+      findOneStub.onSecondCall().resolves(null);
+      const emailChangeStub = sinon.stub(controller as any, 'emailChange').resolves({ statusCode: 200, data: {} });
+
+      await controller.updateEmail(req, res, next);
+
+      const error = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(BadRequestError);
+      expect(error.message).to.equal('Only a service account can use an address at service.pipeshub.internal');
+      expect(emailChangeStub.called).to.be.false;
+    });
+
+    for (const status of [502, 503, 504]) {
+      it(`keeps the mail service's ${status} instead of a 500`, async () => {
+        req.params.id = '507f1f77bcf86cd799439011';
+        req.body = { email: 'new@test.com' };
+        const mockUser = { _id: '507f1f77bcf86cd799439011', orgId: req.user.orgId, email: 'old@test.com', save: sinon.stub() };
+        const findOneStub = sinon.stub(Users, 'findOne');
+        findOneStub.onFirstCall().resolves(mockUser as any);
+        findOneStub.onSecondCall().resolves(null);
+        sinon.stub(Org, 'findOne').resolves({ shortName: 'Acme' } as any);
+        mockMailService.sendMail.resolves({ statusCode: status, data: 'mail service text' });
+
+        await controller.updateEmail(req, res, next);
+
+        const error = next.firstCall.args[0];
+        expect(error).to.have.property('statusCode', status);
+        expect(error.message).to.include('verification email');
+        expect(error.message).not.to.include('mail service text');
+        expect(mockUser.save.called).to.be.false;
+      });
+    }
 
     it('rejects an address another user already has', async () => {
       req.params.id = '507f1f77bcf86cd799439011';
@@ -7103,9 +7261,9 @@ describe('UserController', () => {
         .map((call: any) => call.args[0].usersMails[0]);
       expect(sent).to.include.members(['a@test.com', 'c@test.com']);
 
-      // The failing mail service code is surfaced, not a blanket 500.
-      expect(res.status.calledWith(502)).to.be.true;
-      expect(next.called).to.be.false;
+      // The failing mail service code is surfaced, not a blanket 500, in the error envelope.
+      expect(res.status.called).to.be.false;
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 502);
     });
   });
 
@@ -7194,8 +7352,8 @@ describe('UserController', () => {
         .getCalls()
         .map((call: any) => call.args[0].usersMails[0]);
       expect(sent).to.include.members(['a@test.com', 'c@test.com']);
-      expect(next.called).to.be.false;
-      expect(res.status.calledWith(500)).to.be.true;
+      expect(res.status.called).to.be.false;
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 500);
     });
   });
 

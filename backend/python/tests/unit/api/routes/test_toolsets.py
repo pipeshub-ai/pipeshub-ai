@@ -2604,16 +2604,15 @@ class TestCreateToolsetInstance:
     @pytest.mark.asyncio
     async def test_unconfirmed_role_creates_nothing(self) -> None:
         """Read as "member", an administrator's new instance would become personal for good."""
-        from app.api.middlewares.caller_role import CallerRoleStatus
+        from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
 
         request = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
         request.app.state.toolset_registry = _make_registry("jira")
         config_service = AsyncMock()
 
-        with patch("app.api.routes.toolsets._check_user_is_admin", new_callable=AsyncMock, return_value=False), \
-             patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=MagicMock(status=CallerRoleStatus.UNKNOWN)):
+        with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new_callable=AsyncMock,
+                   return_value=CallerRole(CallerRoleStatus.UNKNOWN)):
 
             with pytest.raises(HTTPException) as exc:
                 await create_toolset_instance(request, config_service=config_service)
@@ -5451,15 +5450,12 @@ class TestCreateToolsetInstanceRoute:
     @pytest.mark.asyncio
     async def test_create_instance_not_admin(self) -> None:
         """A member's new instance is their own, under their key, never in the org list."""
-        from app.api.middlewares.caller_role import CallerRoleStatus
         from app.api.routes.toolsets import create_toolset_instance
         cs = AsyncMock()
         cs.list_keys_in_directory = AsyncMock(return_value=[])
         req = _make_request(body_dict={"instanceName": "x", "toolsetType": "jira", "authType": "NONE"})
         req.app.state.toolset_registry = _make_registry("jira")
-        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False), \
-             patch("app.api.routes.toolsets.fetch_caller_role", new_callable=AsyncMock,
-                   return_value=MagicMock(status=CallerRoleStatus.VALID)):
+        with patch("app.api.routes.toolsets._check_user_is_admin", return_value=False):
             result = await create_toolset_instance(req, cs)
         assert result["instance"]["scope"] == "personal"
         (path, _record), _ = cs.set_config.call_args
@@ -6039,7 +6035,9 @@ class TestGetMyToolsetsRoute:
                 config_service=cs,
             )
 
-        assert result["toolsets"][0]["auth"] == {"apiToken": "tok123"}
+        # The caller's own stored secret is listed masked, never in clear.
+        from app.config.redaction import REDACTED_PLACEHOLDER
+        assert result["toolsets"][0]["auth"] == {"apiToken": REDACTED_PLACEHOLDER}
 
 
 class TestAuthenticateToolsetInstanceRoute:

@@ -506,7 +506,7 @@ or the one minted for an envelope without one), binds its org and notes `record_
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`; what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
+| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
 
 Levels and outcome:
 - `ack`: `success`, or `skipped` when the handler noted a skip (`reason`: `duplicate`, `already_indexed`, `replayed` (an exact
@@ -692,7 +692,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
   at ERROR, `reason=schema_rejected`, counted too.
   `agent.route.failed` (`log_failure`, no text) is a step the route goes on without: `op=attach_mcp_server` (`mcp_server_id`; the
   create answers `partial_success`), `cleanup` (`collection`, `nodes`; tidy-up after a failed save), `rollback`, `enrich_models`,
-  `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`. `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
+  `size_knowledge_limit`, `remove_mcp_credentials`, `cancel_refresh`, and in the readiness check `read_action_owner` (`instance_id`; the action then reads as `unknown`). `agent.skill.skipped` (INFO, `reason` unknown, not_owned or
   inactive, `skill`) is a skill a save named but could not link; `agent.model.unknown` (DEBUG, `model_key`) and
   `agent.model.default_effort_ignored` (INFO, `model_key`, `error_type`) are read-time notes. `agent.audit` (INFO, `action=create`,
   `agent_id`, `created_via` `ui` or `chat`, and for an agent drafted from a chat `source_conversation_id`) records a created agent;
@@ -1237,6 +1237,18 @@ run. Each says why it failed on the request's lines:
   (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
   line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
   failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
+- **The AI mode change** (`PUT /configurationManager/ai-mode`) refuses a request through the error middleware before its
+  stream starts; after that, a failure is the stream's last `error` event, inside a 200. A model the health check refuses is
+  one WARNING `ai_model.health_check.failed` with `model_type` and `provider` (and `error_class` when the check could not
+  run), never the provider's text, and marks the access line `bad_request` (or that class). A 503 the AI service sent before
+  the check ran is the same WARNING with `error_class`, marks the access line with that class, and ends the stream with the
+  relayed 503 (`unavailableBeforeCheck`), not as a refused model. A document another write changed
+  since the preview marks it `conflict`, with no line of its own. A save that failed, and did not land when the document is
+  read again, is one `ai_mode.save.failed` at `levelFor(error_class)` with the error, and marks the access line with that class.
+  A save that landed although the call failed has its audit line written when the job records it again; when that fails
+  too, one ERROR `ai_mode.save.unaudited` with `error_class` (`conflict` when the settings changed again in between).
+  A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
+  `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
@@ -1381,8 +1393,11 @@ DEBUG `mail.send.retry` (`attempt`, `error_class`, `smtp_code`, `next_retry_ms`)
   the recipients and the reply; that is product text, not a log line.
 - **The direct route** (`POST /api/v1/mail/emails/sendEmail`) writes no line of its own: the request's `http.request.error` is
   the one line. A failure the server caused carries a text-free `{ status }` cause, so it is `upstream_5xx`, `unavailable` or
-  `timeout` (WARNING) while the client still gets the same 500; our own failures (an unknown template, our sender refused,
-  email turned off) stay `internal` (ERROR). A refused login or an unreachable server is answered 502 and is `upstream_5xx`.
+  `timeout` (WARNING), and the client gets that status: 502 (a refused message or a server error), 503 (a temporary refusal
+  or a lost connection) or 504 (the deadline passed). Our own failures (an unknown template, our sender refused) stay a 500
+  `internal` (ERROR). A refused login or an unreachable server is answered 502 with the admin sentence and is `upstream_5xx`.
+  SMTP not set up, or email turned off, is stopped before the send with a 400 `smtp_not_configured`; only email turned off
+  while a send is already under way still ends `internal`.
 - The notification consumer logs a skipped or failed message with its `type` and `size_bytes`, never its value (a
   `mail.deliveryFailed` notification quotes the recipients). Producers log each publish at DEBUG (`broker.event.published`,
   `event_type`, `topic`).
@@ -1408,6 +1423,14 @@ carry it.
   so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
+- `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its
+  stored twin) answers 200 `{moved: 0}` and touches nothing. A local move whose files are at neither path is a 404
+  `not_found` whose metadata holds no path.
+- The indexing writer's relocation of a stored copy (`blob_storage.py`, `_relocate_stored_copy`) writes `blob.relocate.end`
+  (INFO `success`; DEBUG `skipped` with `reason=nothing_at_source` when move-tree finds nothing at the source, a 404
+  included: the document was just written and reads go through its stored URL) or, when the storage service cannot be
+  reached or answers another error, WARNING `blob.relocate.failed` (`log_failure`, no error text) and the copy stays where
+  its row says. Both carry `virtual_record_id`, `record_id` and `document_id`, never a path: paths hold record names.
 
 ## Connector proxy (Node)
 
@@ -1475,7 +1498,9 @@ WARNING. Neither line logs the error's message for a parse failure: it would quo
 Both formats redact: the whole text line (message, fields, traceback; in Node, the message, metadata and traceback, not the
 typed fields such as `route`), and in JSON every string value. Credentials (bearer and basic tokens, JWTs, known key shapes, URL
 passwords and query secrets, private keys, this process's secret env values, and `name=value` pairs whose name is a credential)
-are replaced by `[REDACTED]`. In Node, the text a `JSON.parse` error quotes (`Unexpected token 'x', "…" is not valid JSON`) is
+are replaced by `[REDACTED]`. A URL whose host a browser and a lenient parser read differently (a `/`, `?` or `#` in the user info, a port that is
+not a number, a `%` in the host, a `\` in the authority) is replaced whole by `<redacted-url>` in both runtimes, whatever its case of scheme or
+quoting; ordinary URLs (`https://host/p?email=a@b.com`, `medium.com/@alice`, `localhost:8080`) are unchanged. In Node, the text a `JSON.parse` error quotes (`Unexpected token 'x', "…" is not valid JSON`) is
 `[REDACTED]`, offending character included, in the message, the metadata and a traceback: it is the start of what failed to
 parse, which may be a stored setting or a request body. In text (the message, a traceback, the text format's field list, and any
 JSON string value that holds such pairs), a pair value that only describes the credential is kept: a bare

@@ -335,6 +335,41 @@ class TestCreateRecordInstanceFromDict:
         assert isinstance(result, ProjectRecord)
         assert result.lead_name == "Dave"
 
+    def test_a_fetched_ticket_carries_where_it_stands(self) -> None:
+        """Fetch and chat rebuild tickets here; a field the store holds but this
+        path drops never reaches the model (releases, sprints, points, state category)."""
+        d = _base_record_dict(record_type="TICKET", connector_name="JIRA")
+        graph_doc = {"status": "IN_PROGRESS", "sourceStatus": "In Review", "fixVersions": ["2.4"],
+                     "components": ["Auth"], "iterations": ["Sprint 15"], "storyPoints": 8, "stateCategory": "in_progress"}
+        result = create_record_instance_from_dict(d, graph_doc)
+        assert (result.fix_versions, result.components, result.iterations, result.story_points) == (
+            ["2.4"], ["Auth"], ["Sprint 15"], 8)
+        text = result.to_llm_context()
+        for line in ("* Fix Versions: 2.4", "* Sprint: Sprint 15", "* Story Points: 8", "* State category: in progress"):
+            assert line in text
+
+    def test_a_fetched_ticket_keeps_its_hidden_emails_and_source_ids(self) -> None:
+        """Lost, ``is_email_hidden`` makes the email fields (the source's user ids then) read as emails."""
+        d = _base_record_dict(record_type="TICKET", connector_name="JIRA")
+        graph_doc = {"status": "OPEN", "assigneeEmail": "5b10ac8d82e05b22cc7d4ef5", "is_email_hidden": True,
+                     "assignee_source_id": ["5b10ac8d82e05b22cc7d4ef5"], "reporter_source_id": "70121:3c7",
+                     "assigneeSourceTimestamp": 1772409600000}
+        result = create_record_instance_from_dict(d, graph_doc)
+        assert result.is_email_hidden is True
+        assert (result.assignee_source_id, result.reporter_source_id) == (["5b10ac8d82e05b22cc7d4ef5"], "70121:3c7")
+        assert result.assignee_source_timestamp == 1772409600000
+
+    def test_a_fetched_project_carries_health_progress_and_completion(self) -> None:
+        d = _base_record_dict(record_type="PROJECT", connector_name="LINEAR")
+        graph_doc = {"status": "Completed", "leadName": "Grace", "health": "ON_TRACK", "progress": 1.0,
+                     "targetDateTimestamp": 1772409600000, "completedAtTimestamp": 1772454600000,
+                     "stateCategory": "done"}
+        result = create_record_instance_from_dict(d, graph_doc)
+        assert (result.health, result.progress, result.state_category) == ("ON_TRACK", 1.0, "done")
+        text = result.to_llm_context()
+        for line in ("* Health: ON_TRACK", "* Progress: 100% done", "* Target date: 2026-03-02", "* Completed: "):
+            assert line in text
+
     def test_file_record(self):
         d = _base_record_dict(record_type="FILE")
         graph_doc = {"isFile": True, "extension": ".pdf"}

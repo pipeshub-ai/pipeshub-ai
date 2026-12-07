@@ -1,0 +1,112 @@
+{
+  "description": "How the AI-mode preview names a stored document and a diff. docDigest is sha256 of the stored ciphertext (of the empty string when nothing is stored); diffHash is the RFC 8785 canonical digest of {contractVersion, diff, docDigest, target}, where target is the requested {mode, overrides}, so a request that sets an override to its mode's default does not confirm with the hash of one that leaves it unset. Both are opaque to clients. Node and Python compute every case below the same way.",
+  "cases": [
+    {
+      "name": "empty diff, no stored document",
+      "ciphertext": null,
+      "contractVersion": 1,
+      "target": { "mode": "cloud", "overrides": {} },
+      "diff": {
+        "roles": [],
+        "defaults": [],
+        "blocked": [],
+        "policy": [],
+        "unresolved": []
+      },
+      "docDigest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonicalDiff": "{\"blocked\":[],\"defaults\":[],\"policy\":[],\"roles\":[],\"unresolved\":[]}",
+      "diffHash": "sha256:9e0cdcd7fab582654b3dc327a68444f528263452daa1f153e2cb623e70245246"
+    },
+    {
+      "name": "re-point and policy",
+      "ciphertext": "a1b2c3:deadbeef:00ff",
+      "contractVersion": 1,
+      "target": { "mode": "cpu", "overrides": { "webSearch": true } },
+      "diff": {
+        "roles": [
+          {
+            "role": "indexing",
+            "from": "k-cloud",
+            "to": "k-local"
+          }
+        ],
+        "defaults": [
+          {
+            "modelType": "llm",
+            "from": "k-cloud",
+            "to": "k-local"
+          }
+        ],
+        "blocked": [
+          {
+            "modelType": "llm",
+            "modelKey": "k-cloud",
+            "name": "gpt-x",
+            "reason": "not_local"
+          }
+        ],
+        "policy": [
+          {
+            "key": "webSearch",
+            "from": true,
+            "to": false,
+            "liveness": "live"
+          },
+          {
+            "key": "retrieval.rerankTopN",
+            "from": null,
+            "to": 24,
+            "liveness": "live"
+          }
+        ],
+        "unresolved": [
+          {
+            "modelType": "ocr",
+            "role": null,
+            "modelKey": "k-ocr",
+            "reason": "not_local"
+          }
+        ]
+      },
+      "docDigest": "sha256:052e879d622854307fcdfedcf907d0384d316baba919f0bdb3ed145804c26f16",
+      "canonicalDiff": "{\"blocked\":[{\"modelKey\":\"k-cloud\",\"modelType\":\"llm\",\"name\":\"gpt-x\",\"reason\":\"not_local\"}],\"defaults\":[{\"from\":\"k-cloud\",\"modelType\":\"llm\",\"to\":\"k-local\"}],\"policy\":[{\"from\":true,\"key\":\"webSearch\",\"liveness\":\"live\",\"to\":false},{\"from\":null,\"key\":\"retrieval.rerankTopN\",\"liveness\":\"live\",\"to\":24}],\"roles\":[{\"from\":\"k-cloud\",\"role\":\"indexing\",\"to\":\"k-local\"}],\"unresolved\":[{\"modelKey\":\"k-ocr\",\"modelType\":\"ocr\",\"reason\":\"not_local\",\"role\":null}]}",
+      "diffHash": "sha256:a33c8090915f3cfd8aed09a2ff5586811fa64c0e3978e9f90e43fe1cd70895c5"
+    },
+    {
+      "name": "key order by code unit, numbers, unicode",
+      "ciphertext": "x",
+      "contractVersion": 1,
+      "target": { "mode": "gpu_small", "overrides": { "rerankTopN": 50, "indexing.classify": false } },
+      "diff": {
+        "policy": [
+          {
+            "key": "z",
+            "from": 1.5,
+            "to": 1e+21,
+            "liveness": "live"
+          }
+        ],
+        "roles": [
+          {
+            "role": "été",
+            "from": "😀",
+            "to": "€"
+          }
+        ],
+        "b": {
+          "€": 1,
+          "😀": 2,
+          "a": 3,
+          "Z": 4,
+          "": 5
+        },
+        "defaults": [],
+        "blocked": [],
+        "unresolved": []
+      },
+      "docDigest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "canonicalDiff": "{\"b\":{\"\":5,\"Z\":4,\"a\":3,\"€\":1,\"😀\":2},\"blocked\":[],\"defaults\":[],\"policy\":[{\"from\":1.5,\"key\":\"z\",\"liveness\":\"live\",\"to\":1e+21}],\"roles\":[{\"from\":\"😀\",\"role\":\"été\",\"to\":\"€\"}],\"unresolved\":[]}",
+      "diffHash": "sha256:e370736a90f01f2ea436b0a149093af790c20d38f881f4240f3efa26a03dd63b"
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.org_scope import aql_user_in_org, cypher_user_in_org
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.user_email_identity import (
@@ -97,6 +98,31 @@ class TestNeo4jApplyVerifiedUserEmail:
             provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
             provider.get_user_by_user_id = AsyncMock(return_value=None)
             assert await provider.apply_verified_user_email("u1", "o1", "a@b.com") is None
+
+        asyncio.run(_run())
+
+
+class TestTheWriterKeepsOnlyTheOrgsOwnNode:
+    """The verified-email write re-stamps the node it keeps into this org, so its user lookup matches the node's own org
+    only (main's isolation rule), never another org's node through a membership edge."""
+
+    def test_neo4j_matches_the_nodes_own_org(self) -> None:
+        async def _run() -> None:
+            provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+            provider.client = MagicMock(execute_query=AsyncMock(return_value=[]))
+            assert await provider.apply_verified_user_email("u1", "org-1", "a@b.com") is None
+            query = provider.client.execute_query.await_args.args[0]
+            assert cypher_user_in_org("u", "$org_id") in query and "BELONGS_TO" not in query
+
+        asyncio.run(_run())
+
+    def test_arango_matches_the_nodes_own_org(self) -> None:
+        async def _run() -> None:
+            provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
+            provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[]))
+            assert await provider.apply_verified_user_email("u1", "org-1", "a@b.com") is None
+            query = provider.http_client.execute_aql.await_args.args[0]
+            assert aql_user_in_org("user", "@org_id") in query and "belongsTo" not in query
 
         asyncio.run(_run())
 
