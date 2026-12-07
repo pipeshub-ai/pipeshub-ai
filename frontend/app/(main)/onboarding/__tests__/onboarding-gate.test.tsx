@@ -23,11 +23,13 @@ vi.mock('next/navigation', () => ({
 
 const getOnboardingStatus = vi.fn();
 const updateOnboardingStatus = vi.fn();
-const getPrivateAiModesAvailable = vi.fn();
 vi.mock('../api', () => ({
   getOnboardingStatus: () => getOnboardingStatus(),
   updateOnboardingStatus: (s: string) => updateOnboardingStatus(s),
-  getPrivateAiModesAvailable: () => getPrivateAiModesAvailable(),
+}));
+// A deployment without private modes: no AI mode step.
+vi.mock('@/app/(main)/workspace/ai-models/hooks/use-ai-mode', () => ({
+  useAiMode: () => ({ status: { privateModesAvailable: false }, loading: false, error: null, reload: async () => null }),
 }));
 
 vi.mock('../components', () => ({
@@ -57,7 +59,6 @@ beforeEach(() => {
   push.mockReset();
   getOnboardingStatus.mockReset().mockResolvedValue({ status: 'notConfigured' });
   updateOnboardingStatus.mockReset();
-  getPrivateAiModesAvailable.mockReset().mockResolvedValue(false);
   search = 'step=storage';
   window.history.replaceState(null, '', '/chat');
   useAuthStore.setState({ isHydrated: true, isAuthenticated: true });

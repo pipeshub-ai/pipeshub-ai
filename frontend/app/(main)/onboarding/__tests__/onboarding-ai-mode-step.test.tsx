@@ -1,10 +1,11 @@
 /**
  * The onboarding AI mode step is shown only when the deployment offers private modes,
  * and it comes after the AI-model and embedding steps, whose local models it previews against.
+ * The other steps never wait for that read, and a failed read is not taken as "not offered" for good.
  */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { useAuthStore } from '@/config';
@@ -20,12 +21,13 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(search),
 }));
 
-const getPrivateAiModesAvailable = vi.fn();
 vi.mock('../api', () => ({
   getOnboardingStatus: () => Promise.resolve({ status: 'notConfigured' }),
   updateOnboardingStatus: () => Promise.resolve(),
-  getPrivateAiModesAvailable: () => getPrivateAiModesAvailable(),
 }));
+// The page reads the mode through the real cached hook; only the HTTP read is stubbed.
+const getStatus = vi.hoisted(() => vi.fn());
+vi.mock('@/app/(main)/workspace/ai-models/api', () => ({ AiModeApi: { getStatus } }));
 
 vi.mock('../components', () => ({
   OnboardingHeader: () => null,
@@ -40,11 +42,16 @@ vi.mock('../components', () => ({
 }));
 
 import OnboardingPage from '../onboardingPage';
+import { clearSessionCache } from '@/lib/api/session-cache';
+import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
+
+const offers = (privateModesAvailable: boolean) => ({ privateModesAvailable });
 
 beforeEach(() => {
   replace.mockReset();
   push.mockReset();
-  getPrivateAiModesAvailable.mockReset();
+  getStatus.mockReset();
+  clearSessionCache();
   search = 'step=ai-mode';
   useAuthStore.setState({ isHydrated: true, isAuthenticated: true });
   useUserStore.setState({ profile: { userId: 'u1', fullName: 'U', isAdmin: true } as UserProfile });
@@ -68,7 +75,7 @@ describe('onboardingStepsFor', () => {
 
 describe('OnboardingPage AI mode step', () => {
   it('shows the step when the deployment offers private modes', async () => {
-    getPrivateAiModesAvailable.mockResolvedValue(true);
+    getStatus.mockResolvedValue(offers(true));
     render(<Theme><OnboardingPage /></Theme>);
 
     expect(await screen.findByTestId('step-ai-mode')).toBeTruthy();
@@ -77,7 +84,7 @@ describe('OnboardingPage AI mode step', () => {
   });
 
   it('hides the step and leaves its URL when private modes are off', async () => {
-    getPrivateAiModesAvailable.mockResolvedValue(false);
+    getStatus.mockResolvedValue(offers(false));
     render(<Theme><OnboardingPage /></Theme>);
 
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/onboarding?step=ai-model'));
@@ -85,15 +92,38 @@ describe('OnboardingPage AI mode step', () => {
     expect(useOnboardingStore.getState().steps.map((step) => step.id)).not.toContain('ai-mode');
   });
 
-  it('does not judge the URL before it knows the steps', async () => {
-    let answer: (value: boolean) => void = () => undefined;
-    getPrivateAiModesAvailable.mockReturnValue(new Promise<boolean>((resolve) => { answer = resolve; }));
+  it('does not judge an AI mode URL before it knows the steps', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    getStatus.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
     render(<Theme><OnboardingPage /></Theme>);
 
-    await waitFor(() => expect(getPrivateAiModesAvailable).toHaveBeenCalled());
+    await waitFor(() => expect(getStatus).toHaveBeenCalled());
     expect(replace).not.toHaveBeenCalled();
-    answer(true);
+    await act(async () => answer(offers(true)));
     expect(await screen.findByTestId('step-ai-mode')).toBeTruthy();
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('draws the other steps while the optional read is still out', async () => {
+    search = 'step=ai-model';
+    getStatus.mockReturnValue(new Promise(() => undefined));
+    render(<Theme><OnboardingPage /></Theme>);
+
+    expect(await screen.findByTestId('step-tabs')).toBeTruthy();
+    expect(screen.getByTestId('step-tabs').textContent).toBe('ai-model,embedding-model,storage');
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('leaves the step out after a failed read, and adds it when a later read says it is offered', async () => {
+    search = 'step=ai-model';
+    getStatus.mockRejectedValueOnce(new Error('down')).mockResolvedValue(offers(true));
+    render(<Theme><OnboardingPage /></Theme>);
+
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('step-tabs').textContent).toBe('ai-model,embedding-model,storage');
+
+    // A model saved in an earlier step refreshes the model-config reads, this one included.
+    await act(async () => revalidateSwrNamespace(SWR_NS.aiModelConfig));
+    await waitFor(() => expect(screen.getByTestId('step-tabs').textContent).toBe('ai-model,embedding-model,ai-mode,storage'));
   });
 });
