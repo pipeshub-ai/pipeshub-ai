@@ -35,7 +35,6 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
     FOLDER_EXPAND_PARAMS,
     LINKS_RECORD_BY_STATUS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     CommentsUnreadable,
     ConfluenceConnector,
@@ -43,6 +42,9 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
     extract_media_from_adf,
 )
 from app.connectors.sources.atlassian.core.confluence_html import HtmlImageContext
+from app.ee.permission_sync.confluence_cloud import (
+    PSEUDO_USER_GROUP_PREFIX,
+)
 from app.models.blocks import (
     BlocksContainer,
     BlockType,
@@ -79,6 +81,7 @@ def _make_mock_deps():
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
+    data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
     data_entities_processor.on_record_deleted = AsyncMock()
     data_entities_processor.get_all_active_users = AsyncMock(return_value=[])
     data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -1514,6 +1517,7 @@ def _make_mock_deps_cov():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -3467,6 +3471,7 @@ def _make_mock_deps_fullcov():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
     dep.on_updated_record_permissions = AsyncMock()
@@ -9601,6 +9606,21 @@ class TestSweepPlaceholderRecords:
         }
         assert submitted["C"].is_placeholder is True   # content page stays a stub
         assert submitted["F"].is_placeholder is False  # folder synced as a real record
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("gated", "saved"), [(False, "7"), (True, "3")])
+    async def test_a_record_whose_access_was_not_read_keeps_its_stored_revision(self, gated: bool, saved: str) -> None:
+        """Without a licence key its access is not read: saved with the source's version, the next licensed read
+        (a placeholder sweep's included) would take it as unchanged and never read that access."""
+        c = _make_connector()
+        c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=gated)
+        stored = _wp_stub("B", is_placeholder=True)
+        stored.external_revision_id = "3"
+        fetched = _wp_stub("B", is_placeholder=True)
+        fetched.external_revision_id = "7"
+        c._check_and_fetch_updated_page = AsyncMock(return_value=(fetched, []))
+        record, _ = await c._check_and_fetch_updated_record("org-conf-1", stored)
+        assert record.external_revision_id == saved
 
     @pytest.mark.asyncio
     async def test_fetch_failure_keeps_the_stub_and_walks_up(self) -> None:
