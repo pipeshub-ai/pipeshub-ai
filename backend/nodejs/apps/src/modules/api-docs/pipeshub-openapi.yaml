@@ -31502,7 +31502,7 @@ components:
                     auth:
                       type: object
                       nullable: true
-                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
+                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
 security:
   - bearerAuth: []
