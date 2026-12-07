@@ -83613,8 +83613,8 @@ paths:
         stops the job; after the save has started the job runs to the end. No model entry is created or
         deleted, and the embedding model is never changed.
 
-        On Redis and PostgreSQL key-value stores the write is atomic. On etcd the compare and the write
-        are separate calls, so a concurrent writer can still be overwritten.
+        The compare and the write are one atomic step on every supported key-value store (Redis,
+        PostgreSQL and etcd), so a concurrent writer is never overwritten.
 
         Session only: OAuth access tokens and personal access tokens are refused.
       operationId: updateAiMode
