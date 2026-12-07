@@ -54,6 +54,13 @@ _GONE_STATUSES = (404, 410)
 _STORED_PAGE = 500
 
 
+def issue_moved(issue: object, owner: str, name: str, number: int) -> bool:
+    """True when GitHub answered for another issue: a transferred one answers 301, and the
+    client follows it to its new home."""
+    html_url = str(getattr(issue, "html_url", "") or "").lower()
+    return not html_url.endswith(f"/{owner}/{name}/issues/{number}".lower())
+
+
 def _epoch_ms(iso: str) -> int:
     return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000)
 
@@ -197,9 +204,7 @@ class IssueReconciler:
     async def _is_gone(self, owner: str, name: str, number: int) -> bool | None:
         res = await self._runtime.ds_call(self._data_source().get_issue, owner, name, number)
         if res.success and res.data is not None:
-            # A transferred issue answers 301; the redirect lands on its new home.
-            html_url = str(getattr(res.data, "html_url", "") or "").lower()
-            return not html_url.endswith(f"/{owner}/{name}/issues/{number}".lower())
+            return issue_moved(res.data, owner, name, number)
         if res.status_code in _GONE_STATUSES:
             return True
         return None
