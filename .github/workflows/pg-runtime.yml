@@ -377,8 +377,8 @@ jobs:
       fail-fast: false
       matrix:
         pg: ['17']
-        mode: [alone, after]
-        file: [test_kg_read, test_kh_listing_flat, test_kh_all_records_grants, test_group_sample, test_lookups, test_kg_kb_root, test_kh_browse, test_kg_trash, test_kg_hierarchy, test_kg_breadcrumbs, test_connector_stats_counts, test_access_plan, test_kg_grant_marks]
+        mode: [after_worlds]
+        file: [test_kh_browse, test_kh_listing_flat, test_kg_read, test_kg_hierarchy, test_kg_breadcrumbs, test_group_sample, test_lookups]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -430,7 +430,7 @@ jobs:
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
           d=tests/integration/graph_db/postgres
           before=()
-          if [ "$MODE" = after ]; then before=("$d/test_conformance.py" "$d/test_kg_service.py" "$d/test_kh_browse.py" "$d/test_kg_grant_marks.py"); fi
+          if [ "$MODE" = after_worlds ]; then before=("$d/test_kh_all_records_grants.py" "$d/test_kg_depth.py"); fi
           # the target runs last, after files that leave data and statistics; a failure of a file before it is not this probe's question
           python -m pytest "${before[@]}" "$d/$FILE.py" -m integration -p no:cacheprovider --timeout=600 --junitxml="$RUNNER_TEMP/probe.xml" || true
           python - <<'PY'
