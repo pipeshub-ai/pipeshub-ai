@@ -1,0 +1,214 @@
+"""Applying a model's configured limits to the process, and keeping them current.
+
+The real ``ConfigurationService`` runs on an in-memory key-value store that fails chosen reads, so "the store could not be read"
+is a real failed read and not a stub that answers for it.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import secrets
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.config.configuration_service import ConfigurationService
+from app.config.constants.service import config_node_constants
+from app.config.providers.in_memory_store import InMemoryKeyValueStore
+from app.edition import save_config_record
+from app.services.llm_gateway import embed_rate as er
+from app.services.llm_gateway import rate_bucket as rb
+from tests.support.eventually import until
+from tests.unit.services.llm_gateway.embed_rate_support import WireEmbeddings
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+LOG = logging.getLogger("app.test.embed_rate_limits")
+AI_MODELS = config_node_constants.AI_MODELS.value
+
+
+def entry(rate_limit: dict[str, Any] | None = None, *, provider: str = "openAI", api_key: str = "sk-1") -> dict[str, Any]:
+    configuration: dict[str, Any] = {"apiKey": api_key, "model": "text-embedding-3-small"}
+    if rate_limit is not None:
+        configuration["rateLimit"] = rate_limit
+    return {"provider": provider, "isDefault": True, "configuration": configuration}
+
+
+class FlakyKV(InMemoryKeyValueStore):
+    def __init__(self) -> None:
+        super().__init__(LOG)
+        self.reads = 0
+        self.fail_reads: set[int] = set()
+
+    async def get_key(self, key: str, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+        self.reads += 1
+        if self.reads in self.fail_reads:
+            raise ConnectionError("kv down")
+        return copy.deepcopy(await super().get_key(key))
+
+    async def create_key(self, key: str, value: Any, overwrite: bool = True, ttl: int | None = None) -> bool:  # noqa: ANN401
+        return await super().create_key(key, copy.deepcopy(value), overwrite, ttl)
+
+
+@pytest.fixture
+async def kv(monkeypatch: pytest.MonkeyPatch) -> FlakyKV:
+    monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(32))
+    return FlakyKV()
+
+
+@pytest.fixture
+async def config(kv: FlakyKV) -> ConfigurationService:
+    service = ConfigurationService(LOG, kv)
+    yield service
+    await service.close()
+
+
+@pytest.fixture(autouse=True)
+async def _clean_module_state() -> AsyncIterator[None]:
+    er._REFRESHERS.clear()
+    yield
+    await er.stop_periodic_limits_refresh()
+    er._REFRESHERS.clear()
+
+
+async def save(config: ConfigurationService, *entries: dict[str, Any]) -> None:
+    """Store the models document through the build's own config-record writer (``set_config`` here, ``update_config`` where the
+    key is secret-bearing and ``set_config`` refuses to replace it), so the test runs unchanged on every build."""
+    await save_config_record(config, AI_MODELS, {"embedding": list(entries)})
+
+
+# --- apply ----------------------------------------------------------------------------------------------------------------
+
+
+async def test_apply_sets_the_limits_of_the_entrys_key_and_registers_its_refresher(config: ConfigurationService) -> None:
+    registry = rb.LimitsRegistry()
+    e = entry({"requestsPerMinute": 3000, "tokensPerMinute": 1_000_000})
+    key = er.apply_embedding_limits(e, er.entry_reader(config, er.bucket_key_for("openAI", e["configuration"])), registry=registry)
+    assert key == er.bucket_key_for("openAI", e["configuration"])
+    assert registry.get(key) == rb.RateLimits(rpm=3000, tpm=1_000_000)
+    assert key in er._REFRESHERS
+    assert registry.request_refresh(key) is True  # the registry's own 5 s mismatch refresh reaches the same reader
+
+
+async def test_apply_is_idempotent_and_a_changed_limit_updates_in_place() -> None:
+    registry = rb.LimitsRegistry()
+
+    async def reader() -> None:
+        return None
+
+    client = WireEmbeddings()
+    e = entry({"requestsPerMinute": 100})
+    key = er.apply_embedding_limits(e, reader, registry=registry)
+    adapter = er.EmbeddingRateAdapter("openAI", e["configuration"], "text-embedding-3-small", client, registry=registry)
+    wrapper = er.RateLimitedEmbeddings(client, adapter)
+    assert er.apply_embedding_limits(e, reader, registry=registry) == key
+    assert adapter.limits == rb.RateLimits(rpm=100)
+    er.apply_embedding_limits(entry({"requestsPerMinute": 50, "tokensPerMinute": 9000}), reader, registry=registry)
+    assert adapter.limits == rb.RateLimits(rpm=50, tpm=9000)  # same wrapper, same adapter: nothing was rebuilt
+    assert er.embed_limiter_of(wrapper) is adapter
+    er.apply_embedding_limits(entry(None), reader, registry=registry)
+    assert adapter.limits is None  # a limit taken away is gone
+
+
+async def test_a_local_provider_has_no_key_and_nothing_is_registered() -> None:
+    registry = rb.LimitsRegistry()
+    assert er.apply_embedding_limits(entry({"requestsPerMinute": 5}, provider="sentenceTransformers"), _none_reader, registry=registry) is None
+    assert er._REFRESHERS == {}
+
+
+async def _none_reader() -> None:
+    return None
+
+
+async def test_a_limit_the_reader_cannot_parse_reads_as_no_limit_with_no_exception() -> None:
+    registry = rb.LimitsRegistry()
+    key = er.apply_embedding_limits(entry({"requestsPerMinute": "lots"}), _none_reader, registry=registry)
+    assert key is not None
+    assert registry.get(key) is None
+
+
+# --- the refresher --------------------------------------------------------------------------------------------------------
+
+
+async def test_a_refresh_reads_the_store_not_the_cache_and_applies_a_changed_limit(config: ConfigurationService, kv: FlakyKV) -> None:
+    registry = rb.LimitsRegistry()
+    old = entry({"requestsPerMinute": 3000})
+    await save(config, old)
+    await config.get_config(AI_MODELS, use_cache=True)  # warm the configuration cache with the old limit
+    key = er.apply_embedding_limits(old, er.entry_reader(config, er.bucket_key_for("openAI", old["configuration"])), registry=registry)
+    await save(config, entry({"requestsPerMinute": 600}))  # the admin lowers it; the cache is not told
+    reads = kv.reads
+    await er.refresh_all_limits()
+    assert kv.reads > reads  # it reached the store
+    assert registry.get(key) == rb.RateLimits(rpm=600)
+
+
+async def test_failed_reads_never_clear_a_limit_and_are_counted(config: ConfigurationService, kv: FlakyKV) -> None:
+    registry = rb.LimitsRegistry()
+    e = entry({"requestsPerMinute": 3000})
+    await save(config, e)
+    key = er.apply_embedding_limits(e, er.entry_reader(config, er.bucket_key_for("openAI", e["configuration"])), registry=registry)
+    failed = rb.METRICS["embed_rate_limits_refresh_failed_total"]
+    kv.fail_reads = {kv.reads + 1, kv.reads + 2, kv.reads + 3}
+    for _ in range(3):
+        await er.refresh_all_limits()
+    assert registry.get(key) == rb.RateLimits(rpm=3000)  # unchanged: waiters stay paced
+    assert rb.METRICS["embed_rate_limits_refresh_failed_total"] - failed == 3
+
+
+async def test_only_a_successful_read_without_a_limit_clears_it(config: ConfigurationService) -> None:
+    registry = rb.LimitsRegistry()
+    e = entry({"requestsPerMinute": 3000})
+    await save(config, e)
+    key = er.apply_embedding_limits(e, er.entry_reader(config, er.bucket_key_for("openAI", e["configuration"])), registry=registry)
+    await save(config, entry(None))
+    await er.refresh_all_limits()
+    assert registry.get(key) is None
+
+
+async def test_a_read_that_shows_no_entry_for_the_key_changes_nothing(config: ConfigurationService) -> None:
+    registry = rb.LimitsRegistry()
+    e = entry({"requestsPerMinute": 3000})
+    await save(config, e)
+    key = er.apply_embedding_limits(e, er.entry_reader(config, er.bucket_key_for("openAI", e["configuration"])), registry=registry)
+    await save(config, entry({"requestsPerMinute": 7}, api_key="sk-rotated"))  # another credential: another key
+    await er.refresh_all_limits()
+    assert registry.get(key) == rb.RateLimits(rpm=3000)
+
+
+# --- the 60 s re-read -------------------------------------------------------------------------------------------------------
+
+
+def test_the_reread_interval_is_sixty_seconds() -> None:
+    assert er.REREAD_EVERY_S == 60.0
+
+
+async def test_a_process_that_applied_limits_re_reads_them_with_no_event(
+    config: ConfigurationService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(er, "REREAD_EVERY_S", 0.01)
+    registry = rb.LimitsRegistry()
+    e = entry({"requestsPerMinute": 3000})
+    await save(config, e)
+    key = er.apply_embedding_limits(e, er.entry_reader(config, er.bucket_key_for("openAI", e["configuration"])), registry=registry)
+    await save(config, entry({"requestsPerMinute": 12}))
+    assert await until(lambda: registry.get(key) == rb.RateLimits(rpm=12))  # no record, no change event, only the timer
+
+
+async def test_the_reread_task_is_one_per_process_and_survives_a_failing_refresher(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(er, "REREAD_EVERY_S", 0.01)
+    registry = rb.LimitsRegistry()
+    calls: list[int] = []
+
+    async def reader() -> None:
+        calls.append(1)
+        raise ConnectionError("down")
+
+    er.apply_embedding_limits(entry({"requestsPerMinute": 1}), reader, registry=registry)
+    first = er._periodic
+    er.apply_embedding_limits(entry({"requestsPerMinute": 2}, api_key="sk-2"), reader, registry=registry)
+    assert er._periodic is first  # one task for the process
+    assert await until(lambda: len(calls) >= 4)  # it keeps going after a failed read
+    assert not first.done()

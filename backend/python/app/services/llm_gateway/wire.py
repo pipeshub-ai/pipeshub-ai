@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -218,7 +219,34 @@ def current_wire() -> WireOutcome | None:
     return _current.get()
 
 
+_counter: ContextVar[Any] = ContextVar("llm_wire_request_counter", default=None)
+_count_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def count_requests(counter: Any) -> Iterator[Any]:  # noqa: ANN401 - anything with an int ``wire_requests``
+    """Add every request the hooks see inside this block to ``counter.wire_requests`` (a ticket, or a floor count).
+
+    The count is independent of ``wire_scope``: a caller's own scope keeps judging its call, and this one only counts. A hop to a
+    thread that copies the context (``asyncio.to_thread``, ``run_in_executor``) is counted; a request sent from a bare
+    ``ThreadPoolExecutor`` worker is not, so a call that fans out that way is charged its expected cost and no more."""
+    token = _counter.set(counter)
+    try:
+        yield counter
+    finally:
+        _counter.reset(token)
+
+
+def _count_request() -> None:
+    counter = _counter.get()
+    if counter is not None:
+        with _count_lock:  # a fan-out sends from several threads at once
+            counter.wire_requests += 1
+
+
 def note_request_sent() -> None:
+    with contextlib.suppress(Exception):
+        _count_request()
     outcome = _current.get()
     if outcome is not None:
         outcome.sent = True
