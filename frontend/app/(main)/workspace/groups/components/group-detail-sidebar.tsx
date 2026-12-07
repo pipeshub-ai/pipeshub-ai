@@ -123,6 +123,12 @@ export function GroupDetailSidebar({
   );
 
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  // A confirmation belongs to the group it was opened for: closing the panel (Back, Escape) or showing another group
+  // drops it. A failed delete changes neither, so the confirmation stays open for a retry.
+  const detailGroupId = detailGroup?._id;
+  useEffect(() => {
+    setIsDeleteConfirmOpen(false);
+  }, [isDetailPanelOpen, detailGroupId]);
   const nestedModalHost = useWorkspaceDrawerNestedModalHost(isDetailPanelOpen);
 
   // Handle deleting the group
