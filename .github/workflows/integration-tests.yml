@@ -447,7 +447,7 @@ jobs:
       # same place in the app container. CONNSIM_LINEAR_REF is a connectors-simulator commit with connsim/sources/linear
       # and faults for named GraphQL operations (pipeshub-ai/connectors-simulator#112), plus cycles, issue due dates and
       # project milestones (pipeshub-ai/connectors-simulator#135).
-      CONNSIM_LINEAR_REF: e6e39fa439a00cb5a3dfa34c4cc4b5060967e6bd
+      CONNSIM_LINEAR_REF: cfef895abaa20a803aa0d054119b2aa8ed676126
       LINEAR_SIM_IMAGE: pipeshub/connectors-simulator:linear-it
       NEEDS_LINEAR_SIM: ${{ (matrix.shard == 'connectors-6' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'linear_sim')) && 'true' || 'false' }}
       SHAREPOINT_TEST_SITE_NAMES: ${{ secrets.SHAREPOINT_TEST_SITE_NAMES }}
