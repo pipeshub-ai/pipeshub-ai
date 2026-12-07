@@ -214,8 +214,9 @@ _FENCE_RE: Final = re.compile(r" {0,3}(`{3,}|~{3,})")
 _BACKTICKS_RE: Final = re.compile(r"`+")
 # A link of an earlier turn's answer that is a citation: to a record's page, or to a citation id.
 _RECORD_LINK_RE: Final = re.compile(r"/record/[^/\s]+(?:/preview)?(?:[#?]|$)|^ref\d+$")
-# What may stand between two citations of one run: blanks and one comma or semicolon.
-_BETWEEN_CITATIONS_RE: Final = re.compile(r"[ \t]*[,;]?[ \t]*")
+# What may stand between two citations of one run: blanks and one comma or semicolon (ASCII or full-width, and the
+# ideographic comma). A full stop ends a sentence, so it never joins a run.
+_BETWEEN_CITATIONS_RE: Final = re.compile(r"[ \t]*[,;\uff0c\u3001\uff1b]?[ \t]*")
 
 
 def _code_spans(text: str) -> list[tuple[int, int]]:
@@ -279,9 +280,13 @@ def _citation_edits(prose: str, offset: int) -> list[tuple[int, int, str]]:
             k = bisect.bisect_right(starts, m.start()) - 1
             if k < 0 or m.start() >= links[k][1]:  # an id inside a link is the link's to keep or drop
                 found.append((m.start(), m.end(), ""))
-    found.sort()
     edits: list[tuple[int, int, str]] = []
-    for start, end, words in found:
+    reach = 0
+    for start, end, words in sorted(found):
+        # An id inside a bracketed id ("[ ref3 ]") is the bracket's: of overlapping matches the first is kept.
+        if start < reach:
+            continue
+        reach = end
         if edits and not words and not edits[-1][2] \
                 and _BETWEEN_CITATIONS_RE.fullmatch(prose, edits[-1][1], start):
             edits[-1] = (edits[-1][0], end, "")

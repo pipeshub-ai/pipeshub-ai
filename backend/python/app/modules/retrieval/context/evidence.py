@@ -34,7 +34,7 @@ from app.modules.reranker.interface import RerankerLoading
 from app.modules.reranker.local_model import MAX_RERANK_DOCUMENTS
 from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
-from app.modules.retrieval.context.units import unit_children
+from app.modules.retrieval.context.units import unit_children, unit_score
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
 if TYPE_CHECKING:
@@ -265,7 +265,19 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
             low = middle
         else:
             high = middle - 1
-    return first(low) if low else None
+    if not low:
+        return None
+    trimmed = first(low)
+    # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
+    # search's match, which the cut may have dropped: they become the best block shown.
+    lead = children[best[0]]
+    shown = {child.get("block_index") for child in trimmed["content"][1]}
+    hits = {index: score for index, score in matched.items() if index in shown}
+    if isinstance(lead.get("block_index"), int):
+        trimmed["block_index"] = lead["block_index"]
+        trimmed["hit_block_scores"] = hits or {lead["block_index"]: unit_score(unit) or 0.0}
+        trimmed["metadata"] = lead.get("metadata") or unit.get("metadata")
+    return trimmed
 
 
 async def select_evidence(

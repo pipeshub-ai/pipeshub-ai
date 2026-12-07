@@ -528,3 +528,75 @@ class TestAPrivateModesEvidenceIsNotCutAgain:
         # Each block a citation can point at is one of the form's own, in the record's order.
         shown = [block_index_of_url(url, "rec-po-55810") for url, _ in passage.blocks]
         assert 1 < len(shown) < 420 and shown == sorted(shown) and all(2 <= i < len(blocks) for i in shown)
+
+    @pytest.mark.parametrize("budget", [1_200, 300])
+    async def test_every_citation_of_a_cut_form_names_a_block_it_shows(self, budget: int) -> None:
+        import copy
+        import re
+
+        from app.agents.agent_loop.retrieval_ledger import RetrievalContextLedger
+        from app.agents.chat_modes.evidence import (
+            accept_turn_citations,
+            block_index_of_url,
+            passages_from_units,
+        )
+        from app.modules.retrieval.context.evidence import EvidencePlan
+        from app.modules.retrieval.context.units import unit_block_indices
+        from app.utils.chat_helpers import CitationRefMapper, get_flattened_results
+        from tests.support import scanned_po_turn as po
+
+        by_vrid = po.records()
+        blocks = by_vrid["vr-po-55810"]["block_containers"]["blocks"]
+        for i in range(400):
+            line = copy.deepcopy(blocks[2])
+            line["index"], line["data"] = len(blocks), f"Line item {i}: widget model WX-{i} quantity {i * 7} to Tromso"
+            blocks.append(line)
+        by_vrid["vr-po-55810"]["block_containers"]["block_groups"][0]["children"]["block_ranges"] = [
+            {"start": 2, "end": len(blocks) - 1},
+        ]
+        plan = EvidencePlan(query="What quantity of widget model WX-397 was ordered?", language="en", first_stage=50,
+                            rerank_top_n=None, keep_max=None, evidence_tokens=budget)
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {  # the search matched block 2, the order's title
+            "status_code": 200, "virtual_to_record_map": dict.fromkeys(by_vrid, {}), "evidencePlan": plan,
+            "searchResults": [{"metadata": {"virtualRecordId": "vr-po-55810", "blockIndex": 2, "isBlockGroup": False},
+                               "score": 0.9, "content": ""}],
+        }
+
+        async def flatten(results, blob, org, mm, records, *args, **kwargs) -> list[dict]:
+            records.update(by_vrid)
+            return await get_flattened_results(results, blob, org, mm, records, *args, **kwargs)
+
+        blob_store = MagicMock()
+        blob_store.config_service.get_config = AsyncMock(return_value={})
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten))
+            for name in ("enrich_virtual_record_id_to_result_with_fk_children", "enrich_records_with_graph_context",
+                         "enrich_records_with_address_links", "keep_record_text_inside_connection"):
+                stack.enter_context(patch(f"{_BUILDER}.{name}", new=AsyncMock()))
+            result = await prefetch_retrieval(**_make_kwargs(
+                query=plan.query, retrieval_service=retrieval_service, blob_store=blob_store, limit=50, force=True,
+            ))
+
+        mapper = CitationRefMapper()
+        [passage] = passages_from_units(result.ranked_results, result.virtual_record_id_to_result, mapper,
+                                        max_tokens=budget)
+        shown = [block_index_of_url(url, po.PO) for url, _ in passage.blocks]
+        assert 2 not in shown and any("WX-397 " in text for _, text in passage.blocks)
+        # What the turn records as shown is what it showed.
+        assert {i for unit in result.ranked_results for i in unit_block_indices(unit)} == set(shown)
+        delta = RetrievalContextLedger().take_delta({
+            "final_results": result.final_results, "virtual_record_id_to_result": result.virtual_record_id_to_result,
+        })
+        assert [set(record.blockIndices) for record in delta.records] == [set(shown)]
+        cut = next(i for i in range(22, len(blocks)) if i not in shown)
+        stray = f"{po.FRONTEND}/record/{po.PO}/preview#blockIndex={cut}"
+        hit = f"{po.FRONTEND}/record/{po.PO}/preview#blockIndex=2"
+        answer = (
+            f"The order was approved by the CFO [source]({passage.ref}). "  # matches no shown block
+            f"Widget model WX-{cut - 22} quantity {(cut - 22) * 7} [source]({passage.ref}). "  # matches a cut block
+            f"See [the line]({stray}) and [the title]({hit})."
+        )
+        text, _, _ = accept_turn_citations(answer, mapper, [passage])
+        cited = [int(i) for i in re.findall(r"blockIndex=(\d+)", text)]
+        assert cited and set(cited) <= set(shown)

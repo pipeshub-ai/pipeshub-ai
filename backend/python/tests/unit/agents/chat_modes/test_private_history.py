@@ -203,6 +203,10 @@ class TestOnlyCitationsChange:
         ("The refund ref2 policy and prefix_ref3 and [ref4].", "The refund policy and prefix_ref3 and."),
         (f"Code `x[1]` then text [1]({_LINK}) and ```inline``` end.", "Code `x[1]` then text and ```inline``` end."),
         (f"Before\n```\n[1]({_LINK})\n```\nafter [1]({_LINK}).", f"Before\n```\n[1]({_LINK})\n```\nafter."),
+        ("x [ ref3 ] y and [\tref4\t] z.", "x y and z."),
+        (f"价格是10欧元[1]({_LINK})，[2]({_LINK})。数量为2400[3]({_LINK})、[4]({_LINK})；完。", "价格是10欧元。数量为2400；完。"),
+        # A full stop between two citations ends a sentence: it stays, as an ASCII one does.
+        (f"句子一[1]({_LINK})。[2]({_LINK})句子二。", "句子一。句子二。"),
     ])
     def test_citations_go_with_only_the_blanks_and_separators_between_them(self, answer: str, replayed: str) -> None:
         assert replayable_answer(answer) == replayed

@@ -30,8 +30,9 @@ from app.modules.retrieval.context.evidence import (
     select_evidence,
 )
 from app.modules.retrieval.context.neighbours import expand_neighbours
-from app.modules.retrieval.context.ranking import rank_units
+from app.modules.retrieval.context.ranking import overlap_scores, rank_units
 from app.modules.retrieval.context.renderer import render_knowledge
+from app.modules.retrieval.context.units import unit_block_indices
 from app.utils.chat_helpers import CitationRefMapper
 
 _BUILDER = "app.modules.retrieval.context.builder"
@@ -308,6 +309,33 @@ class TestTokenBudget:
         assert 0 < len(kept_rows) < len(rows) and rows[217] in kept_rows
         assert [r["block_index"] for r in kept_rows] == sorted(r["block_index"] for r in kept_rows)
         assert evidence_tokens_of(chosen.units, records) <= 400
+
+    @pytest.mark.asyncio
+    async def test_a_cut_group_names_a_shown_block_as_its_own_and_its_hit(self) -> None:
+        # The search matched block 0, which the cut drops: the unit's link, hit and recorded blocks must not name it.
+        records = {"a": _record("a")}
+        rows = [{"content": f"Moon phase note {i} for the harbour log", "block_type": "text",
+                 "block_index": i, "virtual_record_id": "a", "metadata": {"blockNum": [i + 1]}} for i in range(200)]
+        rows[0]["content"] = "Harbour log, kept by the harbour master"
+        rows[150]["content"] = "Moon tides table: spring tide 4.2 m"
+        group = {"virtual_record_id": "a", "block_index": 0, "block_type": "text_section", "score": 0.9,
+                 "metadata": {"blockNum": [1]}, "hit_block_scores": {0: 0.9}, "content": ("", rows)}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=120))
+        [kept] = chosen.units
+        shown = [r["block_index"] for r in kept["content"][1]]
+        assert 0 not in shown and kept["block_index"] == 150 and kept["metadata"] == {"blockNum": [151]}
+        assert set(kept["hit_block_scores"]) <= set(shown) and kept["hit_block_scores"]
+        assert set(unit_block_indices(kept)) == set(shown)
+
+    @pytest.mark.asyncio
+    async def test_a_cut_prefers_a_search_hit_among_blocks_that_match_alike(self) -> None:
+        records = {"a": _record("a")}
+        rows = [{"content": f"Moon tides line {i}", "block_type": "text", "block_index": i, "virtual_record_id": "a"}
+                for i in range(200)]
+        group = {"virtual_record_id": "a", "block_index": 0, "block_type": "text_section", "score": 0.9,
+                 "metadata": {}, "hit_block_scores": {120: 0.9}, "content": ("", rows)}
+        chosen = await select_evidence([group], readable={"a": {}}, records=records, plan=_plan(evidence_tokens=120))
+        assert 120 in [r["block_index"] for r in chosen.units[0]["content"][1]]
 
     @pytest.mark.asyncio
     async def test_a_large_passage_does_not_push_out_the_smaller_ones_after_it(self) -> None:
@@ -657,3 +685,8 @@ class TestRerankTimeBudgetOnAFakeClock:
             units, readable=access, records=records, plan=_plan(reranker=spy, rerank_top_n=16, first_stage=size),
         )
         assert spy.seen == [ranking_text_of(u, records) for u in rank_units(units)][:MAX_RERANK_DOCUMENTS]
+
+
+def test_a_shared_word_with_a_digit_counts_twice_and_a_common_one_less() -> None:
+    # "wx-7" (a digit) in one text, "widget" in one text, "moon" in both.
+    assert overlap_scores("widget WX-7 moon", ["widget moon", "WX-7 moon", "nothing"]) == [1.5, 2.5, 0]

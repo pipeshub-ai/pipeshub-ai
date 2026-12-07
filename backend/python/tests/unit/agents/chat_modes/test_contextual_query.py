@@ -74,6 +74,8 @@ class TestWhatCountsAsNamed:
             ("What's the team's on-call rota?", "The team's on-call rota is in the wiki."),
             # An apostrophe in a word, then one ending a word: no quote between them.
             ("What did O'Brien say about the vendors' report?", "He approved it."),
+            # A mark that opens a quote but is followed by a letter where it would close: no quote.
+            ("Is the 'night shift's rota ready?", "Yes, it is."),
         ):
             assert contextual_query("And what about that?", _turn(question, answer)) == (
                 f"And what about that?\n{question}"
