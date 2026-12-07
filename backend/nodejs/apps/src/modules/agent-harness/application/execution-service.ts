@@ -124,11 +124,10 @@ import {
   pinnableCapabilities,
 } from '../domain/capabilities';
 import { settledCapabilities } from './capability-service';
-import type {
-  ChosenRecordIdsSource,
-  ChosenRecordsOutcome,
+import {
+  classifyChosenRecordIds,
+  type ChosenRecordsOutcome,
 } from '../domain/chosen-records';
-import { readChosenRecords } from './chosen-records';
 import {
   CHOSEN_RECORDS_FEATURE,
   PinnedRunSpec,
@@ -406,11 +405,6 @@ export interface ExecutionServiceOptions {
   children?: ChildRunStore | null;
   /** The broker's engine image digests an engine run's claim pins (C2.20); absent: none pinned. */
   engineImages?: EngineImageSource | null;
-  /**
-   * The configured source of the records chosen for a conversation: a root run admitted to require `chosen_records`
-   * pins the set at its first claim (`x.pipeshub.chosenRecordIds`). Absent or null: none pinned.
-   */
-  chosenRecordIds?: ChosenRecordIdsSource | null;
   /** The budget ledger the grant auditor reconciles a run's journal usage with (C9.01); absent: none. */
   budgets?: Pick<BudgetLedgerStore, 'account'> | null;
   /** Every n-th claim-next serves the oldest due run of any class (G-45); 0: strict priority. */
@@ -451,7 +445,6 @@ export class ExecutionService {
   private readonly clock: StoreClock;
   private readonly children: ChildRunStore | null;
   private readonly engineImages: EngineImageSource | null;
-  private readonly chosenRecordIds: ChosenRecordIdsSource | null;
   private readonly budgets: Pick<BudgetLedgerStore, 'account'> | null;
   private readonly floor: ClaimFloor;
   private readonly engineEligibility: Pick<EngineEligibility, 'check'> | null;
@@ -476,7 +469,6 @@ export class ExecutionService {
     this.clock = options.clock ?? systemStoreClock;
     this.children = options.children ?? null;
     this.engineImages = options.engineImages ?? null;
-    this.chosenRecordIds = options.chosenRecordIds ?? null;
     this.engineEligibility = options.engineEligibility ?? null;
     this.budgets = options.budgets ?? null;
     this.floor = new ClaimFloor(
@@ -1083,31 +1075,24 @@ export class ExecutionService {
   }
 
   /**
-   * The records chosen for the conversation, read at the root run's first claim for the run's own org, actor and
-   * conversation, only for a run admitted to require `chosen_records` (a child run's set is its parent's, carried at
-   * its admission). `none` where there is no source, no requirement or no set; `unavailable` where the source failed
-   * or answered something refused, which the spec pins as a marker, never as "none".
+   * The records chosen for the conversation as the root run's admission read them (`input.chosenRecords`), only for a
+   * run admitted to require `chosen_records` (a child run's set is its parent's, carried at its admission). `none`
+   * where there is no requirement; `unavailable` where the source failed at admission, or a run requires the set
+   * without admission's record of it, which the spec pins as a marker, never as "none".
    */
-  private async chosenRecordsOf(
-    run: HarnessRun,
-  ): Promise<ChosenRecordsOutcome> {
+  private chosenRecordsOf(run: HarnessRun): ChosenRecordsOutcome {
     if (
-      this.chosenRecordIds === null ||
       run.parent !== undefined ||
       !(run.requires?.features ?? []).includes(CHOSEN_RECORDS_FEATURE)
     ) {
       return { kind: 'none' };
     }
-    return readChosenRecords(
-      this.chosenRecordIds,
-      {
-        orgId: run.orgId,
-        actorId: run.actorId,
-        sessionId: run.sessionId,
-      },
-      this.logger,
-      'run.chosen_records_unavailable',
-    );
+    const read = run.input?.chosenRecords;
+    const outcome =
+      read?.kind === 'ids'
+        ? classifyChosenRecordIds(read.ids)
+        : ({ kind: 'unavailable' } as const);
+    return outcome.kind === 'none' ? { kind: 'unavailable' } : outcome;
   }
 
   private async preparePin(subject: SpecSubject): Promise<ClaimPinning> {
@@ -1122,7 +1107,7 @@ export class ExecutionService {
           runLogFields(subject.run),
         )
       : null;
-    const chosen = await this.chosenRecordsOf(subject.run);
+    const chosen = this.chosenRecordsOf(subject.run);
     const pinned = this.resolveSpec(
       engineImages !== null || chosen.kind !== 'none'
         ? {

@@ -297,14 +297,14 @@ describe('the records chosen for a conversation reach a durable child run (spec 
       expect(await decide(undefined)).to.equal(undefined);
     });
 
-    it('a source that names records, with a live worker that reads them, makes the run require the feature', async () => {
+    it('a source that names records, with a live worker that reads them, makes the run require the feature and keeps the set it read', async () => {
       const seen: unknown[] = [];
       expect(
         await decide(async (scope) => {
           seen.push(scope);
           return IDS;
         }),
-      ).to.equal(true);
+      ).to.deep.equal({ kind: 'ids', ids: ['rec-a', 'rec-b', 'rec-c'] });
       // The scope is the verified admission's own, with nothing a client could add.
       expect(seen).to.deep.equal([{ orgId: 'o', actorId: 'a', sessionId: 's' }]);
     });
@@ -371,13 +371,14 @@ describe('the records chosen for a conversation reach a durable child run (spec 
     });
 
     it('a source that fails or answers something refused is not "none": the run requires the feature to carry the marker', async () => {
-      expect(await decide(async () => ['not valid!'])).to.equal(true);
+      const marker = { kind: 'unavailable' };
+      expect(await decide(async () => ['not valid!'])).to.deep.equal(marker);
       expect(
         await decide(async () => {
           throw new Error('store down');
         }),
-      ).to.equal(true);
-      expect(await decide(async () => 'rec-a' as never)).to.equal(true);
+      ).to.deep.equal(marker);
+      expect(await decide(async () => 'rec-a' as never)).to.deep.equal(marker);
     });
 
     it('a failed source with no live worker that reads the field is withheld, counted and told, like a set', async () => {

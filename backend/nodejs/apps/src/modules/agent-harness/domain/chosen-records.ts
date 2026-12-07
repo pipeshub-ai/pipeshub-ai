@@ -33,6 +33,9 @@ export type ChosenRecordIdsSource = (
   scope: ChosenRecordsScope,
 ) => Promise<readonly string[] | null | undefined>;
 
+/** What admission read for a run that requires `chosen_records`: the set, or the marker that it could not be derived. */
+export type ChosenRecordsPin = Exclude<ChosenRecordsOutcome, { kind: 'none' }>;
+
 /** The contract's bound (`SelectionIds` allows 200 ids a request selects below app level). */
 export const MAX_CHOSEN_RECORDS = 200;
 

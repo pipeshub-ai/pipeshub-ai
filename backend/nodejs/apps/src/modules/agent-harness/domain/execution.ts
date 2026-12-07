@@ -1,3 +1,4 @@
+import type { ChosenRecordsPin } from './chosen-records';
 import { attributionAuditFields, RunAttribution } from './principal';
 import type { KeywordSearchBudget } from '../../../libs/validators/keyword-search-budget';
 import type { Followup } from './followups';
@@ -316,6 +317,12 @@ export interface RunInputSnapshot {
    * while a live worker reads it; a claim sends it only for a run that requires `keyword_search_budget`.
    */
   keywordSearchBudget?: KeywordSearchBudget;
+  /**
+   * The records chosen for the conversation as admission read them from the configured source, never a request's
+   * (admission replaces any the body sent): what the claim pins (`x.pipeshub.chosenRecordIds`, or the marker) for a
+   * run that requires `chosen_records`. Node's own: never sent to a worker (`workerInput`).
+   */
+  chosenRecords?: ChosenRecordsPin;
   /**
    * A card reply's option ids, as the client sent them beside the `User selections:` text (`answers` on the chat
    * routes). The worker checks them against the card the conversation saved and uses them only when they check; the

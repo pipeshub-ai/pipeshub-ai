@@ -125,8 +125,9 @@ export interface SpecSubject {
    */
   engineImages?: ReadonlyMap<string, string> | null;
   /**
-   * The records chosen for the conversation, as the configured source gave them at this claim (never a request's);
-   * pinned as `x.pipeshub.chosenRecordIds` only on a run admitted to require `chosen_records`. Null or absent: none.
+   * The records chosen for the conversation, as the run's admission read them from the configured source (never a
+   * request's); pinned as `x.pipeshub.chosenRecordIds` only on a run admitted to require `chosen_records`. Null or
+   * absent: none.
    */
   chosenRecordIds?: readonly string[] | null;
   /**

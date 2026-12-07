@@ -75,7 +75,6 @@ describe('a durable child of a run with chosen records, when no live worker read
       journals: new JournalService(payloads, testCipher()),
       capabilities: { current: () => DURABLE },
       resolveSpec: runSpecResolver(profileExecutor),
-      chosenRecordIds: async () => CHOSEN,
     });
     const claimed = await service.claim({ orgId: ORG, runId: run.runId, workerId: 'w', attemptId: 'a-1', leaseDurationMs: 60_000 });
     const parentSpec = runSpecSchema.parse((await store.readClaimSubject(ORG, run.runId))?.pinned?.spec);

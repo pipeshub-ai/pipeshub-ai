@@ -52,7 +52,6 @@ import { harnessLogMeta } from '../application/harness-log';
 import { AGENT_HARNESS_CHILD_PINNING } from './control-plane-pin';
 import type { ChildPinning } from '../application/admission/child-pinning';
 import { guardedWorkerFeatures } from '../domain/worker-compat';
-import { harnessEditionOf } from '../edition';
 import { recordRunCacheRead } from '../application/run-cache-read';
 import type { SessionRoleLookup } from '../ports/session-roles';
 import { policyStoreIsRecord } from './policy-store';
@@ -250,7 +249,6 @@ export const bindExecution: HarnessBinder = (context) => {
     budgets: context.budgets,
     claimFloorEvery: claimFloorEvery(),
     engineEligibility: engineEligibility(container),
-    chosenRecordIds: harnessEditionOf(container).chosenRecordIds,
   });
   if (!container.isBound(AGENT_HARNESS_WORKER_FEATURES)) {
     container

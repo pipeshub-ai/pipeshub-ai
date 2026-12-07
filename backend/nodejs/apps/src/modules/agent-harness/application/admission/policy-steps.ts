@@ -1289,8 +1289,8 @@ export class CardAnswersStep implements PolicyStep {
 
 /**
  * The conversation has chosen records (the configured source, from the verified org, actor and conversation) and a
- * live worker reads them: the run requires `chosen_records` and its claim pins the set, which its durable child runs
- * carry. Without a source (this build's default), a set, or a live worker that reads the field, the run is admitted
+ * live worker reads them: the run requires `chosen_records`, keeps the set this step read in its input, and its claim
+ * pins that set, which its durable child runs carry; the source is never read again at the claim. Without a source (this build's default), a set, or a live worker that reads the field, the run is admitted
  * exactly as before. A source that fails or answers something refused is not "no set": the run requires the same
  * feature and its claim pins a marker that the set could not be derived (`readChosenRecords`).
  */
@@ -1327,7 +1327,7 @@ export class ChosenRecordsStep implements PolicyStep {
     );
     if (chosen.kind === 'none') return;
     if (await this.workerFeatures.live(CHOSEN_RECORDS_FEATURE)) {
-      context.chosenRecords = true;
+      context.chosenRecords = chosen;
     } else {
       this.workerFeatures.metrics.withheld(CHOSEN_RECORDS_FEATURE);
       // No worker reads the choice, so nothing in the spec can say the answer lacks it: Node tells the person itself

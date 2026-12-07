@@ -201,15 +201,22 @@ function recordDecisions(
   setOrClear(
     command,
     'chosenRecords',
-    decided.chosenRecords === true ? true : undefined,
+    decided.chosenRecords !== undefined ? true : undefined,
   );
   setOrClear(
     command,
     'notices',
     decided.notices?.length ? decided.notices : undefined,
   );
+  // What this admission read is what the claim pins; a request's own value is never kept.
+  const { chosenRecords: _sent, ...input } = command.input;
   command.input = withoutGuardedFields(
-    withOutputLocale(command.input, decided.outputLocale),
+    withOutputLocale(
+      decided.chosenRecords === undefined
+        ? input
+        : { ...input, chosenRecords: decided.chosenRecords },
+      decided.outputLocale,
+    ),
     (feature) =>
       (feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
         decided.keywordSearchBudget === true) &&
@@ -298,7 +305,7 @@ export interface RunAdmissionServiceOptions {
   workerFeatures?: Pick<WorkerFeatureAvailability, 'live' | 'metrics'>;
   /**
    * The configured source of the records chosen for a conversation: a turn whose conversation has some, while a live
-   * worker reads them, requires `chosen_records` and its claim pins them. Absent: none, as before.
+   * worker reads them, requires `chosen_records`, and its claim pins the set admission read. Absent: none, as before.
    */
   chosenRecordIds?: ChosenRecordIdsSource;
   /** Where an existing session sits (UX3): a project's turn routes to legacy. Absent: not checked. */

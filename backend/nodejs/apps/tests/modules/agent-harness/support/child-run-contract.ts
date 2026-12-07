@@ -207,6 +207,39 @@ export function describeChildRunContract(
         expect(scopes.every((scope) => (scope as { actorId: string }).actorId === parent.actorId)).to.equal(true);
       });
 
+      it('the set pinned at the claim is the one admission read: a source that changed or answers nothing by then is not read again', async () => {
+        for (const later of [['rec-z'], null]) {
+          let reads = 0;
+          const { rootSpec, parent } = await chosenRunTree(true, async () => (reads++ === 0 ? CHOSEN : later));
+          expect(reads).to.equal(1);
+          expect(rootSpec['chosenRecordIds']).to.deep.equal(SORTED);
+          expect(rootSpec).to.not.have.property('chosenRecordsUnavailable');
+          // Node's own record of it never reaches the worker's input, which refuses fields it does not know.
+          expect((parent as unknown as { input?: Record<string, unknown> }).input ?? {}).to.not.have.property('chosenRecords');
+        }
+      });
+
+      it('a source that failed at admission pins the marker at the claim, though it would answer by then', async () => {
+        let reads = 0;
+        const { rootRun, rootSpec } = await chosenRunTree(true, async () => {
+          if (reads++ === 0) throw new Error('down');
+          return CHOSEN;
+        });
+        expect(rootRun.requires?.features).to.include('chosen_records');
+        expect(rootSpec['chosenRecordsUnavailable']).to.equal(true);
+        expect(rootSpec).to.not.have.property('chosenRecordIds');
+      });
+
+      it("a request's input that names the admission's own record of the set is ignored", async () => {
+        const forged = { chosenRecords: { ids: ['rec-evil'] } };
+        const none = await chosenRunTree(true, undefined, forged);
+        expect(none.rootRun.requires?.features).to.not.include('chosen_records');
+        expect(none.rootSpec).to.not.have.property('chosenRecordIds');
+        expect(none.rootRun.input ?? {}).to.not.have.property('chosenRecords');
+        const configured = await chosenRunTree(true, async () => CHOSEN, forged);
+        expect(configured.rootSpec['chosenRecordIds']).to.deep.equal(SORTED);
+      });
+
       it('the default (no source): no field, no requirement, on the root and on its child', async () => {
         const { rootRun, rootSpec, spawn } = await chosenRunTree(true);
         expect(rootRun.requires?.features).to.not.include('chosen_records');

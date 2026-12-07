@@ -257,7 +257,6 @@ export function createContractHarness(
     inputs: backend.inputs ?? null,
     capabilities: DURABLE_CAPABILITIES,
     children: backend.childRuns ?? null,
-    chosenRecordIds: async (scope) => chosenRecordIds?.(scope),
   });
   let chosenRecordIds: ChosenRecordIdsSource | undefined;
   const tenant = newTenant();
