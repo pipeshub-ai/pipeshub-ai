@@ -287,6 +287,7 @@ class GitSync:
         self._held_listing: dict[RepoKey, FetchObservation] = {}
         self._last_sweep: tuple[float, float] | None = None  # (when, how long it took)
         self._synced_at: dict[RepoKey, float] = {}
+        self._retrying: set[RepoKey] = set()  # repositories whose sync is in a retry: the retry is not a new sync (``_note_sync``)
         self._dead: dict[RepoKey, list[int]] = {}  # never-listed repositories whose git host was dead: [syncs still skipped, kills]
         self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
@@ -697,6 +698,10 @@ class GitSync:
         return SLACK * SLACK * max(gaps) if gaps else None
 
     def _note_sync(self, key: RepoKey) -> None:
+        if key in self._retrying:
+            # a retry within one sync: its milliseconds since the first attempt are no gap between syncs, and an idle age
+            # learned from them would let the sweep remove the listing this retry has just published
+            return
         now = time.time()
         before = self._synced_at.get(key)
         self._synced_at[key] = now
@@ -732,24 +737,29 @@ class GitSync:
         """Runs one attempt and applies the two retries a listing fetch is owed, each at most once whatever the order they
         come in: a fetch killed for time is run again with the limits the kill taught, and one the host redirected
         is run again under the name GitHub now gives the repository. Anything else ends it."""
+        key = self.key_of(repo.id)  # the id, not the name: a renamed repository is the same one
         stalls = renames = 0
-        while True:
-            try:
-                outcome = await run(repo)
-            finally:
-                if stalls:
-                    self._end_retry("listing")  # this was the stall retry: however it ended (even cancelled), its kill rate is spent
-            if isinstance(outcome, _Stalled) and stalls < 1:
-                stalls += 1
-                continue
-            if isinstance(outcome, _Redirected) and renames < 1:
-                renames += 1
-                fresh = await self._note_rename(repo)
-                if fresh is None:
-                    return None
-                repo = fresh
-                continue
-            return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
+        try:
+            while True:
+                try:
+                    outcome = await run(repo)
+                finally:
+                    self._retrying.add(key)  # any further attempt is a retry of this sync
+                    if stalls:
+                        self._end_retry("listing")  # this was the stall retry: however it ended (even cancelled), its kill rate is spent
+                if isinstance(outcome, _Stalled) and stalls < 1:
+                    stalls += 1
+                    continue
+                if isinstance(outcome, _Redirected) and renames < 1:
+                    renames += 1
+                    fresh = await self._note_rename(repo)
+                    if fresh is None:
+                        return None
+                    repo = fresh
+                    continue
+                return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
+        finally:
+            self._retrying.discard(key)
 
     async def full_sync(self, repo: GhObject, head_sha: str) -> bool | None:
         """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path.
