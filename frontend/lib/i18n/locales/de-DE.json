@@ -284,6 +284,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "E-Mail für Einladungen und Passwort-Resets einrichten"
+      },
+      "aiMode": {
+        "title": "KI-Modus",
+        "description": "KI-Modus auswählen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -363,6 +367,10 @@
     "tour": {
       "dismiss": "Tour schließen",
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
+    },
+    "stepAiMode": {
+      "title": "KI-Modus auswählen",
+      "intro": "Standard sind Cloud-Modelle, sofern diese Bereitstellung keinen privaten Modus vorgibt. Wenn Sie einen privaten Modus wählen, wird er gespeichert, Ihre Modellzuweisungen werden auf als lokal markierte Modelle verlegt und diese Modelle werden geprüft. Modellaufrufe werden durch den Modus noch nicht eingeschränkt. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -3228,7 +3236,204 @@
       "checkingHint": "Jedes Modell erhält einen kurzen Testaufruf. Das dauert meist weniger als eine Minute.",
       "checkFailedOne": "{{model}} hat die Prüfung nicht bestanden",
       "checkFailedMany": "{{failed}} von {{total}} Modellen haben die Prüfung nicht bestanden",
-      "checkFailedHint": "Öffnen Sie das Panel, um den Grund zu sehen und es erneut zu versuchen."
+      "checkFailedHint": "Öffnen Sie das Panel, um den Grund zu sehen und es erneut zu versuchen.",
+      "aiMode": {
+        "title": "KI-Modus",
+        "loading": "KI-Modus wird geladen…",
+        "loadFailed": "Der KI-Modus konnte nicht geladen werden.",
+        "retry": "Erneut versuchen",
+        "effective": "Aktueller Modus: {{mode}}",
+        "degraded": "Der gespeicherte KI-Modus kann von dieser Version nicht gelesen werden. Wählen Sie einen Modus, der ihn ersetzt.",
+        "degradedBadge": "Eingeschränkt",
+        "clampedFrom": "Gespeichert als {{mode}}; stattdessen gilt die Einstellung der Bereitstellung.",
+        "floor": "Diese Bereitstellung erfordert mindestens {{mode}}.",
+        "custom": "Angepasst",
+        "advanced": "Erweitert",
+        "use": "Diesen Modus verwenden",
+        "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
+        "privateGuarantee": "Die Auswahl speichert den Modus, verlegt Modellzuweisungen auf als lokal markierte Modelle und prüft diese. Modellaufrufe werden durch den Modus noch nicht eingeschränkt.",
+        "modes": {
+          "cloud": {
+            "name": "Cloud-Modelle",
+            "description": "Jedes konfigurierte Modell verwenden, gehostet oder lokal."
+          },
+          "cpu": {
+            "name": "Privat · CPU",
+            "description": "Für Server ohne GPU ausgelegt."
+          },
+          "gpu_small": {
+            "name": "Privat · kleine GPU",
+            "description": "Für eine kleine GPU ausgelegt."
+          },
+          "gpu_large": {
+            "name": "Privat · große GPU",
+            "description": "Für eine oder mehrere große GPUs ausgelegt."
+          },
+          "unrecognised": "Unbekannter Modus ({{mode}})"
+        },
+        "states": {
+          "hidden": "Ausgeblendet",
+          "unknown": "Noch nicht geprüft",
+          "locked": "Schreibgeschützt",
+          "blocked": "Blockiert",
+          "available": "Verfügbar",
+          "current": "Aktuell"
+        },
+        "sources": {
+          "stored": "Von einem Admin gewählt",
+          "env": "Von der Bereitstellung festgelegt",
+          "default": "Standard",
+          "lkg": "Zuletzt bekannte Einstellung"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "Fügen Sie ein LLM hinzu, das als in diesem Netzwerk laufend markiert ist.",
+          "LLM_HEALTH_UNKNOWN": "Das lokale LLM wird beim Anwenden dieses Modus einer Integritätsprüfung unterzogen.",
+          "EMBEDDING_NOT_LOCAL": "Ändern Sie zuerst das Embedding-Modell in den Embedding-Einstellungen; dadurch wird neu indexiert.",
+          "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
+          "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen."
+        },
+        "liveness": {
+          "live": "Sofort",
+          "live_per_record": "Pro neuem Datensatz",
+          "restart": "Neustart",
+          "reindex": "Neu indexieren"
+        },
+        "steps": {
+          "validating": "Anfrage wird geprüft…",
+          "health_check": "Lokale Modelle werden geprüft…",
+          "saving": "Wird gespeichert…",
+          "publishing": "Dienste werden über die Änderung informiert…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
+          "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
+          "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
+          "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
+          "HEALTH_CHECK_FAILED": "Ein lokales Modell hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
+          "HEALTH_CHECK_FAILED_model": "{{model}} hat seine Integritätsprüfung nicht bestanden. Es wurde nichts geändert.",
+          "LOCALITY_NOT_PRIVATE": "Ein als lokal markiertes Modell verwendet eine öffentliche Adresse.",
+          "unavailable": "Der KI-Modus konnte nicht geändert werden. Bitte versuchen Sie es erneut.",
+          "AI_MODE_SAVE_FAILED": "Ob der KI-Modus gespeichert wurde, ist nicht bekannt; möglicherweise ja. Prüfen Sie den aktuellen Modus, bevor Sie es erneut versuchen.",
+          "AI_MODE_PUBLISH_FAILED": "Der KI-Modus wurde gespeichert, aber die Dienste wurden noch nicht benachrichtigt. Wenden Sie denselben Modus erneut an, um den Vorgang abzuschließen."
+        },
+        "values": {
+          "on": "An",
+          "off": "Aus",
+          "none": "Keine",
+          "default": "Standard",
+          "locality": {
+            "any": "Beliebiges Modell",
+            "local_only": "Nur lokale Modelle"
+          },
+          "agentChatMode": {
+            "agent": "Agent",
+            "quick": "Schnelle Antworten"
+          },
+          "sideCalls": {
+            "compaction": "Verdichtung",
+            "concept": "Konzepte",
+            "critics": "Prüfer",
+            "expansion": "Abfrageerweiterung",
+            "grep": "Textsuche",
+            "intent": "Absicht",
+            "planner": "Planer",
+            "rewrite": "Abfrage umformulieren",
+            "verifier": "Verifizierer"
+          },
+          "promptProfile": {
+            "standard": "Standard",
+            "compact_plus": "Kompakt plus",
+            "compact": "Kompakt"
+          },
+          "rerankerClass": {
+            "admin": "Wahl des Admins",
+            "none": "Keiner",
+            "cpu_small": "Klein (CPU)",
+            "gpu_base": "Basis (GPU)",
+            "gpu_large": "Groß (GPU)"
+          },
+          "ocrClass": {
+            "admin": "Wahl des Admins",
+            "cpu": "CPU",
+            "gpu_local": "Lokale GPU"
+          },
+          "reasoning": {
+            "admin": "Wahl des Admins",
+            "off": "Aus",
+            "low": "Niedrig",
+            "on": "An"
+          }
+        },
+        "dialog": {
+          "title": "Zu {{mode}} wechseln",
+          "loading": "Änderungen werden ermittelt…",
+          "roles": "Auf lokale Modelle verschobene Rollen",
+          "defaults": "Auf lokale Modelle verschobene Standards",
+          "blocked": "Nicht als lokal markierte Modelle (der Modus verhindert ihre Nutzung noch nicht)",
+          "policy": "Einstellungen, die sich mit dem Modus ändern",
+          "unresolved": "Rollen ohne lokales Modell (bleiben unverändert)",
+          "noChanges": "Sonst ändert sich nichts.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "Anwenden",
+          "cancel": "Abbrechen",
+          "close": "Schließen",
+          "applying": "Wird angewendet…",
+          "done": "{{mode}} ist jetzt der KI-Modus.",
+          "doneUnchanged": "Bereits in diesem Modus. Es wurde nichts geändert.",
+          "interrupted": "Das Ergebnis ist noch nicht bekannt: Die Änderung kann auf dem Server noch abgeschlossen werden. Prüfen Sie es gleich noch einmal.",
+          "checking": "Verbindung verloren. Das Ergebnis ist noch nicht bekannt; es wird geprüft, ob die Änderung gespeichert wurde…",
+          "checkAgain": "Erneut prüfen",
+          "notSaved": "Ihre Änderung ist nicht wirksam: Eine andere Speicherung hat die KI-Modelleinstellungen zuerst geändert. Der aktuelle Modus ist {{mode}}. Prüfen Sie ihn und versuchen Sie es erneut.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "Erweiterte Moduseinstellungen",
+          "intro": "Diese gelten zusätzlich zu {{mode}}. Jede Änderung macht den Modus zu „Angepasst“.",
+          "review": "Änderungen prüfen",
+          "reset": "Standard verwenden",
+          "default": "Standard",
+          "empty": "Für diesen Modus lassen sich keine Einstellungen ändern.",
+          "range": "Von {{min}} bis {{max}}"
+        },
+        "unavailable": "Nicht verfügbar",
+        "settings": {
+          "webSearch": "Websuche",
+          "webSearchDefault": "Websuche standardmäßig",
+          "agentChatMode": "Agenten-Chat",
+          "rerankTopN": "Zu bewertende Ergebnisse",
+          "keepMax": "Behaltene Ergebnisse",
+          "promptProfile": "Prompt-Größe",
+          "reasoning": "Schlussfolgern",
+          "locality": "Erlaubte Modelle",
+          "builtAgents": "Erstellte Agenten",
+          "sideCalls": "Hilfsaufrufe an Modelle",
+          "rerankerClass": "Reranker",
+          "ocrClass": "Texterkennung (OCR)",
+          "indexing": {
+            "classify": "Datensätze beim Indexieren klassifizieren",
+            "imageDescription": "Bilder beim Indexieren beschreiben",
+            "knowledge": "Wissen beim Indexieren extrahieren",
+            "ner": "Namen und Entitäten beim Indexieren finden",
+            "relations": "Beziehungen beim Indexieren finden",
+            "tableLlm": "Tabellen beim Indexieren mit dem Modell lesen"
+          },
+          "retrieval": {
+            "rerankTopN": "Zu bewertende Ergebnisse",
+            "keepMax": "Behaltene Ergebnisse",
+            "sparseList": "Stichwort-Suchlisten"
+          }
+        }
+      },
+      "locality": {
+        "label": "Läuft in diesem Netzwerk (lokal)",
+        "hint": "Private KI-Modi verlegen Modellzuweisungen auf als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
+        "chip": "Lokal",
+        "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
+      }
     },
     "common": {
       "loadingUsers": "Benutzer werden geladen...",

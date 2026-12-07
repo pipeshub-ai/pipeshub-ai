@@ -82,7 +82,8 @@ SLOW_CALL_ENV = "VECTOR_SLOW_CALL_SECONDS"
 DEFAULT_SLOW_CALL_SECONDS = 10.0
 
 # Lifecycle and health probes: a probe must still answer while the lane is full, and its latency is not load.
-_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report"})
+# ``prepare_points`` builds a write's wire payload before the flush asks for its permit, so it takes none and is no store latency.
+_UNGOVERNED_OPS = frozenset({"connect", "disconnect", "close", "health_check", "memory_report", "prepare_points"})
 # Calls that build or rebuild an index: their failures still count, their duration says nothing about the store.
 _NO_SLOW_SIGNAL_OPS = frozenset({
     "create_collection", "delete_collection", "create_index", "reconcile_storage_layout",
