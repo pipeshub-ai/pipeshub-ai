@@ -94,6 +94,7 @@ import {
   runLogFields,
   silentHarnessLogger,
 } from './harness-log';
+import { carriesAnswerChoice } from './run-input-seal';
 
 /** Whose engine authority a loop parent's engine child draws on: its org and its own agent's narrowing. */
 export interface ChildEngineParent {
@@ -475,8 +476,8 @@ export class ChildRunService {
         );
       }
       const parentSpec = readPinnedSpec(subject.pinned.spec);
-      // A re-answer from a pick of answer choices may only read; a child would not carry that restriction.
-      if (parent.input?.answerChoice !== undefined) {
+      // A re-answer from a pick may only read and a child would not carry that; the stored input holds the pick sealed.
+      if (carriesAnswerChoice(parent.input)) {
         throw childRefused(
           'CHILDREN_NOT_GRANTED',
           'A re-answer from a pick may only read',

@@ -158,4 +158,36 @@ describe('CPS NO-6: a loop parent grants an engine child no more than its agent 
     expect((refused as HarnessConflictError).code).to.equal('CHILDREN_NOT_GRANTED');
     expect((await store.get('org-1', parent.runId))?.children?.spawned ?? 0).to.equal(0);
   });
+
+  it('a parent whose stored input holds its pick sealed is refused a child too', async () => {
+    const sealedPick = { v: 1, kid: 'k', iv: 'aXY=', ct: 'Y3Q=', tag: 'dGFn' };
+    const picked = {
+      ...withAgentLayer,
+      readClaimSubject: async (orgId: string, runId: string) => {
+        const subject = await withAgentLayer.readClaimSubject(orgId, runId);
+        if (subject === null) return null;
+        const { answerChoice: _plain, ...rest } = subject.run.input as Record<string, unknown>;
+        return { ...subject, run: { ...subject.run, input: { ...rest, choiceSealed: sealedPick } as typeof subject.run.input } };
+      },
+    };
+    let refused: unknown = null;
+    try {
+      await new ChildRunService({
+        runs: picked,
+        children: store,
+        journals: new JournalService(payloads, testCipher()),
+        workspaces: null,
+        engineAuthority: childEngineAuthority(settings),
+        engineAccess: (subject) => testModelAccess().decide(subject),
+      }).spawn(
+        { orgId: 'org-1', runId: parent.runId, workerId: 'w', attemptId: 'a-1', fence: parent.fence },
+        { invocationId: 't1.1', goal: 'delete the old report', grants: {}, executor: { kind: 'engine' } },
+      );
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).to.be.instanceOf(HarnessConflictError);
+    expect((refused as HarnessConflictError).code).to.equal('CHILDREN_NOT_GRANTED');
+    expect((await store.get('org-1', parent.runId))?.children?.spawned ?? 0).to.equal(0);
+  });
 });

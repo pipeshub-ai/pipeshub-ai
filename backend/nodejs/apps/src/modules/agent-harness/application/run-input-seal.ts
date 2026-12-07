@@ -240,3 +240,9 @@ export class RunInputSeal {
 
 /** Passes runs through as they are: stores and services built without a data key. */
 export const UNSEALED_RUN_INPUT = new RunInputSeal(null);
+
+/** Whether a run's input carries a pick from a block of answer choices, in plaintext or sealed as the store keeps it. */
+export const carriesAnswerChoice = (
+  input: StoredQueryInput | null | undefined,
+): boolean =>
+  input?.answerChoice !== undefined || input?.[SEALED.choice] !== undefined;
