@@ -113,6 +113,7 @@ describe('socket transport limits', function () {
 
   it('refuses a polling body sent in more chunks than the limit', async () => {
     const sid = await openSession();
+    let n = 0;
     const status = await new Promise<number | 'reset'>((resolve) => {
       const req = http.request(
         {
@@ -128,7 +129,6 @@ describe('socket transport limits', function () {
         },
       );
       req.on('error', () => resolve('reset'));
-      let n = 0;
       const write = (): void => {
         while (n < 20000) {
           n += 1;
@@ -141,6 +141,9 @@ describe('socket transport limits', function () {
       };
       write();
     });
-    expect([413, 'reset']).to.include(status);
+    // A reset only counts when it cut the body short: the refusal came before the body ended.
+    if (status === 'reset') expect(n, 'chunks written before the reset').to.be.below(20000);
+    else expect(status).to.equal(413);
+    expect(await openSession()).to.be.a('string');
   });
 });
