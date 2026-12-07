@@ -177,6 +177,23 @@ describe('pinning the licence public keys into an image build', () => {
     }
   });
 
+  it('runs in every build that compiles the API, before the compile', () => {
+    const repo = join(APP, '../../..');
+    const pinStep =
+      'node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts';
+    for (const build of [
+      'Dockerfile',
+      'backend/nodejs/apps/Dockerfile',
+      'deployment/native/build-node.sh',
+    ]) {
+      const text = readFileSync(join(repo, build), 'utf8');
+      const at = text.indexOf(pinStep);
+      expect(at, build).to.be.greaterThan(-1);
+      expect(text.lastIndexOf('npm run build', at), build).to.equal(-1);
+      expect(text.indexOf('npm run build', at), build).to.be.greaterThan(at);
+    }
+  });
+
   it('fails when license-trust.ts no longer holds the lines it rewrites', () => {
     writeFileSync(file, TRUST.replace('= [];', '= [ ];'));
     const result = run({ PIPESHUB_LICENSE_PUBLIC_KEYS: pem() });

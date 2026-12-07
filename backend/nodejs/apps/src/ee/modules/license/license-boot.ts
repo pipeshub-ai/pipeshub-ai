@@ -382,7 +382,7 @@ export function createLicenseRouter(
     requireScopes(OAuthScopeNames.ORG_ADMIN),
     userAdminCheck,
   ];
-  // No sign-in: the procurement site asks the install, server to server, whether its upgrade grace runs.
+  // No sign-in: anyone who can reach the install may ask whether its upgrade grace runs, and until when.
   // Only the end of the grace (null when licensed, not started or ended); nothing about the licence or the org.
   router.get(
     '/grace',
