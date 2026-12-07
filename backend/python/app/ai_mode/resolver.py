@@ -4,9 +4,10 @@ The mode is stored in the AI models document (``aiMode``) by Node's ``PUT /ai-mo
 answer decides whether a request may leave this network, so a failed read never falls back toward the cloud:
 
 1. the deployment's floor (``PIPESHUB_AI_MODE``), when it is a Private mode;
-2. the last mode observed for the org, when it was Private;
+2. the last mode observed for the org, when it was Private and is still valid (no change was announced after its read
+   started);
 3. ``cloud``, only when the last observation was cloud, is still valid (no change was announced after its read
-   started), is younger than 60 s, and the change subscription is known to be delivering;
+   started), is younger than 60 s, and the change subscription is known to be delivering when the read fails;
 4. the strictest Private mode, when this process has ever seen the org Private;
 5. otherwise ``AiModeUnavailable``: nothing is sent.
 
@@ -137,7 +138,7 @@ class AiModeResolver:
                 max_age_seconds=MAX_AGE_WITH_CHANGE_FEED_S if live else MAX_AGE_WITHOUT_CHANGE_FEED_S,
             )
         except Exception as exc:
-            return self._fallback(org_id, exc, live=live)
+            return self._fallback(org_id, exc)
         return await self._from_document(org_id, document, started)
 
     async def resolve_for_chat(self, org_id: str) -> ResolvedMode:
@@ -194,7 +195,7 @@ class AiModeResolver:
             if previous is None or started > previous.read_started:
                 self._observations[org_id] = _Observation(mode, dict(overrides), started)
 
-    def _fallback(self, org_id: str, exc: Exception, *, live: bool) -> ResolvedMode:
+    def _fallback(self, org_id: str, exc: Exception) -> ResolvedMode:
         if isinstance(exc, AiModeUnavailable):
             raise exc
         now = self._clock()
@@ -204,12 +205,13 @@ class AiModeResolver:
             ever_private = org_id in self._ever_private
         if self._env_mode is not None:
             return self._now(self._env_mode, {}, "env")
-        if observed is not None and self._contract.is_private(observed.mode):
+        if observed is not None and valid and self._contract.is_private(observed.mode):
             return self._now(observed.mode, observed.overrides, "lkg")
         if (
             observed is not None
             and valid
-            and live
+            # Judged now, when the read failed: a feed that died while the read was in flight no longer vouches.
+            and self._change_feed_live(now)
             and now - observed.read_started <= CLOUD_FALLBACK_MAX_AGE_S
         ):
             return self._now(CLOUD, observed.overrides, "lkg")
