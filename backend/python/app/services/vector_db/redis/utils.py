@@ -241,7 +241,7 @@ def vector_to_bytes(vector: "List[float] | np.ndarray", dtype: str = "FLOAT32") 
         # A row's bytes are what struct.pack makes of its values (both round to nearest even), without a Python loop.
         with np.errstate(over="ignore"):  # an overflow is checked for below and raised as struct.pack does
             packed = np.ascontiguousarray(vector, dtype=_DTYPE_NUMPY[dtype.upper()])
-        if packed.dtype.itemsize < vector.dtype.itemsize and np.isinf(packed).any() and not np.isinf(vector).any():
+        if packed.dtype.itemsize < vector.dtype.itemsize and (np.isfinite(vector) & np.isinf(packed)).any():
             raise OverflowError(f"float too large to pack with {code} format")  # struct.pack's answer for the same value
         return packed.tobytes()
     return struct.pack(f"<{len(vector)}{code}", *vector)

@@ -39,21 +39,30 @@ from app.services.vector_db.opensearch.opensearch import OpenSearchService
 from app.services.vector_db.pgvector import writes as pgw
 from app.services.vector_db.pgvector.pgvector import PgVectorService
 from app.services.vector_db.qdrant.qdrant import QdrantService
+from app.services.vector_db.qdrant.utils import QdrantUtils
 from app.services.vector_db.redis.redis_vector import RedisVectorService
 from tests.support import wire_points as wp
 from tests.support import wire_serialisers as ws
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 MIB = 1024 * 1024
 
 
-async def _idle() -> None:
-    """Let every ready task run to its next wait."""
-    for _ in range(8):
+async def _until(predicate: Callable[[], bool]) -> None:
+    """Yield to the loop until ``predicate()`` holds (turns of the loop, no timer); fail rather than hang if it never does."""
+    for _ in range(10_000):
+        if predicate():
+            return
         await asyncio.sleep(0)
+    raise AssertionError("the condition never held")
+
+
+async def _waiting(gate: ByteBudget | WireSlots, n: int) -> None:
+    """Until ``n`` requests are queued on ``gate``: the point every caller below needs before it goes on."""
+    await _until(lambda: gate.waiting == n)
 
 
 @pytest.fixture(autouse=True)
@@ -104,9 +113,9 @@ async def test_fifo_and_resize_down_wakes_the_head() -> None:
         return r
 
     big = asyncio.create_task(want("big", 500))
-    await _idle()
+    await _waiting(b, 1)
     small = asyncio.create_task(want("small", 50))  # would fit in the 100 left, but the head is first
-    await _idle()
+    await _waiting(b, 2)
     assert order == [] and b.waiting == 2
     first.resize_down(400)  # 600 free: the head (500) goes, then the small one
     got = [await big, await small]
@@ -121,13 +130,13 @@ async def test_oversized_request_is_granted_alone_and_waits_for_empty() -> None:
     b = ByteBudget(1000, buffer_share=750)
     small = await b.reserve(10)
     big_task = asyncio.create_task(b.reserve(5000))
-    await _idle()
+    await _waiting(b, 1)
     assert not big_task.done(), "an oversized grant needs an empty budget"
     small.release()
     big = await big_task
     assert b.held == 5000
     behind = asyncio.create_task(b.reserve(1))
-    await _idle()
+    await _waiting(b, 1)
     assert not behind.done(), "nothing shares a budget with an oversized grant"
     big.release()
     (await behind).release()
@@ -138,9 +147,9 @@ async def test_cancelled_waiter_leaves_nothing_and_does_not_block_the_queue() ->
     b = ByteBudget(100)
     held = await b.reserve(100)
     t1 = asyncio.create_task(b.reserve(60))
-    await _idle()
+    await _waiting(b, 1)
     t2 = asyncio.create_task(b.reserve(30))
-    await _idle()
+    await _waiting(b, 2)
     t1.cancel()
     with suppress(asyncio.CancelledError):
         await t1
@@ -158,7 +167,7 @@ async def test_grant_racing_a_cancel_is_given_back() -> None:
         b = ByteBudget(100)
         held = await b.reserve(100)
         t = asyncio.create_task(b.reserve(100))
-        await _idle()
+        await _waiting(b, 1)
         held.release()  # counts the grant under the lock and schedules the delivery on the waiter's loop
         if cancel_after_delivery:
             loop.call_soon(t.cancel)  # runs right after the delivery, before the waiter resumes
@@ -166,7 +175,7 @@ async def test_grant_racing_a_cancel_is_given_back() -> None:
             t.cancel()
         with suppress(asyncio.CancelledError):
             (await t).release()
-        await _idle()
+        await _until(lambda: b.held == 0 and b.waiting == 0)
         assert b.held == 0 and b.waiting == 0, f"cancel_after_delivery={cancel_after_delivery}"
 
 
@@ -205,15 +214,47 @@ async def test_pressure_listener_fires_when_a_reserve_waits_and_can_be_removed()
     held = await b.reserve(100)
     assert seen == []
     waiter = asyncio.create_task(b.reserve(10))
-    await _idle()
+    await _waiting(b, 1)
     assert seen == [1]
     remove()
     other = asyncio.create_task(b.reserve(10))
-    await _idle()
+    await _waiting(b, 2)
     assert seen == [1]
     held.release()
     (await waiter).release()
     (await other).release()
+
+
+async def test_a_listener_that_raises_cancelled_error_leaves_no_waiter_behind() -> None:
+    b = ByteBudget(100)
+    held = await b.reserve(100)
+
+    def listener() -> None:
+        raise asyncio.CancelledError
+
+    b.add_pressure_listener(listener)
+    with pytest.raises(asyncio.CancelledError):
+        await b.reserve(10)
+    assert b.waiting == 0, "the abandoned request must not stay queued"
+    held.release()
+    assert b.held == 0
+    (await b.reserve(100)).release()  # nothing was charged to a request no one owns
+
+
+async def test_a_failing_listener_is_logged_as_a_classified_failure_and_the_rest_still_run(caplog: pytest.LogCaptureFixture) -> None:
+    b = ByteBudget(100)
+    ran: list[int] = []
+    b.add_pressure_listener(lambda: 1 / 0)
+    b.add_pressure_listener(lambda: ran.append(1))
+    held = await b.reserve(100)
+    with caplog.at_level("WARNING"):
+        t = asyncio.create_task(b.reserve(10))
+        await _waiting(b, 1)
+    held.release()
+    (await t).release()
+    records = [r for r in caplog.records if r.getMessage() == "byte_budget.listener_failed"]
+    assert len(records) == 1 and ran == [1]
+    assert records[0].error_type == "ZeroDivisionError" and records[0].outcome == "failure" and records[0].error_class
 
 
 async def test_a_failing_listener_does_not_break_the_budget() -> None:
@@ -221,7 +262,7 @@ async def test_a_failing_listener_does_not_break_the_budget() -> None:
     b.add_pressure_listener(lambda: 1 / 0)
     held = await b.reserve(10)
     t = asyncio.create_task(b.reserve(5))
-    await _idle()
+    await _waiting(b, 1)
     held.release()
     (await t).release()
 
@@ -237,14 +278,14 @@ async def test_wire_slots_gate_by_bytes_fifo_and_oversize_alone() -> None:
 
     gate_a, gate_b, gate_c = asyncio.Event(), asyncio.Event(), asyncio.Event()
     a = asyncio.create_task(use("a", 60, gate_a))
-    await _idle()
+    await _until(lambda: order == ["a"])
     b = asyncio.create_task(use("b", 60, gate_b))  # 120 > 100: waits
-    await _idle()
+    await _waiting(w, 1)
     c = asyncio.create_task(use("c", 10, gate_c))  # fits, but b is ahead of it
-    await _idle()
+    await _waiting(w, 2)
     assert order == ["a"] and w.in_use == 60
     gate_a.set()
-    await _idle()
+    await _until(lambda: order == ["a", "b", "c"])
     assert order == ["a", "b", "c"] and w.in_use == 70
     gate_b.set()
     gate_c.set()
@@ -252,7 +293,7 @@ async def test_wire_slots_gate_by_bytes_fifo_and_oversize_alone() -> None:
     assert w.in_use == 0
     gate_big = asyncio.Event()
     big = asyncio.create_task(use("big", 500, gate_big))  # larger than the gate: alone, when it is empty
-    await _idle()
+    await _until(lambda: order[-1] == "big" and w.in_use == 500)
     assert order[-1] == "big" and w.in_use == 500
     gate_big.set()
     await big
@@ -266,9 +307,9 @@ async def test_wire_slots_return_bytes_on_error_and_cancel() -> None:
             raise RuntimeError
     assert w.in_use == 0
     held = asyncio.create_task(_hold(w, 80))
-    await _idle()
+    await _until(lambda: w.in_use == 80)
     waiter = asyncio.create_task(_hold(w, 80))
-    await _idle()
+    await _waiting(w, 1)
     waiter.cancel()
     with suppress(asyncio.CancelledError):
         await waiter
@@ -412,7 +453,7 @@ async def test_reserve_admit_send_and_release_before_backoff() -> None:
     # cancellation at reserve, at admit and at send leaves nothing held
     held = await b.reserve(100)
     waiting = asyncio.create_task(a.attempt(50, fail=False))
-    await _idle()
+    await _waiting(b, 1)
     waiting.cancel()
     with suppress(asyncio.CancelledError):
         await waiting
@@ -420,7 +461,7 @@ async def test_reserve_admit_send_and_release_before_backoff() -> None:
     gate = asyncio.Event()
     admitting = _Attempts(b, gate)
     at_admit = asyncio.create_task(admitting.attempt(50, fail=False))
-    await _idle()
+    await _until(lambda: b.held == 50)
     assert b.held == 50
     at_admit.cancel()
     with suppress(asyncio.CancelledError):
@@ -506,8 +547,8 @@ async def _client_bytes(name: str, points: list[VectorPoint]) -> int:
 def test_wire_costs_per_store() -> None:
     assert {n: s.wire_costs() for n, s in _stores().items()} == {
         "qdrant-grpc": WireCosts(192, 4, 9, 1.25, 0, False, 0),
-        "qdrant-rest": WireCosts(64, 25, 36, 1.0, 0, True, 0),
-        "opensearch": WireCosts(160, 25, 0, 1.0, 0, True, 0),
+        "qdrant-rest": WireCosts(96, 25, 36, 1.0, 0, True, 0),
+        "opensearch": WireCosts(208, 25, 0, 1.0, 0, True, 0),
         "redis32": WireCosts(320, 4, 0, 1.0, 24, False, 0),
         "redis16": WireCosts(320, 2, 0, 1.0, 24, False, 0),
         "pgvector": WireCosts(256, 13, 20, 1.0, 0, False, 9642),
@@ -807,7 +848,7 @@ async def test_a_take_above_the_gate_is_granted_only_when_empty() -> None:
     gate = WireSlots(100)
     async with gate.take(10):
         big = asyncio.create_task(_enter(gate, 300))
-        await _idle()
+        await _waiting(gate, 1)
         assert not big.done()
     await big
     assert gate.high_water == 300
@@ -885,6 +926,31 @@ async def test_wire_bound_holds_on_adversarial_cells(cell: str, dims: int) -> No
         if take < measured or not upper_ok:
             breaches.append(f"{name}: take {take} measured {measured} ratio {take / measured:.2f}")
     assert not breaches, f"seed {seed}: {cell} at {dims}d: " + "; ".join(breaches)
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("dims", [1, 2, 4, 8, 16, 32])
+async def test_the_take_covers_the_client_body_of_points_with_very_few_dimensions(dims: int) -> None:
+    """The fixed allowance of each store covers its own framing, not only the dense slack of a real embedding size."""
+    rng = random.Random(secrets.randbits(32))
+    breaches = []
+    for shape in ("empty", "sentence"):
+        for n in (1, 8):
+            points = wp.make_points(rng, n, dims, shape=shape, membership="none")
+            for name, store in _stores().items():
+                take, measured = vb.wire_take(store, dims, points), await _client_bytes(name, points)
+                if take < measured:
+                    breaches.append(f"{name} {shape} n={n}: take {take} < measured {measured}")
+    assert not breaches, f"{dims}d: " + "; ".join(breaches)
+
+
+@pytest.mark.timeout(300)
+def test_the_protos_built_for_a_flush_are_no_larger_than_the_wire_take_that_is_held_over_them() -> None:
+    """``prepare_points`` keeps a flush's protos until the upsert returns; the caller holds ``wire_take`` bytes of the wire gate over them."""
+    rng = random.Random(secrets.randbits(32))
+    points = [dataclasses.replace(p, dense_vector=np.asarray(p.dense_vector, dtype=np.float32)) for p in wp.make_points(rng, 500, 3072, shape="sentence", membership="small")]
+    built = QdrantUtils.vector_points_to_grpc(points)
+    assert sum(p.ByteSize() for p in built) <= vb.wire_take(_stores()["qdrant-grpc"], 3072, points)
 
 
 _ONE_POINT_SHAPES = ("empty", "sentence", "block")

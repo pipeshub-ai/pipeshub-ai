@@ -19,6 +19,8 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from typing import NamedTuple
 
+from app.utils.error_class import log_failure
+
 logger = logging.getLogger(__name__)
 
 
@@ -177,8 +179,8 @@ class _ByteGate:
             future: asyncio.Future[int] = loop.create_future()
             entry = (loop, future, n)
             self._waiters.append(entry)
-        self._on_waiting()
         try:
+            self._on_waiting()  # inside the try: a listener that raises (even CancelledError) must not leave this waiter queued
             await future
         except asyncio.CancelledError:
             if future.done() and not future.cancelled():
@@ -353,8 +355,8 @@ class ByteBudget(_ByteGate):
         for fn in listeners:
             try:
                 fn()
-            except Exception:
-                logger.warning("byte_budget.listener_failed", exc_info=True)
+            except Exception as e:
+                log_failure(logger, "byte_budget.listener_failed", e, level=logging.WARNING, include_error_text=False)
 
     def _on_waiting(self) -> None:
         self._notify()

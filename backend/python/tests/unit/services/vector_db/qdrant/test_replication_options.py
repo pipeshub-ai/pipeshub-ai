@@ -117,6 +117,47 @@ async def test_replication_factor_cache_is_dropped_on_create_and_delete_and_a_fa
     assert svc.client.retrieve.mock_calls[0].kwargs["consistency"] == ReadConsistencyType.ALL
 
 
+async def _prime(svc: QdrantService) -> None:
+    with svc.strong_reads():
+        await svc.existing_point_ids("records", [ID])
+    assert svc._replication_cache() == {"records": 2}
+
+
+async def test_the_replication_factor_is_read_again_after_a_disconnect_a_connect_or_a_new_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _service(2)
+    await _prime(svc)
+    await svc.disconnect()
+    assert svc._replication_cache() == {}
+
+    svc = _service(2)
+    await _prime(svc)
+    monkeypatch.setattr(QdrantService, "_get_client_for_current_loop", lambda self: None)  # no client is built in this test
+    await svc.connect()
+    assert svc._replication_cache() == {}
+
+    svc = _service(2)
+    await _prime(svc)
+    svc.client = AsyncMock()  # another client may reach another server
+    assert svc._replication_cache() == {}
+
+
+def test_the_transport_follows_the_client_that_is_assigned_not_the_stored_configuration() -> None:
+    from qdrant_client import AsyncQdrantClient
+
+    grpc_client = AsyncQdrantClient(url="http://127.0.0.1:1", prefer_grpc=True, check_compatibility=False)
+    rest_client = AsyncQdrantClient(url="http://127.0.0.1:1", prefer_grpc=False, check_compatibility=False)
+    svc = _service(None, prefer_grpc=True)  # configured for gRPC
+    svc.client = rest_client
+    assert svc._grpc_wire() is False
+    assert svc.wire_costs().dense_per_dim == 25  # the REST charge
+    svc2 = _service(None, prefer_grpc=False)  # configured for REST
+    svc2.client = grpc_client
+    assert svc2._grpc_wire() is True
+    assert svc2.wire_costs().dense_per_dim == 4
+    svc3 = _service(None, prefer_grpc=True)  # a stand-in that does not say defers to the configuration
+    assert svc3._grpc_wire() is True
+
+
 def test_interface_defaults_and_store_overrides() -> None:
     from app.services.vector_db.interface.vector_db import IVectorDBService
     from app.services.vector_db.models import WireCosts
