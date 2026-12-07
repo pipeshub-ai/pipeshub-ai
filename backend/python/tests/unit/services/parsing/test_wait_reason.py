@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
@@ -19,6 +20,7 @@ from app.services.parsing.wait_reason import (
     settle_wait_reason,
 )
 from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -357,6 +359,8 @@ async def test_a_write_still_in_flight_when_its_delivery_ends_is_passed_to_the_n
     graph.hold.set()
     await late
     assert graph.record["reason"] == WAITING_FOR_PARSING_CAPACITY  # it did land, after the delivery that made it
+    assert wait_reason.clearing_fields() == {"reason": None}  # still owed: the run-end write has not been issued yet
+    assert wait_reason.clearing_fields() == {"reason": None}  # still owed: the run-end write has not been issued yet
     assert wait_reason._late_writes == {}  # and is forgotten once done
 
 
@@ -367,11 +371,31 @@ async def test_a_record_with_no_write_in_flight_starts_clean() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_predecessors_write_is_still_owed_a_clear_after_this_deliverys_own_settle() -> None:
+    """The settle of this delivery's own write must not forget the earlier delivery's write that may still apply."""
+    graph = _bound()
+    gate = graph.hold = asyncio.Event()
+    note_parsing_capacity_wait()
+    await graph.entered.wait()
+    late = _task()
+    release_wait_reason_sink()
+
+    graph.hold = None
+    _bound(graph.record)  # next delivery, same record; the predecessor is still in flight
+    await _written()
+    await settle_wait_reason()  # this delivery's own write came and went
+    assert graph.record["reason"] is None
+    assert wait_reason.clearing_fields() == {"reason": None}  # the predecessor may still land after this
+
+    gate.set()
+    await late  # and it does
+    assert wait_reason.clearing_fields() == {"reason": None}  # so the run-end write must take it away
+
+
+@pytest.mark.asyncio
 async def test_a_failing_store_is_logged_by_class_without_its_text(caplog: pytest.LogCaptureFixture) -> None:
     graph = _bound()
     graph.fail = True
-    with caplog.at_level("DEBUG", logger=wait_reason.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=wait_reason.logger.name):
         await _written()
-    records = [r for r in caplog.records if getattr(r, "event", None) == "wait_reason.write_failed" or "wait_reason.write_failed" in r.getMessage()]
-    assert records, [r.getMessage() for r in caplog.records]
-    assert all("graph down" not in r.getMessage() for r in records)
+    failure_line(caplog.records, "wait_reason.write_failed", "unavailable", logging.WARNING, "graph down")

@@ -9,7 +9,6 @@ shows a wait text only while the record is queued or in progress, and hides ever
 from __future__ import annotations
 
 import ast
-import copy
 import re
 from collections import Counter
 from pathlib import Path
@@ -410,9 +409,12 @@ class _FStrings(ast.NodeTransformer):
 
 def _text(node: ast.AST) -> str:
     """``ast.unparse`` of the node, the same on every Python 3.12 patch release."""
-    if not any(isinstance(n, ast.JoinedStr) for n in ast.walk(node)):
-        return ast.unparse(node)  # nothing to normalise: no copy of the tree (the scan runs under coverage tracing in CI)
-    return ast.unparse(_FStrings().visit(copy.deepcopy(node)))
+    text = ast.unparse(node)
+    if "f'" not in text and 'f"' not in text:
+        return text
+    # Rebuilt from the text, not copied from the tree: a deep copy follows every attribute another tool hung on a node (a
+    # parent link reaches the whole file), which ran past the timeout in CI.
+    return ast.unparse(_FStrings().visit(ast.parse(text, mode="eval")))
 
 
 def scan() -> Counter[tuple[str, str, str]]:

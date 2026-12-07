@@ -16,6 +16,12 @@ const node = (extra: Partial<KnowledgeHubNode>): KnowledgeHubNode => ({
   id: 'r1', name: 'a.pdf', nodeType: 'record', origin: 'COLLECTION', ...extra,
 } as KnowledgeHubNode);
 
+// The `t` stub answers with the key, so the translated wait text is the key, not the English sentence: neither may show.
+const expectNoWaitText = (label: string): void => {
+  expect(label).not.toContain(WAIT_KEY);
+  expect(label).not.toContain('Waiting for parsing capacity');
+};
+
 describe('kb list status label, wait reason', () => {
   it('shows the wait reason on a queued record', () => {
     expect(getKbItemStatusLabel(node({ indexingStatus: 'QUEUED', reason: WAIT }), t))
@@ -47,12 +53,11 @@ describe('kb list status label, wait reason', () => {
   it.each(['EMPTY', 'PAUSED', 'SKIPPED', 'FAILED', 'NOT_STARTED', 'AUTO_INDEX_OFF'])(
     'never shows the wait text of a %s record',
     (status) => {
-      expect(getKbItemStatusLabel(node({ indexingStatus: status, reason: WAIT }), t)).not.toContain('Waiting for parsing capacity');
+      expectNoWaitText(getKbItemStatusLabel(node({ indexingStatus: status, reason: WAIT }), t));
     },
   );
 
   it('never shows it for a collection item that is not a Knowledge Hub node', () => {
-    expect(getKbItemStatusLabel({ id: 'r', name: 'a', status: 'failed', reason: WAIT } as never, t))
-      .not.toContain('Waiting for parsing capacity');
+    expectNoWaitText(getKbItemStatusLabel({ id: 'r', name: 'a', status: 'failed', reason: WAIT } as never, t));
   });
 });

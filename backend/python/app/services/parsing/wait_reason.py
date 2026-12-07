@@ -51,6 +51,9 @@ class _Sink:
         # A write of ours may have applied without our knowing it (the store failed or the write was cancelled after it
         # was sent, or an earlier delivery's write for this record is still in flight). Kept apart from a refusal.
         self.uncertain = False
+        # An earlier delivery's write for this record was still in flight when this delivery began. It can apply at any point
+        # until this delivery's run-end write, so unlike ``uncertain`` no settle of this delivery's own write ends it.
+        self.inherited = False
 
 
 _sink: ContextVar[_Sink | None] = ContextVar("parsing_wait_reason_sink", default=None)
@@ -65,7 +68,7 @@ def bind_wait_reason_sink(record_id: str, graph_provider: GraphWriter) -> None:
     """Make waits in this delivery write to ``record_id``. Called once the attempt has started."""
     sink = _Sink(record_id, graph_provider)
     # An earlier delivery's write that is still in flight can land after this delivery set the record IN_PROGRESS.
-    sink.uncertain = bool(_late_writes.get(record_id))
+    sink.inherited = bool(_late_writes.get(record_id))
     _sink.set(sink)
 
 
@@ -122,7 +125,7 @@ def clearing_fields() -> dict[str, None]:
     if sink is None:
         return {}
     in_flight = sink.task is not None and not sink.task.done()
-    return {"reason": None} if sink.landed or sink.uncertain or in_flight else {}
+    return {"reason": None} if sink.landed or sink.uncertain or sink.inherited or in_flight else {}
 
 
 def note_parsing_capacity_wait() -> None:
