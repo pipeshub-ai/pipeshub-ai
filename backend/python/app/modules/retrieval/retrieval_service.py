@@ -580,6 +580,19 @@ def _graph_filters(filter_groups: dict[str, Any] | None) -> dict[str, Any]:
 _ORG_KEYS = frozenset({"orgId", "metadata.orgId"})
 
 
+def _narrowed_vrids(narrowing: VectorNarrowing | None) -> frozenset[str] | None:
+    """What the vector narrowing leaves the admission, read as ``_with_narrowing`` applies it to the query: None when
+    it does not narrow by record id, the empty set when the query can match nothing, else every record id it holds the
+    query to across its chunks. Another field's ids are the scope's to apply, as it does for every hit."""
+    if narrowing is None or (narrowing.incomplete and not (narrowing.key and narrowing.values)):
+        return None
+    if not narrowing.key or narrowing.key in _ORG_KEYS or not narrowing.values:
+        return frozenset()
+    if narrowing.key != "virtualRecordId":
+        return None
+    return frozenset(v for chunk in (narrowing.chunks or [narrowing.values]) for v in chunk)
+
+
 def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> dict[str, Any] | None:
     """``must`` with an edition's narrowing ANDed in as one more condition, so it can only narrow; ``must`` as it is when there is
     none (or an incomplete one that names no condition). ``incomplete`` only flags the answer: a coarser condition still applies.
@@ -1260,6 +1273,7 @@ class RetrievalService:
                 time_range=dict(time_range) if time_range else None, scopes=tuple(scopes),
                 connector_ids=requested_scope_ids(filters),
                 caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
+                narrowed_vrids=_narrowed_vrids(narrowing),
                 cache_pin=frozenset(cache_pin) if cache_pin is not None else None,
                 entity_filters=entity_filters, strict_scope=bool(filters.get(STRICT_SCOPE_FILTER_KEY)),
                 caller_user_id=caller_user_id,

@@ -763,3 +763,63 @@ async def test_a_page_the_record_id_search_replaced_hands_the_review_that_search
     finally:
         for patcher in service._patches:
             patcher.stop()
+
+
+def _narrowable(seed: int) -> bool:
+    world, req = _world(seed)
+    return bool(req.group) and not req.leaky and len(reference(world, req)) >= 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _narrowable(s)][:20])
+async def test_a_vector_narrowing_to_records_bounds_what_the_admission_admits(service: Any, seed: int) -> None:  # noqa: ANN401
+    """A narrowing of the vector query to some records: a record outside them can never be a hit, so the
+    admission a review checks its choices against never admits it either. Never wider than the search."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    world, req = _world(seed)
+    seen: list[Any] = []
+    _install(service, world, req, seen)
+    try:
+        expected = reference(world, req)
+        kept = sorted(expected)[:1]
+        narrowing = VectorNarrowing(key="virtualRecordId", values=kept)
+        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)):
+            hits = await _search(service, req)
+        assert hits == set(kept), f"seed={seed}"
+        assert len(seen) == 1
+        assert set((await seen[0].admit(VRIDS)).records) == set(kept), f"seed={seed}"
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
+
+
+@pytest.mark.parametrize(
+    ("narrowing", "expected"),
+    [
+        (None, None),
+        # An incomplete narrowing that names no condition does not narrow the search, so it does not narrow admission.
+        ({"key": "", "values": [], "incomplete": True}, None),
+        # A narrowing that leaves the search nothing to match admits nothing.
+        ({"key": "virtualRecordId", "values": []}, frozenset()),
+        ({"key": "connectorIds", "values": []}, frozenset()),
+        ({"key": "", "values": ["v1"]}, frozenset()),
+        ({"key": "orgId", "values": ["o1"]}, frozenset()),
+        # Record ids bound admission to exactly those, across every chunk the search runs.
+        ({"key": "virtualRecordId", "values": ["v1", "v2"]}, frozenset({"v1", "v2"})),
+        (
+            {"key": "virtualRecordId", "values": ["v1"], "chunks": [["v1"], ["v2", "v3"]]},
+            frozenset({"v1", "v2", "v3"}),
+        ),
+        # Another field's ids are the scope's to apply, as it already does for every hit.
+        ({"key": "connectorIds", "values": ["c1"]}, None),
+    ],
+)
+def test_the_admission_reads_a_vector_narrowing_as_the_query_applies_it(
+    narrowing: dict[str, Any] | None, expected: frozenset[str] | None
+) -> None:
+    """Never wider than the search: whatever the vector query can no longer match, admission does not admit."""
+    from app.modules.retrieval.retrieval_service import _narrowed_vrids
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    assert _narrowed_vrids(None if narrowing is None else VectorNarrowing(**narrowing)) == expected

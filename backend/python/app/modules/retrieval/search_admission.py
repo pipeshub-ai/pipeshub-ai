@@ -8,7 +8,8 @@ the same checks the search's hits go through:
   scope, a connection limit already folded into them), its time range and the apps left out for this user
   (applied where the scope is read: an app left out always takes the record-id path, whose enumerated scope
   omits it);
-- the caller's own narrowing (``caller_vrids``: ``virtual_record_ids_from_tool``, narrowed by ``entityFilters``);
+- the caller's own narrowing (``caller_vrids``: ``virtual_record_ids_from_tool``, narrowed by ``entityFilters``), and
+  the vector narrowing to record ids (``narrowed_vrids``);
   a cache pin (``cache_pin``) is kept apart and never narrows what ``admit`` answers;
 - the selection and allow-list scopes and the requested connectors, which bound the copy that is cited;
 - on the record-id path, the enumerated scope (own access, or own access joined with publications and, for a
@@ -75,6 +76,9 @@ class SearchAdmission:
     connector_ids: tuple[str, ...] | None = None
     #: The caller's own narrowing (after ``entityFilters``); None does not narrow.
     caller_vrids: frozenset[str] | None = None
+    #: The vector query is narrowed to these virtual record ids: nothing outside can be a hit, so
+    #: nothing outside is admitted. None does not narrow.
+    narrowed_vrids: frozenset[str] | None = None
     #: A cache's pin on the hits. Kept apart: it never narrows what ``admit`` answers.
     cache_pin: frozenset[str] | None = None
     #: The request's entityFilters, as given (their match is already in ``caller_vrids``).
@@ -111,6 +115,8 @@ class SearchAdmission:
         asked = list(dict.fromkeys(v for v in vrids if isinstance(v, str) and v))
         if self.caller_vrids is not None:
             asked = [v for v in asked if v in self.caller_vrids]
+        if self.narrowed_vrids is not None:
+            asked = [v for v in asked if v in self.narrowed_vrids]
         return asked
 
     async def admit(self, vrids: Iterable[str]) -> Admitted:
