@@ -618,8 +618,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         # This sync's group read, kept only once it has read every member list.
         self._pending_inactive_ids: set[str] = set()
         self._pending_active_emails: dict[str, set[str]] = {}
-        # Lowercased email -> the stored users linked to the connector, read when the user sync starts.
-        self._linked_users: dict[str, list[AppUser]] = defaultdict(list)
+        # Lowercased email -> the stored links (``get_app_user_links`` items), read when the user sync starts.
+        self._linked_users: dict[str, list[Any]] = defaultdict(list)
         # Lowercased email -> the accounts this run's user search listed with it, on any page.
         self._listed_accounts: dict[str, set[str]] = defaultdict(set)
         # Lowercased email -> accountId -> a listed user whose address is linked to another account, linked by
@@ -1302,11 +1302,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         try:
             self.logger.info("Starting user synchronization...")
             self._held_back_users = []
-            # A failed read raises: read as none, an address given to a new account would keep the old one's grants.
+            # Guests too (``get_all_app_users`` lists org members only): an external collaborator's link changes hands
+            # the same way. A failed read raises: read as none, an address given to a new account would keep the old
+            # one's grants.
             self._linked_users = defaultdict(list)
-            for u in await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True):
-                if u.email and u.source_user_id and u.id:
-                    self._linked_users[u.email.lower()].append(u)
+            for link in await self.data_entities_processor.get_app_user_links(self.connector_id):
+                if link.email and link.source_user_id and link.id:
+                    self._linked_users[link.email.lower()].append(link)
             self._listed_accounts = defaultdict(set)
             self._moved_users = defaultdict(dict)
             self._user_list_complete = False
@@ -1741,7 +1743,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 (account_id,) = accounts
                 new = self._moved_users.get(email, {}).get(account_id) or AppUser(
                     app_name=Connectors.CONFLUENCE, connector_id=self.connector_id, source_user_id=account_id,
-                    org_id=self.data_entities_processor.org_id, email=stored[0].email, full_name=stored[0].full_name,
+                    org_id=self.data_entities_processor.org_id, email=stored[0].email, full_name=stored[0].email,
                     is_active=False,
                 )
                 replaced[email] = (stored[0], new)

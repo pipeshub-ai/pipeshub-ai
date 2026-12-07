@@ -3056,10 +3056,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         for user in jira_users:
             if user.email and user.source_user_id:
                 listed[user.email.lower()].append(user)
-        stored: dict[str, list[AppUser]] = defaultdict(list)
-        for user in self._stored_app_users:
-            if user.email and user.source_user_id and user.id:
-                stored[user.email.lower()].append(user)
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
         changes = [
@@ -3069,12 +3072,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         replaced = [old for old, _new in changes]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
-        linked = {u.source_user_id for u in self._stored_app_users}
+        linked = {link.source_user_id for link in links}
         if again := {new.source_user_id for _old, new in changes} & linked:
             self._newly_listed_account_ids = await self._note_people_to_reread(again)
         for old in replaced:
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
-        self._stored_app_users = [u for u in self._stored_app_users if u not in replaced]
+        gone = {old.source_user_id for old in replaced}
+        self._stored_app_users = [u for u in self._stored_app_users if u.source_user_id not in gone]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:

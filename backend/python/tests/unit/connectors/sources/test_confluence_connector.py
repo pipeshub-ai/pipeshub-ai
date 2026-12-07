@@ -1522,6 +1522,7 @@ def _make_mock_deps_cov():
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_placeholder_records = AsyncMock(return_value=[])
     dep.migrate_group_to_user_by_external_id = AsyncMock()
@@ -2484,6 +2485,7 @@ class TestFetchGroupMembers:
         dep.on_new_user_groups = AsyncMock()
         dep.migrate_group_to_user_by_external_id = AsyncMock()
         dep.get_all_app_users = AsyncMock(side_effect=lambda *a, **k: list(linked))
+        dep.get_app_user_links = AsyncMock(return_value=[])
         dep.withdraw_app_user_access = AsyncMock()
         ds = MagicMock()
         ds.search_users = AsyncMock(return_value=_resp(200, {"results": [
@@ -3481,6 +3483,7 @@ def _make_mock_deps_fullcov():
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_placeholder_records = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.migrate_group_to_user_by_external_id = AsyncMock()
 
     dsp = MagicMock()
@@ -9857,8 +9860,9 @@ class _Site:
     """Confluence and the graph's links as the user and group syncs see them. Links are kept per user node and
     rewritten by email, as the graph's upsert does; every write is recorded in order on ``calls``."""
 
-    def __init__(self, stored: list[tuple[str, str, str]]) -> None:
+    def __init__(self, stored: list[tuple[str, str, str]], guests: tuple[str, ...] = ()) -> None:
         self.links = {node: [sid, email] for node, sid, email in stored}
+        self.guests = set(guests)  # user nodes with no org membership: links that get_all_app_users leaves out
         self.search: list[list[dict]] = []
         self.members: list[dict] = []
         self.search_fails_after_first_page = False
@@ -9885,7 +9889,11 @@ class _Site:
 
     def stored(self) -> list[AppUser]:
         return [AppUser(app_name=Connectors.CONFLUENCE, connector_id="conn-cov-1", source_user_id=sid, org_id="org",
-                        email=email, full_name=email, id=node) for node, (sid, email) in self.links.items()]
+                        email=email, full_name=email, id=node) for node, (sid, email) in self.links.items()
+                if node not in self.guests]
+
+    def link_rows(self) -> list[SimpleNamespace]:
+        return [SimpleNamespace(id=node, source_user_id=sid, email=email) for node, (sid, email) in self.links.items()]
 
     async def user_by_source_id(self, source_user_id: str, **_: object) -> SimpleNamespace | None:
         email = next((e for sid, e in self.links.values() if sid == source_user_id), None)
@@ -9900,6 +9908,7 @@ class _Site:
         dep.on_new_user_groups = self.calls.groups
         dep.migrate_group_to_user_by_external_id = self.calls.migrate
         dep.get_all_app_users = AsyncMock(side_effect=lambda *a, **k: self.stored())
+        dep.get_app_user_links = AsyncMock(side_effect=lambda *a, **k: self.link_rows())
         dep.get_user_by_source_id = AsyncMock(side_effect=self.user_by_source_id)
         dep.get_user_group_by_external_id = AsyncMock(return_value=None)
         dep.withdraw_app_user_access = AsyncMock()
@@ -10099,6 +10108,18 @@ class TestAnAccountWhoseAddressChanged:
         assert _writes(site)[-1] == "groups" and "node-c" not in site.links
 
     @pytest.mark.asyncio
+    async def test_a_guest_at_the_old_address_is_withdrawn_the_same_way(self) -> None:
+        """A guest or external collaborator is linked with no org membership, so only the store's links show it."""
+        site = _Site([("node-g", "acc-c", "c@partner.com"), *NEAR], guests=("node-g",))
+        site.search = [[_row("acc-c", "c2@partner.com"), *(_row(sid, e) for _, sid, e in NEAR)]]
+        c = site.connector()
+
+        await _sync(c)
+
+        site.calls.withdraw.assert_awaited_once_with("conn-cov-1", "node-g")
+        assert "node-g" not in site.links
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("cut_short", ["user search", "group read"])
     async def test_a_read_cut_short_withdraws_nothing(self, cut_short: str) -> None:
         site = _Site([("node-c", "acc-c", "c@t.com")])
@@ -10165,3 +10186,26 @@ class TestAnAccountWhoseAddressChanged:
             await _sync(c)
 
         site.calls.withdraw.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shown_by", ["user search", "group member list"])
+    async def test_an_external_collaborators_address_on_a_new_account_loses_the_old_grants_once_before_linking(
+        self, shown_by: str,
+    ) -> None:
+        """A guest or external collaborator is linked with no org membership, so ``get_all_app_users`` leaves it out;
+        its link changes hands the same way."""
+        site = _Site([("node-g", "acc-old", "g@partner.com"), *NEAR], guests=("node-g",))
+        search = shown_by == "user search"
+        site.search = [[_row("acc-new", "g@partner.com" if search else None), *(_row(sid) for _, sid, _ in NEAR)]]
+        site.members = [] if search else [_member("acc-new", "g@partner.com")]
+        c = site.connector()
+
+        await _sync(c)
+
+        site.calls.remove.assert_awaited_once_with("conn-cov-1", "node-g")
+        writes = _writes(site)
+        assert writes.index("remove") < len(writes) - 1 - writes[::-1].index("link")
+        relinked = [u.source_user_id for call_ in site.calls.link.await_args_list for u in call_.args[0]]
+        assert relinked == ["acc-new"]
+        assert site.links["node-g"] == ["acc-new", "g@partner.com"]
+
