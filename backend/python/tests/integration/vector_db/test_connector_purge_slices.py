@@ -140,13 +140,17 @@ class _PurgeSlicesContract:
         released: list[str] = []
         pipeline._forget_virtual_record_mappings = AsyncMock(side_effect=lambda ids, **_: released.extend(ids) or [])
         sliced: list[list[str]] = []
+        slice_secs: list[float] = []
         delete = svc.delete_points
 
         async def recording_delete(collection_name: str, filter: Any, refresh: bool = False) -> None:  # noqa: A002, ANN401
             ids = next((c.values for c in filter.must if c.key.endswith("virtualRecordId") and c.values), None)
             if ids is not None:
                 sliced.append(list(ids))
+            start = time.monotonic()
             await delete(collection_name=collection_name, filter=filter, refresh=refresh)
+            if ids is not None:
+                slice_secs.append(time.monotonic() - start)
 
         latencies: list[float] = []
         stop = asyncio.Event()
@@ -172,9 +176,10 @@ class _PurgeSlicesContract:
             await reading
             svc.delete_points = delete  # type: ignore[method-assign]
 
+        longest_slice = max(slice_secs, default=0.0)
         print(  # the bench's output
-            f"\n{self.store}: purge of {sum(n for n, o in world.values() if o == [CONNECTOR])} points in {took:.1f} s, {len(sliced)} slices; "
-            f"reader scrolls {len(latencies)}, max {max(latencies):.3f} s"
+            f"\n{self.store}: purge of {sum(n for n, o in world.values() if o == [CONNECTOR])} points in {took:.1f} s, {len(sliced)} slices "
+            f"(longest delete {longest_slice:.3f} s); reader scrolls {len(latencies)}, max {max(latencies):.3f} s"
         )
         exclusive = {vrid for vrid, (_, owners) in world.items() if owners == [CONNECTOR]}
         shared = set(world) - exclusive
@@ -194,10 +199,12 @@ class _PurgeSlicesContract:
         assert all(len(s) <= run_mod.QDRANT_BULK_DELETE_BATCH_SIZE for s in sliced)
         assert ["vr-big"] in sliced
         assert max(len(s) for s in sliced) == run_mod.QDRANT_BULK_DELETE_BATCH_SIZE, "no slice reached the 100-record bound"
-        # (d) The control is the purge itself, timed in this run: one delete of every point holds the update lock for most of the purge
-        # (11.1 s of 15.6 s at 1M points on Qdrant), so a reader queued behind it waits a large part of the purge; slices leave it a small one.
+        # (d) A reader waits behind the one slice in flight, not behind the purge. One delete of every point holds Qdrant's update lock for
+        # most of the purge (11.1 s of 15.6 s at 1M points), so a reader queued behind it waits most of the purge; slices let it in between.
+        # vr-big cannot be split and holds half the points, so its delete alone is about half the purge: the bound is the longest slice's
+        # delete plus half of the rest of the purge. A slow scroll (a cold page, a busy runner) fits in that; a reader held across slices does not.
         assert len(latencies) >= 5, "the reader ran alongside the purge"
-        assert max(latencies) < took / 2, (max(latencies), took)
+        assert max(latencies) - longest_slice < (took - longest_slice) / 2, (max(latencies), longest_slice, took)
 
 
 @pytest.mark.asyncio(loop_scope="module")      # the store fixtures are module-scoped
