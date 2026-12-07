@@ -6577,6 +6577,7 @@
     "viewCitations": "檢視引用",
     "preview": "預覽",
     "fileDetails": "檔案詳細資料",
+    "recordDetails": "記錄詳細資料",
     "openNamedInSource": "在來源中開啟 {{name}}"
   },
   "agentBuilder": {
