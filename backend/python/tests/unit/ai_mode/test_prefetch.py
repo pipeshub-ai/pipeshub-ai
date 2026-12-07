@@ -156,8 +156,11 @@ def test_a_failed_fetch_exits_1(monkeypatch, capsys) -> None:
         ({"embedding": [{"provider": "default", "isDefault": True}]}, DEFAULT_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "sentenceTransformers", "configuration": {"model": "org/st"}}]}, "org/st"),
         ({"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}, None),
+        ({"embedding": [{"provider": "default", "configuration": {"model": " BAAI/bge-m3 "}}]}, PRIVATE_MODE_EMBEDDING_MODEL),
+        ({"embedding": [{"provider": "huggingFace", "configuration": {"model": "org/a,org/b"}}]}, "org/a"),
     ],
-    ids=["saved-bge-m3", "none-saved", "empty", "unreadable", "entry-without-model", "sentence-transformers", "hosted"],
+    ids=["saved-bge-m3", "none-saved", "empty", "unreadable", "entry-without-model", "sentence-transformers", "hosted",
+         "padded-name", "legacy-comma-list"],
 )
 def test_the_embedder_covered_is_the_one_the_app_resolves(saved_settings, settings, used) -> None:
     """The prefetch follows the app's own rule: the saved entry, else the fallback the app embeds with when none is
@@ -208,10 +211,41 @@ def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monk
             raise RuntimeError("never answered")
 
     monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", Hung)
-    monkeypatch.setattr(prefetch, "SETTINGS_READ_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(prefetch, "SETTINGS_READ_TIMEOUT_S", 0.05)
+    answer: list[str | None] = []
+    caller = threading.Thread(target=lambda: answer.append(prefetch.embedder()), daemon=True)
     try:
+        caller.start()
+        caller.join(10)  # a hang backstop only: the answer comes after the 0.05 s read timeout
         # Answered while the store still hangs: the reader thread is left behind, not waited for.
-        assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+        assert not caller.is_alive() and answer == [DEFAULT_EMBEDDING_MODEL]
         assert not release.is_set()
     finally:
         release.set()
+
+
+def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, capsys) -> None:
+    """A first install runs the prefetch before its store starts: expected, so no ERROR line reaches the operator."""
+    import logging
+    import sys
+
+    monkeypatch.undo()  # the real reader
+
+    class NotStarted:
+        def __init__(self, logger) -> None:
+            pass
+
+        async def get_key(self, *_a, **_k) -> object:
+            raise ConnectionError("connection refused")
+
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", NotStarted)
+    assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+
+    # The store's failure is logged to a logger of its own that reaches no handler the CLI prints.
+    quiet = logging.getLogger(f"{prefetch.__name__}.settings")
+    assert quiet.propagate is False
+    printing = [h for h in quiet.handlers if isinstance(h, logging.StreamHandler) and h.stream in (sys.stderr, sys.stdout)]
+    assert printing == [], quiet.handlers
+    err = capsys.readouterr().err
+    assert err.count("INFO the saved AI model settings cannot be read yet") == 1
+    assert "ERROR" not in err and "Failed to get config" not in err

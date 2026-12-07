@@ -5,7 +5,7 @@
 
 Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
 the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``). Settings
-that cannot be read (a fresh install, the store not started) count as none saved.
+that cannot be read within a few seconds (a fresh install, the store not started) count as none saved.
 
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
@@ -46,7 +46,8 @@ IGNORE_PATTERNS: Final = [
 ]
 # Files whose presence means a sentence-transformers snapshot can load with no network.
 _REQUIRED: Final = ("config.json", "modules.json", "tokenizer_config.json")
-SETTINGS_READ_TIMEOUT_S: Final = 15.0
+# A store that answers does so in milliseconds; one not started yet is given up on quickly.
+SETTINGS_READ_TIMEOUT_S: Final = 3.0
 
 
 def private_mode() -> bool:
@@ -100,7 +101,11 @@ def _saved_settings() -> object:
     from app.config.providers.encrypted_store import EncryptedKeyValueStore
 
     async def read() -> object:
-        logger = logging.getLogger(__name__)
+        # Quiet: on a first install the store is not up yet, which is expected, not an error to show the operator.
+        logger = logging.getLogger(f"{__name__}.settings")
+        logger.propagate = False
+        if not any(isinstance(h, logging.NullHandler) for h in logger.handlers):
+            logger.addHandler(logging.NullHandler())
         service = ConfigurationService(logger=logger, key_value_store=EncryptedKeyValueStore(logger=logger))
         return await service.get_config(config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True)
 
@@ -128,6 +133,11 @@ def embedder() -> str | None:
         settings = _saved_settings()
     except Exception:
         settings = None
+        print(  # noqa: T201 - CLI
+            "INFO the saved AI model settings cannot be read yet (a first install starts its store later): "
+            "the default embedding model is covered too",
+            file=sys.stderr,
+        )
     provider, model = embedder_in_use(settings)
     return model if provider in LOCAL_EMBEDDING_PROVIDERS else None
 

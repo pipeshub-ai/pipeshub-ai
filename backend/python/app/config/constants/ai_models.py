@@ -1,4 +1,6 @@
+from collections.abc import Mapping
 from enum import Enum
+from typing import Any
 
 AZURE_EMBEDDING_API_VERSION = "2024-02-01"
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-large-en-v1.5"
@@ -12,6 +14,20 @@ PRIVATE_MODE_EMBEDDING_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 LOCAL_EMBEDDING_PROVIDERS = frozenset({"default", "huggingFace", "sentenceTransformers"})
 
 
+def iter_model_names(configuration: Mapping[str, Any] | None) -> list[str]:
+    """Split a stored ``configuration.model`` into individual names.
+
+    Older entries kept several models in one comma-separated string. New
+    entries store one name. Both shapes go through this helper.
+    """
+    if not isinstance(configuration, Mapping):
+        return []
+    raw = configuration.get("model")
+    if raw is None:
+        return []
+    return [name.strip() for name in str(raw).split(",") if name.strip()]
+
+
 def embedder_in_use(ai_models: object) -> tuple[str, str]:
     """``(provider, model)`` the app embeds with, given the saved AI model settings: the default embedding entry, else
     the first. An entry that names no model, or no saved entry at all, embeds with ``DEFAULT_EMBEDDING_MODEL``; with no
@@ -22,8 +38,9 @@ def embedder_in_use(ai_models: object) -> tuple[str, str]:
     if not entries:
         return "default", DEFAULT_EMBEDDING_MODEL
     chosen = next((c for c in entries if c.get("isDefault")), entries[0])
-    model = (chosen.get("configuration") or {}).get("model")
-    return str(chosen.get("provider") or ""), model if isinstance(model, str) and model else DEFAULT_EMBEDDING_MODEL
+    # The first name, stripped, as the app picks it (``select_model_name``).
+    names = iter_model_names(chosen.get("configuration"))
+    return str(chosen.get("provider") or ""), names[0] if names else DEFAULT_EMBEDDING_MODEL
 
 
 EMBEDDING_SERVER_PORT = 8002

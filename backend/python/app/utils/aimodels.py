@@ -30,6 +30,7 @@ from app.config.constants.ai_models import (
     REASONING_EFFORT_VALUES,
     REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     AzureOpenAILLM,
+    iter_model_names,
 )
 from app.services.model_identity.transport.client_paths import (
     OPENAI_RESOURCE_CLIENTS,
@@ -717,20 +718,6 @@ def _set_openai_client_limits_kwargs(
 # token IDs would be meaningless to a non-OpenAI model even where accepted.
 def _accepts_token_array_embedding_input(base_url: str | None) -> bool:
     return is_openai_api_url(base_url)
-
-
-def iter_model_names(configuration: Mapping[str, Any] | None) -> list[str]:
-    """Split a stored ``configuration.model`` into individual names.
-
-    Older entries kept several models in one comma-separated string. New
-    entries store one name. Both shapes go through this helper.
-    """
-    if not isinstance(configuration, Mapping):
-        return []
-    raw = configuration.get("model")
-    if raw is None:
-        return []
-    return [name.strip() for name in str(raw).split(",") if name.strip()]
 
 
 def select_model_name(
