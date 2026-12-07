@@ -1661,7 +1661,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       expect(res.json.firstCall.args[0]).to.deep.equal({ redirectUrl: 'http://json-redirect.com' })
     })
 
-    for (const [error, status] of [['server_error', 500], ['temporarily_unavailable', 503], ['invalid_state', 400], ['constructor', 400], ['__proto__', 400]] as const) {
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503], ['invalid_state', 400], ['constructor', 400], ['__proto__', 400]] as const) {
       it(`answers ${status} when the sign-in fails with ${error}`, async () => {
         const handler = handleOAuthCallback(mockAppConfig)
         req.query = { code: 'auth-code', state: 'state-token' }

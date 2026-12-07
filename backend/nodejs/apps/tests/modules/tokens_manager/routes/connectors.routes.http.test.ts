@@ -607,7 +607,7 @@ describe('Connector routes over HTTP', () => {
       expect(forwarded.query.get('base_url')).to.equal('https://app.acme.test')
     })
 
-    for (const [error, status] of [['server_error', 500], ['temporarily_unavailable', 503]] as const) {
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503]] as const) {
       it(`answers ${status}, not 200, when the connector service reports ${error}`, async () => {
         h.backend.on('GET', '/api/v1/connectors/oauth/callback', {
           status: 200,

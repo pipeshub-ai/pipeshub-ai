@@ -1036,12 +1036,6 @@ export const getOAuthAuthorizationUrl =
 /**
  * Handle OAuth callback.
  */
-// A Map: `error` can be a provider's own value, and a plain object would answer `constructor` with a function.
-const FAILED_OAUTH_STATUS = new Map<string, number>([
-  ['temporarily_unavailable', 503],
-  ['server_error', 500],
-]);
-
 export const handleOAuthCallback =
   (appConfig: AppConfig) =>
   async (
@@ -1107,7 +1101,8 @@ export const handleOAuthCallback =
               result.errorMessage = responseData.error_message;
             }
             // A failed sign-in must not look like a success to monitors and API clients.
-            status = FAILED_OAUTH_STATUS.get(responseData.error ?? '') ?? 400;
+            // `server_error` also covers a provider refusing the code, so it is not answered as a 5xx.
+            status = responseData.error === 'temporarily_unavailable' ? 503 : 400;
             // The web client reads `message` from error bodies.
             result.message =
               responseData.error_message ??

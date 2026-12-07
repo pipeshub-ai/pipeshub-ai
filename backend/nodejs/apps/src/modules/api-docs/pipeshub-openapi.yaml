@@ -6415,7 +6415,7 @@ components:
               description: When the next attempt is due, in epoch milliseconds.
     ConnectorOAuthCallbackFailure:
       type: object
-      description: The body of a failed connector sign-in (`400`, `500` or `503`).
+      description: The body of a failed connector sign-in (`400`, or `503` for `temporarily_unavailable`).
       properties:
         success:
           type: boolean
@@ -6429,7 +6429,7 @@ components:
           description: |
             The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
             `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
-            `user_sign_in_failed` (a user's own sign-in), `server_error` (`500`), or `temporarily_unavailable`
+            `user_sign_in_failed` (a user's own sign-in), `server_error`, or `temporarily_unavailable`
             (`503`: the provider or PipesHub's own storage could not respond; try again). A `server_error` raised by
             PipesHub itself may mark the connector as signed out (one the provider reports does not); every other
             failure leaves its signed-in state as it was.
@@ -69728,9 +69728,7 @@ paths:
           content:
             application/json:
               schema:
-                oneOf:
-                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
-                  - $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector

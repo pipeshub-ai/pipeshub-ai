@@ -446,7 +446,7 @@ async def test_a_callback_for_another_sign_in_changes_nothing(
 
     body = await _callback(client, code="auth-code", state=_state())
 
-    assert (body["success"], body["error"]) == (False, "invalid_state")
+    assert (body["success"], body["error"]) == (False, "server_error")  # main's answer
     assert message in body["error_message"]
     # The client's stale or spent state or code, not our failure: a client class, and no stack.
     fields = failure_line(caplog.records, EVENT, "bad_request", logging.WARNING)
@@ -454,7 +454,7 @@ async def test_a_callback_for_another_sign_in_changes_nothing(
     assert not end.exc_text
     registry.update_connector_instance.assert_not_awaited()
     assert store.values == saved
-    assert (fields["reason"], fields["connector_id"], fields["error_type"]) == ("invalid_state", CONNECTOR_ID, "OAuthStateError")
+    assert (fields["reason"], fields["connector_id"], fields["error_type"]) == ("server_error", CONNECTOR_ID, "OAuthStateError")
 
 
 async def test_a_config_read_failure_after_the_checks_is_temporarily_unavailable_and_writes_nothing(

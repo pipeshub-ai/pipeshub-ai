@@ -8201,12 +8201,7 @@ async def handle_oauth_callback(
         }
 
     except Exception as e:
-        if isinstance(e, OAuthStoreUnavailableError):
-            reason = "temporarily_unavailable"
-        elif isinstance(e, OAuthStateError):
-            reason = "invalid_state"  # the client's stale or spent state or code, not our failure
-        else:
-            reason = "server_error"
+        reason = "temporarily_unavailable" if isinstance(e, OAuthStoreUnavailableError) else "server_error"
         # Text-free: the exchange's errors quote the token URL with its query and the provider's answer.
         mark_request_failure(request, e, error_class=token_endpoint_error_class(e), reason=reason, include_error_text=False)
 
