@@ -369,6 +369,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "초대 및 비밀번호 재설정을 위한 이메일을 설정하세요"
+      },
+      "aiMode": {
+        "title": "AI 모드",
+        "description": "AI 모드 선택"
       }
     },
     "systemConfig": "시스템 구성",
@@ -448,6 +452,10 @@
     "tour": {
       "dismiss": "둘러보기 닫기",
       "completedDescription": "이제 모두 준비되었습니다. 더 알아보려면 <docs>문서</docs>를 확인하세요."
+    },
+    "stepAiMode": {
+      "title": "AI 모드를 선택하세요",
+      "intro": "이 배포에서 비공개 모드를 지정하지 않으면 기본값은 클라우드 모델입니다. 비공개 모드를 선택하면 모드가 저장되고, 모델 할당이 로컬로 표시된 모델로 옮겨지며, 해당 모델의 상태를 확인합니다. 아직 모드가 모델 호출을 제한하지는 않습니다. 나중에 설정 → AI 모델에서 변경할 수 있습니다."
     }
   },
   "nav": {
@@ -3006,7 +3014,9 @@
         "errorCreateTitle": "애플리케이션을 생성하지 못했습니다",
         "errorNameRequired": "앱 이름은 필수입니다.",
         "errorRedirectRequired": "하나 이상의 리디렉션 URI가 필요합니다.",
-        "errorRedirectInvalid": "각 리디렉션 URI는 유효한 http(s) URL이어야 합니다.",
+        "errorRedirectInvalid": "각 리디렉션 URI는 유효한 URL이어야 합니다.",
+        "errorRedirectInsecure": "리디렉션 URI는 localhost 또는 127.0.0.1을 제외하고 https를 사용해야 합니다.",
+        "errorRedirectFragment": "리디렉션 URI에는 프래그먼트(#)를 포함할 수 없습니다.",
         "errorGrantRequired": "하나 이상의 권한 부여 유형을 선택하세요.",
         "errorScopeRequired": "하나 이상의 권한 범위를 선택하세요.",
         "errorOptionalUrlInvalid": "선택 URL을 입력하는 경우 유효한 http(s) 주소여야 합니다.",
@@ -3345,7 +3355,204 @@
       "checkingHint": "각 모델에 짧은 테스트 호출을 보냅니다. 보통 1분 이내에 끝납니다.",
       "checkFailedOne": "{{model}}이(가) 확인을 통과하지 못했습니다",
       "checkFailedMany": "모델 {{total}}개 중 {{failed}}개가 확인을 통과하지 못했습니다",
-      "checkFailedHint": "패널을 열어 원인을 확인하고 다시 시도하세요."
+      "checkFailedHint": "패널을 열어 원인을 확인하고 다시 시도하세요.",
+      "aiMode": {
+        "title": "AI 모드",
+        "loading": "AI 모드를 불러오는 중…",
+        "loadFailed": "AI 모드를 불러오지 못했습니다.",
+        "retry": "다시 시도",
+        "effective": "현재 모드: {{mode}}",
+        "degraded": "저장된 AI 모드를 이 버전에서 읽을 수 없습니다. 모드를 선택해 바꾸세요.",
+        "degradedBadge": "제한됨",
+        "clampedFrom": "{{mode}}(으)로 저장되었지만 배포 설정이 대신 적용됩니다.",
+        "floor": "이 배포에는 최소 {{mode}}이(가) 필요합니다.",
+        "custom": "사용자 지정",
+        "advanced": "고급",
+        "use": "이 모드 사용",
+        "propagation": "30초 이내에 새 요청에 적용됩니다.",
+        "privateGuarantee": "선택하면 모드가 저장되고, 모델 할당이 로컬로 표시된 모델로 옮겨지며, 해당 모델의 상태를 확인합니다. 아직 모드가 모델 호출을 제한하지는 않습니다.",
+        "modes": {
+          "cloud": {
+            "name": "클라우드 모델",
+            "description": "호스팅 또는 로컬 등 구성한 모든 모델을 사용합니다."
+          },
+          "cpu": {
+            "name": "비공개 · CPU",
+            "description": "GPU가 없는 서버에 맞춰져 있습니다."
+          },
+          "gpu_small": {
+            "name": "비공개 · 소형 GPU",
+            "description": "소형 GPU 한 개에 맞춰져 있습니다."
+          },
+          "gpu_large": {
+            "name": "비공개 · 대형 GPU",
+            "description": "대형 GPU 한 개 이상에 맞춰져 있습니다."
+          },
+          "unrecognised": "알 수 없는 모드({{mode}})"
+        },
+        "states": {
+          "hidden": "숨김",
+          "unknown": "아직 확인 안 됨",
+          "locked": "읽기 전용",
+          "blocked": "차단됨",
+          "available": "사용 가능",
+          "current": "현재"
+        },
+        "sources": {
+          "stored": "관리자가 선택",
+          "env": "배포에서 설정",
+          "default": "기본값",
+          "lkg": "마지막으로 확인된 설정"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "이 네트워크에서 실행되는 것으로 표시된 LLM을 추가하세요.",
+          "LLM_HEALTH_UNKNOWN": "이 모드를 적용할 때 로컬 LLM의 상태를 확인합니다.",
+          "EMBEDDING_NOT_LOCAL": "먼저 임베딩 설정에서 임베딩 모델을 변경하세요. 이 작업은 다시 색인합니다.",
+          "CAPS_TOO_LOW": "로컬 모델 서버가 이 모드에 비해 너무 작습니다.",
+          "SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "모델 엔드포인트 정책이 사설 네트워크 주소를 차단합니다."
+        },
+        "liveness": {
+          "live": "즉시",
+          "live_per_record": "새 레코드마다",
+          "restart": "재시작",
+          "reindex": "다시 색인"
+        },
+        "steps": {
+          "validating": "요청 확인 중…",
+          "health_check": "로컬 모델 확인 중…",
+          "saving": "저장 중…",
+          "publishing": "서비스에 변경 사항 알리는 중…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "이 배포에서는 비공개 모드가 켜져 있지 않습니다.",
+          "AI_MODE_CONTRACT_MISMATCH": "서버의 모드 설정이 변경되었습니다. 페이지를 새로 고친 후 다시 시도하세요.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "이 배포에서는 해당 모드를 허용하지 않습니다.",
+          "AI_MODE_CARD_BLOCKED": "이 모드는 아직 선택할 수 없습니다.",
+          "AI_MODE_SETTINGS_LOCKED": "이 워크스페이스의 AI 모델 설정은 다른 곳에서 관리되며 여기서는 읽기 전용입니다.",
+          "AI_MODE_DIFF_CHANGED": "이 미리보기 이후 AI 모델 설정이 변경되었습니다. 업데이트된 변경 사항을 검토하고 다시 확인하세요.",
+          "HEALTH_CHECK_FAILED": "로컬 모델이 상태 확인을 통과하지 못했습니다. 아무것도 변경되지 않았습니다.",
+          "HEALTH_CHECK_FAILED_model": "{{model}}이(가) 상태 확인을 통과하지 못했습니다. 아무것도 변경되지 않았습니다.",
+          "LOCALITY_NOT_PRIVATE": "로컬로 표시된 모델이 공개 주소를 사용합니다.",
+          "unavailable": "AI 모드를 변경하지 못했습니다. 다시 시도하세요.",
+          "AI_MODE_SAVE_FAILED": "AI 모드가 저장되었는지 알 수 없습니다. 저장되었을 수도 있습니다. 다시 시도하기 전에 현재 모드를 확인하세요.",
+          "AI_MODE_PUBLISH_FAILED": "AI 모드는 저장되었지만 아직 서비스에 알리지 못했습니다. 마무리하려면 같은 모드를 다시 적용하세요."
+        },
+        "values": {
+          "on": "켜짐",
+          "off": "꺼짐",
+          "none": "없음",
+          "default": "기본값",
+          "locality": {
+            "any": "모든 모델",
+            "local_only": "로컬 모델만"
+          },
+          "agentChatMode": {
+            "agent": "에이전트",
+            "quick": "빠른 답변"
+          },
+          "sideCalls": {
+            "compaction": "압축",
+            "concept": "개념",
+            "critics": "검토",
+            "expansion": "쿼리 확장",
+            "grep": "텍스트 검색",
+            "intent": "의도",
+            "planner": "플래너",
+            "rewrite": "쿼리 재작성",
+            "verifier": "검증"
+          },
+          "promptProfile": {
+            "standard": "표준",
+            "compact_plus": "컴팩트 플러스",
+            "compact": "컴팩트"
+          },
+          "rerankerClass": {
+            "admin": "관리자 선택",
+            "none": "없음",
+            "cpu_small": "소형(CPU)",
+            "gpu_base": "기본(GPU)",
+            "gpu_large": "대형(GPU)"
+          },
+          "ocrClass": {
+            "admin": "관리자 선택",
+            "cpu": "CPU",
+            "gpu_local": "로컬 GPU"
+          },
+          "reasoning": {
+            "admin": "관리자 선택",
+            "off": "끔",
+            "low": "낮음",
+            "on": "켬"
+          }
+        },
+        "dialog": {
+          "title": "{{mode}}(으)로 전환",
+          "loading": "변경 사항을 계산하는 중…",
+          "roles": "로컬 모델로 옮겨진 역할",
+          "defaults": "로컬 모델로 옮겨진 기본값",
+          "blocked": "로컬로 표시되지 않은 모델(아직 모드가 사용을 막지 않음)",
+          "policy": "모드에 따라 바뀌는 설정",
+          "unresolved": "로컬 모델이 없는 역할(그대로 유지)",
+          "noChanges": "그 밖에는 바뀌는 것이 없습니다.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "적용",
+          "cancel": "취소",
+          "close": "닫기",
+          "applying": "적용 중…",
+          "done": "이제 {{mode}}이(가) AI 모드입니다.",
+          "doneUnchanged": "이미 이 모드입니다. 변경된 것이 없습니다.",
+          "interrupted": "아직 결과를 알 수 없습니다. 변경이 서버에서 아직 완료될 수 있습니다. 잠시 후 다시 확인하세요.",
+          "checking": "연결이 끊겼습니다. 아직 결과를 알 수 없어 변경 사항이 저장되었는지 확인하는 중…",
+          "checkAgain": "다시 확인",
+          "notSaved": "변경 사항이 적용되지 않았습니다. 다른 저장이 먼저 AI 모델 설정을 바꿨습니다. 현재 모드는 {{mode}}입니다. 확인한 뒤 다시 시도하세요.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "고급 모드 설정",
+          "intro": "{{mode}} 위에 적용됩니다. 하나라도 변경하면 모드가 사용자 지정이 됩니다.",
+          "review": "변경 사항 검토",
+          "reset": "기본값 사용",
+          "default": "기본값",
+          "empty": "이 모드에서는 변경할 수 있는 설정이 없습니다.",
+          "range": "{{min}}부터 {{max}}까지"
+        },
+        "unavailable": "사용할 수 없음",
+        "settings": {
+          "webSearch": "웹 검색",
+          "webSearchDefault": "기본 웹 검색",
+          "agentChatMode": "에이전트 채팅",
+          "rerankTopN": "재순위할 결과 수",
+          "keepMax": "유지할 결과 수",
+          "promptProfile": "프롬프트 크기",
+          "reasoning": "추론",
+          "locality": "허용 모델",
+          "builtAgents": "만든 에이전트",
+          "sideCalls": "보조 모델 호출",
+          "rerankerClass": "재순위 모델",
+          "ocrClass": "텍스트 인식(OCR)",
+          "indexing": {
+            "classify": "인덱싱 중 레코드 분류",
+            "imageDescription": "인덱싱 중 이미지 설명",
+            "knowledge": "인덱싱 중 지식 추출",
+            "ner": "인덱싱 중 이름과 개체 찾기",
+            "relations": "인덱싱 중 관계 찾기",
+            "tableLlm": "인덱싱 중 모델로 표 읽기"
+          },
+          "retrieval": {
+            "rerankTopN": "재순위할 결과 수",
+            "keepMax": "유지할 결과 수",
+            "sparseList": "키워드 검색 목록"
+          }
+        }
+      },
+      "locality": {
+        "label": "이 네트워크에서 실행(로컬)",
+        "hint": "비공개 AI 모드는 모델 할당을 로컬로 표시된 모델로 옮깁니다. 엔드포인트는 루프백, 사설 또는 내부 주소여야 합니다.",
+        "notPrivate": "이 엔드포인트는 공개 주소라서 모델을 로컬로 표시할 수 없습니다. 루프백, 사설 또는 내부 호스트 이름을 사용하세요.",
+        "chip": "로컬",
+        "removed": "이 모델의 엔드포인트가 로컬 주소가 아니므로 더 이상 로컬로 표시되지 않습니다."
+      }
     },
     "common": {
       "loadingUsers": "사용자 로드 중...",
@@ -3993,11 +4200,16 @@
       "panels": {
         "google": "Google 인증 구성",
         "microsoft": "Microsoft 인증 구성",
+        "samlSso": "SAML SSO 구성",
         "github": "GitHub 인증 구성"
       },
       "jit": {
         "title": "JIT(Just-In-Time) 프로비저닝 활성화",
         "description": "사용자가 {{providerName}}(으)로 처음 로그인할 때 사용자 계정을 자동으로 생성합니다"
+      },
+      "xmlUpload": {
+        "parseError": "이 파일에서 SAML 메타데이터를 파싱할 수 없습니다. 유효한 IdP 메타데이터 XML인지 확인하세요.",
+        "readError": "파일 읽기에 실패했습니다."
       },
       "riskDialog": {
         "title": "인증 변경 확인",
@@ -6577,6 +6789,7 @@
     "viewCitations": "인용 보기",
     "preview": "미리보기",
     "fileDetails": "파일 세부 정보",
+    "recordDetails": "레코드 세부 정보",
     "openNamedInSource": "{{name}}을(를) 원본에서 열기"
   },
   "agentBuilder": {
@@ -7359,6 +7572,10 @@
       "emailVerifiedDescription": "이메일 주소가 업데이트되었습니다. 새 이메일로 로그인하세요.",
       "emailVerifyFailedTitle": "이메일 인증 실패",
       "emailVerifyFailedDescription": "링크가 유효하지 않거나 만료되었을 수 있습니다.",
+      "samlErrorTitle": "SAML 로그인 중 오류가 발생했습니다",
+      "samlSignInFailedTitle": "로그인 실패",
+      "samlSignInFailedDescription": "SAML SSO를 완료할 수 없습니다. 다시 시도해 주세요.",
+      "samlAccountChangedDescription": "입력한 이메일과 다른 계정으로 로그인했습니다. 일치하는 계정으로 로그인하거나, 돌아가서 해당 계정의 이메일을 입력하세요.",
       "orgEmailVerifiedTitle": "조직이 인증되었습니다",
       "orgEmailVerifiedDescription": "조직이 이제 활성화되었습니다. 계속하려면 로그인하세요.",
       "orgEmailVerifyFailedTitle": "인증 실패",
@@ -10877,7 +11094,9 @@
     "graceKeyStartsLater": "라이선스 키는 {{start}}에 시작됩니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 유예 기간이 먼저 끝나면 키가 시작될 때까지 만든 사람만 콘텐츠를 볼 수 있습니다.",
     "graceKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후에는 키가 시작된 뒤에도 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "graceKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
-    "openLicensePage": "라이선스 설정 열기"
+    "openLicensePage": "라이선스 설정 열기",
+    "seatsOver": "설치에 활성 사용자가 {{used}}명 있으며, 라이선스는 {{seats}}명까지 허용합니다. 새 사용자는 {{date}}까지 추가할 수 있습니다.",
+    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다."
   },
   "apiError": {
     "cancelled": "요청이 취소되었습니다.",

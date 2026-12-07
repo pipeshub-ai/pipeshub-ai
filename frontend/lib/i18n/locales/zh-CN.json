@@ -369,6 +369,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "设置电子邮件以支持邀请和密码重置"
+      },
+      "aiMode": {
+        "title": "AI 模式",
+        "description": "选择 AI 模式"
       }
     },
     "systemConfig": "系统配置",
@@ -448,6 +452,10 @@
     "tour": {
       "dismiss": "关闭导览",
       "completedDescription": "一切就绪。如需了解更多，请查看<docs>文档</docs>。"
+    },
+    "stepAiMode": {
+      "title": "选择 AI 模式",
+      "intro": "除非此部署指定了私有模式，否则默认是云端模型。选择私有模式会保存该模式，把你的模型分配改为标记为本地的模型，并对这些模型做健康检查。该模式目前还不会限制模型调用。你可以稍后在 设置 → AI 模型 中更改。"
     }
   },
   "nav": {
@@ -3006,7 +3014,9 @@
         "errorCreateTitle": "创建应用失败",
         "errorNameRequired": "应用名称为必填项。",
         "errorRedirectRequired": "至少需要一个重定向 URI。",
-        "errorRedirectInvalid": "每个重定向 URI 必须是有效的 http(s) URL。",
+        "errorRedirectInvalid": "每个重定向 URI 必须是有效的 URL。",
+        "errorRedirectInsecure": "重定向 URI 必须使用 https，localhost 或 127.0.0.1 除外。",
+        "errorRedirectFragment": "重定向 URI 不能包含片段 (#)。",
         "errorGrantRequired": "请至少选择一种授权类型。",
         "errorScopeRequired": "请至少选择一个权限范围。",
         "errorOptionalUrlInvalid": "可选 URL 如已填写，必须是有效的 http(s) 地址。",
@@ -3345,7 +3355,204 @@
       "checkingHint": "每个模型会收到一次简短的测试调用，通常不到一分钟。",
       "checkFailedOne": "{{model}} 未通过检查",
       "checkFailedMany": "{{total}} 个模型中有 {{failed}} 个未通过检查",
-      "checkFailedHint": "打开面板查看原因并重试。"
+      "checkFailedHint": "打开面板查看原因并重试。",
+      "aiMode": {
+        "title": "AI 模式",
+        "loading": "正在加载 AI 模式…",
+        "loadFailed": "无法加载 AI 模式。",
+        "retry": "重试",
+        "effective": "当前模式：{{mode}}",
+        "degraded": "此版本无法读取已保存的 AI 模式。请选择一个模式来替换它。",
+        "degradedBadge": "降级",
+        "clampedFrom": "已保存为 {{mode}}；改为应用部署的设置。",
+        "floor": "此部署至少需要 {{mode}}。",
+        "custom": "自定义",
+        "advanced": "高级",
+        "use": "使用此模式",
+        "propagation": "30 秒内对新请求生效。",
+        "privateGuarantee": "选择后会保存该模式，把模型分配改为标记为本地的模型，并对这些模型做健康检查。该模式目前还不会限制模型调用。",
+        "modes": {
+          "cloud": {
+            "name": "云端模型",
+            "description": "使用你配置的任何模型，托管或本地均可。"
+          },
+          "cpu": {
+            "name": "私有 · CPU",
+            "description": "适用于没有 GPU 的服务器。"
+          },
+          "gpu_small": {
+            "name": "私有 · 小型 GPU",
+            "description": "适用于一块小型 GPU。"
+          },
+          "gpu_large": {
+            "name": "私有 · 大型 GPU",
+            "description": "适用于一块或多块大型 GPU。"
+          },
+          "unrecognised": "无法识别的模式（{{mode}}）"
+        },
+        "states": {
+          "hidden": "已隐藏",
+          "unknown": "尚未检查",
+          "locked": "只读",
+          "blocked": "已阻止",
+          "available": "可用",
+          "current": "当前"
+        },
+        "sources": {
+          "stored": "由管理员选择",
+          "env": "由部署设置",
+          "default": "默认",
+          "lkg": "上次已知的设置"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "请添加一个标记为在此网络上运行的 LLM。",
+          "LLM_HEALTH_UNKNOWN": "应用此模式时会对本地 LLM 进行健康检查。",
+          "EMBEDDING_NOT_LOCAL": "请先在嵌入设置中更换嵌入模型；这会重新建立索引。",
+          "CAPS_TOO_LOW": "本地模型服务器对此模式来说太小。",
+          "SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
+          "PRIVATE_ENDPOINTS_BLOCKED": "模型端点策略阻止了私有网络地址。"
+        },
+        "liveness": {
+          "live": "即时",
+          "live_per_record": "每条新记录",
+          "restart": "重启",
+          "reindex": "重新索引"
+        },
+        "steps": {
+          "validating": "正在检查请求…",
+          "health_check": "正在检查本地模型…",
+          "saving": "正在保存…",
+          "publishing": "正在通知服务此项更改…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "此部署未开启私有模式。",
+          "AI_MODE_CONTRACT_MISMATCH": "服务器的模式设置已更改。请重新加载页面后再试。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此部署不允许该模式。",
+          "AI_MODE_CARD_BLOCKED": "暂时无法选择此模式。",
+          "AI_MODE_SETTINGS_LOCKED": "此工作区的 AI 模型设置由其他地方管理，在这里为只读。",
+          "AI_MODE_DIFF_CHANGED": "自此预览以来 AI 模型设置已更改。请查看更新后的更改并再次确认。",
+          "HEALTH_CHECK_FAILED": "有一个本地模型未通过健康检查。未做任何更改。",
+          "HEALTH_CHECK_FAILED_model": "{{model}} 未通过健康检查。未做任何更改。",
+          "LOCALITY_NOT_PRIVATE": "一个标记为本地的模型使用了公网地址。",
+          "unavailable": "无法更改 AI 模式。请重试。",
+          "AI_MODE_SAVE_FAILED": "无法确定 AI 模式是否已保存，可能已经保存。请先查看当前模式，再重试。",
+          "AI_MODE_PUBLISH_FAILED": "AI 模式已保存，但尚未通知各项服务。请再次应用同一模式以完成。"
+        },
+        "values": {
+          "on": "开",
+          "off": "关",
+          "none": "无",
+          "default": "默认",
+          "locality": {
+            "any": "任意模型",
+            "local_only": "仅本地模型"
+          },
+          "agentChatMode": {
+            "agent": "智能体",
+            "quick": "快速回答"
+          },
+          "sideCalls": {
+            "compaction": "压缩",
+            "concept": "概念",
+            "critics": "评审",
+            "expansion": "查询扩展",
+            "grep": "文本搜索",
+            "intent": "意图",
+            "planner": "规划器",
+            "rewrite": "查询改写",
+            "verifier": "校验器"
+          },
+          "promptProfile": {
+            "standard": "标准",
+            "compact_plus": "紧凑增强",
+            "compact": "紧凑"
+          },
+          "rerankerClass": {
+            "admin": "管理员选择",
+            "none": "无",
+            "cpu_small": "小型 (CPU)",
+            "gpu_base": "基础 (GPU)",
+            "gpu_large": "大型 (GPU)"
+          },
+          "ocrClass": {
+            "admin": "管理员选择",
+            "cpu": "CPU",
+            "gpu_local": "本地 GPU"
+          },
+          "reasoning": {
+            "admin": "管理员选择",
+            "off": "关",
+            "low": "低",
+            "on": "开"
+          }
+        },
+        "dialog": {
+          "title": "切换到 {{mode}}",
+          "loading": "正在计算会有哪些变化…",
+          "roles": "改用本地模型的角色",
+          "defaults": "改用本地模型的默认项",
+          "blocked": "未标记为本地的模型（该模式目前还不会阻止使用它们）",
+          "policy": "随模式变化的设置",
+          "unresolved": "没有本地模型的角色（保持不变）",
+          "noChanges": "其他内容不变。",
+          "change": "{{name}}：{{from}} → {{to}}",
+          "confirm": "应用",
+          "cancel": "取消",
+          "close": "关闭",
+          "applying": "正在应用…",
+          "done": "{{mode}} 现在是 AI 模式。",
+          "doneUnchanged": "已处于此模式。没有任何更改。",
+          "interrupted": "结果仍不明确：更改可能仍会在服务器上完成。请稍后再检查。",
+          "checking": "连接已断开。结果尚不明确，正在检查更改是否已保存…",
+          "checkAgain": "再次检查",
+          "notSaved": "你的更改未生效：另一次保存先更改了 AI 模型设置。当前模式为 {{mode}}。请查看后重试。",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "高级模式设置",
+          "intro": "这些设置叠加在 {{mode}} 之上。更改其中任何一项都会使模式变为自定义。",
+          "review": "查看更改",
+          "reset": "使用默认值",
+          "default": "默认",
+          "empty": "此模式没有可更改的设置。",
+          "range": "从 {{min}} 到 {{max}}"
+        },
+        "unavailable": "不可用",
+        "settings": {
+          "webSearch": "网页搜索",
+          "webSearchDefault": "默认网页搜索",
+          "agentChatMode": "智能体聊天",
+          "rerankTopN": "重排序结果数",
+          "keepMax": "保留结果数",
+          "promptProfile": "提示词大小",
+          "reasoning": "推理",
+          "locality": "允许的模型",
+          "builtAgents": "已构建的智能体",
+          "sideCalls": "辅助模型调用",
+          "rerankerClass": "重排序模型",
+          "ocrClass": "文字识别 (OCR)",
+          "indexing": {
+            "classify": "索引时对记录分类",
+            "imageDescription": "索引时描述图片",
+            "knowledge": "索引时提取知识",
+            "ner": "索引时识别名称和实体",
+            "relations": "索引时识别关系",
+            "tableLlm": "索引时用模型读取表格"
+          },
+          "retrieval": {
+            "rerankTopN": "重排序结果数",
+            "keepMax": "保留结果数",
+            "sparseList": "关键词搜索列表"
+          }
+        }
+      },
+      "locality": {
+        "label": "在此网络上运行（本地）",
+        "hint": "私有 AI 模式会把模型分配改为标记为本地的模型。端点必须是回环、私有或内部地址。",
+        "notPrivate": "此端点是公网地址，因此不能将模型标记为本地。请使用回环、私有或内部主机名。",
+        "chip": "本地",
+        "removed": "此模型的端点不是本地地址，因此不再标记为本地。"
+      }
     },
     "common": {
       "loadingUsers": "正在加载用户...",
@@ -3993,11 +4200,16 @@
       "panels": {
         "google": "配置 Google 身份验证",
         "microsoft": "配置 Microsoft 身份验证",
+        "samlSso": "配置 SAML SSO",
         "github": "配置 GitHub 身份验证"
       },
       "jit": {
         "title": "启用即时（JIT）预配",
         "description": "当用户首次使用 {{providerName}} 登录时自动创建用户账户"
+      },
+      "xmlUpload": {
+        "parseError": "无法从此文件解析 SAML 元数据。请检查它是否为有效的 IdP 元数据 XML。",
+        "readError": "读取文件失败。"
       },
       "riskDialog": {
         "title": "确认身份验证更改",
@@ -6577,6 +6789,7 @@
     "viewCitations": "查看引用",
     "preview": "预览",
     "fileDetails": "文件详情",
+    "recordDetails": "记录详情",
     "openNamedInSource": "在来源中打开 {{name}}"
   },
   "agentBuilder": {
@@ -7359,6 +7572,10 @@
       "emailVerifiedDescription": "您的电子邮件地址已更新。请使用新的电子邮件登录。",
       "emailVerifyFailedTitle": "电子邮件验证失败",
       "emailVerifyFailedDescription": "链接可能无效或已过期。",
+      "samlErrorTitle": "使用 SAML 登录时出错",
+      "samlSignInFailedTitle": "登录失败",
+      "samlSignInFailedDescription": "SAML 单点登录无法完成。请重试。",
+      "samlAccountChangedDescription": "您登录的账号与您输入的邮箱不一致。请使用对应的账号登录，或返回并输入该账号的邮箱。",
       "orgEmailVerifiedTitle": "组织已验证",
       "orgEmailVerifiedDescription": "您的组织现已激活。请登录以继续。",
       "orgEmailVerifyFailedTitle": "验证失败",
@@ -10877,7 +11094,9 @@
     "graceKeyStartsLater": "您的许可证密钥将于 {{start}} 生效。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。如果宽限期先结束，在密钥生效之前只有其创建者能查看其内容。",
     "graceKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后，即使密钥生效，它们也将仅限其创建者使用。不会删除任何内容。",
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
-    "openLicensePage": "打开许可证设置"
+    "openLicensePage": "打开许可证设置",
+    "seatsOver": "您的安装有 {{used}} 名活跃用户；您的许可证涵盖 {{seats}} 名。在 {{date}} 之前仍可添加新用户。",
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户。"
   },
   "apiError": {
     "cancelled": "请求已取消。",

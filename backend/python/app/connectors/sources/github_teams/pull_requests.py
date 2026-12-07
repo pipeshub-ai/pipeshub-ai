@@ -412,7 +412,7 @@ class PullRequestsSync:
         pull_request = pr_res.data
 
         markdown_raw: str = getattr(pull_request, "body", "") or ""
-        body_with_images = await c.comments.embed_images_as_base64(markdown_raw)
+        body_with_images = await c.comments.embed_images_as_base64(markdown_raw, record)
         linked: set[str] = set()
         child_records, remaining = await c.comments.make_child_records_of_attachments(markdown_raw, record, linked)
 
