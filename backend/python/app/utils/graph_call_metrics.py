@@ -14,7 +14,7 @@ A call yields one :class:`GraphCallSample`:
   ``None`` where it cannot be told apart.
 * ``loop_late_ms``: how long the event loop took to run a zero-delay callback scheduled when the call started, that is how
   far behind the loop was while this call began. It is a probe, not the lateness of the resume itself. The calls that start in
-  the same pass of the loop share one callback, timed from the first of them.
+  the same pass of the loop share one callback; each is timed from its own start.
 * ``client_ms``: ``wall - server - pool``, floored at 0: result decoding, retries, session handling, waiting on the loop.
 * ``rows``, ``error`` (the exception's class name, never its text), ``writes`` and the server's update ``counters`` when the
   driver reports them (a hook can compare them with what a statement was meant to change).
@@ -500,19 +500,20 @@ class _NoCall:
 
 
 _NOOP = _NoCall()
-_PROBE_CONTEXT = contextvars.Context()  # the probe reads no context variable: no copy of the caller's context per call
 # The calls started in this pass of each loop, waiting for its one probe. Only that loop's thread touches its entry.
 # shortcut: a loop closed with its probe still queued stays here (one entry per such loop, never in a running service); use a
 # WeakKeyDictionary if short-lived loops ever make graph calls.
 _PROBES: dict[asyncio.AbstractEventLoop, list[GraphCall]] = {}
 
 
-def _probe(loop: asyncio.AbstractEventLoop, scheduled: float, calls: list[GraphCall]) -> None:
-    if _PROBES.get(loop) is calls:
-        del _PROBES[loop]
-    late_ms = (loop.time() - scheduled) * 1000.0
-    for call in calls:
-        call._late_ms = late_ms
+def _probe(loop: asyncio.AbstractEventLoop, calls: list[GraphCall]) -> None:
+    now = loop.time()
+    try:
+        for call in calls:
+            call._late_ms = (now - call._joined) * 1000.0  # from the call's own start, not the first call of the pass
+    finally:
+        if _PROBES.get(loop) is calls:
+            del _PROBES[loop]
 
 
 def not_measured() -> _NoCall:
@@ -525,7 +526,7 @@ class GraphCall:
 
     __slots__ = (
         "backend", "statement", "started", "rows", "server_ms", "pool_ms", "writes", "counters", "_values", "_late_ms",
-        "_token", "_record",
+        "_token", "_record", "_joined",
     )
 
     def __init__(self, backend: str, statement: str, values: tuple[object, ...]) -> None:
@@ -542,10 +543,13 @@ class GraphCall:
         self._token = _CALL.set(self)
         loop = asyncio._get_running_loop()  # None, not an error, outside a loop
         if loop is not None:
+            self._joined = loop.time()
             batch = _PROBES.get(loop)
             if batch is None:
                 batch = _PROBES[loop] = []
-                loop.call_soon(_probe, loop, loop.time(), batch, context=_PROBE_CONTEXT)
+                # A Context of its own: one Context cannot be entered by two probes at once (loops on other threads). An empty one
+                # costs less than a copy of the caller's, which the probe does not read.
+                loop.call_soon(_probe, loop, batch, context=contextvars.Context())
             batch.append(self)
         self.started = time.perf_counter()
 

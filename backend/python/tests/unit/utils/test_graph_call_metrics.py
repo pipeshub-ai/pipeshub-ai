@@ -203,7 +203,7 @@ async def test_percentiles_come_from_the_histogram() -> None:
 async def test_the_measured_path_adds_a_bounded_number_of_calls_per_statement(monkeypatch: pytest.MonkeyPatch) -> None:
     """Deterministic, whatever the host: the Python and C calls one statement makes with the metrics on against off. A host-clock budget on a
     shared runner measures the runner; the count does not move with load, and a loop or a second pass added to the path moves it at once
-    (37 calls today, against 21 for the statement itself)."""
+    (39 calls today, against 21 for the statement itself)."""
     async def noop() -> list:
         return []
 
@@ -595,7 +595,8 @@ async def test_the_measured_path_does_no_work_per_row() -> None:
 
 
 async def test_calls_started_in_one_pass_of_the_loop_share_one_lateness_probe() -> None:
-    """One zero-delay callback per pass of the loop, not one per call: each call still gets how far behind the loop was when it began."""
+    """One zero-delay callback per pass of the loop, not one per call: each call still gets how far behind the loop was when it
+    began, measured from its own start, so work the loop did between two calls of the pass is not counted in the later one."""
     import time
 
     loop = asyncio.get_running_loop()
@@ -604,18 +605,64 @@ async def test_calls_started_in_one_pass_of_the_loop_share_one_lateness_probe() 
 
     def counting_call_soon(callback: object, *args: object, **kwargs: object) -> object:
         if callback is gcm._probe:
-            scheduled.append(callback)
+            scheduled.append(kwargs.get("context"))
         return real_call_soon(callback, *args, **kwargs)
 
     loop.call_soon = counting_call_soon  # type: ignore[method-assign]
     try:
-        first, second = gcm.graph_call("fakedb", "run"), gcm.graph_call("fakedb", "run")  # the same pass
+        first = gcm.graph_call("fakedb", "run")
+        time.sleep(0.03)  # work between the two calls, in the same pass
+        second = gcm.graph_call("fakedb", "run")
         with first, second:
-            time.sleep(0.02)  # the loop is held: the probe runs late
+            time.sleep(0.02)  # the loop is held: the probe runs late for both
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        third = gcm.graph_call("fakedb", "run")  # a later pass: a probe of its own
+        with third:
             await asyncio.sleep(0)
             await asyncio.sleep(0)
     finally:
         del loop.call_soon
-    assert len(scheduled) == 1 and loop not in gcm._PROBES
-    assert first._late_ms >= 20.0 and second._late_ms == first._late_ms
+    assert len(scheduled) == 2 and loop not in gcm._PROBES
+    assert first._late_ms >= 50.0 and 20.0 <= second._late_ms < first._late_ms - 25.0
+    assert scheduled[0] is not scheduled[1], "two probes ran in one Context: a Context cannot be entered twice at once"
+    assert gcm.snapshot()["calls"] == 3
+
+
+def test_probes_on_loops_in_other_threads_run_while_one_is_running() -> None:
+    """A probe runs while another loop's probe is still running, on another thread. With one Context shared by every probe, the second
+    could not enter it: the callback was dropped and its loop's batch stayed behind for good, every later call there reading 0 ms."""
+    import threading
+
+    inside, release = threading.Event(), threading.Event()
+    real_probe = gcm._probe
+
+    def slow_probe(loop: asyncio.AbstractEventLoop, *args: object) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            inside.set()
+            release.wait(5)
+        real_probe(loop, *args)
+
+    late: dict[str, float] = {}
+
+    def run_one(name: str) -> None:
+        async def one() -> None:
+            with gcm.graph_call("fakedb", "run") as call:
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+            late[name] = call._late_ms
+            late[name + "_stale"] = float(asyncio.get_running_loop() in gcm._PROBES)
+        asyncio.run(one())
+
+    gcm._probe = slow_probe
+    try:
+        other = threading.Thread(target=run_one, args=("other",))
+        other.start()
+        assert inside.wait(5)
+        run_one("main")  # runs while the other thread's probe is still inside its callback
+        release.set()
+        other.join(5)
+    finally:
+        gcm._probe = real_probe
+    assert late["main_stale"] == 0.0 and late["other_stale"] == 0.0
     assert gcm.snapshot()["calls"] == 2
