@@ -147,6 +147,7 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, dict[str
     """External record id -> what the source says about it: whether it is in scope, whether a sync must hold it, who may
     read it."""
     synced = synced_team_keys(expected, scope)
+    team_ids = {t["key"]: t["id"] for t in expected["teams"]}
     issues = {i["key"]: i for i in expected["issues"]}
     projects = {p["key"]: p for p in expected["projects"]}
     out: dict[str, dict[str, Any]] = {}
@@ -164,7 +165,8 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, dict[str
                   and i["team"] in synced and in_time(i["created"])}
     for key, issue in issues.items():
         out[issue["id"]] = {"kind": "TICKET", "name": issue["identifier"], "in_scope": key in live_issue,
-                            "readers": lower(issue["readers"]), "required": not issue["archived"]}
+                            "readers": lower(issue["readers"]), "required": not issue["archived"],
+                            "group": team_ids.get(issue["team"])}
     for kind in ("attachments", "documents"):
         for row in expected[kind]:
             if row["owner_kind"] != "issue":
@@ -218,6 +220,12 @@ def compare(expected: dict[str, Any], scope: Scope, records: list[dict[str, Any]
     for ext, found in by_ext.items():
         if len(found) > 1:
             problems.append({"type": "DUPLICATE", "item": found[0].get("recordName"), "record": ext})
+        item = wanted.get(ext)
+        if item and item["in_scope"] and item.get("group"):
+            for record in found:
+                if record.get("externalGroupId") != item["group"]:
+                    problems.append({"type": "TEAM", "item": item["name"], "record": ext,
+                                     "stored": record.get("externalGroupId"), "want": item["group"]})
     keep = synced_team_keys(expected, scope)
     want_teams = {t["id"] for t in expected["teams"] if t["key"] in keep}
     # A team a sync filter leaves out keeps its (unreadable) group until a full sync of a different scope; a team Linear no
@@ -295,6 +303,8 @@ class LinearWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        self.created: list[str] = []    # every connector this test made, removed at teardown
+        self._team_ids: set[str] = set()  # every team id the oracle ever named, so a deleted team's group is still read
         self.scenario: dict[str, Any] = {}
         self.scope = Scope()
         self.auth = "token"
@@ -307,6 +317,7 @@ class LinearWorld:
     def load(self, scenario: dict[str, Any], behaviours: dict[str, Any] | None = None) -> None:
         self.scenario = scenario
         self.sim.load(scenario, behaviours)
+        self._team_ids = set()
 
     def create_connector(self, *, auth: str = "token", key: str | None = None, filters: dict[str, Any] | None = None,
                          client_id: str | None = None, client_secret: str | None = None) -> str:
@@ -330,6 +341,7 @@ class LinearWorld:
             config=config, auth_type=auth_type)
         assert created.connector_id, "Connector must have a valid ID"
         self.connector_id = created.connector_id
+        self.created.append(self.connector_id)
         return self.connector_id
 
     def token_pair(self) -> tuple[str, str]:
@@ -389,23 +401,26 @@ class LinearWorld:
             self.scope = scope
         return await self.enable()
 
+    def delete_connector(self, connector_id: str) -> None:
+        """Turn a connector off and delete it."""
+        self.client.toggle_sync(connector_id, enable=False)
+        self.client.delete_connector(connector_id)
+        self.created.remove(connector_id)
+
     def remove_connector(self) -> None:
         if os.getenv("LINEAR_SIM_KEEP_CONNECTOR") == "1":
-            logger.warning("Keeping connector %s for inspection", self.connector_id)
+            logger.warning("Keeping connectors %s for inspection", self.created)
             return
         try:
             self.sim.clear_faults()
             self.sim.call("DELETE", "/_sim/linear/behaviours")
         except (requests.RequestException, RuntimeError):
             logger.exception("Could not clear the simulator's faults and behaviours")
-        if not self.connector_id:
-            return
-        for action in (lambda: self.client.toggle_sync(self.connector_id, enable=False),
-                       lambda: self.client.delete_connector(self.connector_id)):
+        for connector_id in list(self.created):
             try:
-                action()
+                self.delete_connector(connector_id)
             except (PipeshubClientError, requests.RequestException):
-                logger.exception("Teardown of connector %s failed", self.connector_id)
+                logger.exception("Teardown of connector %s failed", connector_id)
 
     def ident(self, kind: str, name: str) -> str:
         """The id the simulator gave an entity (``kind``: issues, projects, teams, ...; ``name``: its key)."""
@@ -478,7 +493,7 @@ class LinearWorld:
         try:
             trigger()
         except PipeshubClientError as exc:
-            if not refusable:
+            if not refusable or not str(exc).startswith("HTTP 4"):
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
             return REFUSED
@@ -512,12 +527,13 @@ class LinearWorld:
         return next((r for r in await self.records() if r["externalRecordId"] == external_id), None)
 
     async def team_groups(self, expected: dict[str, Any]) -> set[str]:
-        """The ids of the workspace's teams PipesHub stores as record groups of this connector."""
+        """The ids of the teams (of this workspace, now or before) PipesHub stores as record groups of this connector."""
+        self._team_ids |= {t["id"] for t in expected["teams"]}
         found = set()
-        for team in expected["teams"]:
-            group = await self.graph.get_record_group_by_external_id(self.connector_id, team["id"])
+        for team_id in self._team_ids:
+            group = await self.graph.get_record_group_by_external_id(self.connector_id, team_id)
             if group is not None and not getattr(group, "is_deleted_at_source", False):
-                found.add(team["id"])
+                found.add(team_id)
         return found
 
     async def readable(self, records: list[dict[str, Any]]) -> dict[str, set[str]]:
@@ -556,7 +572,7 @@ class LinearWorld:
                       if r["externalRecordId"] not in now and wanted.get(r["externalRecordId"], {}).get("in_scope"))
         assert not lost, f"{label}: records the source still has were removed: {lost[:10]}"
         over = [p for p in await self.differences() if p["type"] in ("LEAK", "DUPLICATE", "SIM_UNMODELED", "SIM_SPEC")
-                or (p["type"] == "TEAM" and p["extra"])]
+                or (p["type"] == "TEAM" and p.get("extra"))]
         assert not over, f"{label}: PipesHub shows more than Linear does: {over[:10]}"
 
     async def stream(self, external_id: str) -> bytes:
@@ -672,7 +688,7 @@ def linear_front() -> dict[str, str]:
             f"{host} resolves to {front[host]} in {container}, not to the simulator's front {front['linear-tls']}: "
             "a sync would reach the real Linear")
     trust = trusted_in_container(container)
-    assert set(trust) == {"aiohttp", "httpx"}, trust
+    assert trust == {"aiohttp": "200", "httpx": "200"}, trust
     return {**front, **trust}
 
 

@@ -105,7 +105,8 @@ class TestLinearSimFilters:
         await w.assert_matches_source("first scope")
         outcome = await w.restart(filters=team_filter("not_in", ids(w, "ENG")), scope=Scope(teams=("not_in", ["ENG"])))
         assert succeeded(outcome)
-        assert await w.sync(full=True)
+        await w.assert_matches_source("new scope, first run")
+        assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("every team except ENG, after the filter changed")
 
     async def test_tc_lnsim_flt_004_created_after_a_date(self, linear_world: LinearWorld) -> None:
@@ -124,7 +125,7 @@ class TestLinearSimFilters:
         w.scope = Scope(teams=("in", ["NOPE"]))
         w.create_connector(filters=team_filter("in", ["00000000-0000-4000-8000-000000000000"]))
         outcome = await w.enable()
-        assert outcome is not None
+        assert succeeded(outcome), outcome
         assert not await w.records(), "a filter that names no team of the account still stored records"
         await w.assert_matches_source("a filter naming no team", allow_empty=True)
 
@@ -198,7 +199,7 @@ class TestLinearSimFilters:
         assert all(r["indexingStatus"] == OFF for r in await w.records())
         before = {r["externalRecordId"] for r in await w.records()}
         assert succeeded(await w.restart(filters=indexing(**dict.fromkeys(INDEXING_KEYS, True))))
-        assert await w.sync(full=True)
+        assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("indexing filters turned on again")
         assert before <= {r["externalRecordId"] for r in await w.records()}, "records were lost when a filter changed"
         deadline = time.monotonic() + 120
@@ -253,7 +254,7 @@ class TestLinearSimFilters:
         # Window dropped: a full sync promotes the stubs in place.
         w.scope = Scope(teams=("in", ["ENG"]))
         assert succeeded(await w.restart(filters=team_filter("in", ids(w, "ENG"))))
-        assert await w.sync(full=True)
+        assert succeeded(await w.sync(full=True))
         for ext in (mid, gp):
             real = await graph.get_typed_record_by_external_id(w.connector_id, ext)
             assert real is not None and real.is_placeholder is False, f"{ext} must be promoted once it is in scope"

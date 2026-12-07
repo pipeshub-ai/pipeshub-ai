@@ -10,7 +10,14 @@ trust the front's CA through `SSL_CERT_FILE`.
 
 The stack reads `SECRET_KEY` from `deployment/docker-compose/integration/.env`: copy `integration/env.template` there and set the value `.env.local` has.
 
+The simulator image is built from `connectors-simulator` at the commit CI pins (`CONNSIM_LINEAR_REF` in
+`.github/workflows/integration-tests.yml`):
+
 ```bash
+git -C ../connectors-simulator checkout <CONNSIM_LINEAR_REF>
+docker build -t pipeshub/connectors-simulator:linear-it ../connectors-simulator
+export LINEAR_SIM_IMAGE=pipeshub/connectors-simulator:linear-it
+export SIM_TLS_DIR="${SIM_TLS_DIR:-$(mktemp -d)}"
 deployment/docker-compose/integration/sim-tls/make-certs.sh "$SIM_TLS_DIR"       # one CA and certificate for every vendor front
 docker compose -f deployment/docker-compose/integration/docker-compose.integration.neo4j.yml \
                -f deployment/docker-compose/integration/docker-compose.integration.linear-sim.yml up -d
@@ -60,8 +67,8 @@ its test.
 
 | What | Where |
 |---|---|
-| A team whose issues could not be read (403) does not fail the run: it is reported by a notification and the run is `succeeded` | `connector.py:817-829`; FAIL-004 is the strict xfail; safety (nothing lost, nobody gains, the next sync equals the source) holds and is asserted by FAIL-003 |
-| `_run_step` steps (comments, reconciliation) that fail leave the run `succeeded` too | `connector.py:913-928` |
+| A team whose issues could not be read (403) does not fail the run: it is reported by a notification and the run is `succeeded` | `connector.py:946-960`; FAIL-004 asserts the gap and fails once it is fixed; safety (nothing lost, nobody gains, the next sync equals the source) holds and is asserted by FAIL-003 |
+| `_run_step` steps (comments, reconciliation) that fail leave the run `succeeded` too | `connector.py:1050-1065` (`_run_step`) |
 
 ## Not covered
 

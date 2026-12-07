@@ -15,7 +15,7 @@ the source.
   TC-LNSIM-FAIL-002  One 429 RATELIMITED on the listings: waited out, the run succeeds and equals the source [I]
   TC-LNSIM-FAIL-003  A lasting 403 on each operation in turn (a change waiting at the source for that operation to read):
                      nothing the source still has is lost, nobody gains, the next clean sync equals the source [I]
-  TC-LNSIM-FAIL-004  OUTCOME: a run whose issue listing was refused is not reported as succeeded [I] (strict xfail)
+  TC-LNSIM-FAIL-004  OUTCOME, known gap: a run whose issue listing was refused is still reported as succeeded [I]
   TC-LNSIM-FAIL-005  A 503 that outlives the retries (teams, issues, projects, the id listings): same safety [I]
   TC-LNSIM-FAIL-006  Broken cursors (more pages and no cursor, a repeated cursor, a refused cursor) on the issue listing:
                      nothing lost, next clean sync equals the source [H, I]
@@ -25,13 +25,14 @@ the source.
   TC-LNSIM-FAIL-009  A 403 on the second page of the issue listing: nothing lost, next clean sync equals the source [H, I]
   TC-LNSIM-FAIL-010  The file host failing (503, then 403): streaming a file fails loudly, the record stays, and streams
                      again once the host answers [J, I]
-  TC-LNSIM-FAIL-011  The nested member listing of a team with more than ten members failing: nobody is granted from a
-                     partial list [E, I]
+  TC-LNSIM-FAIL-011  The nested member listing of a private team with more than ten members failing: nobody is granted
+                     from a partial list [E, I]
 """
 
 import pytest
+import requests
 from connectors.linear.linear_sim_sync_test import SYNC_OPERATIONS
-from connectors.linear.sim_instances import many, small, workspace
+from connectors.linear.sim_instances import big_team, many, small, workspace
 from connectors.linear.sim_world import REFUSED, LinearWorld, op_fault, succeeded
 
 LISTINGS = ["users", "teams", "issues", "Projects", "issueIds"]
@@ -100,8 +101,6 @@ class TestLinearSimFailure:
             await w.assert_matches_source(f"the clean sync after a 403 on {op}")
         assert not silent, f"the fault never fired for {silent}: the case proves nothing for them"
 
-    @pytest.mark.xfail(strict=True, reason="a team whose issues could not be read does not fail the run: "
-                                           "connector.py:817-829 run_sync reports it (notification) and returns")
     async def test_tc_lnsim_fail_004_outcome_of_a_refused_issue_listing(self, linear_world: LinearWorld) -> None:
         w = linear_world
         assert succeeded(await w.start(small()))
@@ -109,7 +108,9 @@ class TestLinearSimFailure:
         w.faults(op_fault("issues", 403))
         outcome = await w.sync()
         w.clear_faults()
-        assert not succeeded(outcome), "a run that could not read the issues was reported as succeeded"
+        # Known gap: a team whose issues could not be read does not fail the run (connector.py:946-960 reports it with a
+        # notification and goes on).
+        assert succeeded(outcome), "known gap fixed: assert not succeeded here and update LINEAR_SIM_ITS.md"
 
     async def test_tc_lnsim_fail_005_a_503_that_outlives_the_retries(self, linear_world: LinearWorld) -> None:
         w = linear_world
@@ -184,7 +185,7 @@ class TestLinearSimFailure:
         for status in (503, 403):
             w.faults(core=({"match": {"path_regex": r"^/[0-9a-f-]{36}/[0-9a-f-]{36}/spec\.pdf$"},
                             "effect": {"type": "status", "code": status}},))
-            with pytest.raises(Exception):  # noqa: B017, PT011 - the HTTP error of the stream
+            with pytest.raises(requests.HTTPError):
                 await w.stream(ext)
             w.clear_faults()
             assert await w.record_for(ext), f"a {status} on the file host removed the record"
@@ -192,11 +193,8 @@ class TestLinearSimFailure:
 
     async def test_tc_lnsim_fail_011_member_pages_of_a_big_team(self, linear_world: LinearWorld) -> None:
         w = linear_world
-        account = small()
-        account["users"] += [{"key": f"m{i}", "name": f"Member {i}"} for i in range(14)]
-        account["teams"][0]["members"] = ["sync", "alice", *[f"m{i}" for i in range(14)]]
-        # The same people must have PipesHub accounts for the comparison to name them: only the grant of the team matters.
-        assert succeeded(await w.start(account))
+        # ENG is private, so a partial member list shows as people denied what Linear lets them read.
+        assert succeeded(await w.start(big_team()))
         assert w.sim.operations().get("teamMembers", 0) >= 1, "a team of 16 was read without the nested member listing"
         before = await w.records()
         w.ops({"op": "add_member", "team": "ENG", "user": "bob"})

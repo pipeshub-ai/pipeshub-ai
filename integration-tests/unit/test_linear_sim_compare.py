@@ -44,7 +44,7 @@ FILE_PROJECT = file_record_id(FILE_URL, "id-pr")
 
 
 def _records(scope: Scope, *, drop: tuple[str, ...] = ()) -> list[dict]:
-    return [{"id": f"r-{ext}", "externalRecordId": ext, "externalGroupId": None, "recordName": w["name"],
+    return [{"id": f"r-{ext}", "externalRecordId": ext, "externalGroupId": w.get("group"), "recordName": w["name"],
              "recordType": w["kind"]}
             for ext, w in wanted_records(ORACLE, scope).items() if w["in_scope"] and ext not in drop]
 
@@ -134,6 +134,14 @@ def test_control_a_missing_or_extra_team_is_a_team_difference() -> None:
     assert {p["type"] for p in _run(groups={PUB})} == {"TEAM"}
     extra = _run(groups={PUB, PRIV, "team-ghost"})
     assert [p for p in extra if p["type"] == "TEAM" and p["extra"] == ["team-ghost"]]
+
+
+def test_control_an_issue_filed_under_another_team_is_a_team_difference() -> None:
+    records = _records(Scope())
+    moved = next(r for r in records if r["externalRecordId"] == "id-p-1")
+    moved["externalGroupId"] = PRIV
+    assert [p for p in _run(records=records) if p["type"] == "TEAM" and p["record"] == "id-p-1"] == [
+        {"type": "TEAM", "item": "P-1", "record": "id-p-1", "stored": PRIV, "want": PUB}]
 
 
 def test_a_team_the_filter_left_out_may_stay_stored() -> None:

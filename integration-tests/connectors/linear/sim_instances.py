@@ -159,8 +159,17 @@ def many(n: int, other: int = 5) -> dict[str, Any]:
     return spec
 
 
+def big_team() -> dict[str, Any]:
+    """``small`` with ENG private and sixteen members: more than the connector reads with a team, so it lists the rest
+    with the nested member listing."""
+    spec = small()
+    spec["users"] += [{"key": f"m{i}", "name": f"Member {i}"} for i in range(14)]
+    spec["teams"][0].update(visibility="private", members=["sync", "alice", *[f"m{i}" for i in range(14)]])
+    return spec
+
+
 def _emails() -> list[str]:
-    docs = (workspace(), small(), many(3))
+    docs = (workspace(), small(), many(3), big_team())
     return sorted({email_of(u["key"]) for d in docs for u in d["users"]})
 
 

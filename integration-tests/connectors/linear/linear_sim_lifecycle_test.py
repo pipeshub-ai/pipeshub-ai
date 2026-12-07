@@ -20,6 +20,7 @@ Linear on the simulator: lifecycle, deletion while off, vendor variants
 """
 
 import asyncio
+import time
 
 import pytest
 from connectors.linear.sim_instances import small, workspace
@@ -61,11 +62,9 @@ class TestLinearSimLifecycle:
         w = linear_world
         assert succeeded(await w.start(small()))
         connector_id = w.connector_id
-        w.client.toggle_sync(connector_id, enable=False)
-        w.client.delete_connector(connector_id)
+        w.delete_connector(connector_id)
         w.client.wait(25)
         await w.graph.assert_all_records_cleaned(connector_id, timeout=300)
-        w.connector_id = None
 
     async def test_tc_lnsim_life_004_two_connectors_one_workspace(self, linear_world: LinearWorld) -> None:
         w = linear_world
@@ -79,8 +78,8 @@ class TestLinearSimLifecycle:
         assert mine == theirs and mine, "two connectors on one workspace hold different records"
         w.connector_id = second
         await w.assert_matches_source("the second connector")
-        w.client.toggle_sync(second, enable=False)
-        w.client.delete_connector(second)
+        w.delete_connector(second)
+        await w.graph.assert_all_records_cleaned(second, timeout=300)
         w.connector_id = first
         await w.assert_matches_source("the first connector, after the second was deleted")
 
@@ -88,21 +87,26 @@ class TestLinearSimLifecycle:
         w = linear_world
         assert succeeded(await w.start(small()))
         w.ops({"op": "add_issue", "team": "OPS", "title": "added for two runs", "creator": "bob"})
+        before = w.connector().get("lastSyncFinishedAtTimestamp") or 0
         w.client.resync_connector(w.connector_id, full_sync=False, connector_name="Linear")
         try:
             w.client.resync_connector(w.connector_id, full_sync=False, connector_name="Linear")
         except Exception:  # noqa: BLE001, S110 - the product may refuse the second request
             pass
-        await asyncio.sleep(1)
+        assert succeeded(await w._await_end(before))
         await w._wait_idle()
-        assert succeeded(await w.sync())
         await w.assert_matches_source("after two requests")
 
     async def test_tc_lnsim_life_006_reindex(self, linear_world: LinearWorld) -> None:
         w = linear_world
         assert succeeded(await w.start(workspace()))
         record = await w.record_for(w.ident("issues", "eng-1"))
+        queued = (await w.graph.get_document(record["id"], "records")).get("queuedAtTimestamp") or 0
         assert w.client.reindex_record(record["id"]) is not None
+        deadline = time.monotonic() + 120
+        while ((await w.graph.get_document(record["id"], "records")).get("queuedAtTimestamp") or 0) <= queued:
+            assert time.monotonic() < deadline, "the reindexed record was never queued again"
+            await asyncio.sleep(1)
         gone = await w.record_for(w.ident("issues", "eng-2"))
         w.ops({"op": "edit_issue", "issue": "eng-1", "title": "Changed before reindex"},
               {"op": "delete_issue", "issue": "eng-2"})

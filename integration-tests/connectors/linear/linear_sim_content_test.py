@@ -21,6 +21,7 @@ the document) or the file host. They must equal the source.
 """
 
 import pytest
+import requests
 from connectors.linear.sim_instances import API_KEY, small, workspace
 from connectors.linear.sim_world import LinearWorld, file_record_id, succeeded
 
@@ -79,8 +80,9 @@ class TestLinearSimContent:
         w = linear_world
         assert succeeded(await w.start(workspace()))
         ext = w.ident("issues", "eng-2")
+        assert await w.record_for(ext), "the issue was never synced"
         w.ops({"op": "delete_issue", "issue": "eng-2"})
-        with pytest.raises(Exception):  # noqa: B017, PT011 - the HTTP error of the stream
+        with pytest.raises(requests.HTTPError):
             await w.stream(ext)
         assert succeeded(await w.sync())
         assert await w.record_for(ext) is None, "the record of a deleted issue stayed"
@@ -112,6 +114,6 @@ class TestLinearSimContent:
         assert succeeded(await w.start(small()))
         ext = file_ids(w)[0][1]
         w.sim.call("POST", "/_sim/linear/keys/revoke", {"key": API_KEY})
-        with pytest.raises(Exception):  # noqa: B017, PT011 - the HTTP error of the stream
+        with pytest.raises(requests.HTTPError):
             await w.stream(ext)
         assert await w.record_for(ext), "a refused download removed the record"

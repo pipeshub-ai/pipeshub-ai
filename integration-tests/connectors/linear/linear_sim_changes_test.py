@@ -188,12 +188,12 @@ class TestLinearSimChanges:
         assert v1 > v0, (v0, v1)
         w.ops({"op": "edit_issue", "issue": "e2", "description": ""})
         await synced(w, "edited back")
-        assert (await w.record_for(key))["version"] >= v1
+        assert (await w.record_for(key))["version"] > v1
 
     async def test_tc_lnsim_chg_013_readers_change_without_an_update_time(self, linear_world: LinearWorld) -> None:
         w = linear_world
         assert succeeded(await w.start(workspace()))
         w.ops({"op": "remove_member", "team": "ENGHR", "user": "carol"})
         await synced(w, "a private team's member removed")
-        w.ops({"op": "set_project_teams", "project": "p1", "teams": ["ENG"], "touch": False})
+        w.ops({"op": "set_project_teams", "project": "p3", "teams": ["SEC"], "touch": False})
         await synced(w, "a project's team removed without touching the project")
