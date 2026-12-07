@@ -33,11 +33,14 @@ aliases and a certificate from a CA made for the run (`sim-tls/make-certs.sh`, s
 through `SSL_CERT_FILE`. The front passes each request on unchanged, `Host` header and percent-encoded paths included
 (a meeting UUID with a slash is encoded twice, `%252F`).
 
-**It fails closed.** Without the aliases the two names resolve to the real Zoom. Two checks keep that from happening:
-`zoom-guard` is healthy only while both names resolve, on the stack's network, to `zoom-tls`'s own address, and
-`pipeshub-ai` starts only after it is; and the `zoom_front` fixture asks the PipesHub container's own resolver, over
-`docker exec`, before any connector exists, and fails (never skips) when either name resolves anywhere else. Every
-connector call is then counted by the simulator (`ZoomWorld.enable` fails when it saw none).
+**It fails closed at startup and before the first sync.** Without the aliases the names resolve to the real Zoom. Two
+checks keep that from happening: `zoom-guard` is healthy only while the names resolve, on the stack's network, to
+`zoom-tls`'s own address, and `pipeshub-ai` starts only after it is; and the `zoom_front` fixture asks the PipesHub
+container's own resolver, over `docker exec`, once per session before any connector exists, and fails (never skips)
+when a name resolves anywhere else. Neither check runs while a sync is in progress, and the overlay's network is not
+an internal one: **do not stop or recreate `zoom-tls` while a connector syncs**, or its aliases go and the connector
+reaches the real Zoom with the test stack's token. Every connector call is counted by the simulator
+(`ZoomWorld.enable` fails when it saw none).
 
 ## How a test decides
 

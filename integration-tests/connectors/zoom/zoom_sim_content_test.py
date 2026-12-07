@@ -19,7 +19,8 @@ meeting whose transcript Zoom cannot give streams an empty transcript, never ano
   TC-ZMSIM-CONTENT-007  The recording's share link is stored on the meeting's record; none when there is no recording [J]
   TC-ZMSIM-CONTENT-008  A download that redirects to another Zoom host: the transcript arrives, the token stays home [N/J]
   TC-ZMSIM-CONTENT-006  Reindex of one record, of a record after Zoom changed it, and of a record whose meeting
-                        Zoom deleted: the request is accepted and the record is indexed again [K]
+                        Zoom deleted: the request is accepted and the record still streams (that indexing then
+                        completes is the indexing service's, not checked here) [K]
 """
 
 import pytest
@@ -49,7 +50,7 @@ class TestZoomSimContent:
         for state in states:
             got = await w.stream(w.instance(f"t_{state}")["uuid"])
             if state == "ready":
-                want = w.sim.http.get(f"{w.sim.base_url}/_sim/zoom/content/t_ready", timeout=30).text
+                want = w.sim.content("t_ready")
                 assert got["Transcript"] == want, f"the streamed {fmt} transcript differs from Zoom's"
                 assert (fmt == "vtt") == got["Transcript"].startswith("WEBVTT")
             else:
@@ -64,7 +65,7 @@ class TestZoomSimContent:
         assert succeeded(await w.start(doc))
         await w.assert_matches_source("after the first sync")
         for key, uuid in uuids.items():
-            want = w.sim.http.get(f"{w.sim.base_url}/_sim/zoom/content/{key}", timeout=30).text
+            want = w.sim.content(key)
             got = await w.stream(uuid)
             assert got["Transcript"] == want, f"{uuid!r} did not stream its own transcript"
             assert "Bob Stone" in got["Participants"]
@@ -78,7 +79,7 @@ class TestZoomSimContent:
                                              for n, (k, c) in enumerate(cues.items())]}])
         assert succeeded(await w.start(doc))
         for key in cues:
-            want = w.sim.http.get(f"{w.sim.base_url}/_sim/zoom/content/{key}", timeout=30).text
+            want = w.sim.content(key)
             assert (await w.stream(w.instance(key)["uuid"]))["Transcript"] == want, f"{key} differs from Zoom's"
 
     async def test_tc_zmsim_content_004_participants_table(self, zoom_world: ZoomWorld) -> None:
@@ -98,7 +99,7 @@ class TestZoomSimContent:
         assert succeeded(await w.start(doc))
         assert (await w.stream(w.instance("l1")["uuid"]))["Transcript"] == ""
         w.ops({"op": "transcript_ready", "instance": "l1"}, {"op": "recording_deleted", "instance": "l2"})
-        want = w.sim.http.get(f"{w.sim.base_url}/_sim/zoom/content/l1", timeout=30).text
+        want = w.sim.content("l1")
         assert (await w.stream(w.instance("l1")["uuid"]))["Transcript"] == want
         deleted = await w.stream(w.instance("l2")["uuid"])
         assert deleted["Transcript"] == "" and "Bob Stone" in deleted["Participants"]
@@ -134,7 +135,7 @@ class TestZoomSimContent:
         and the access token does not follow it there."""
         w = zoom_world
         assert succeeded(await w.start(small(), behaviours={"download_redirect": "other_host"}))
-        want = w.sim.http.get(f"{w.sim.base_url}/_sim/zoom/content/s1", timeout=30).text
+        want = w.sim.content("s1")
         assert (await w.stream(w.instance("s1")["uuid"]))["Transcript"] == want
         stats = w.sim.stats()
         assert stats["storage_requests"] >= 1, "the download never reached the redirect's target"

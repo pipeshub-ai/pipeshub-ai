@@ -35,10 +35,13 @@ Any difference fails a test but those named in ``KNOWN_GAPS``, each with the pul
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
+import functools
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -67,7 +70,7 @@ from helper.pipeshub_users import ensure_pipeshub_user_exists
 from helper.source_credentials import source_unavailable
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator, Callable, Iterator
 
     from helper.graph_provider import GraphProviderProtocol
 
@@ -84,6 +87,20 @@ USER_GRAPH_TIMEOUT_SEC = 120
 WINDOW_DAYS = 180  # the connector's first sync reaches back this far (Zoom's report: six months)
 # What ``enable`` returns when PipesHub refuses to turn the connector on (its connection test failed): no sync ran.
 REFUSED = "refused"
+
+
+class KnownGap(Exception):
+    """A check failed inside ``known_gap()``, where a test expects a known defect: the only failure its strict xfail
+    mark accepts, so a failed setup or sync in the same test still fails it."""
+
+
+@contextlib.contextmanager
+def known_gap() -> Iterator[None]:
+    """The checks that show a known defect: their AssertionError becomes ``KnownGap``."""
+    try:
+        yield
+    except AssertionError as exc:
+        raise KnownGap(str(exc)) from exc
 # More failures than any request of a run makes, so the source never stops refusing.
 KEEPS_FAILING = 500
 
@@ -242,6 +259,13 @@ class ZoomSim:
         self.call("POST", "/_sim/calls/reset")
         self.call("POST", "/_sim/zoom/stats/reset")
 
+    def content(self, key: str) -> str:
+        """The transcript Zoom serves for instance ``key``: the oracle the streamed one is compared with. An error
+        answer raises, so its body can never pass for a transcript; an empty transcript is a valid answer."""
+        resp = self.http.get(f"{self.base_url}/_sim/zoom/content/{key}", timeout=30)
+        resp.raise_for_status()
+        return resp.text
+
     def expected(self) -> dict[str, Any]:
         return self.call("GET", "/_sim/zoom/expected")
 
@@ -263,6 +287,8 @@ class ZoomWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        # Every connector this test made and has not deleted: teardown removes them all, not only the one in use.
+        self.created: list[str] = []
         self.scenario: dict[str, Any] = {}
         self.scope = Scope()
         self._fault_rules: list[dict[str, Any]] = []
@@ -289,6 +315,7 @@ class ZoomWorld:
         )
         assert created.connector_id, "Connector must have a valid ID"
         self.connector_id = created.connector_id
+        self.created.append(self.connector_id)
         return self.connector_id
 
     async def sign_in(self, *, refresh_token: str | None = None, client_id: str | None = None,
@@ -343,14 +370,13 @@ class ZoomWorld:
             self.sim.call("DELETE", "/_sim/zoom/behaviours")
         except (requests.RequestException, RuntimeError):
             logger.exception("Could not clear the simulator's faults and behaviours")
-        if not self.connector_id:
-            return
-        for action in (lambda: self.client.toggle_sync(self.connector_id, enable=False),
-                       lambda: self.client.delete_connector(self.connector_id)):
-            try:
-                action()
-            except (PipeshubClientError, requests.RequestException):
-                logger.exception("Teardown of connector %s failed", self.connector_id)
+        for connector_id in self.created:
+            for action in (functools.partial(self.client.toggle_sync, connector_id, enable=False),
+                           functools.partial(self.client.delete_connector, connector_id)):
+                try:
+                    action()
+                except (PipeshubClientError, requests.RequestException):
+                    logger.exception("Teardown of connector %s failed", connector_id)
 
     # ---- the source -----------------------------------------------------------------------------------
 
@@ -432,7 +458,8 @@ class ZoomWorld:
         try:
             trigger()
         except PipeshubClientError as exc:
-            if not refusable:
+            # A refusal is the API's 4xx answer (sign-in or connection test failed); a 5xx or no answer is a fault.
+            if not refusable or not re.match(r"HTTP 4\d\d ", str(exc)):
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
             return REFUSED
@@ -562,12 +589,21 @@ def _app_container() -> str:
 
 
 def resolved_in_container(container: str, host: str) -> str:
-    """The address ``host`` resolves to inside ``container``, as its own resolver says."""
+    """Every address (IPv4 and IPv6) ``host`` resolves to inside ``container``, as its own resolver says: sorted,
+    space-separated, so a name that also resolves elsewhere differs from the front's."""
     out = subprocess.run(["docker", "exec", container, "python3", "-c",
-                          "import socket,sys;print(socket.gethostbyname(sys.argv[1]))", host],
+                          "import socket,sys;print(' '.join(sorted({a[4][0] for a in socket.getaddrinfo(sys.argv[1], None)})))",
+                          host],
                          capture_output=True, text=True, timeout=60, check=False)
     assert out.returncode == 0, f"{host} does not resolve in {container}: {out.stderr.strip()}"
     return out.stdout.strip()
+
+
+def _sim_url() -> str:
+    url = os.getenv(SIM_URL_ENV, "").strip()
+    if not url:
+        source_unavailable("The Zoom simulator this suite syncs from is not configured.", secrets=[SIM_URL_ENV])
+    return url
 
 
 @pytest.fixture(scope="session")
@@ -575,6 +611,7 @@ def zoom_front() -> dict[str, str]:
     """Both Zoom host names resolve, inside the PipesHub container, to the simulator's TLS front and to nothing else:
     checked before any connector exists, so nothing of this suite can reach the real Zoom. Fails, never skips: a
     stack without the front must not run the suite."""
+    _sim_url()  # an unconfigured host skips here, before any docker check can fail it
     if shutil.which("docker") is None:
         pytest.fail("the docker CLI is needed to check where api.zoom.us and zoom.us resolve in the PipesHub container")
     container = _app_container()
@@ -589,9 +626,7 @@ def zoom_front() -> dict[str, str]:
 
 @pytest.fixture(scope="session")
 def zoom_sim(zoom_front: dict[str, str]) -> ZoomSim:
-    url = os.getenv(SIM_URL_ENV, "").strip()
-    if not url:
-        source_unavailable("The Zoom simulator this suite syncs from is not configured.", secrets=[SIM_URL_ENV])
+    url = _sim_url()
     sim = ZoomSim(url)
     try:
         sim.call("GET", "/_sim/health")

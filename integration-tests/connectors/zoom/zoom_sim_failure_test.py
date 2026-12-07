@@ -34,7 +34,9 @@ fault that lasts the run. FAIL-001 covers endpoints 001 to 006 on one connector.
   TC-ZMSIM-FAIL-006  GET /v2/users/me (who signed in): advisory, the run may succeed; nothing may change [I]
   TC-ZMSIM-FAIL-007  Streaming: participants, transcript metadata and transcript download each fail with an error,
                      never an empty body that would be indexed [I/J]
-  TC-ZMSIM-FAIL-008  Rate limits per second and per day, Retry-After in seconds and as an HTTP date [I]
+  TC-ZMSIM-FAIL-008  A per-second rate limit (429, Retry-After in seconds): the run keeps what it holds and the next
+                     clean run matches. The connector does not wait out a limit, so a daily limit or an HTTP-date
+                     Retry-After takes the same path; the HTTP-date parsing is the shared transport's [I]
   TC-ZMSIM-FAIL-009  Scopes missing (4711) on a read the sync needs: the run fails; on the optional recording scope
                      it succeeds and says so [A/I]
   TC-ZMSIM-FAIL-010  Page-token faults: a token that comes back, tokens refused: not "succeeded", nothing lost [H/I]
@@ -50,9 +52,11 @@ fault that lasts the run. FAIL-001 covers endpoints 001 to 006 on one connector.
   TC-ZMSIM-FAIL-015  A recording link that cannot be read does not block the meeting or its readers [I]
 """
 
+import datetime
 import itertools
 
 import pytest
+import requests
 
 from connectors.zoom.sim_instances import REFRESH_TOKEN, small
 from connectors.zoom.sim_world import (
@@ -241,8 +245,8 @@ class TestZoomSimFailure:
                 try:
                     got = await w.stream(uuid)
                     failures.append(f"{name} {kind}: streamed {got['Transcript'][:30]!r} instead of failing")
-                except Exception:  # noqa: BLE001 - any HTTP or transport error is the expected refusal
-                    pass
+                except (requests.RequestException, ValueError):
+                    pass  # an HTTP error, a dropped connection or a cut body; a 200 of the wrong shape still fails
                 finally:
                     w.clear_faults()
                 if (await w.stream(uuid)) != want:
@@ -322,8 +326,10 @@ class TestZoomSimFailure:
         w = zoom_world
         assert succeeded(await w.start(small()))
         bob = w.sim.expected()["keys"]["bob"]
+        # Bob's meeting is outside the overlap a run reads anyway: only his kept, older checkpoint reads it next run.
+        await w.set_checkpoint("bob", datetime.datetime.now(datetime.UTC).date() - datetime.timedelta(days=10))
         w.ops({"op": "new_meeting_ended", "meeting": "oneoff", "instance": {"key": "o9", "days_ago": 1, "participants": [{"user": "bob"}]}},
-              {"op": "new_meeting_ended", "meeting": "review", "instance": {"key": "r9", "days_ago": 1, "participants": [{"user": "cara"}]}})
+              {"op": "new_meeting_ended", "meeting": "review", "instance": {"key": "r9", "days_ago": 5, "participants": [{"user": "cara"}]}})
         w.faults(fault(rf"^/v2/report/users/{bob}/meetings$", 503, max_times=KEEPS_FAILING))
         outcome = await w.sync()
         w.clear_faults()

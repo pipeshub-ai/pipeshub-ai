@@ -126,8 +126,8 @@ def test_a_record_outside_its_hosts_group_is_a_parent_difference() -> None:
 
 
 def test_addresses_compare_without_case() -> None:
-    grants = {k.upper(): v for k, v in CLEAN_GRANTS.items()}
-    readable = {p: {f"r-{u}" for u in grants.get(p.upper(), set())} for p in PEOPLE}
+    # The readable side's addresses are upper-case; the oracle's stay lower-case.
+    readable = {p.upper(): {f"r-{u}" for u in CLEAN_GRANTS.get(p, set())} for p in PEOPLE}
     assert compare(ORACLE, Scope(), _records("uuid-1", "uuid-2"), readable) == []
 
 

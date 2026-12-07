@@ -47,6 +47,7 @@ class TestZoomSimLifecycle:
         connector_id = w.connector_id
         w.client.toggle_sync(connector_id, enable=False)
         w.client.delete_connector(connector_id)
+        w.created.remove(connector_id)
         await w.graph.assert_all_records_cleaned(connector_id, timeout=300)
         assert not await w.graph.fetch_records_by_type(connector_id, "")
         w.connector_id = None
@@ -66,6 +67,7 @@ class TestZoomSimLifecycle:
         w.connector_id = second
         w.client.toggle_sync(second, enable=False)
         w.client.delete_connector(second)
+        w.created.remove(second)
         await w.graph.assert_all_records_cleaned(second, timeout=300)
         w.connector_id = first
         await w.assert_holdings_kept(held, "the first connector, after the second was deleted")

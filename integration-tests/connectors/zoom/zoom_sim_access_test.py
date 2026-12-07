@@ -31,7 +31,7 @@ removed must be gone after the next sync, not kept.
 import pytest
 
 from connectors.zoom.sim_instances import DOMAIN, GUEST, PARTNER, small, users
-from connectors.zoom.sim_world import ZoomWorld, succeeded
+from connectors.zoom.sim_world import KnownGap, ZoomWorld, known_gap, succeeded
 
 
 def _inst(key: str, days_ago: float, who: list[dict]) -> dict:
@@ -39,19 +39,20 @@ def _inst(key: str, days_ago: float, who: list[dict]) -> dict:
 
 
 # Known defects of the connector, no open pull request: the fix is its own change. Strict: fixing one fails these tests.
+# Only a KnownGap (a check inside ``known_gap()``) is the expected failure: a failed setup or sync still fails the test.
 LATER_ACCESS_IS_NOT_READ = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
+    strict=True, raises=KnownGap,
     reason="a meeting's alternative hosts, invitees and title are read only when Zoom's report lists it to a run: its "
            "first sync, the overlap with the next run, a full sync; an incremental run misses a later change: "
            "zoom/connector.py _sync_meetings_for_user")
 DELETED_MEETING_KEEPS_ITS_READERS = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
+    strict=True, raises=KnownGap,
     reason="a deleted meeting's alternative hosts and invitees keep reading its instances, even after a full sync: Zoom "
            "answers its detail read 3001, which the connector takes for a failed read, so it adds the grants it read to "
            "the stored ones instead of replacing them; an incremental run does not re-read an instance older than the "
            "overlap at all: zoom/connector.py _process_one_meeting")
 LEAVERS_KEEP_ACCESS = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
+    strict=True, raises=KnownGap,
     reason="a user Zoom no longer lists as active keeps the connector and what it granted: zoom/connector.py run_sync")
 
 
@@ -92,10 +93,11 @@ class TestZoomSimAccess:
         w.ops({"op": "set_alt_hosts", "meeting": "standup", "users": ["cara"]},
               {"op": "add_invitee", "meeting": "review", "email": f"cara@{DOMAIN}"})
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after Bob stopped being an alternative host and Cara was invited")
-        held = await w.holdings()
-        assert w.instance("s2")["uuid"] not in held[f"bob@{DOMAIN}"] or w.instance("s2")["host"] == f"bob@{DOMAIN}"
-        assert w.instance("r1")["uuid"] in held[f"cara@{DOMAIN}"]
+        with known_gap():
+            await w.assert_matches_source("after Bob stopped being an alternative host and Cara was invited")
+            held = await w.holdings()
+            assert w.instance("s2")["uuid"] not in held[f"bob@{DOMAIN}"] or w.instance("s2")["host"] == f"bob@{DOMAIN}"
+            assert w.instance("r1")["uuid"] in held[f"cara@{DOMAIN}"]
 
     @LATER_ACCESS_IS_NOT_READ
     async def test_tc_zmsim_acl_004_invitee_removed_participant_joined(self, zoom_world: ZoomWorld) -> None:
@@ -109,10 +111,11 @@ class TestZoomSimAccess:
         w.api("PATCH", f"/meetings/{number}", {"settings": {"meeting_invitees": []}})
         w.ops({"op": "participant_joined", "instance": "m1", "participant": {"user": "cara"}})
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after the invitee was removed and Cara joined yesterday's meeting")
-        held = await w.holdings()
-        assert w.instance("m2")["uuid"] not in held[f"cara@{DOMAIN}"] or w.instance("m2")["host"] == f"cara@{DOMAIN}"
-        assert w.instance("m1")["uuid"] in held[f"cara@{DOMAIN}"]
+        with known_gap():
+            await w.assert_matches_source("after the invitee was removed and Cara joined yesterday's meeting")
+            held = await w.holdings()
+            assert w.instance("m2")["uuid"] not in held[f"cara@{DOMAIN}"] or w.instance("m2")["host"] == f"cara@{DOMAIN}"
+            assert w.instance("m1")["uuid"] in held[f"cara@{DOMAIN}"]
 
     @DELETED_MEETING_KEEPS_ITS_READERS
     async def test_tc_zmsim_acl_005_deleted_meeting(self, zoom_world: ZoomWorld) -> None:
@@ -121,8 +124,9 @@ class TestZoomSimAccess:
         await w.assert_matches_source("after the first sync")
         w.ops({"op": "meeting_deleted", "meeting": "standup"})
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after the series was deleted")
         assert w.instance("s1")["uuid"] in {r["externalRecordId"] for r in await w.records()}
+        with known_gap():
+            await w.assert_matches_source("after the series was deleted")
 
     async def test_tc_zmsim_acl_006_token_owner_deactivated_and_back(self, zoom_world: ZoomWorld) -> None:
         w = zoom_world
@@ -147,12 +151,20 @@ class TestZoomSimAccess:
         assert w.instance("m1")["uuid"] in (await w.holdings())[f"fay@{DOMAIN}"]
         w.ops({"op": "user_deactivated", "user": "fay"})
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after Fay was deactivated")
-        assert not (await w.holdings())[f"fay@{DOMAIN}"]
+        # The known leak is noted, not raised at once, so the reactivation below is checked either way.
+        leak: KnownGap | None = None
+        try:
+            with known_gap():
+                await w.assert_matches_source("after Fay was deactivated")
+                assert not (await w.holdings())[f"fay@{DOMAIN}"]
+        except KnownGap as exc:
+            leak = exc
         w.ops({"op": "user_activated", "user": "fay"})
         assert succeeded(await w.sync())
         await w.assert_matches_source("after Fay was active again")
         assert w.instance("m1")["uuid"] in (await w.holdings())[f"fay@{DOMAIN}"]
+        if leak:
+            raise leak
 
     async def test_tc_zmsim_acl_008_no_address_and_no_account(self, zoom_world: ZoomWorld) -> None:
         w = zoom_world

@@ -159,7 +159,9 @@ class TestZoomSimAuth:
                                description="the platform counting Zoom's refusal (401 invalid_request) as a dead refresh token")
         assert w.sim.stats()["tokens_refused"] > refused, "Zoom never refused a refresh, so the case proves nothing"
         await w.assert_holdings_kept(before, "after the first refusal")
-        assert w._connector().get("isActive") is not False, "one refusal took the connector's sign-in away"
+        doc = w._connector()
+        assert doc.get("isAuthenticated") is True, "one refusal took the connector's sign-in away"
+        assert doc.get("isActive") is not False, "one refusal turned the connector off"
         # The third refusal in a row, two five-minute scans on, ends the connector unauthenticated: the platform's
         # strike counting is unit-tested (test_token_refresh_service.py and the others of that family) and waiting
         # for it here costs ten minutes.
