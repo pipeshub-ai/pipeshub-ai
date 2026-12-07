@@ -66,6 +66,7 @@ import {
   featureLicensed,
   installLicense,
   licenseNow,
+  updateLicenseKey,
   licenseStatus,
   publishPermissionSync,
   type LicenseStatusView,
@@ -83,7 +84,7 @@ export const LICENSE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 export function encryptedLicenseStore(
   kv: Pick<KeyValueStoreService, 'get' | 'set' | 'compareAndSet'>,
   encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
-): LicenseStore {
+): Required<LicenseStore> {
   const decoded = (stored: string | null): unknown =>
     stored === null || stored === ''
       ? null
@@ -122,9 +123,10 @@ export const setLicenseStore = (replacement: LicenseStore | null): void => {
   store = replacement;
 };
 /** Opens the configured store on first use, so a store that cannot open fails one check, not start-up. */
-const defaultStore: LicenseStore = {
+export const defaultStore: LicenseStore = {
   read: (key) => configuredStore().read(key),
   write: (key, value) => configuredStore().write(key, value),
+  update: (key, next) => updateLicenseKey(configuredStore(), key, next),
 };
 
 const logger = Logger.getInstance({ service: 'License' });
