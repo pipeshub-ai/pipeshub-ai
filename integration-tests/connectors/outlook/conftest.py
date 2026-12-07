@@ -556,8 +556,13 @@ async def outlook_world(
     elif not await helper.has_exchange_access():
         world.shared_skip = "the app lacks the Exchange.ManageAsApp permission that shared mailboxes need"
     else:
-        world.shared = await _resolve_mailbox(helper, shared_address)
-        world.shared_addresses = await helper.shared_mailbox_addresses()
+        try:
+            # Needs the Exchange role too, not only the permission the check above reads.
+            world.shared_addresses = await helper.shared_mailbox_addresses()
+        except Exception as e:
+            world.shared_skip = f"the tenant's shared mailbox list could not be read ({type(e).__name__})"
+        else:
+            world.shared = await _resolve_mailbox(helper, shared_address)
     try:
         for mailbox in (primary, secondary):
             mailbox.pipeshub_user_id, created = ensure_pipeshub_user_exists(users_client, mailbox.email)
