@@ -6545,8 +6545,6 @@
       "keyPlaceholder": "在此粘贴许可证密钥文件",
       "upload": "上传文件",
       "install": "安装密钥",
-      "getTrial": "获取试用密钥",
-      "requestExtension": "申请延长 14 天",
       "toasts": {
         "installed": "许可证密钥已安装",
         "alreadyInstalled": "此许可证密钥已安装"

@@ -13,35 +13,6 @@ import type {
 
 const LICENSE_URL = '/api/v1/license';
 
-/**
- * Where keys are issued. A build may point it elsewhere with NEXT_PUBLIC_PROCUREMENT_URL.
- * The procurement app is built separately; it reads the query parameters `procurementLink` sends.
- */
-export const PROCUREMENT_BASE_URL =
-  process.env.NEXT_PUBLIC_PROCUREMENT_URL || 'https://procurement.pipeshub.com';
-
-export const PROCUREMENT_PATHS = {
-  /** A 14-day trial key. */
-  trial: '/trial',
-  /** The one 14-day extension of the upgrade grace an install may ask for. */
-  extension: '/extension',
-} as const;
-
-/**
- * A procurement link carrying what the install should send: `url`, the web address users open
- * (a key is issued for that address), and for an extension `graceEndsAt`, when the grace ends.
- */
-export function procurementLink(
-  path: (typeof PROCUREMENT_PATHS)[keyof typeof PROCUREMENT_PATHS],
-  params: Record<string, string | null | undefined>,
-): string {
-  const link = new URL(path, PROCUREMENT_BASE_URL);
-  for (const [key, value] of Object.entries(params)) {
-    if (value) link.searchParams.set(key, value);
-  }
-  return link.toString();
-}
-
 export const LicenseApi = {
   /** GET /api/v1/license — admin only. */
   async getStatus(): Promise<LicenseStatusView> {

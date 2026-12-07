@@ -6778,8 +6778,6 @@
       "keyPlaceholder": "Sem vložte soubor s licenčním klíčem",
       "upload": "Nahrát soubor",
       "install": "Nainstalovat klíč",
-      "getTrial": "Získat zkušební klíč",
-      "requestExtension": "Požádat o prodloužení o 14 dní",
       "toasts": {
         "installed": "Licenční klíč byl nainstalován",
         "alreadyInstalled": "Tento licenční klíč už je nainstalovaný"

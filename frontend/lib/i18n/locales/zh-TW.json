@@ -6545,8 +6545,6 @@
       "keyPlaceholder": "在此貼上授權金鑰檔案",
       "upload": "上傳檔案",
       "install": "安裝金鑰",
-      "getTrial": "取得試用金鑰",
-      "requestExtension": "申請延長 14 天",
       "toasts": {
         "installed": "授權金鑰已安裝",
         "alreadyInstalled": "此授權金鑰已安裝"

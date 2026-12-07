@@ -3,16 +3,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Badge, Box, Button, Callout, Flex, Heading, Link, Text, TextArea } from '@radix-ui/themes';
+import { Badge, Box, Button, Callout, Flex, Heading, Text, TextArea } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
-import { LicenseApi, licenseErrorReason, procurementLink, PROCUREMENT_PATHS } from './api';
+import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
@@ -66,7 +65,6 @@ export default function LicensePage() {
   const addToast = useToastStore((s) => s.addToast);
   const isAdmin = useUserStore(selectIsAdmin);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
-  const publicUrl = useFrontendPublicUrl();
   const fileInput = useRef<HTMLInputElement>(null);
 
   const [view, setView] = useState<LicenseStatusView | null>(null);
@@ -174,7 +172,6 @@ export default function LicensePage() {
   const keyLacksSync = inForce && !view.license?.features.includes('permissionSync');
   // A purchased key, in force or lapsed: its subscription can still be read, changed or settled.
   const purchased = view?.license?.type === 'pro';
-  const address = publicUrl ?? undefined;
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
@@ -282,24 +279,6 @@ export default function LicensePage() {
               </Flex>
             </Flex>
           </SettingsSection>
-
-          <Flex gap="4" wrap="wrap">
-            {noKey && (
-              <Link href={procurementLink(PROCUREMENT_PATHS.trial, { url: address })} target="_blank" rel="noopener noreferrer" size="2">
-                {t('workspace.license.getTrial')}
-              </Link>
-            )}
-            {graceEnd && (
-              <Link
-                href={procurementLink(PROCUREMENT_PATHS.extension, { url: address, graceEndsAt: graceEnd })}
-                target="_blank"
-                rel="noopener noreferrer"
-                size="2"
-              >
-                {t('workspace.license.requestExtension')}
-              </Link>
-            )}
-          </Flex>
         </Flex>
       </SettingsPageContainer>
     </Box>

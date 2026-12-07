@@ -6584,8 +6584,6 @@
       "keyPlaceholder": "Pega aquí el archivo de la clave de licencia",
       "upload": "Subir archivo",
       "install": "Instalar clave",
-      "getTrial": "Obtener una clave de prueba",
-      "requestExtension": "Solicitar una prórroga de 14 días",
       "toasts": {
         "installed": "Clave de licencia instalada",
         "alreadyInstalled": "Esta clave de licencia ya está instalada"

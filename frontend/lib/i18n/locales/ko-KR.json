@@ -6545,8 +6545,6 @@
       "keyPlaceholder": "여기에 라이선스 키 파일을 붙여넣으세요",
       "upload": "파일 업로드",
       "install": "키 설치",
-      "getTrial": "체험판 키 받기",
-      "requestExtension": "14일 연장 요청",
       "toasts": {
         "installed": "라이선스 키를 설치했습니다",
         "alreadyInstalled": "이 라이선스 키는 이미 설치되어 있습니다"

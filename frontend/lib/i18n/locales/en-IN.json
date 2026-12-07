@@ -6502,8 +6502,6 @@
       "keyPlaceholder": "Paste the license key file here",
       "upload": "Upload file",
       "install": "Install key",
-      "getTrial": "Get a trial key",
-      "requestExtension": "Request a 14-day extension",
       "toasts": {
         "installed": "License key installed",
         "alreadyInstalled": "This license key is already installed"

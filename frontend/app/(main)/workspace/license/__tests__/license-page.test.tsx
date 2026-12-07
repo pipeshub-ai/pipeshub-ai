@@ -16,7 +16,6 @@ const addToast = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/store/toast-store', () => ({
   useToastStore: (selector: (s: { addToast: typeof addToast }) => unknown) => selector({ addToast }),
 }));
-vi.mock('@/lib/hooks/use-frontend-public-url', () => ({ useFrontendPublicUrl: () => 'https://search.example.test' }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
@@ -95,7 +94,7 @@ describe('License page: status', () => {
     expect(screen.getByText('25')).toBeTruthy();
     expect(screen.getByText('On')).toBeTruthy();
     expect(screen.queryByText('Not for production')).toBeNull();
-    expect(screen.queryByText('Get a trial key')).toBeNull();
+    expect(screen.queryByText('Start 14-day trial')).toBeNull();
   });
 
   it('marks a development key as not for production, with unlimited shown in words', async () => {
@@ -112,33 +111,27 @@ describe('License page: status', () => {
     expect(screen.getByText('Unlimited')).toBeTruthy();
   });
 
-  it('with enforcement off and no key: permission sync on, no grace, a trial link carrying the address', async () => {
+  it('with enforcement off and no key: permission sync on, no grace, the trial started here, no outside link', async () => {
     renderPage();
     expect(await screen.findByText('No license key')).toBeTruthy();
     expect(screen.getByText('On')).toBeTruthy();
     expect(screen.getByText(/doesn't require a license key yet/)).toBeTruthy();
     expect(screen.queryByText(/Permission sync stays on until/)).toBeNull();
-    expect(screen.queryByText('Request a 14-day extension')).toBeNull();
-    const trial = screen.getByText('Get a trial key').closest('a');
-    expect(trial?.getAttribute('href')).toBe(
-      'https://procurement.pipeshub.com/trial?url=https%3A%2F%2Fsearch.example.test',
-    );
+    expect(screen.getByRole('button', { name: 'Start 14-day trial' })).toBeTruthy();
+    expect(document.querySelector('a')).toBeNull();
   });
 
-  it('during the upgrade grace: the end date and an extension link', async () => {
+  it('during the upgrade grace: the end date', async () => {
     const endsAt = iso(10);
     api.getStatus.mockResolvedValue(
       view({ permissionSync: { allowed: true, until: endsAt }, upgradeGrace: { endsAt, affected: true } }),
     );
     renderPage();
     expect(await screen.findByText(/Permission sync stays on until/)).toBeTruthy();
-    const link = new URL(screen.getByText('Request a 14-day extension').closest('a')!.getAttribute('href')!);
-    expect(link.pathname).toBe('/extension');
-    expect(link.searchParams.get('url')).toBe('https://search.example.test');
-    expect(link.searchParams.get('graceEndsAt')).toBe(endsAt);
+    expect(document.querySelector('a')).toBeNull();
   });
 
-  it('a key that ended inside the grace leaves the grace and its extension link up', async () => {
+  it('a key that ended inside the grace leaves the grace up', async () => {
     const endsAt = iso(6);
     api.getStatus.mockResolvedValue(
       view({
@@ -150,13 +143,12 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText(/Permission sync stays on until/)).toBeTruthy();
-    expect(screen.getByText('Request a 14-day extension')).toBeTruthy();
   });
 
   it.each([
     ['in its own grace', 'grace', iso(2), true],
     ['without permission sync', 'active', iso(303), false],
-  ])('a key %s that ends before the upgrade grace leaves the grace and its extension link up', async (_, status, keyGrace, sync) => {
+  ])('a key %s that ends before the upgrade grace leaves the grace up', async (_, status, keyGrace, sync) => {
     const endsAt = iso(10);
     api.getStatus.mockResolvedValue(
       view({
@@ -168,7 +160,6 @@ describe('License page: status', () => {
     );
     renderPage();
     expect(await screen.findByText(/Permission sync stays on until/)).toBeTruthy();
-    expect(screen.getByText('Request a 14-day extension')).toBeTruthy();
   });
 
   it('a key with permission sync that outlasts the upgrade grace hides the grace', async () => {
@@ -183,7 +174,6 @@ describe('License page: status', () => {
     renderPage();
     expect(await screen.findByText('Active')).toBeTruthy();
     expect(screen.queryByText(/Permission sync stays on until/)).toBeNull();
-    expect(screen.queryByText('Request a 14-day extension')).toBeNull();
   });
 
   it('after the grace with no key: permission sync off and what that means', async () => {
@@ -193,12 +183,11 @@ describe('License page: status', () => {
     renderPage();
     expect(await screen.findByText('Off')).toBeTruthy();
     expect(screen.getByText(/Nothing was deleted/)).toBeTruthy();
-    expect(screen.queryByText('Request a 14-day extension')).toBeNull();
   });
 });
 
 describe('License page: a key dated ahead, and a key without permission sync', () => {
-  it('pending: shows the upcoming key with its start date, and no trial link or install-a-key callout', async () => {
+  it('pending: shows the upcoming key with its start date, and no trial or install-a-key callout', async () => {
     const upcoming = license({ licensee: 'Future Labs', seats: 40, startDate: iso(5), endDate: iso(370) });
     api.getStatus.mockResolvedValue(
       view({ status: 'pending', upcoming, permissionSync: { allowed: false, until: null } }),
@@ -210,11 +199,11 @@ describe('License page: a key dated ahead, and a key without permission sync', (
     expect(screen.getByText('40')).toBeTruthy();
     const starts = new Date(upcoming.startDate).toLocaleDateString('en-US', { dateStyle: 'medium' });
     expect(screen.getByText(`This key starts on ${starts}.`)).toBeTruthy();
-    expect(screen.queryByText('Get a trial key')).toBeNull();
+    expect(screen.queryByText('Start 14-day trial')).toBeNull();
     expect(screen.queryByText(/Nothing was deleted/)).toBeNull();
   });
 
-  it('expired with a key coming up: no trial link', async () => {
+  it('expired with a key coming up: no trial', async () => {
     api.getStatus.mockResolvedValue(
       view({
         status: 'expired',
@@ -226,7 +215,7 @@ describe('License page: a key dated ahead, and a key without permission sync', (
     renderPage();
     expect(await screen.findByText('Expired')).toBeTruthy();
     expect(screen.getByText('Next key starts')).toBeTruthy();
-    expect(screen.queryByText('Get a trial key')).toBeNull();
+    expect(screen.queryByText('Start 14-day trial')).toBeNull();
     expect(screen.queryByText(/install a key, and each connector/)).toBeNull();
   });
 
@@ -237,14 +226,14 @@ describe('License page: a key dated ahead, and a key without permission sync', (
     renderPage();
     expect(await screen.findByText(/This key does not include permission sync/)).toBeTruthy();
     expect(screen.queryByText(/Nothing was deleted: install a key, and/)).toBeNull();
-    expect(screen.queryByText('Get a trial key')).toBeNull();
+    expect(screen.queryByText('Start 14-day trial')).toBeNull();
   });
 
-  it('no key and permission sync off: the install-a-key callout and the trial link, as before', async () => {
+  it('no key and permission sync off: the install-a-key callout and the trial', async () => {
     api.getStatus.mockResolvedValue(view({ permissionSync: { allowed: false, until: null } }));
     renderPage();
     expect(await screen.findByText(/Nothing was deleted: install a key that includes permission sync, and/)).toBeTruthy();
-    expect(screen.getByText('Get a trial key')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start 14-day trial' })).toBeTruthy();
   });
 });
 

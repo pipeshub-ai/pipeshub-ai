@@ -6502,8 +6502,6 @@
       "keyPlaceholder": "Lizenzschlüsseldatei hier einfügen",
       "upload": "Datei hochladen",
       "install": "Schlüssel installieren",
-      "getTrial": "Testschlüssel anfordern",
-      "requestExtension": "Verlängerung um 14 Tage anfragen",
       "toasts": {
         "installed": "Lizenzschlüssel installiert",
         "alreadyInstalled": "Dieser Lizenzschlüssel ist bereits installiert"
