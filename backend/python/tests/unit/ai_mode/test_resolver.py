@@ -53,6 +53,8 @@ class FakeConfig:
         self.feed_live = feed_live
         self.heartbeats = 0
         self.gate: asyncio.Event | None = None
+        # Set once a gated read has captured the document and failure it will answer, before it waits on the gate.
+        self.held = asyncio.Event()
 
     def add_change_listener(self, listener: Callable[..., object]) -> None:
         self.listeners.append(listener)
@@ -70,6 +72,7 @@ class FakeConfig:
         document, fail = self.document, self.fail
         if self.gate is not None:
             gate, self.gate = self.gate, None
+            self.held.set()
             await gate.wait()
         if fail is not None:
             raise fail
@@ -256,7 +259,7 @@ async def test_reads_finishing_out_of_order_never_install_the_older_value(clock:
     config.document, config.gate = doc("cloud"), asyncio.Event()
     gate = config.gate
     slow = asyncio.ensure_future(modes.resolve(ORG))
-    await asyncio.sleep(0)
+    await config.held.wait()
     clock.now += 1
     config.document = doc("cpu")
     assert (await modes.resolve(ORG)).mode == "cpu"  # read B, started later, finishes first
@@ -274,7 +277,7 @@ async def test_a_read_started_before_an_invalidation_is_not_used_as_an_observati
     config.gate = asyncio.Event()
     gate = config.gate
     in_flight = asyncio.ensure_future(modes.resolve(ORG))
-    await asyncio.sleep(0)
+    await config.held.wait()
     clock.now += 1
     config.document = doc("cpu")
     config.announce()  # the PUT lands while the read that saw cloud is still in flight
@@ -302,7 +305,7 @@ async def test_a_stale_read_finishing_late_never_replaces_the_orgs_private_mode(
     config.gate = asyncio.Event()
     gate = config.gate
     in_flight = asyncio.ensure_future(modes.resolve(ORG))
-    await asyncio.sleep(0)
+    await config.held.wait()
     clock.now += 1
     config.document = doc("gpu_large")
     config.announce()
