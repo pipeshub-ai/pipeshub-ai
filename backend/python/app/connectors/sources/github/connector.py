@@ -289,6 +289,7 @@ class GithubConnector(GitHubTeamsConnector):
         # Replace the default ProjectsSync with the personal variant so repo
         # discovery and permission-building route through ConnectorGroup.
         self.projects = GitHubPersonalProjectsSync(self)
+        self.repo_scope.hides_by_grants = False  # app-level: every record is readable to the connector's users
 
     def creator_user_permission(self) -> Permission | None:
         """Override: emit a GROUP permission on the shared ConnectorGroup.
