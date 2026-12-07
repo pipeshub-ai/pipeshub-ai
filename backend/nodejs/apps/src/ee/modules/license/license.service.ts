@@ -173,9 +173,10 @@ export async function licenseNow(
       ? runningClock() - last.running
       : null;
   const time = licenseTime(clock, mark, [], running);
-  if (last === null || running === null) return time;
-  // Never earlier than any time this process already gave out since the mark: a clock read ahead and then set back
-  // within reach of the mark would otherwise move licence time back.
+  if (last === null || mark === null) return time;
+  // While a mark is stored, never earlier than any time this process already gave out, even once another replica
+  // has saved a newer mark: a clock read ahead and then set back within reach of the mark would otherwise move
+  // licence time back.
   last.highest = Math.max(last.highest, time.getTime());
   return new Date(last.highest);
 }
@@ -201,7 +202,7 @@ async function saveMark(
     saved = {
       at: at.getTime(),
       running: runningClock(),
-      highest: at.getTime(),
+      highest: Math.max(at.getTime(), saved?.highest ?? at.getTime()),
     };
   }
   return outcome.wrote;

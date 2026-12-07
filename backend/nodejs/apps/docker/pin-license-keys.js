@@ -1,4 +1,5 @@
-// Pins PipesHub's licence public keys into an image: run by the Dockerfiles before the TypeScript build, it writes
+// Pins PipesHub's licence public keys into an image: run by the Dockerfiles (and the native bundle's
+// deployment/native/build-node.sh) before the TypeScript build, it writes
 // the keys into src/ee/modules/license/license-trust.ts and turns off reading a key from the environment, so the
 // image trusts only the keys it was built with.
 //
