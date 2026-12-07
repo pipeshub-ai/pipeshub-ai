@@ -83,7 +83,7 @@ local DIMS = {'r', 't'}
 local target = tgt / US
 local tat, lo, hi, lo_at, hi_at, lo_set, lo_m, hi_m, limit, unit, q = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 for _, d in ipairs(DIMS) do
-  tat[d] = math.min(num(st['t' .. d]) or 0, now + MIN + B)
+  tat[d] = math.min(num(st['t' .. d]) or 0, now + MIN + B + H)
   local sent = rpm
   if d == 't' then sent = tpm end
   if sent == 0 then sent = HUGE end

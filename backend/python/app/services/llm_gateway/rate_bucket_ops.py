@@ -241,7 +241,8 @@ def _common(st: dict[str, str], a: _Args, now: float) -> _Ctx:
     q: dict[str, float] = {}
     target = a.target / US
     for d in _DIMS:
-        tat[d] = min(rd("t" + d) or 0.0, now + MINUTE_US + a.B)
+        # The largest valid reservation: a backlog of at most B + H, then one charge of at most a minute.
+        tat[d] = min(rd("t" + d) or 0.0, now + MINUTE_US + a.B + a.H)
         sent = (a.rpm if d == "r" else a.tpm) or _INF
         stored_lo = rd("lo_" + d)
         stored_hi = rd("hi_" + d)

@@ -17,6 +17,7 @@ import asyncio
 import bisect
 import collections
 import contextlib
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -141,7 +142,7 @@ class BucketKey:
 
 @dataclass
 class Ticket:
-    """An admission: the caller sleeps ``wait_s``, sends, then settles."""
+    """An admission: ``admit`` has already slept the start wait (``wait_s`` is 0 on a returned ticket); the caller sends, then settles."""
 
     key: BucketKey
     epoch: int
@@ -431,6 +432,23 @@ def member_id() -> str:
 # --- writes that never wait -----------------------------------------------------------------------------------------
 
 
+WRITE_BUSY_TRIES = 4
+
+
+async def _write_call(bucket: RateBucket, op: str, args: dict[str, str]) -> None:
+    """Send one write. A BUSY reply to a write is a lock timeout: the operation was not applied, so it is sent again after a
+    short backoff (at most ``WRITE_BUSY_TRIES`` times) instead of being dropped. A call that raised may have committed and
+    is not repeated."""
+    for attempt in range(WRITE_BUSY_TRIES):
+        reply = await bucket.engine.call(bucket.key, args)
+        if reply.code != ops.BUSY:
+            return
+        if attempt + 1 < WRITE_BUSY_TRIES:
+            await bucket.admitter._sleep(0.2 * 2**attempt * (1 + 0.5 * bucket.admitter._rand()))
+    METRICS["embed_rate_write_dropped_total"] += 1
+    logger.warning("embed_rate.write_dropped", extra={"op": op})
+
+
 class _Writes:
     """SETTLE, DEBIT and THROTTLE: best effort and never awaited by the caller. On PostgreSQL they are summed per key and
     written together every 200 ms; on Redis each goes at once."""
@@ -442,7 +460,27 @@ class _Writes:
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
+    @staticmethod
+    def _on_home(fn: Callable[..., None], *args: Any) -> None:  # noqa: ANN401
+        """Run ``fn`` on the home loop. A caller on another loop or thread posts it: the batch list, the timer and the write
+        tasks belong to the home loop, and ``call_later`` is not thread-safe."""
+        home = home_loop()
+        try:
+            here: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        if here is home:
+            fn(*args)
+        else:
+            home.call_soon_threadsafe(fn, *args)
+
     def settle(self, delta_r: float, delta_t: float, *, ok: bool, epoch: int) -> None:
+        self._on_home(lambda: self._settle_now(delta_r, delta_t, ok=ok, epoch=epoch))
+
+    def debit(self, kind: str, cost: Cost) -> None:
+        self._on_home(self._debit_now, kind, cost)
+
+    def _settle_now(self, delta_r: float, delta_t: float, *, ok: bool, epoch: int) -> None:
         if self._b.engine.batch_writes:
             s = self._settle
             s[0] += delta_r
@@ -453,7 +491,7 @@ class _Writes:
         else:
             self._spawn(self._send("SETTLE", cost_r=delta_r, cost_t=delta_t, ok=int(ok), epoch=epoch if ok else -1))
 
-    def debit(self, kind: str, cost: Cost) -> None:
+    def _debit_now(self, kind: str, cost: Cost) -> None:
         if self._b.engine.batch_writes:
             d = self._debit[kind]
             d[0] += cost.requests
@@ -479,7 +517,7 @@ class _Writes:
             for k in ("cost_r", "cost_t"):
                 if k in kw:
                     kw[k] = int(round(float(kw[k])))  # type: ignore[arg-type]
-            await self._b.engine.call(self._b.key, _args(op, limits, member=self._b.member, **kw))
+            await _write_call(self._b, op, _args(op, limits, member=self._b.member, **kw))
         except Exception as e:
             METRICS["embed_rate_write_failed_total"] += 1
             logger.warning("embed_rate.write_failed", extra={"op": op, "error_class": type(e).__name__})
@@ -589,43 +627,55 @@ class Admitter:
                     raise EmbeddingRateLimited("embedding admission wait exceeded", retry_after=_RETRY_AFTER_S) from None
                 if isinstance(outcome, Ticket):
                     w.consumed = True
-                    return await self._start_wait(outcome, home)
+                    return await self._start_wait(outcome, home, started + MAX_ADMIT_WAIT_S - self._clock())
                 if outcome is None:  # no limit any more: send without a ticket
                     return Ticket(self._b.key, -1, cost, 0.0)
-                await self._park(w, outcome, home)
+                await self._park(w, outcome, home, started + MAX_ADMIT_WAIT_S - self._clock())
         except asyncio.CancelledError:
             home.call_soon_threadsafe(self._withdraw, w)
             raise
         finally:
             allowance.slept_s += max(0.0, self._clock() - started)
 
-    async def _start_wait(self, ticket: Ticket, home: asyncio.AbstractEventLoop) -> Ticket:
-        """The caller sleeps the start wait itself. A cancellation in it refunds what the admission committed."""
+    async def _start_wait(self, ticket: Ticket, home: asyncio.AbstractEventLoop, left: float) -> Ticket:
+        """Sleep the start wait here, so a cancellation in it refunds what the admission committed; the ticket comes back with
+        ``wait_s`` 0 (the caller sends at once). A start that falls past the admission deadline is refunded and refused."""
         try:
+            if ticket.wait_s > left:
+                home.call_soon_threadsafe(self._refund, ticket)
+                METRICS["embed_rate_admit_wait_capped_total"] += 1
+                raise EmbeddingRateLimited("embedding admission wait exceeded", retry_after=_RETRY_AFTER_S)
             if ticket.wait_s > 0:
                 await asyncio.sleep(ticket.wait_s)
         except asyncio.CancelledError:
             home.call_soon_threadsafe(self._refund, ticket)
             raise
-        return ticket
+        return dataclasses.replace(ticket, wait_s=0.0)
 
-    async def _park(self, w: _Waiter, park: _Park, home: asyncio.AbstractEventLoop) -> None:
+    async def _park(self, w: _Waiter, park: _Park, home: asyncio.AbstractEventLoop, left: float) -> None:
+        """Wait out a pause, a mismatch or a store outage, but never past the admission deadline (``left`` seconds)."""
         if w.allowance.release is not None:
             await w.allowance.release()
         if park.kind == "mismatch":
-            await asyncio.sleep(park.delay_s)
+            await asyncio.sleep(max(0.0, min(park.delay_s, left)))
         else:
             fut = w.loop.create_future()
             home.call_soon_threadsafe(self._await_resume, park.generation, w.loop, fut)
-            timeout = None
+            timeout: float | None = None
             if park.kind == "store":
                 timeout = STORE_WAIT_S - w.store_waited_s
                 if timeout <= 0:
                     raise RateBucketUnavailable
+            by_store = timeout is not None and timeout <= left
+            if not by_store:
+                timeout = max(0.0, left)
             t0 = self._clock()
             try:
                 await asyncio.wait_for(fut, timeout)
             except TimeoutError:
+                if not by_store:
+                    METRICS["embed_rate_admit_wait_capped_total"] += 1
+                    raise EmbeddingRateLimited("embedding admission wait exceeded", retry_after=_RETRY_AFTER_S) from None
                 METRICS["embed_rate_store_unavailable_total"] += 1
                 raise RateBucketUnavailable from None
             finally:
@@ -643,6 +693,14 @@ class Admitter:
         self._interest_at = self._clock()
         if self._task is None or self._task.done():
             self._task = spawn_detached(self._run(), name="embed_rate.admitter")
+
+    def _leave_fifo(self, w: _Waiter) -> None:
+        """Take ``w`` out of the line by identity. A waiter that rejoined while the store call was in flight may now stand in
+        front of it, so the head is not necessarily the waiter the reply is for."""
+        for i, x in enumerate(self._fifo):
+            if x is w:
+                del self._fifo[i]
+                return
 
     def _withdraw(self, w: _Waiter) -> None:
         w.cancelled = True
@@ -686,7 +744,7 @@ class Admitter:
             while self._fifo:
                 w = self._fifo[0]
                 if w.cancelled:
-                    self._fifo.pop(0)
+                    self._leave_fifo(w)
                     continue
                 limits = self._b.registry.get(self._b.key)
                 if limits is None:
@@ -728,7 +786,7 @@ class Admitter:
     async def _handle(self, w: _Waiter, reply: Reply) -> None:
         code = reply.code
         if code == ops.OK:
-            self._fifo.pop(0)
+            self._leave_fifo(w)
             ticket = Ticket(self._b.key, reply.head[1], w.cost, reply.head[0] / 1e6)
             if w.cancelled:
                 self._refund(ticket)
@@ -744,7 +802,7 @@ class Admitter:
                 pause = max(0.05, min(retry_s, 2.0)) * (1 + 0.2 * self._rand())
             await self._sleep(pause)
         elif code == ops.BUSY_MISMATCH:
-            self._fifo.pop(0)
+            self._leave_fifo(w)
             if not w.cancelled:
                 _deliver(w, _Park("mismatch", delay_s=reply.head[0] / 1e6))
         elif code == ops.PAUSED:
@@ -758,14 +816,15 @@ class Admitter:
             await self._sleep(remaining)
             self._fire_resume()
         elif code == ops.TOO_LARGE:
-            self._fifo.pop(0)
+            self._leave_fifo(w)
             if w.cancelled:
                 return
             dim, lo, terminal, capped = reply.head
             if capped:
                 METRICS["embed_rate_terminal_refusals_capped_total"] += 1
             if not w.allowance.single:
-                _deliver(w, RepackNeeded(lo, "requests" if dim == 1 else "tokens"))
+                # The refusal rule is a charge over ``lo`` x target; hand back that, not the stored limit.
+                _deliver(w, RepackNeeded(int(lo * _TARGET_PPM / 1e6), "requests" if dim == 1 else "tokens"))
             elif terminal:
                 _deliver(w, EmbeddingRequestTooLarge("embedding input exceeds 60 seconds of the configured rate limit"))
             else:
@@ -818,7 +877,7 @@ class RateBucket:
 
     async def admit(self, cost: Cost, *, allowance: AdmitAllowance | None = None) -> Ticket:
         """Wait in the key's FIFO for an admission. Waits are bounded by the allowance and ``MAX_ADMIT_WAIT_S``; the
-        caller sleeps the returned ``wait_s`` itself, then sends."""
+        start wait is slept inside, so the returned ticket is due now: send, then settle."""
         return await self.admitter.admit(cost, allowance=allowance)
 
     async def settle(self, ticket: Ticket, actual: Cost | None, *, ok: bool) -> None:
@@ -844,7 +903,7 @@ class RateBucket:
         hint_us = int(min(max(hint_s, 0.0), 3600.0) * 1e6) if hint_s is not None and math.isfinite(hint_s) else 0
         epoch = ticket.epoch if ticket is not None and ticket.epoch >= 0 else -1
         try:
-            await self.engine.call(self.key, _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
+            await _write_call(self, "THROTTLE", _args("THROTTLE", limits, member=self.member, hint_us=hint_us, epoch=epoch, rand=random.random()))
         except Exception as e:
             METRICS["embed_rate_write_failed_total"] += 1
             logger.warning("embed_rate.throttle_failed", extra={"error_class": type(e).__name__})
@@ -855,7 +914,7 @@ class RateBucket:
 
     def debit_threadsafe(self, cost: Cost, *, kind: Literal["index", "query"]) -> None:
         """``debit`` from any thread: posts to the home loop and returns."""
-        home_loop().call_soon_threadsafe(self.writes.debit, kind, cost)
+        self.writes.debit(kind, cost)
 
     async def members(self) -> tuple[int, int]:
         """(live, seen in the last 10 minutes); observability only, no rule reads it."""

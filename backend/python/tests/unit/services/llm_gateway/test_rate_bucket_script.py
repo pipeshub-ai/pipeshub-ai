@@ -200,7 +200,7 @@ def test_pause_semantics() -> None:
 
 def test_debit_clamp_and_read_clamp() -> None:
     """DEBIT never refuses and is clamped at now + 60 s; ADMIT commits its full cost; a negative SETTLE floors at
-    now; every TAT read is clamped to now + 60 s + B."""
+    now; every TAT read is clamped to now + 60 s + B + H (the largest valid reservation)."""
     b = SimBucket(rpm=600)
     for _ in range(200):
         assert b.call("DEBIT", cost_r=1000).code == ops.OK
@@ -214,7 +214,7 @@ def test_debit_clamp_and_read_clamp() -> None:
     assert float(b2.state.fields["tr"]) == b2.now
     b2.state.fields["tr"] = "%.0f" % (b2.now + 10 * 3600e6)
     b2.call("ADMIT", cost_r=0)
-    assert float(b2.state.fields["tr"]) <= b2.now + 61e6
+    assert float(b2.state.fields["tr"]) <= b2.now + 62e6
 
 
 def test_membership_observability_only() -> None:

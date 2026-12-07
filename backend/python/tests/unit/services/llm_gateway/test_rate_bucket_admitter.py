@@ -214,7 +214,7 @@ def test_too_large_outcomes() -> None:
         store.responses = [too_large(0)]
         with pytest.raises(rb.RepackNeeded) as exc:
             await b.admit(rb.Cost(1, 10_000_000))
-        assert exc.value.limit == 200_000 and exc.value.dimension == "tokens"
+        assert exc.value.limit == 170_000 and exc.value.dimension == "tokens"  # 85% of the 200,000 limit
         single = rb.AdmitAllowance(single=True)
         store.responses = [too_large(1)]
         with pytest.raises(rb.EmbeddingRequestTooLarge):
