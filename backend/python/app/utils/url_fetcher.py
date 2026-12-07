@@ -252,13 +252,12 @@ def _check_static(
     if refuses_hostname(hostname):
         raise FetchError(f"Blocked unsafe URL hostname: {hostname}")
 
-    try:
-        literal_ip = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal_ip = None
-    if literal_ip is not None and refuses_address(literal_ip):
-        raise FetchError(f"Blocked unsafe URL address: {literal_ip}")
-    return parsed.scheme, hostname, port, literal_ip
+    # The legacy spellings too (2852039166 is 169.254.169.254): the resolver reads them as
+    # addresses, so a check that only knows dotted quads would pass them where nothing resolves (save time).
+    address = literal_ip(hostname)
+    if address is not None and refuses_address(address):
+        raise FetchError(f"Blocked unsafe URL address: {address}")
+    return parsed.scheme, hostname, port, address
 
 
 def _public_rule(
