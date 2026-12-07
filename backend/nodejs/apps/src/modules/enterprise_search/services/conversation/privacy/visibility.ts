@@ -3927,9 +3927,10 @@ const depsFor = (reader: Reader, deps: VisibilityDeps): VisibilityDeps =>
 
 /**
  * The rows kept to the users of some agents (`agentUsersOnlyOf`) that `reader` can't use one of now, or can't be told:
- * not theirs at all (`absent`), whatever else was judged of them. Never a row the reader wrote or asked. A row of the turn
- * of an absent row (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes with
- * it. Who may use an agent is asked once per agent per read; an answer that can't be had counts as no.
+ * not theirs at all (`absent`), whatever else was judged of them. Never a row the reader wrote or asked, nor an answer
+ * its asker shared with them (`consentCovers`), whose text they are given. A row of the turn of an absent row
+ * (`inReplyTo` it, in the same read: a card written before its answer, the answer, a failure) goes with it. Who may use
+ * an agent is asked once per agent per read; an answer that can't be had counts as no.
  */
 async function markAbsent(
   reader: Reader,
@@ -3940,8 +3941,12 @@ async function markAbsent(
   ownerId: string | undefined,
   usable: readonly string[] = [],
 ): Promise<void> {
+  const sharedWith = (row: ReaderRow): boolean => {
+    const at = stored.get(idOf(row._id) ?? '') ?? row;
+    return consentCovers(at, versionOf(at), reader);
+  };
   const own = (row: ReaderRow): boolean =>
-    rowAuthorOf(row, ownerId) === reader.userId;
+    rowAuthorOf(row, ownerId) === reader.userId || sharedWith(row);
   const marked = rows.flatMap((row) => {
     const id = idOf(row._id);
     if (id === undefined || own(row)) return [];
