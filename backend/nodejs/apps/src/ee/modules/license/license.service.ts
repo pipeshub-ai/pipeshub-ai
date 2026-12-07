@@ -3,6 +3,7 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
+import { performance } from 'perf_hooks';
 import { ConflictError } from '../../../libs/errors/http.errors';
 import { licenseBindingProblem } from './license-binding';
 import { checkLicense, LicenseError } from './license-codec';
@@ -10,11 +11,15 @@ import {
   grantedFeatures,
   LICENSE_ENFORCED,
   licenseGrants,
-  CLOCK_SET_BACK_LIMIT_MS,
   PERMISSION_SYNC_FEATURE,
   UPGRADE_GRACE_MS,
 } from './license-policy';
-import { evaluateLicenses, licenseTime, neverInForce } from './license-state';
+import {
+  evaluateLicenses,
+  licenseTime,
+  neverInForce,
+  type LicenseClockMark,
+} from './license-state';
 import {
   INSTALL_ID,
   type LicenseEvaluation,
@@ -34,7 +39,7 @@ export const UPGRADE_KEY = '/services/licence/upgrade';
 export const INSTALL_AFFECTED_KEY = '/services/licence/affected';
 /** This install's ID, as the billing service issued it at registration: a string. */
 export const INSTALL_ID_KEY = '/services/licence/installId';
-/** The latest server clock reading any licence check saw: `{ latestSeen: string }`. */
+/** The last periodic check: the licence time it ran at and the server clock then, `{ at: string, clock: string }`. */
 export const CLOCK_KEY = '/services/licence/clock';
 
 /**
@@ -112,31 +117,67 @@ export async function installId(store: LicenseStore): Promise<string | null> {
   return typeof stored === 'string' && INSTALL_ID.test(stored) ? stored : null;
 }
 
-const latestSeen = async (store: LicenseStore): Promise<number> => {
+const readMark = async (
+  store: LicenseStore,
+): Promise<LicenseClockMark | null> => {
   const stored = (await store.read(CLOCK_KEY)) as {
-    latestSeen?: unknown;
+    at?: unknown;
+    clock?: unknown;
   } | null;
-  const at =
-    typeof stored?.latestSeen === 'string'
-      ? Date.parse(stored.latestSeen)
-      : Number.NaN;
-  return Number.isNaN(at) ? Number.NEGATIVE_INFINITY : at;
+  const at = typeof stored?.at === 'string' ? Date.parse(stored.at) : NaN;
+  const clock =
+    typeof stored?.clock === 'string' ? Date.parse(stored.clock) : NaN;
+  return Number.isNaN(at) || Number.isNaN(clock)
+    ? null
+    : { at: new Date(at), clock: new Date(clock) };
 };
 
-/**
- * The time licence decisions are made at: the server clock, but never more than
- * CLOCK_SET_BACK_LIMIT_MS before the latest time a check saw, so a clock set back,
- * even across a restart, cannot bring an ended key back.
- */
-async function trustedNow(store: LicenseStore, clock: Date): Promise<Date> {
-  const floor = (await latestSeen(store)) - CLOCK_SET_BACK_LIMIT_MS;
-  return new Date(Math.max(clock.getTime(), floor));
+/** This process's running clock (it never moves with the system clock), and the mark it last saved with its reading. */
+let runningClock: () => number = () => performance.now();
+let saved: { at: number; running: number } | null = null;
+
+/** Test seam: use this running clock, as a freshly started process that has saved no mark, until restore runs. */
+export function useRunningClockForTesting(clock: () => number): () => void {
+  const previous = { runningClock, saved };
+  runningClock = clock;
+  saved = null;
+  return () => {
+    ({ runningClock, saved } = previous);
+  };
 }
 
-/** Saves `clock` as the latest time seen when it is later than the saved one. */
-async function recordClock(store: LicenseStore, clock: Date): Promise<void> {
-  if (clock.getTime() > (await latestSeen(store)))
-    await store.write(CLOCK_KEY, { latestSeen: clock.toISOString() });
+/**
+ * The time licence decisions are made at (licenseTime in license-state.ts): once the clock reads more than
+ * CLOCK_ROLLBACK_TOLERANCE_MS behind the last check, time counts on from that check by what this process measured
+ * since, so a clock set back can neither bring an ended key back nor hold a live one still. Everything licence time
+ * decides goes through it: the licence in force, seats, and the upgrade grace and its notices.
+ */
+export async function licenseNow(
+  store: LicenseStore,
+  clock: Date = new Date(),
+): Promise<Date> {
+  const mark = await readMark(store);
+  // After a restart the running clock no longer reaches back to the mark: time is then never earlier than the
+  // mark, and moves on by the wall clock only where that is ahead of the mark's own clock reading.
+  const last = saved;
+  const running =
+    mark?.at && last?.at === mark.at.getTime()
+      ? runningClock() - last.running
+      : null;
+  return licenseTime(clock, mark, [], running);
+}
+
+/** Saves the mark the next check counts from. */
+async function saveMark(
+  store: LicenseStore,
+  at: Date,
+  clock: Date,
+): Promise<void> {
+  await store.write(CLOCK_KEY, {
+    at: at.toISOString(),
+    clock: clock.toISOString(),
+  });
+  saved = { at: at.getTime(), running: runningClock() };
 }
 
 /** A stored entry as read back: written by this module, but the store is not trusted to keep it whole. */
@@ -166,7 +207,7 @@ async function loadLicenses(store: LicenseStore, now: Date): Promise<Loaded> {
   return { files, valid };
 }
 
-// `now` has been through trustedNow; licenseTime adds the floor of the newest issue date.
+// `now` has been through licenseNow; licenseTime adds the floor of the newest issue date.
 const evaluate = (valid: VerifiedLicense[], now: Date): LicenseEvaluation =>
   evaluateLicenses(valid, licenseTime(now, null, valid));
 
@@ -175,7 +216,7 @@ export async function seatsInForce(
   store: LicenseStore,
   clock: Date,
 ): Promise<LicensePayload['seats'] | null> {
-  const now = await trustedNow(store, clock);
+  const now = await licenseNow(store, clock);
   const { valid } = await loadLicenses(store, now);
   return evaluate(valid, now).effective?.payload.seats ?? null;
 }
@@ -190,7 +231,7 @@ export async function featureLicensed(
   feature: string,
   clock: Date = new Date(),
 ): Promise<boolean> {
-  const now = await trustedNow(store, clock);
+  const now = await licenseNow(store, clock);
   const { valid } = await loadLicenses(store, now);
   const license = evaluate(valid, now).effective;
   return license !== null && licenseGrants(license.payload, feature);
@@ -335,7 +376,7 @@ export async function licenseStatus(
   store: LicenseStore,
   clock: Date = new Date(),
 ): Promise<LicenseStatusView> {
-  const now = await trustedNow(store, clock);
+  const now = await licenseNow(store, clock);
   const { files, valid } = await loadLicenses(store, now);
   const evaluation = evaluate(valid, now);
   // Only enforcement writes the record, so with it off this is null.
@@ -381,9 +422,9 @@ export function publishPermissionSync(
   const pass = publishing.then(async () => {
     const clock = now();
     const { files, valid } = await loadLicenses(store, clock);
+    const at = await licenseNow(store, clock);
     // Only once a key is installed: an install that never had one writes nothing.
-    if (files.length > 0) await recordClock(store, clock);
-    const at = await trustedNow(store, clock);
+    if (files.length > 0) await saveMark(store, at, clock);
     const upgrade = enforced ? await upgradeRecord(store, at) : null;
     const stored = await store.read(PERMISSION_SYNC_LICENCE_KEY);
     const answer = permissionSyncAnswer(
@@ -433,7 +474,7 @@ async function installOne(
   input: unknown,
   clock: Date,
 ): Promise<InstallResult> {
-  const now = await trustedNow(store, clock);
+  const now = await licenseNow(store, clock);
   const candidate = checkLicense(input, now, { purpose: 'stored' });
   const bindingProblem = licenseBindingProblem(
     candidate.payload,

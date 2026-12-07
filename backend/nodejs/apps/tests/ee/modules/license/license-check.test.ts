@@ -42,6 +42,7 @@ import {
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
   setInstallId,
+  useRunningClockForTesting,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
@@ -586,27 +587,72 @@ describe('license check: features, install and the permission sync answer', () =
   });
 
   describe('the clock mark', () => {
-    it('does not let a clock set back across a restart extend a key', async () => {
-      await installLicense(store, signed(payload()), NOW);
-      // Checked once past the key's grace, then the clock is set back a month and the server restarts:
-      // nothing survives a restart but the store.
-      expect(await publishAt(at(GRACE_END, DAY_MS))).to.deep.include({
-        allowed: false,
-      });
-      expect(await featureLicensed(store, SSO_FEATURE, NOW)).to.equal(false);
-      expect((await licenseStatus(store, NOW)).status).to.equal('expired');
-      expect(await publishAt(NOW)).to.deep.include({ allowed: false });
+    const HOUR_MS = 60 * 60 * 1000;
+    // The process's running clock, which setting the system clock does not move.
+    let running = 0;
+    let restoreRunning: () => void;
+    const restart = () => {
+      restoreRunning();
+      restoreRunning = useRunningClockForTesting(() => running);
+    };
+
+    beforeEach(() => {
+      running = 0;
+      restoreRunning = useRunningClockForTesting(() => running);
     });
 
-    it('believes a clock up to a day behind the latest time seen', async () => {
+    afterEach(() => restoreRunning());
+
+    it('keeps a key that ended an hour ago ended when the clock is set back a month', async () => {
       await installLicense(store, signed(payload()), NOW);
-      await publishAt(at(END, 23 * 60 * 60 * 1000));
-      expect((await licenseStatus(store, at(END, -30 * 60 * 1000))).status).to.equal(
-        'expiring',
+      expect(await publishAt(at(GRACE_END, HOUR_MS))).to.deep.include({
+        allowed: false,
+      });
+      running += 5 * 60 * 1000;
+      const setBack = at(GRACE_END, HOUR_MS - 30 * DAY_MS);
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect(await featureLicensed(store, SSO_FEATURE, setBack)).to.equal(
+        false,
       );
-      // Further back than that, the time is held at the latest seen less a day: in the key's grace.
-      await publishAt(at(END, 2 * DAY_MS));
-      expect((await licenseStatus(store, NOW)).status).to.equal('grace');
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+    });
+
+    for (const [how, offsetMs] of [
+      ['reset to the same time before every check', 0],
+      ['held back two hours', -2 * HOUR_MS],
+    ] as const) {
+      it(`moves time on while the clock is ${how}, so a live key ends on schedule`, async () => {
+        await installLicense(store, signed(payload()), NOW);
+        expect(await publishAt(NOW)).to.deep.include({ allowed: true });
+        const heldBack = at(NOW, offsetMs);
+        for (let day = 1; day <= 45; day += 1) {
+          running = day * DAY_MS;
+          await publishAt(heldBack);
+          if (day === 32) {
+            expect((await licenseStatus(store, heldBack)).status).to.equal(
+              'grace',
+            );
+          }
+        }
+        expect(await publishAt(heldBack)).to.deep.include({ allowed: false });
+        expect((await licenseStatus(store, heldBack)).status).to.equal(
+          'expired',
+        );
+      });
+    }
+
+    it('does not let a restart with the clock set back bring an ended key back', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      await publishAt(at(GRACE_END, HOUR_MS));
+      // Nothing survives a restart but the store; the running clock starts again.
+      restart();
+      const setBack = at(GRACE_END, -2 * HOUR_MS);
+      expect(await featureLicensed(store, SSO_FEATURE, setBack)).to.equal(
+        false,
+      );
+      expect((await licenseStatus(store, setBack)).status).to.equal('expired');
+      expect(await publishAt(setBack)).to.deep.include({ allowed: false });
+      expect(await publishAt(NOW)).to.deep.include({ allowed: false });
     });
   });
 

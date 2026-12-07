@@ -65,6 +65,7 @@ import { SSO_FEATURE } from './license-policy';
 import {
   featureLicensed,
   installLicense,
+  licenseNow,
   licenseStatus,
   publishPermissionSync,
   type LicenseStatusView,
@@ -375,7 +376,7 @@ export function createLicenseRouter(
     '/grace',
     async (_req: Request, res: Response, next: NextFunction) => {
       try {
-        const now = new Date();
+        const now = await licenseNow(licenseStore);
         res.json({
           graceEndsAt: upgradeGraceEndsAt(
             await licenseStatus(licenseStore, now),
@@ -467,7 +468,7 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
   try {
     const answer = await publishPermissionSync(licenseStore);
     if (!warnedAtStart) {
-      const now = new Date();
+      const now = await licenseNow(licenseStore);
       for (const { message, fields } of startupWarnings(
         await licenseStatus(licenseStore, now),
         now,
