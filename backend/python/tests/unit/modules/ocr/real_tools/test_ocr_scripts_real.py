@@ -136,3 +136,29 @@ async def test_a_page_with_a_script_no_engine_reads_keeps_all_its_text_and_is_pa
     assert text and unread == {1: "unsupported_script"}, text
     for latin in (line for line in lines if line.isascii()):
         assert latin in text.split("\n"), text
+
+
+_LOW_RNG = random.Random(20261223)
+LOW_PARAGRAPH = _paragraph(_LOW_RNG, 10)
+LOW_THREE_COLUMNS = [(x, _paragraph(_LOW_RNG, 8, (2, 3))) for x in (0.4, 3.0, 5.6)]
+POOR = {"blur": 1.4, "noise": 0.009, "q": 16, "rot": 0.0}
+
+
+@pytest.mark.parametrize("lines", [LOW_PARAGRAPH, LOW_THREE_COLUMNS], ids=["paragraph", "three-columns"])
+async def test_a_poor_latin_scan_keeps_every_confident_onnxtr_line_and_reads_no_worse(font: str, lines: list) -> None:
+    """OnnxTR reads the page under the threshold, so the second engine reads it again. Its Latin lines may take only
+    OnnxTR's low-confidence lines: every confident one stays word for word, the page reads at least as well as
+    OnnxTR's own read, and it is listed as partly read."""
+    from app.modules.ocr.onnxtr_backend import onnxtr_pages
+
+    pdf = degraded_scan_pdf(lines, font, dpi=115, pt=10, degrade=POOR, seed=7)
+    first = onnxtr_pages(pdf, [1], OcrLimits(), 240).pages[0]
+    assert (first.lines and sum(w.confidence or 0 for w in first.words) / len(first.words)) < OcrLimits().non_latin_confidence
+
+    text, unread = await _read(pdf)
+
+    for line in first.lines:
+        if (line.confidence or 0.0) >= OcrLimits().non_latin_confidence:
+            assert line.text in text.split("\n"), (line.text, text)
+    assert recall(_truth(lines), text) >= recall(_truth(lines), first.text), text
+    assert unread == {1: "low_confidence"}, text

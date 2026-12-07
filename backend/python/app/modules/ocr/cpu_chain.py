@@ -75,6 +75,9 @@ def _letters(page: OcrPage | None) -> int:
     return sum(c.isalpha() for c in page.text) if page is not None else 0
 
 
+_ORDINALS: Final = frozenset({"st", "nd", "rd", "th"})
+
+
 def _odd_word(text: str) -> bool:
     """Whether ``text`` reads like OnnxTR's Latin look-alikes of a Cyrillic word ("XKypHan", "CTaHLMM", "06cny"): a
     lower-case letter followed by an upper-case one, together with a lone capital inside a word part that starts no
@@ -82,8 +85,13 @@ def _odd_word(text: str) -> bool:
     GmbH, IoT, GitHub, iPhone, PostgreSQL, getUserById) never count."""
     if not any(a.islower() and b.isupper() for a, b in itertools.pairwise(text)):
         return False
-    if any(a.isdigit() and b.islower() and c.islower() for a, b, c in zip(text, text[1:], text[2:], strict=False)):
-        return True
+    for index, char in enumerate(text[:-2]):
+        # An ordinal (2ndFloor, 3rdParty, 4thQuarter) is not one.
+        if char.isdigit() and text[index + 1:index + 3].isalpha() and text[index + 1:index + 3].islower() \
+                and text[index + 1:index + 3] not in _ORDINALS:
+            return True
+    if any(c.isdigit() for c in text):
+        return False  # a formula or code (KMnO4, H2SO4): its capitals are symbols
     for part in "".join(c if c.isalpha() else " " for c in text).split():
         index = 0
         while index < len(part):
@@ -133,6 +141,18 @@ def _confidence(line: OcrLine) -> float:
     return line.confidence if line.confidence is not None else 0.0
 
 
+def _reading_position(lines: Sequence[OcrLine], line: OcrLine) -> int:
+    """Where an added line goes in reading order: after the last line of its own column (lines it shares x with)
+    that starts above it, else before the first of them; with none in its column, before the first line below it."""
+    column = [i for i, own in enumerate(lines) if min(own.bbox[2], line.bbox[2]) > max(own.bbox[0], line.bbox[0])]
+    above = [i for i in column if lines[i].bbox[1] <= line.bbox[1]]
+    if above:
+        return above[-1] + 1
+    if column:
+        return column[0]
+    return next((i for i, own in enumerate(lines) if own.bbox[1] > line.bbox[1]), len(lines))
+
+
 def _replaceable(line: OcrLine, threshold: float) -> bool:
     """An OnnxTR line the second engine may replace: under ``threshold`` or suspect. A confident line that is not
     suspect is never touched."""
@@ -151,21 +171,33 @@ def merge_page(first: OcrPage, reread: OcrPage, threshold: float = 0.85) -> tupl
     gone: set[int] = set()
     added: list[OcrLine] = []
     reason: str | None = None
+    low_page = (mean_confidence(first) or 0.0) < threshold
     for line in reread.lines:
         script = line_script(line)
         if script is not None and script not in SUPPORTED_SCRIPTS:
             reason = "unsupported_script"
             continue
-        if script not in SECOND_ENGINE_SCRIPTS:
-            continue
         overlapping = [i for i, own in enumerate(first.lines) if _same_line(own, line)]
-        weaker = [
-            i for i in overlapping
-            if _replaceable(first.lines[i], threshold) and _confidence(line) > _confidence(first.lines[i])
-        ]
-        if not overlapping:
-            added.append(line)
-        elif weaker:
+        if script in SECOND_ENGINE_SCRIPTS:
+            weaker = [
+                i for i in overlapping
+                if _replaceable(first.lines[i], threshold) and _confidence(line) > _confidence(first.lines[i])
+            ]
+            if not overlapping:
+                added.append(line)
+        elif script in (LATIN, None) and low_page:
+            # On a page OnnxTR read poorly, a more confident Latin re-read line (or one of digits and signs only) may
+            # take low-confidence lines only, and none where it also overlaps a confident one (it would repeat it).
+            if any(_confidence(first.lines[i]) >= threshold for i in overlapping):
+                continue
+            weaker = [i for i in overlapping if _confidence(line) > _confidence(first.lines[i])]
+            if sum(len(first.lines[i].words) for i in weaker) > len(line.words):
+                continue  # a shorter read ("da meeting") never stands in for more words
+            if not overlapping and _confidence(line) >= threshold:
+                added.append(line)
+        else:
+            continue
+        if weaker:
             replaced.setdefault(weaker[0], []).append(line)
             gone.update(weaker[1:])
     for own in first.lines:
@@ -178,8 +210,7 @@ def merge_page(first: OcrPage, reread: OcrPage, threshold: float = 0.85) -> tupl
         elif index not in gone:
             lines.append(own)
     for line in sorted(added, key=lambda line: (line.bbox[1], line.bbox[0])):
-        at = next((i for i, own in enumerate(lines) if own.bbox[1] > line.bbox[1]), len(lines))
-        lines.insert(at, line)
+        lines.insert(_reading_position(lines, line), line)
     if not replaced and not gone and not added:
         return first, reason
     return OcrPage(first.page_number, tuple(lines), first.box_source, first.language), reason
@@ -189,7 +220,8 @@ def why_partial(page: OcrPage, first: OcrPage | None, reread: OcrPage | None, th
     """Why a page kept with all its text is only partly read, or None: the re-read could not find most of the
     letters OnnxTR saw (another script; one word says nothing of the script), or a low mean confidence."""
     if first is not None and reread is not None and _letters(reread) < MIN_LETTER_SHARE * _letters(first):
-        return "unsupported_script" if len(first.words) >= 2 else "low_confidence"
+        # Another script only when OnnxTR's read shows look-alikes of one; an unreadable Latin scan reads so too.
+        return "unsupported_script" if any(_suspect(line) for line in first.lines) else "low_confidence"
     confidence = mean_confidence(page)
     if confidence is not None and confidence < threshold:
         return "low_confidence"
