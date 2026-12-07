@@ -732,23 +732,25 @@ def apply(
     """The regions after the decisions, and the boxes that are not tables (their words stay text).
     A decision replaces the legacy table regions its new tables overlap; a not-table box drops the ones
     it covers more than half of. Legacy tables elsewhere in the box stay."""
-    out = list(legacy)
+    # Decisions act on the legacy regions only: a later box never removes a table an earlier decision put in.
+    kept = list(legacy)
+    added: list[ola.LayoutRegion] = []
     suppressed: list[tuple[float, float, float, float]] = []
     for d in decisions:
         if d.kind == "none":
             continue
-        out = [
-            r for r in out
+        kept = [
+            r for r in kept
             if r.type != ola.LayoutRegionType.TABLE or not (
                 any(ola._boxes_overlap(r.bbox, t.bbox) for t in d.tables) if d.tables
                 # nothing replaces what a not-table box drops: only a table the box mostly covers goes
                 else ola._overlap_ratio(r.bbox, d.box) > 0.5
             )
         ]
-        out.extend(d.tables)
+        added.extend(d.tables)
         if d.kind == "not_table":
             suppressed.append(d.box)
-    return out, suppressed
+    return kept + added, suppressed
 
 
 def shadow_hybrid(page: Page, page_w: float, page_h: float, regions: Sequence[ola.LayoutRegion], words: list[dict[str, Any]]) -> None:

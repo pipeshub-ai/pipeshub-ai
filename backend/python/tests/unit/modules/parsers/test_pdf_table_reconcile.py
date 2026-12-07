@@ -715,3 +715,17 @@ def test_a_not_table_box_drops_only_the_legacy_tables_it_mostly_covers() -> None
     d = tr.Decision((40, 0, 80, 100), "not_table", not_table="list")
     out, suppressed = tr.apply([beside, inside], [d])
     assert beside in out and inside not in out and suppressed == [(40, 0, 80, 100)]
+
+
+@pytest.mark.parametrize("ruled_first", [True, False])
+def test_a_not_table_box_never_removes_a_ruled_replacement_whatever_the_order(ruled_first: bool) -> None:
+    from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
+
+    old = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(60, 300, 420, 400), table_grid=[["old"]])
+    # the ruled table's own bounds reach past its box; a list box below covers 60 % of it and none of the legacy table
+    ruled = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(60, 300, 420, 500), table_grid=[["a", "b"], ["c", "d"]])
+    ruled_d = tr.Decision((60, 300, 420, 380), "ruled", [ruled])
+    list_d = tr.Decision((60, 380, 420, 560), "not_table", not_table="list")
+    decisions = [ruled_d, list_d] if ruled_first else [list_d, ruled_d]
+    out, suppressed = tr.apply([old], decisions)
+    assert out == [ruled] and suppressed == [list_d.box]
