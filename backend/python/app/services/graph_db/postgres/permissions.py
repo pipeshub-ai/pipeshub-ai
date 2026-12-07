@@ -27,6 +27,7 @@ from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _do
 from app.services.graph_db.postgres.identity import _AGENT_CAN, _soft
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
+from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kh_listing import (
     UNDECIDED_MAX,
     KhGrants,
@@ -68,9 +69,9 @@ def _timeout_ms(timeout: float | None) -> int | None:
 
 
 # The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_holder (graph_0032: the edges to
-# apps by edge kind, holder, its collection), one seek per grantee id, principal collection and kind, then each app by its key; the planner keeps that seek even
-# with stale statistics (rows written after the last analyse, a leaf that looks nearly empty), where the other arms' seeks can turn into reads by org and kind
-# (test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the_statistics_say). The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
+# apps by edge kind, holder, its collection, then ekey), one seek per grantee id, principal collection and kind, then each app by its key. The seek asks for
+# ekey's order, which the primary key (same leading columns) cannot give, and the statement runs under kg.reader.seeks (no sorts), so the planner takes this
+# index whatever the statistics say, stale ones included; the other arms' seeks by key can turn into reads by org and kind on stale statistics. The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
 # with the whole org); read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users).
 # Rows by kind:
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
@@ -90,7 +91,7 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         AND __USER_OF_ORG__),
     ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
         CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e
-          WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' OFFSET 0) e
+          WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' ORDER BY e.ekey, e.to_id OFFSET 0) e
         CROSS JOIN LATERAL (SELECT a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = e.to_id OFFSET 0) a
         WHERE (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
@@ -214,7 +215,8 @@ class PermissionsMixin(PgBase):
     async def _gate_rows(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any], dict[str, list[str]]] | None:
         """:data:`_GATE_SQL` read and shaped: the grantees (the user, then its groups, roles, teams and organizations, each sorted), the gated apps, the live source
         accounts (in edge order) and, per gated connector, those accounts with their groups, roles and teams (``linked``, as :meth:`_check_gate` hands the check)."""
-        rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        async with seeks(tx):
+            rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
         by: dict[str, dict[str, list[str]]] = {}
         links: list[dict[str, Any]] = []
         badges: dict[tuple[str, str], list[str]] = {}

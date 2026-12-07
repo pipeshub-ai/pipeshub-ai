@@ -14,6 +14,7 @@ from app.core.db import DbConfig, KernelDB
 from app.models.permission import RETIRED_ROLES
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import permissions as perm
+from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.permissions import _ROLE_RANK
 from tests.support import plan_gate
 
@@ -197,9 +198,10 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
 
 
 async def _gate_plan(pg_db, org: str, user: str) -> list:
-    """The gate statement's plan for ``user`` (EXPLAIN ANALYZE, BUFFERS, JSON)."""
+    """The gate statement's plan for ``user`` (EXPLAIN ANALYZE, BUFFERS, JSON), under the settings ``_gate_rows`` reads it with."""
     async def go(tx) -> list:
-        got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        async with seeks(tx):
+            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
         return json.loads(got) if isinstance(got, str) else got
     return await pg_db.run(go, isolation="repeatable_read")
 
@@ -211,9 +213,10 @@ def _cte_buffers(plan: list, name: str) -> int:
 
 
 async def _gate_buffers(pg_db, org: str, user: str) -> tuple[int, list[str]]:
-    """The gate statement's buffers for ``user``, and its reads of graph.edges that no grantee or user bounds."""
+    """The gate statement's buffers for ``user``, under the settings ``_gate_rows`` reads it with, and its reads of graph.edges that no grantee or user bounds."""
     async def go(tx) -> tuple[int, list[str]]:
-        got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+        async with seeks(tx):
+            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
         plan = json.loads(got) if isinstance(got, str) else got
         top = plan[0]["Plan"]
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"], plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")

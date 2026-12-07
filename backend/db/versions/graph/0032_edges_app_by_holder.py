@@ -10,9 +10,11 @@ depends_on = None
 older_code_compatible = "adds an index only; older code reads the same rows through the indexes it used"
 
 # The primary key puts to_coll after to_id, so a holder's key range holds its grants on records too (an organization's: every record shared with the whole org);
-# this index holds only the edges to apps, a small share of the table, in the order the gate seeks them (edge kind, holder, its collection).
+# this index holds only the edges to apps, a small share of the table, in the order the gate seeks them (edge kind, holder, its collection). ekey comes before
+# to_id, so after the holder's equalities its order is one the primary key cannot give: the gate asks for it under kg.reader.seeks (no sorts), so only this
+# index serves the read, whatever the statistics say of either.
 ONLINE_INDEXES = [
-    {"table": "graph.edges", "name": "edges_app_by_holder", "cols": "org_id, coll, from_id, from_coll, to_id", "where": "to_coll = 'apps'"},
+    {"table": "graph.edges", "name": "edges_app_by_holder", "cols": "org_id, coll, from_id, from_coll, ekey, to_id", "where": "to_coll = 'apps'"},
 ]
 
 
