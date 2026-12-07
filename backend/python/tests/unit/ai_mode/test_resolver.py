@@ -128,9 +128,11 @@ async def test_the_floor_beats_a_stored_cloud(clock: Clock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stored_private_mode_is_kept_over_the_floor(clock: Clock) -> None:
-    resolved = await resolver(FakeConfig(clock, doc("gpu_large")), clock, env_mode="cpu").resolve(ORG)
-    assert (resolved.mode, resolved.source) == ("gpu_large", "stored")
+@pytest.mark.parametrize(("stored", "floor"), [("gpu_large", "cpu"), ("cpu", "gpu_large"), ("gpu_small", "gpu_small")])
+async def test_a_stored_private_mode_is_kept_whatever_the_floor(clock: Clock, stored: str, floor: str) -> None:
+    """The floor only keeps the deployment off cloud: a stored Private mode below or above it is the org's choice."""
+    resolved = await resolver(FakeConfig(clock, doc(stored, keepMax=6)), clock, env_mode=floor).resolve(ORG)
+    assert (resolved.mode, resolved.source, resolved.overrides) == (stored, "stored", {"keepMax": 6})
 
 
 @pytest.mark.asyncio

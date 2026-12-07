@@ -2297,7 +2297,10 @@ components:
                 - $ref: '#/components/schemas/AiModeName'
                 - { type: string, nullable: true, enum: [null] }
         deploymentFloor:
-          description: The Private mode this deployment runs at least (`PIPESHUB_AI_MODE`), or null.
+          description: |
+            The Private mode this deployment runs instead of cloud (`PIPESHUB_AI_MODE`), or null. It replaces a
+            stored or default `cloud` mode, and `cloud` cannot be chosen; a stored Private mode, whichever it is, is
+            kept.
           type: string
           nullable: true
           oneOf:

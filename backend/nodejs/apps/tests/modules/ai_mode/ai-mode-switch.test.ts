@@ -134,10 +134,12 @@ describe('GET and refusals of the AI mode, by deployment setting', function () {
     expect(body.cards.cpu.state).to.equal('current')
   })
 
-  it('a stored Private mode above the floor is read as stored', async () => {
-    process.env.PIPESHUB_AI_MODE = 'cpu'
-    seedModels(kv, { ...READY, aiMode: { mode: 'gpu_large', overrides: {}, contractVersion: 1 } })
-    expect((await get()).effective).to.include({ mode: 'gpu_large', source: 'stored' })
+  it('a stored Private mode above or below the floor is read as stored: the floor only replaces cloud', async () => {
+    for (const [floor, stored] of [['cpu', 'gpu_large'], ['gpu_large', 'cpu']]) {
+      process.env.PIPESHUB_AI_MODE = floor
+      seedModels(kv, { ...READY, aiMode: { mode: stored, overrides: {}, contractVersion: 1 } })
+      expect((await get()).effective, `${stored} under ${floor}`).to.include({ mode: stored, source: 'stored' })
+    }
   })
 
   it('answers 500, not cloud, when the floor names no mode', async () => {

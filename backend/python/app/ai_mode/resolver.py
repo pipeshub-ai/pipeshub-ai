@@ -1,7 +1,9 @@
 """Which AI mode an org runs in now, and what that mode allows.
 
-The mode is stored in the AI models document (``aiMode``) by Node's ``PUT /ai-mode``. Reading it can fail, and the
-answer decides whether a request may leave this network, so a failed read never falls back toward the cloud:
+The mode is stored in the AI models document (``aiMode``) by Node's ``PUT /ai-mode``. The deployment's floor
+(``PIPESHUB_AI_MODE``) replaces a stored or default cloud mode only; a stored Private mode, whichever it is, is kept.
+Reading it can fail, and the answer decides whether a request may leave this network, so a failed read never falls
+back toward the cloud:
 
 1. the deployment's floor (``PIPESHUB_AI_MODE``), when it is a Private mode;
 2. the last mode observed for the org, when it was Private and is still valid (no change was announced after its read
