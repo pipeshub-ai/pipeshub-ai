@@ -97,7 +97,7 @@ async def test_flushes_never_exceed_a_configured_batch_below_500(gates):
     assert max(len(c) for c in store.calls) <= 200 and sum(len(c) for c in store.calls) == 1000
 
 
-# the writer cuts flushes at the wire gate (C6) and never takes more than the gate for a flush of >= 50 points.
+# the writer cuts flushes at the wire gate and never takes more than the gate for a flush of >= 50 points.
 async def test_the_writer_cuts_flushes_at_the_wire_gate(gates):
     b, _ = gates
     limit = 100 * 1024  # 100 KiB gate; a point here costs 100 + 4*8 + ~30 payload bytes, so ~600 fit; with 1,000-byte text ~85

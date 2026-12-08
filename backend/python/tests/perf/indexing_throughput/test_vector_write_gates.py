@@ -7,7 +7,7 @@ Unpaced (the writer must not be slower than the per-batch path it replaces; both
 alternating order, and the faster of the two orders is not preferred):
   points per second of the writer >= 1.0 x the per-batch path, at 1, 4 and 16 records;
   time to indexed (writes plus the optimizer settling) <= 1.05 x the per-batch path.
-Paced (G-2, G-9): points arrive at ``VECTOR_WRITE_PACE`` (default 1,275) per second:
+Paced: points arrive at ``VECTOR_WRITE_PACE`` (default 1,275) per second:
   the acknowledged rate is >= 0.98 x the pace, and the p95 of a flush is <= 2.5 s.
 """
 

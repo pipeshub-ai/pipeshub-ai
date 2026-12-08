@@ -251,7 +251,7 @@ class PointWriter:
             raise _classify(self._failure, self._failure_index) from self._failure
 
     def _next_flush(self, limit: int) -> _Flush | None:
-        """Take the first points of the buffer (all of one key, at most ``limit``), cut at the wire gate (C6)."""
+        """Take the first points of the buffer (all of one key, at most ``limit``), cut to fit the wire gate."""
         if not self._chunks:
             return None
         key = self._chunks[0].key
