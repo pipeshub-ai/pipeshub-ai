@@ -346,6 +346,16 @@ def test_the_brake_series_does_not_fall_across_a_holder_change(tmp_path: Path) -
     assert seen == [3.0, 4.0]
 
 
+def test_two_writers_in_one_process_never_share_a_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The name carries a per-writer token, so it is unique with or without a process start time (/proc)."""
+    source = ox.GovernorSource(_FakeGovernor({"worker_count": 1}), "indexing")
+    for start in ("12345", None):
+        monkeypatch.setattr(ox, "_proc_start", lambda _pid, start=start: start)
+        paths = {ox.SnapshotWriter(tmp_path, "indexing", source).path for _ in range(5)}
+        assert len(paths) == 5
+        assert all(p.name.startswith(f"{os.getpid()}-") and p.suffix == ".json" for p in paths)
+
+
 def test_governor_source_without_the_admission_block_exports_no_pool_series() -> None:
     gov = _FakeGovernor({"worker_count": 1, "cpu_quota": 2.0, "cpu_utilisation": 0.5, "mem_pressure_raw": 0.4,
                          "downstream_feedback": {"throttles": {"qdrant": 2}}})

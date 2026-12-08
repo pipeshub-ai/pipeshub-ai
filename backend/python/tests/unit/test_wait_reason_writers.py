@@ -341,6 +341,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'propagated_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'reason'): 5,

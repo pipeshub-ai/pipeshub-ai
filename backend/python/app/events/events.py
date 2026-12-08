@@ -167,6 +167,9 @@ from app.services.parsing.wait_reason import (
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor import reader_tier
+from app.services.resource_governor.shape_estimate import is_text_reader
+from app.services.resource_governor.shape_scan import scan_spool
+from app.services.resource_governor.shape_scan import wanted as shape_scan_wanted
 from app.services.vector_db.filters import OrgRequired, org_for_filter
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -202,6 +205,17 @@ _TEXT_ROUTES = frozenset({Route.TXT, Route.MD, Route.MDX, Route.CODE})
 FILE_READING_ROUTES = frozenset({Route.PDF, Route.DOCX, Route.PPTX, Route.XLSX})
 #: A first-bytes look at the start of a file for a JSON object; more than this many bytes of leading space are not skipped.
 _JSON_PROBE_BYTES = 4096
+
+
+def _reads_capped_text(dispatch: Any, code_ext: str | None) -> bool:  # noqa: ANN401 - the file dispatch, or None
+    """Whether the parse reads a .log/.cfg held to ``TEXT_LOG_MAX_BYTES`` (its own capped-text reader, or ``bound_text``
+    before a text reader) rather than the whole file."""
+    if dispatch is None:
+        return False
+    file_type = getattr(dispatch, "file_type", None)
+    if file_type is not None and file_type.prep is file_types.Prep.CAPPED_TEXT:
+        return True
+    return dispatch.route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext)
 
 
 def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
@@ -1644,6 +1658,28 @@ class EventProcessor:
             and not self._use_service_pipeline()
         )
 
+    async def _spool_shape_fields(
+        self, dispatch: Any, spool: SpoolHandle | None, *, scans_for_secrets: bool, code_ext: str | None,  # noqa: ANN401 - the file dispatch, or None
+    ) -> dict[str, Any]:
+        """What START_PARSING tells the memory reservation of a spooled record: its reader, that the body is a
+        file, and for a text reader the whole-file density (counted in a worker thread, before the parse reads
+        the file). Nothing for a record that was not spooled, so its reservation is the flat one; nothing for a
+        record the parsing service or the secret scan reads, whose memory this process does not hold as measured;
+        nothing for a .log/.cfg the parse reads capped to its head and tail, whose whole-file size and density
+        describe text the parser never reads; nothing either while no governor is running here, since nothing
+        would read the density."""
+        if (
+            spool is None or dispatch is None or scans_for_secrets or self._use_service_pipeline()
+            or _reads_capped_text(dispatch, code_ext) or not shape_scan_wanted()
+        ):
+            return {}
+        reader = dispatch.route.value
+        fields: dict[str, Any] = {"reader": reader, "spooled": True}
+        if is_text_reader(reader):
+            result = await scan_spool(spool.path, reader)
+            fields["density"], fields["scan_reason"] = result.density, result.reason
+        return fields
+
     async def _spooled_md5(
         self, spool: SpoolHandle, record_type: str | None, mime_type: str | None, connector_name: str | None = None,
     ) -> str | None:
@@ -2842,6 +2878,9 @@ class EventProcessor:
             scans_for_secrets = self._scans_for_secrets(
                 record_type, reads_as_code_file=reads_as_code_file
             )
+            shape_fields = await self._spool_shape_fields(
+                dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
+            )
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
                 # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
@@ -3365,6 +3404,7 @@ class EventProcessor:
                     record_id=record_id,
                     tier=parse_tier,
                     size_bytes=size_bytes,
+                    **shape_fields,
                     **(
                         {"pages": inspected.pages, "scanned": inspected.scanned}
                         if inspected.pages
