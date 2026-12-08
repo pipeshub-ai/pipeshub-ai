@@ -195,14 +195,28 @@ describe('ChatResponse hidden answer', () => {
     useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, isOwner: false } } as never });
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });
 
-    expect(screen.getByTestId('answer-hidden').textContent).toContain('no longer access');
+    expect(screen.getByTestId('answer-hidden').textContent).toContain("used a source you don't have access to");
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
   });
 
-  it('shows the notice without Ask again inside a Compare column', () => {
+  it('shows the notice without Ask again inside a Compare column, and does not tell its owner to ask again there', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, columnMode: true });
 
-    expect(screen.getByTestId('answer-hidden')).toBeTruthy();
+    const notice = screen.getByTestId('answer-hidden').textContent ?? '';
+    expect(notice).toContain('Ask your admin if you need it.');
+    expect(notice).not.toContain('ask again');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it.each([
+    ['personal', 'it was made with the access of the person who asked'],
+    ['agent', 'it used an agent you can\'t use'],
+    ['deleted', 'a source it used was deleted'],
+    ['stopped', 'The person who asked stopped this answer.'],
+    ['no_access', "it used a source you don't have access to"],
+  ] as const)('someone else\'s answer hidden as %s says that cause, and offers no Ask again', (reason, words) => {
+    renderRow({ answerHidden: { redacted: true, reason } });
+    expect(screen.getByTestId('answer-hidden').textContent).toContain(words);
     expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
   });
 
