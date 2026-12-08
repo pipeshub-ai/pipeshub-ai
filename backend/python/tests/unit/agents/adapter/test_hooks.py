@@ -84,6 +84,38 @@ class TestToolErrorTracker:
         await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(11))
         assert_allowed(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(12)))
 
+    async def test_an_ordinary_failure_after_an_outage_pause_ends_the_outage_streak(self) -> None:
+        """A bad-args failure proves the service answered: it must not re-pause the tool as "unavailable"
+        off the old outage streak. Only the ordinary streak (one failure) counts after it."""
+        tracker = ToolErrorTracker(threshold=3, cooldown_turns=2)
+        path = "/toolsets/coding_sandbox/run_code"
+        down = ToolOutput(success=False, error="sandbox broker unavailable", error_code="unavailable")
+        for turn_index in range(5):
+            await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(turn_index))
+        assert_denied(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(5)))
+
+        bad_args = ToolOutput(success=False, error="bad args")
+        await run_post_tool(tracker.post_tool_use, bad_args, tool_path=path, scope=self._turn(7))
+        assert_allowed(await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(8)))
+        await run_post_tool(tracker.post_tool_use, bad_args, tool_path=path, scope=self._turn(8))
+        await run_post_tool(tracker.post_tool_use, bad_args, tool_path=path, scope=self._turn(9))
+        paused = await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(10))
+        assert_denied(paused)
+        assert "has failed 3+ times" in paused.decision_reason
+
+    async def test_an_outage_and_an_ordinary_failure_in_one_turn_each_count(self) -> None:
+        """The one-failure-per-turn dedup is per streak: an outage in the same turn does not swallow an ordinary failure."""
+        tracker = ToolErrorTracker(threshold=3, cooldown_turns=2)
+        path = "/toolsets/coding_sandbox/run_code"
+        down = ToolOutput(success=False, error="sandbox broker unavailable", error_code="unavailable")
+        bad_args = ToolOutput(success=False, error="bad args")
+        await run_post_tool(tracker.post_tool_use, down, tool_path=path, scope=self._turn(0))
+        for turn_index in range(3):
+            await run_post_tool(tracker.post_tool_use, bad_args, tool_path=path, scope=self._turn(turn_index))
+        paused = await run_pre_tool(tracker.pre_tool_use, tool_path=path, scope=self._turn(3))
+        assert_denied(paused)
+        assert "2 turns" in paused.decision_reason
+
     async def test_without_turns_an_outage_never_blocks_the_tool(self) -> None:
         """An outage block only pauses; with no turn to count the pause by it would last the request."""
         tracker = ToolErrorTracker(threshold=3)

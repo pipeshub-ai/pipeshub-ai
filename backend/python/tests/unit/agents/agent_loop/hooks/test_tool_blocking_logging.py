@@ -28,7 +28,7 @@ def test_the_third_failed_turn_logs_once(caplog: pytest.LogCaptureFixture) -> No
 
     (record,) = _blocked(caplog)
     assert record.levelno == logging.WARNING
-    assert log_record_fields(record) == {"tool_path": _PATH, "consecutive_failures": 3}
+    assert log_record_fields(record) == {"tool_path": _PATH, "consecutive_failures": 3, "kind": "failures"}
 
 
 def test_a_success_starts_a_new_streak_that_logs_again(caplog: pytest.LogCaptureFixture) -> None:
@@ -73,7 +73,7 @@ def test_an_outage_streak_logs_once_at_its_own_threshold(caplog: pytest.LogCaptu
         tracker.record(_PATH, is_error=True, turn_index=turn, outage=True)
 
     (record,) = _blocked(caplog)
-    assert log_record_fields(record) == {"tool_path": _PATH, "consecutive_failures": 5}
+    assert log_record_fields(record) == {"tool_path": _PATH, "consecutive_failures": 5, "kind": "outage"}
 
 
 async def test_a_call_refused_after_the_streak_names_why() -> None:
