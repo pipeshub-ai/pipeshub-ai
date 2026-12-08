@@ -3594,7 +3594,17 @@ class VectorStore(Transformer):
             hold.release()
             raise
         # The writer owns the reservation from the push, and `_write_embedded_batch` releases it when it never gets that far.
-        await self._write_embedded_batch(documents, sparse, dense_embeddings, witnessed, hold.take(), record_id, fence, writer)
+        # The provider's lists become float32 rows here and the lists are dropped before the handoff, which may wait for room: the
+        # reservation shrinks to the rows' size there, so nothing else may keep the lists.
+        reservation = hold.take()
+        try:
+            rows = _float32_rows(dense_embeddings) if len(dense_embeddings) == len(documents) else dense_embeddings
+        except BaseException:
+            if reservation is not None:
+                reservation.release()
+            raise
+        del dense_embeddings
+        await self._write_embedded_batch(documents, sparse, rows, witnessed, reservation, record_id, fence, writer)
 
     async def _embed_repacked(
         self,
@@ -3623,7 +3633,7 @@ class VectorStore(Transformer):
         self,
         documents: List[Document],
         sparse_embeddings: list[SparseVector | None],
-        dense_embeddings: List[List[float]],
+        dense_embeddings: Sequence[Any],  # float32 rows (the provider's lists when their count is wrong, which is refused below)
         witnessed: list[tuple[str, bool]],
         reservation: Reservation | None,
         record_id: str,
@@ -3651,7 +3661,6 @@ class VectorStore(Transformer):
             precision_stamp = {POINT_PRECISION: batch_precision} if batch_precision else {}
             if batch_precision:  # a provider that does not witness its weights is not confirmed after the write, so its points are not tagged
                 precision_stamp[POINT_EPOCH] = fence.token
-            rows = _float32_rows(dense_embeddings)
             points: List[VectorPoint] = [
                 VectorPoint(
                     id=deterministic_point_id(doc.metadata, doc.page_content, fence),
@@ -3662,9 +3671,9 @@ class VectorStore(Transformer):
                         doc.page_content,
                     ),
                 )
-                for doc, dense, sparse in zip(documents, rows, sparse_embeddings, strict=True)
+                for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings, strict=True)
             ]
-            del rows, dense_embeddings
+            del dense_embeddings
             if owned is not None:
                 # The reservation covered the provider's lists in flight; what the points hold is never more, so this only shrinks.
                 owned.resize_down(sum(point_charge(p) for p in points))
@@ -4146,7 +4155,7 @@ class VectorStore(Transformer):
                 coverage = await self._embed_resumably(
                     attempt, langchain_docs, record_id, virtual_record_id, collection_name, org_id, record=record
                 )
-            except NonRetryableError:
+            except (NonRetryableError, RecordBusy):  # a lost lease is a handback, not a failed record
                 raise
             except (IndexingError, VectorStoreError):
                 raise
@@ -4182,7 +4191,7 @@ class VectorStore(Transformer):
         if langchain_docs:
             try:
                 await self._write_and_verify(langchain_docs, record_id, collection_name, record=record)
-            except NonRetryableError:
+            except (NonRetryableError, RecordBusy):
                 raise
             except Exception as e:
                 raise VectorStoreError(

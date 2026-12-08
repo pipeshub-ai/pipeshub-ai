@@ -633,3 +633,83 @@ async def test_a_write_the_store_did_not_complete_without_a_precision_notes_noth
             await push(w, gates[0], points(3))
             await w.drain()
     assert noted == []
+
+
+async def test_a_flush_cancelled_before_it_started_still_gives_back_its_reservation(gates):
+    # A push that completes without suspending leaves its flush task unstarted: cancelling it (the writer exits on an error) never
+    # runs the flush's own cleanup, so the writer releases the reservations of flushes that did not finish.
+    budget, _ = gates
+    store = FakeStore()
+    pts = points(10)
+    with pytest.raises(RuntimeError):
+        async with writer(store, gates, batch_points=10) as w:
+            await w.push(pts, [None] * 10, await budget.reserve(charge(pts)), KEY)
+            assert budget.held > 0 and not store.calls
+            raise RuntimeError("the record failed before the flush started")
+    assert budget.held == 0 and store.calls == []
+
+
+async def test_the_built_messages_are_gone_before_the_wire_gate_is_given_back(gates):
+    import weakref
+
+    class Built(list):
+        pass
+
+    alive: list[bool] = []
+    refs: list[weakref.ref] = []
+    budget, wire = gates
+
+    class Builds(_BuildingStore):
+        async def prepare_points(self, pts):
+            built = Built(pts)
+            refs.append(weakref.ref(built))
+            return built
+
+    async def on_ack(pts):
+        alive.append(refs[0]() is None)  # at the acknowledgement the built messages are already freed
+
+    store = Builds(write_s=0.0)
+    async with writer(store, gates, on_ack=on_ack) as w:
+        await push(w, budget, points(5))
+        await w.drain()
+    assert alive == [True], f"the built messages were still referenced at the acknowledgement: {alive}"
+
+
+async def test_the_rows_left_behind_by_a_split_push_do_not_keep_the_matrix_alive(gates):
+    budget, _ = gates
+    matrix = np.zeros((25, DIMS), dtype=np.float32)
+    pts = [VectorPoint(id=f"p{i}", dense_vector=matrix[i], payload={"page_content": "t", "metadata": {}}) for i in range(25)]
+    store = FakeStore(delay=0.05)
+    async with writer(store, gates, batch_points=10, inflight=2) as w:
+        await w.push(pts, [None] * 25, await budget.reserve(charge(pts)), KEY)
+        assert w._chunks and all(p.dense_vector.base is None for p in w._chunks[0].points), "the points that stay hold rows of their own"
+        assert all(p.dense_vector.base is matrix or p.dense_vector.base is matrix.base for p in store.calls[0]["points"]) if store.calls else True
+        await w.drain()
+    assert budget.held == 0
+
+
+async def test_a_failed_flush_does_not_keep_its_built_messages_reachable_through_the_stored_failure(gates):
+    import gc
+    import weakref
+
+    class Built(list):
+        pass
+
+    refs: list[weakref.ref] = []
+
+    class Builds(_BuildingStore):
+        async def prepare_points(self, pts):
+            built = Built(pts)
+            refs.append(weakref.ref(built))
+            return built
+
+        async def upsert_points(self, *, collection_name, points):
+            raise ConnectionError("store down")
+
+    store = Builds()
+    async with writer(store, gates) as w:
+        await push(w, gates[0], points(5))
+        with pytest.raises(VectorStoreError):
+            await w.drain()
+        gc.collect()
+        assert refs and refs[0]() is None, "the stored failure's traceback keeps the built messages alive"
