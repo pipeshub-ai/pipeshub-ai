@@ -483,7 +483,10 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
             await asyncio.wait_for(flight[0].wait(), SHARED_WAIT_S)
         if flight[1]:
             CLASS_CACHE.inc("shared")
-            return flight[1][0]
+            # kept as this unit's own build would keep it: a warm-up keeps an index only in the room left, and a page that waited for it would otherwise leave it unkept
+            if (ix := flight[1][0]) is not None and CLASSES_KEPT.at((org, app_sk), epoch) is None and not CLASSES_KEPT.keep((org, app_sk), epoch, ix, evict=evict):
+                CLASS_CACHE.inc("full")
+            return ix
     mine: tuple[asyncio.Event, list[ClassIndex | None]] = (asyncio.Event(), [])
     _BUILDING.setdefault(key, mine)
     try:
