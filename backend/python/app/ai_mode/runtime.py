@@ -108,10 +108,13 @@ def blocking_loop() -> asyncio.AbstractEventLoop | None:
 def run_blocking(loop: asyncio.AbstractEventLoop, make: Callable[[], Awaitable[_T]]) -> _T:
     """``make()`` awaited on ``loop``, in a copy of this thread's context (the call's org and conversation). Raises
     ``TimeoutError`` after ``BLOCKING_RESOLVE_TIMEOUT_S``."""
+    from app.core.org_context import spawn_in_request
+
     context = contextvars.copy_context()
 
     async def in_context() -> _T:
-        return await asyncio.create_task(make(), context=context)  # type: ignore[arg-type]
+        # Request child work: spawned inside the caller's copied context, so it runs with the call's org.
+        return await context.run(spawn_in_request, make(), name="ai-mode-blocking-read")
 
     future = asyncio.run_coroutine_threadsafe(in_context(), loop)
     try:
