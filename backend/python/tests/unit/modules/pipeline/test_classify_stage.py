@@ -368,3 +368,32 @@ async def test_a_budget_refusal_while_saving_waits_and_keeps_the_paid_classifica
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget" and result.sent is False
     assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_extraction_reply_retries_and_charges_what_was_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage retries the call (counted), and the job has been charged what the service recorded, as recorded."""
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.services.extraction.client import ExtractionClient
+    from app.services.llm_gateway import remote_usage
+    from app.services.llm_gateway.gateway import llm_job
+    from tests.support.scripted_http import Script, install
+
+    async def read(job_key: str, request_id: str) -> dict | None:
+        return {"failed": 2, "charged": 1}
+
+    monkeypatch.setattr(remote_usage, "read", read)
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=3, retry_delay=0.0)
+    client._auth_headers = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    class _Dropped(_IO):
+        async def classify(self, blocks: BlocksContainer, org_id: str, departments: list[str]) -> SemanticMetadata | None:
+            return await client.classify(blocks, org_id, departments)
+
+    with install(client, Script(httpx.ReadError("connection reset"))), llm_job("classify:vr-1:rev-a", allowance=7) as trace:
+        result = await ClassifyStage().run(_job(), _Dropped())
+    assert result.outcome is StageOutcome.RETRY
+    assert (trace.requests, trace.unavailable) == (2, 0)

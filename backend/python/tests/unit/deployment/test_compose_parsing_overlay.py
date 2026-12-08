@@ -49,6 +49,13 @@ def test_the_concurrency_settings_reach_the_containers_that_read_them() -> None:
     assert "PARSING_MAX_CONCURRENT" in _env(overlay["parsing"])
 
 
+def test_the_drain_settings_reach_the_containers_that_read_them() -> None:
+    """Indexing reads the hand-back limit; the parsing container reads when to answer a parse it is cutting."""
+    base, parsing = _services()
+    assert _env(base)["PARSE_DRAIN_REQUEUE_LIMIT"] == "${PARSE_DRAIN_REQUEUE_LIMIT:-}"
+    assert _env(parsing)["PARSING_DRAIN_ANSWER_SECONDS"] == "${PARSING_DRAIN_ANSWER_SECONDS:-}"
+
+
 def test_parsing_resolves_host_docker_internal_like_the_app() -> None:
     base, parsing = _services()
     assert "host.docker.internal:host-gateway" in base["extra_hosts"]
