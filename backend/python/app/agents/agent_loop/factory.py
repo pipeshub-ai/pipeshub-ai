@@ -347,10 +347,11 @@ _MAX_TURNS_CEILING = 200
 
 def _max_turns(deep_research: bool) -> int:  # noqa: FBT001
     """The root agent's turn cap, read per request so an operator's change applies without a restart.
-    A value below 1 or not a number falls back to the default (logged); one above the ceiling is clamped."""
+    A value below 1 or not a number falls back to the default (logged once per process); one above the ceiling
+    is clamped. Classic chat only: a harness run keeps its policy's `budgets.maxTurns`."""
     if deep_research:
-        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS), _MAX_TURNS_CEILING)
-    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS), _MAX_TURNS_CEILING)
+        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS, once=True), _MAX_TURNS_CEILING)
+    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS, once=True), _MAX_TURNS_CEILING)
 
 #: Traversal results L3 keeps past its turn window. A walk spans more turns
 #: than the window holds, and each hop is the address the next one needs —

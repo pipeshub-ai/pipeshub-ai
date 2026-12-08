@@ -99,6 +99,15 @@ def test_max_turns_reads_its_env_var(
     assert _max_turns(deep_research) == expected
 
 
+def test_a_bad_max_turns_warns_once_per_process(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The cap is read on every chat: a bad value must not log a warning per request."""
+    monkeypatch.setenv("PIPESHUB_AGENT_MAX_TURNS", "lots")
+    caplog.set_level(logging.WARNING)
+
+    assert [_max_turns(False) for _ in range(3)] == [15, 15, 15]
+    assert len([r for r in caplog.records if "PIPESHUB_AGENT_MAX_TURNS" in r.getMessage()]) == 1
+
+
 def test_skill_manager_config_learning_disabled_by_default():
     from app.agent_loop_lib.modules.providers.skills.manager import SkillManagerConfig
 
