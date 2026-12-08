@@ -198,3 +198,13 @@ def test_recovery_after_a_provider_incident_over_fresh_seeds() -> None:
             if mine < 0.98 * base:
                 failures.append(f"{case}: {mine:.2f} against base {base:.2f}")
     assert not failures, f"{failures}, seeds {seeds}"
+
+
+def test_the_nightly_run_keeps_the_seeds_it_draws_in_the_uploaded_results() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[5]
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "perf-embedding.yml").read_text())
+    steps = [st for job in workflow["jobs"].values() for st in job["steps"] if st.get("name") == "Embedding throughput cases"]
+    assert len(steps) == 1
+    assert steps[0]["env"]["RECORD_CONCURRENCY_TAIL_OUT"].startswith("${{ runner.temp }}/embed-perf/")
