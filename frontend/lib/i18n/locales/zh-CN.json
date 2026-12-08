@@ -1156,6 +1156,8 @@
     "recents": "最近",
     "sharedChats": "共享的聊天",
     "sharedBy": "由 {{name}} 共享",
+    "sharedReadOnly": "此聊天已与您共享。您可以阅读，但不能回复。",
+    "sharedReadOnlyBy": "{{name}} 与您共享了此聊天。您可以阅读，但不能回复。",
     "noSharedChats": "没有共享的聊天",
     "yourChats": "您的聊天",
     "noChatsFound": "未找到聊天",

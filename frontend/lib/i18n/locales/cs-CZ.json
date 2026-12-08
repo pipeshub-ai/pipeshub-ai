@@ -1215,6 +1215,8 @@
     "recents": "Nedávné",
     "sharedChats": "Sdílené chaty",
     "sharedBy": "Sdílí {{name}}",
+    "sharedReadOnly": "Tento chat s vámi někdo sdílí. Můžete ho číst, ale ne na něj odpovídat.",
+    "sharedReadOnlyBy": "{{name}} s vámi sdílí tento chat. Můžete ho číst, ale ne na něj odpovídat.",
     "noSharedChats": "Žádné sdílené chaty",
     "yourChats": "Vaše chaty",
     "noChatsFound": "Nebyly nalezeny žádné chaty",

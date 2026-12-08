@@ -1087,6 +1087,8 @@
     "recents": "Recientes",
     "sharedChats": "Chats compartidos",
     "sharedBy": "Compartido por {{name}}",
+    "sharedReadOnly": "Este chat se compartió contigo. Puedes leerlo, pero no responder.",
+    "sharedReadOnlyBy": "{{name}} compartió este chat contigo. Puedes leerlo, pero no responder.",
     "noSharedChats": "No hay chats compartidos",
     "yourChats": "Tus chats",
     "noChatsFound": "No se encontraron chats",

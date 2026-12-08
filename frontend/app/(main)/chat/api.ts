@@ -17,6 +17,7 @@ import {
   ConversationSource,
   ModelInfo,
   SharedWithEntry,
+  SharedByInfo,
   StreamChatRequest,
   AgentStrategyApiSegment,
   SSEConnectedEvent,
@@ -1047,6 +1048,8 @@ export const ChatApi = {
         isOwner: boolean;
         accessLevel: string;
       };
+      /** For a chat shared with the caller: who shared it. */
+      sharedBy?: SharedByInfo;
       /** Durable sessions only: the run still in flight, or `null`. */
       activeRunId?: string | null;
       /** The project the conversation belongs to; its turns are project-scoped (UX3 PS-2). */
@@ -1075,6 +1078,7 @@ export const ChatApi = {
           isOwner: boolean;
           accessLevel: string;
         };
+        sharedBy?: SharedByInfo;
         activeRunId?: string | null;
         projectId?: string | null;
       };

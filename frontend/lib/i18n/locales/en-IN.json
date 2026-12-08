@@ -1070,6 +1070,8 @@
     "recents": "Recents",
     "sharedChats": "Shared chats",
     "sharedBy": "Shared by {{name}}",
+    "sharedReadOnly": "This chat was shared with you. You can read it, but not reply.",
+    "sharedReadOnlyBy": "{{name}} shared this chat with you. You can read it, but not reply.",
     "noSharedChats": "No shared chats",
     "yourChats": "Your chats",
     "noChatsFound": "No chats found",

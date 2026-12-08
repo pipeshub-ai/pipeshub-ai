@@ -372,6 +372,11 @@ export interface ChatAccess {
   isOwner: boolean | null;
   canShare: boolean;
   showComposer: boolean;
+  /**
+   * In the composer's place, once the chat is known not to be the viewer's: it was shared with them, they can only
+   * read it, and New chat. Off where the edition draws its own note there.
+   */
+  readOnlyNote: boolean;
   /** Agent threads offer Share too. */
   shareAgentChats: boolean;
   /**
@@ -745,10 +750,12 @@ function useOwnerAccess(slotId: string | null): ChatAccess {
   });
   const harnessTakesTurns = useFeatureFlagsStore(selectAgentHarnessEnabled);
   // `null` means "not yet known" (loading): keep the composer to avoid a flash.
+  const showComposer = isOwner !== false || (collaborates && harnessTakesTurns);
   return {
     isOwner,
     canShare: isOwner === true,
-    showComposer: isOwner !== false || (collaborates && harnessTakesTurns),
+    showComposer,
+    readOnlyNote: !showComposer,
     shareAgentChats: true,
   };
 }

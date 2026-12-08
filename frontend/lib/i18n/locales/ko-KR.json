@@ -1156,6 +1156,8 @@
     "recents": "최근 항목",
     "sharedChats": "공유된 채팅",
     "sharedBy": "{{name}}님이 공유함",
+    "sharedReadOnly": "공유받은 채팅입니다. 읽을 수는 있지만 답장할 수는 없습니다.",
+    "sharedReadOnlyBy": "{{name}}님이 이 채팅을 공유했습니다. 읽을 수는 있지만 답장할 수는 없습니다.",
     "noSharedChats": "공유된 채팅이 없습니다",
     "yourChats": "내 채팅",
     "noChatsFound": "채팅을 찾을 수 없습니다",

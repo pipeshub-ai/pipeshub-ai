@@ -74,6 +74,7 @@ import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { toast } from '@/lib/store/toast-store';
 import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-error';
@@ -903,6 +904,7 @@ function ChatContent() {
           ...(typeof detail.conversation.access?.accessLevel === 'string'
             ? { accessLevel: detail.conversation.access.accessLevel }
             : {}),
+          sharedByName: sharerName(detail.conversation.sharedBy),
           sharedWith: detail.conversation.sharedWith ?? null,
           projectVisibility: detail.conversation.projectVisibility ?? null,
           forkedFrom: detail.conversation.forkedFrom ?? null,
@@ -1367,6 +1369,7 @@ function ChatContent() {
   // known, an existing chat that is still loading must not show the composer, or a recipient sees
   // it until the chat arrives. Otherwise (a new chat, or a chat whose ownership could not be read)
   // it stays visible.
+  const sharedByName = useChatStore((s) => (activeSlotId ? s.slots[activeSlotId]?.sharedByName ?? null : null));
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
@@ -1563,6 +1566,9 @@ function ChatContent() {
       {/* Docked at the bottom on every view, a new chat included, so the composer
           does not move when the first message is sent. */}
       {showChatInput && <ChatInputWrapper />}
+      {conversationAccess.readOnlyNote && (
+        <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
+      )}
       {/* Phones show no links, so nothing under the composer appears or goes at Send. */}
       {!isMobile && !embedded && <ChatFooterLinks />}
     </Box>

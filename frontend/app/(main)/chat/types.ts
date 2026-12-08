@@ -2312,6 +2312,8 @@ export interface ChatSlot {
   durable?: boolean;
   /** From GET conversation detail `access.accessLevel`: `write` for someone it was shared with for editing. */
   accessLevel?: string;
+  /** From GET conversation detail `sharedBy`: who shared the chat with the viewer, by display name; `null` when not known. */
+  sharedByName?: string | null;
   /**
    * Who the conversation is shared with: from the loaded detail, or from the
    * last share/unshare answer. `null` when not known.
