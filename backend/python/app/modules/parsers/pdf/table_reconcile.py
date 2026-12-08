@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.modules.parsers.pdf import opencv_layout_analyzer as ola
 from app.modules.parsers.pdf.table_rows import band_lines
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -156,10 +157,8 @@ def _merge(segs: list[list[float]]) -> list[list[float]]:
 
 def page_rules(page: Page) -> tuple[list[Rule], list[Rule]]:
     """Horizontal rules ``[y, x0, x1]`` and vertical rules ``[x, y0, y1]`` the page draws, merged. pdfplumber gives every
-    rectangle four edges; a rectangle that is only filled draws a rule only when it is a thin bar (``rect_rules``),
+    rectangle four edges; a rectangle that is only filled draws a rule only when it is a thin bar (``_fill_rules``),
     never the outline of a background fill."""
-    from app.modules.parsers.pdf.drawn_rules import rect_rules
-
     hs: list[list[float]] = []
     vs: list[list[float]] = []
     for e in page.edges:
@@ -175,10 +174,21 @@ def page_rules(page: Page) -> tuple[list[Rule], list[Rule]]:
             x0, x1, t, b = float(r["x0"]), float(r["x1"]), float(r["top"]), float(r["bottom"])
             rh, rv = [(t, x0, x1), (b, x0, x1)], [(x0, t, b), (x1, t, b)]
         else:
-            rh, rv = rect_rules(r)
+            rh, rv = _fill_rules(r)
         hs += [[float(y), float(a), float(c)] for y, a, c in rh if c - a >= RULE_MIN_LEN]
         vs += [[float(x), float(a), float(c)] for x, a, c in rv if c - a >= RULE_MIN_LEN]
     return [(p, a, b) for p, a, b in _merge(hs)], [(p, a, b) for p, a, b in _merge(vs)]
+
+
+def _fill_rules(r: dict[str, Any]) -> tuple[list[Rule], list[Rule]]:
+    """The rule a filled, unstroked rectangle draws: one when it is a bar at most ``SNAP`` thick (a header rule is often
+    drawn that way), none when it is a background fill."""
+    x0, x1, t, b = float(r["x0"]), float(r["x1"]), float(r["top"]), float(r["bottom"])
+    if b - t <= SNAP and x1 - x0 > SNAP:
+        return [((t + b) / 2, x0, x1)], []
+    if x1 - x0 <= SNAP and b - t > SNAP:
+        return [], [((x0 + x1) / 2, t, b)]
+    return [], []
 
 
 def row_rules(
@@ -287,7 +297,8 @@ def extent_by_rules(
     ys = row_rules(box, hrules, [w for w in words if _in_box(w, box)])
     if len(ys) < 3:
         return box, ys
-    xs = [(a, b) for p, a, b in hrules if any(abs(p - y) <= SNAP for y in ys)]
+    # only the rule segments that reach into the box made those heights rows; one beside the box widens nothing
+    xs = [(a, b) for p, a, b in hrules if any(abs(p - y) <= SNAP for y in ys) and min(b, box[2]) > max(a, box[0])]
     x0 = min(a for a, _ in xs)
     x1 = max(b for _, b in xs)
     lines = band_lines([w for w in words if _in_box(w, box)])
@@ -394,6 +405,12 @@ def is_sub_area(
     return common >= SUBAREA_ROWS * len(firsts)
 
 
+def _covers_row(o: tuple[float, float, float, float], top: float, bot: float) -> bool:
+    """Box ``o`` holds most of the drawn row from ``top`` to ``bot`` (a box that starts a little below the rule
+    still holds the row; one that only reaches past the rule does not)."""
+    return min(o[3], bot) - max(o[1], top) >= 0.5 * max(1.0, bot - top)
+
+
 def _trailing_rows_cut(
     t: Table, grid: list[list[Any]], row_of: list[int], box: tuple[float, float, float, float],
     others: Sequence[tuple[float, float, float, float]] = (),
@@ -405,16 +422,17 @@ def _trailing_rows_cut(
     Returns the grid, the top of the first cut row (None: nothing cut) and the footnotes."""
     notes: list[str] = []
     rows = list(t.rows)
+    spans = _row_boxes(t)
     keep = len(rows)
     width = _bbox(t)[2] - _bbox(t)[0]
     while keep > 2:
         cells = [c for c in rows[keep - 1].cells if c is not None]
         mine = [g for g, r in zip(grid, row_of) if r == keep - 1]
         texts = [str(v) for g in mine for v in g if v is not None and str(v).strip()]
-        row_top = min(c[1] for c in cells)
+        row_top, row_bot = spans[keep - 1]
         row_x0, row_x1 = min(c[0] for c in cells), max(c[2] for c in cells)
         below = row_top >= box[3] - 1 and not any(
-            o[1] - 1 <= row_top + 1 <= o[3] and o[0] < row_x1 and o[2] > row_x0 and o is not box for o in others
+            _covers_row(o, row_top, row_bot) and o[0] < row_x1 and o[2] > row_x0 and o is not box for o in others
         )
         if below:
             pass
@@ -504,6 +522,20 @@ def drawn_rows_and_columns(
     return max(found, key=lambda f: ola._iou(_bbox(f), lb), default=None)
 
 
+def _trimmed_provenance(grid: list[list[Any]], row_of: list[int]) -> tuple[list[list[Any]], list[int], list[int]]:
+    """What ``ola._trim_empty_rows_cols`` keeps of ``grid``, as provenance: the non-empty rows (still full width), the
+    drawn row of each, and the indices of the non-empty columns."""
+    def filled(v: object) -> bool:
+        return v is not None and bool(str(v).strip())
+
+    keep = [i for i, r in enumerate(grid) if any(filled(v) for v in r)]
+    rows = [list(grid[i]) for i in keep]
+    n = max((len(r) for r in rows), default=0)
+    rows = [r + [None] * (n - len(r)) for r in rows]
+    cols = [j for j in range(n) if any(filled(r[j]) for r in rows)]
+    return rows, [row_of[i] for i in keep], cols
+
+
 def ruled_table(
     t: Table, words: list[dict[str, Any]], vrules: Sequence[Rule], box: tuple[float, float, float, float],
     others: Sequence[tuple[float, float, float, float]] = (), hrules: Sequence[Rule] = (),
@@ -546,10 +578,12 @@ def ruled_table(
     bbox = (lb[0], lb[1] if below_title is None else below_title + 0.5, lb[2], cut if cut is not None else lb[3])
     from app.modules.parsers.pdf import table_quality
 
-    # Q describes the grid as published: its rows, its text and its extent. Without row provenance it is unknown.
+    # Q describes the grid as published: its rows, its columns, its text and its extent. Without row provenance it
+    # is unknown.
     table_q: float | None = None
     if len(row_of) == len(grid):
-        scored = table_quality.candidate_from_table("lattice", 1, t, grid, row_of, bbox)
+        rows_kept, row_of_kept, cols_kept = _trimmed_provenance(grid, row_of)
+        scored = table_quality.candidate_from_table("lattice", 1, t, rows_kept, row_of_kept, bbox, cols_kept)
         scored.f = table_quality.features(scored, [w for w in own if _in_box(w, bbox)], hrules, vrules, bbox)
         table_q = table_quality.quality(scored.f)
     return (
@@ -560,6 +594,22 @@ def ruled_table(
         notes,
         "",
     )
+
+
+def _member_area(t: Table, members: list[Table], box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """The part of a group box that belongs to its member ``t``: the box narrowed to the members beside ``t``, so that
+    a neighbouring table is never read as an unruled continuation of it."""
+    lb = _bbox(t)
+    x0, x1 = box[0], box[2]
+    for o in members:
+        ob = _bbox(o)
+        if o is t or min(ob[3], lb[3]) <= max(ob[1], lb[1]):
+            continue
+        if ob[2] <= lb[0] + SNAP:
+            x0 = max(x0, ob[2])
+        elif ob[0] >= lb[2] - SNAP:
+            x1 = min(x1, ob[0])
+    return (x0, box[1], x1, box[3])
 
 
 def decide_box(
@@ -578,6 +628,8 @@ def decide_box(
         # a table of the group is another box's decision; the rest keep their legacy regions
         return Decision(box, "none", reason="a table of the group is used by another box")
     if len(inside) >= 2:
+        if any(is_sub_area(t, _member_area(t, inside, box), words) for t in inside):
+            return Decision(box, "none", reason="partial lattice in a group")
         parts = [ruled_table(t, words, vrules, _bbox(t), (), hrules) for t in inside]
         if all(r is not None for r, _, _ in parts):
             claimed.update(id(t) for t in inside)
@@ -617,6 +669,8 @@ def decide_box(
     if not lines:
         return Decision(box, "none", reason=why)
     text_words = [w for w in words if _in_box(w, extent)]
+    # the legacy tables a region with this extent replaces (``apply``): each one is compared, not only the closest
+    replaced = [r for r in legacy if r.type == ola.LayoutRegionType.TABLE and ola._boxes_overlap(r.bbox, extent)]
 
     def score(c: table_quality.Cand) -> table_quality.Cand:
         c.f = table_quality.features(c, text_words, hrules, vrules, extent)
@@ -635,9 +689,9 @@ def decide_box(
             why = f"tier 2: {bad}"
         else:
             ruled = score(cand)
-            if (ruled.q or 0.0) >= table_quality.Q_MIN and not legacy_scores_higher(page, legacy, box, ruled, text_words, hrules, vrules, page_w, page_h):
+            if (ruled.q or 0.0) >= table_quality.Q_MIN and not legacy_scores_higher(page, replaced, extent, ruled, text_words, hrules, vrules, page_w, page_h):
                 return region_of(ruled, "ruled_rows")
-    if not any(ola._boxes_overlap(r.bbox, box) for r in legacy):
+    if not replaced:
         return Decision(box, "none", reason=why)  # the text tiers replace a table; they never make a new one
     best = ruled
     for c in table_tiers.text_alignment(page, extent, lines, page_w, page_h):
@@ -649,45 +703,47 @@ def decide_box(
             best = c
     if best is None or (best.q or 0.0) < table_quality.Q_MIN:
         return Decision(box, "none", reason=why)
-    old = max((r for r in legacy if ola._boxes_overlap(r.bbox, box)), key=lambda r: ola._iou(r.bbox, box))
-    kept = legacy_candidate(page, old, page_w, page_h)
-    if kept is None:
-        return Decision(box, "none", reason="legacy grid cannot be re-read: kept")
-    legacy_words = [w for w in words if _in_box(w, kept.bbox)] or text_words
-    kept.f = table_quality.features(kept, legacy_words, hrules, vrules, kept.bbox)
-    kept.q = table_quality.quality(kept.f)
-    harm = table_quality.defects(kept, text_words, hrules, vrules, extent)
-    if not table_quality.replaces_legacy(kept.q or 0.0, best.q or 0.0, strong_defect=bool(harm["strong"])):
-        return Decision(box, "none", reason=f"legacy kept: q={kept.q:.2f} new {best.q:.2f} defects {harm['strong']}")
+    for old in replaced:
+        kept = legacy_candidate(page, old, page_w, page_h)
+        if kept is None:
+            return Decision(box, "none", reason="legacy grid cannot be re-read: kept")
+        legacy_words = [w for w in words if _in_box(w, kept.bbox)] or text_words
+        kept.f = table_quality.features(kept, legacy_words, hrules, vrules, kept.bbox)
+        kept.q = table_quality.quality(kept.f)
+        harm = table_quality.defects(kept, text_words, hrules, vrules, extent)
+        if not table_quality.replaces_legacy(kept.q or 0.0, best.q or 0.0, strong_defect=bool(harm["strong"])):
+            return Decision(box, "none", reason=f"legacy kept: q={kept.q:.2f} new {best.q:.2f} defects {harm['strong']}")
     return region_of(best, "text_tier")
 
 
 def legacy_scores_higher(
-    page: Page, legacy: Sequence[ola.LayoutRegion], box: tuple[float, float, float, float], new: Cand,
+    page: Page, legacy: Sequence[ola.LayoutRegion], extent: tuple[float, float, float, float], new: Cand,
     words: list[dict[str, Any]], hrules: Sequence[Rule], vrules: Sequence[Rule], page_w: float, page_h: float,
 ) -> bool:
-    """True when the legacy table of ``box`` can be re-read and its score Q is higher than the new candidate's: rows that
-    are one text line each look like wrapped lines to the record rule, and the legacy grid then keeps them apart."""
+    """True when one of the legacy tables a new region over ``extent`` would replace (each one ``apply`` drops) can be
+    re-read and its score Q is higher than the new candidate's (rows that are one text line each look like wrapped
+    lines to the record rule, and the legacy grid then keeps them apart), or the new grid shows a strong defect that
+    it does not. A legacy grid that cannot be re-read is not compared: the drawn row rules are evidence it lacks (the
+    text tier, which has no such evidence, keeps it instead)."""
     from app.modules.parsers.pdf import table_quality
 
-    olds = [r for r in legacy if ola._boxes_overlap(r.bbox, box)]
-    if not olds:
-        return False
-    old = max(olds, key=lambda r: ola._iou(r.bbox, box))
-    kept = legacy_candidate(page, old, page_w, page_h)
-    if kept is None:
-        return False
-    legacy_words = [w for w in words if _in_box(w, kept.bbox)] or words
-    kept.f = table_quality.features(kept, legacy_words, hrules, vrules, kept.bbox)
-    kept.q = table_quality.quality(kept.f)
-    if (kept.q or 0.0) > (new.q or 0.0) + 1e-9:
-        return True
-    # a new grid that shows a strong defect (continuation lines as rows, cut through words) does not replace a
-    # legacy grid that shows none
-    return bool(
-        table_quality.defects(new, words, hrules, vrules, new.bbox)["strong"]
-        and not table_quality.defects(kept, legacy_words, hrules, vrules, kept.bbox)["strong"]
-    )
+    new_strong: bool | None = None
+    for old in (r for r in legacy if r.type == ola.LayoutRegionType.TABLE and ola._boxes_overlap(r.bbox, extent)):
+        kept = legacy_candidate(page, old, page_w, page_h)
+        if kept is None:
+            continue
+        legacy_words = [w for w in words if _in_box(w, kept.bbox)] or words
+        kept.f = table_quality.features(kept, legacy_words, hrules, vrules, kept.bbox)
+        kept.q = table_quality.quality(kept.f)
+        if (kept.q or 0.0) > (new.q or 0.0) + 1e-9:
+            return True
+        # a new grid that shows a strong defect (continuation lines as rows, cut through words) does not replace a
+        # legacy grid that shows none
+        if new_strong is None:
+            new_strong = bool(table_quality.defects(new, words, hrules, vrules, new.bbox)["strong"])
+        if new_strong and not table_quality.defects(kept, legacy_words, hrules, vrules, kept.bbox)["strong"]:
+            return True
+    return False
 
 
 _LEGACY_STRATEGIES: tuple[dict[str, Any] | None, ...] = (
@@ -699,7 +755,8 @@ _LEGACY_STRATEGIES: tuple[dict[str, Any] | None, ...] = (
 
 def legacy_candidate(page: Page, region: ola.LayoutRegion, page_w: float, page_h: float) -> Cand | None:
     """The candidate behind a legacy table region: the pdfplumber table, by the strategies the legacy path tries, whose
-    grid is the region's. None when none reproduces it (the legacy grid came from somewhere else): the caller keeps it."""
+    grid is the region's. None when none reproduces it (the legacy grid came from somewhere else): the text tier keeps
+    it, tier 2 replaces it on the strength of its drawn rows (``legacy_scores_higher``)."""
     from app.modules.parsers.pdf import table_quality
 
     def norm(g: list[list[Any]] | None) -> list[list[str]]:
@@ -731,8 +788,9 @@ def reconcile(
     try:
         lattices = list(page.find_tables())
         hrules, vrules = page_rules(page)
-    except Exception:  # no page evidence: no decision, the legacy regions stay
-        logger.warning("Ruled-table evidence for a page failed; keeping the legacy tables", exc_info=True)
+    except Exception as e:  # no page evidence: no decision, the legacy regions stay
+        # a parser error can quote the page's text
+        log_failure(logger, "table_evidence.page_failed", e, level=logging.WARNING, include_error_text=False)
         return [Decision(b, "none", reason="page evidence failed") for b in boxes]
     # The box that matches a ruled table best takes it; another box over the same table keeps the legacy region.
     def best_iou(b: tuple[float, float, float, float]) -> float:

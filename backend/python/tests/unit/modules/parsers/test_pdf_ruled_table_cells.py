@@ -1526,9 +1526,9 @@ class _FakePage:
         return self._tables
 
 
-def test_a_candidate_is_matched_by_its_exact_overlap_with_the_box_before_the_cell_count_breaks_ties() -> None:
+def test_a_candidate_must_reach_the_cutoff_by_its_exact_overlap() -> None:
     target = (0.0, 0.0, 100.0, 100.0)
-    # IoU 0.501 and 0.496 both round to 0.50; the second has more cells
+    # IoU 0.501 and 0.496 both round to 0.50, and the second has more cells, but it is below the cutoff
     good = _FakeTable((0.0, 0.0, 100.0, 50.1), cells=4)
     bad = _FakeTable((0.0, 0.0, 100.0, 49.6), cells=40)
     assert round(ola._iou(good.bbox, target), 2) == round(ola._iou(bad.bbox, target), 2)
@@ -1538,6 +1538,90 @@ def test_a_candidate_is_matched_by_its_exact_overlap_with_the_box_before_the_cel
     with patch.object(ola, "_table_grid_by_words", side_effect=lambda t, **kw: [[t]]):
         assert ola._extract_table_by_words(_FakePage([bad]), None, target) is None
 
+
+def test_candidates_past_the_cutoff_rank_by_overlap_to_two_places_then_by_cell_count() -> None:
+    target = (0.0, 0.0, 100.0, 100.0)
+    # both pass the cutoff and round to 0.50: the one with more cells wins over the slightly higher IoU
+    closer = _FakeTable((0.0, 0.0, 100.0, 50.4), cells=4)
+    fuller = _FakeTable((0.0, 0.0, 100.0, 50.1), cells=40)
+    assert ola._iou(closer.bbox, target) > ola._iou(fuller.bbox, target) >= ola._TARGET_MIN_IOU
+    assert round(ola._iou(closer.bbox, target), 2) == round(ola._iou(fuller.bbox, target), 2)
+    # a clearly better overlap still wins over more cells
+    best = _FakeTable((0.0, 0.0, 100.0, 60.0), cells=4)
+    for tables, want in (([closer, fuller], fuller), ([fuller, closer], fuller), ([fuller, best], best)):
+        with patch.object(ola, "_table_grid_by_words", side_effect=lambda t, **kw: [[t]]):
+            grid = ola._extract_table_by_words(_FakePage(tables), None, target)
+        assert grid is not None and grid[0][0] is want
+
+
+
+def _rows_ruled_on_two_of_three_columns(c: canvas.Canvas, footer: bool = False) -> None:
+    """Five rows; rules enclose the first two columns (x 60-300), the third column (x 320) is unruled."""
+    c.setLineWidth(0.5)
+    for y in (100, 120, 140, 160, 180, 200):
+        c.line(60, _top(y), 300, _top(y))
+    for x in (60, 180, 300):
+        c.line(x, _top(100), x, _top(200))
+    c.setFont("Helvetica", 8)
+    rows = (("Item", "Unit", "Price"), ("Bolt", "box", "4.10"), ("Nut", "bag", "2.75"),
+            ("Washer", "bag", "1.90"), ("Screw", "box", "3.30"))
+    for i, (a, b, p) in enumerate(rows):
+        y = 100 + 20 * i + 13
+        c.drawString(64, _top(y), a)
+        c.drawString(184, _top(y), b)
+        if not footer:
+            c.drawString(320, _top(y), p)
+    if footer:
+        c.drawString(64, _top(214), "Prices are per unit and exclude shipping costs.")
+
+
+def test_a_lattice_that_rules_part_of_the_columns_does_not_drop_the_others() -> None:
+    pdf, page, _ = make_page(lambda c: (_rows_ruled_on_two_of_three_columns(c), [])[1])
+    try:
+        words = page.extract_words()
+        box = (58.0, 98.0, 380.0, 202.0)  # the lattice is about 0.65 of the box
+        (region,) = ola._prefer_model_tables(page, PAGE_W, PAGE_H, [], words, [model_box(box)])
+        assert [row[-1] for row in norm(region.table_grid)] == ["Price", "4.10", "2.75", "1.90", "3.30"]
+        assert region.bbox[2] >= 340.0
+    finally:
+        pdf.close()
+
+
+def test_a_footer_below_a_lattice_stays_text_and_the_ruled_grid_is_kept() -> None:
+    pdf, page, _ = make_page(lambda c: (_rows_ruled_on_two_of_three_columns(c, footer=True), [])[1])
+    try:
+        box = (58.0, 98.0, 300.0 + 2.0, 220.0)
+        grid, own, _spans = ola._reextract_table(page, box, PAGE_W, PAGE_H)
+        assert own is not None and own[3] <= 202.0
+        assert norm(grid)[0] == ["Item", "Unit"] and not any("shipping" in c for r in norm(grid) for c in r)
+    finally:
+        pdf.close()
+
+
+def test_a_ruled_grid_in_the_fallback_ranking_is_scored_against_the_boxs_words() -> None:
+    from unittest.mock import MagicMock
+
+    words = [{"text": chr(97 + i), "x0": 10.0 * i, "x1": 10.0 * i + 5, "top": 10.0, "bottom": 20.0} for i in range(20)]
+    own = (0.0, 0.0, 118.0, 30.0)  # the ruled table holds the first 12 words: 0.6 of the box's
+    ruled_grid = [[w["text"]] for w in words[:12]]  # one column: never accepted with its own bbox
+    text_grid = [["".join(w["text"] for w in words[:9]), "".join(w["text"] for w in words[9:17])]]  # 0.85
+
+    def read(sub: object, settings: dict | None = None, target: object = None, info: dict | None = None) -> object:
+        if target is not None:
+            assert info is not None
+            info["bbox"] = own
+            return ruled_grid, None
+        if settings and settings.get("horizontal_strategy") == "lines":
+            return [text_grid[0], ["x", "y"]], None
+        return None, None
+
+    page = MagicMock()
+    page.within_bbox.return_value.extract_words.return_value = words
+    with patch.object(ola, "_snap_to_border", side_effect=lambda p, b: b), \
+            patch.object(ola, "_extract_table_and_spans", side_effect=read):
+        grid, bbox, _ = ola._reextract_table(page, (0.0, 0.0, 300.0, 30.0), PAGE_W, PAGE_H)
+    assert bbox is None
+    assert grid is not None and len(grid[0]) == 2  # 0.85 of the box's words beats 0.6
 
 def test_a_new_record_forgets_the_columns_of_the_record_before() -> None:
     cols = [(0.0, 60.0), (60.0, 110.0), (110.0, 300.0)]
@@ -1801,6 +1885,26 @@ def test_padding_never_brings_two_ruled_tables_within_the_merge_distance(gap: fl
     assert max(rb[1] - ra[3], rb[0] - ra[2]) > ola._PROXIMITY_MERGE_GAP
     regions = [LayoutRegion(type=LayoutRegionType.TABLE, bbox=r, text="t", table_grid=[["a", "b"], ["c", "d"]]) for r in (ra, rb)]
     assert len(ola._resolve_overlaps(regions)) == 2
+
+
+def test_padding_measures_the_gap_from_the_neighbours_grid_not_its_model_box() -> None:
+    # grids 3.5 pt apart; each model box sits 1.5 pt inside its grid, so the model boxes are 6.5 pt apart
+    names, prose = ["alpha", "beta", "gamma"], ["one two three", "four five six", "seven eight"]
+
+    def draw(c: canvas.Canvas) -> list[Fixture]:
+        return [draw_ruled_table(c, x0, 100, col_w=(60.0, 120.0), names=names, prose=prose, wrap_chars=20)
+                for x0 in (40.0, 223.5)]
+
+    pdf, page, fx = make_page(draw)
+    try:
+        words = page.extract_words()
+        out = ola._prefer_model_tables(page, PAGE_W, PAGE_H, [], words, [model_box(f.bbox, 1.5) for f in fx])
+        left, right = sorted(out, key=lambda r: r.bbox[0])
+        assert left.bbox[2] >= fx[0].bbox[2] and right.bbox[0] <= fx[1].bbox[0]  # the grids' rules stay inside
+        assert right.bbox[0] - left.bbox[2] > ola._PROXIMITY_MERGE_GAP
+        assert len(ola._resolve_overlaps(out)) == 2
+    finally:
+        pdf.close()
 
 
 def test_a_targeted_read_that_cannot_read_its_words_gives_no_grid() -> None:

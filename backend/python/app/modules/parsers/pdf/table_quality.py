@@ -87,14 +87,15 @@ def filled_set(line: Line, cuts: Sequence[float]) -> set[int]:
 def candidate_from_table(
     name: str, tier: int, t: Table,
     grid: list[list[str | None]] | None = None, row_of: Sequence[int] | None = None,
-    bbox: tuple[float, float, float, float] | None = None,
+    bbox: tuple[float, float, float, float] | None = None, cols: Sequence[int] | None = None,
 ) -> Cand:
     """A candidate from a pdfplumber table; the text is whole words by centre, as the legacy path reads it.
 
     ``grid`` (with ``row_of``, the table row each of its rows came from) is the grid as published when it is not
     one row per table row: header lines taken out of row 0, a band split into records, trailing rows cut. The
     geometry stays the drawn rows that the grid keeps; a drawn row's cells hold the text of every grid row that
-    came from it. ``bbox`` is the published extent (default: the table's)."""
+    came from it. ``bbox`` is the published extent (default: the table's). ``cols`` are the grid columns the published
+    grid keeps (default: all); a drawn column left out (an empty one the grid trims) is not scored."""
     rows = list(t.rows)
     if grid is None:
         band, body = ola._table_grid_and_band(t)
@@ -103,6 +104,7 @@ def candidate_from_table(
     if row_of is None or len(row_of) != len(grid) or any(not 0 <= r < len(rows) for r in row_of):
         raise ValueError("row_of must name a table row for every grid row")
     kept = sorted(set(row_of))
+    keep_cols = set(cols) if cols is not None else None
     tops = [min(c[1] for c in r.cells if c is not None) for r in rows]
     bands = [
         (tops[i], tops[i + 1] if i + 1 < len(rows) else max(c[3] for c in rows[i].cells if c is not None))
@@ -117,10 +119,14 @@ def candidate_from_table(
         mine = [g for g, r in zip(grid, row_of) if r == i]
         cells.append([
             (c[0], c[2], "\n".join(str(g[j]) for g in mine if j < len(g) and g[j] is not None and str(g[j]).strip()))
-            for j, c in enumerate(rows[i].cells) if c is not None
+            for j, c in enumerate(rows[i].cells) if c is not None and (keep_cols is None or j in keep_cols)
         ])
     box = bbox if bbox is not None else tuple(float(v) for v in t.bbox)
-    return Cand(name, tier, bands, cells, max(1, len(xs) - 1), grid, box)  # type: ignore[arg-type]
+    if keep_cols is None:
+        return Cand(name, tier, bands, cells, max(1, len(xs) - 1), grid, box)  # type: ignore[arg-type]
+    order = sorted(keep_cols)
+    published = [[g[j] if j < len(g) else None for j in order] for g in grid]
+    return Cand(name, tier, bands, cells, max(1, len(order)), published, box)  # type: ignore[arg-type]
 
 
 def header_segments(line: Line, cuts: Sequence[float], body_lefts: dict[int, float]) -> list[tuple[float, list[Word]]]:
@@ -395,11 +401,19 @@ def defects(c: Cand, words: list[Word], hrules: Sequence[Rule], vrules: Sequence
         allcuts = sorted({x1 for row in c.cells for (_, x1, _) in row[:-1]})
         hch = [(a, b) for a, b in hch if not any(a - 1 <= x <= b + 1 for x in allcuts)]
         hl = statistics.median([ln["h"] for ln in lines]) if lines else 8.0
-        for (top, bot), row in list(zip(c.rows, c.cells))[1:]:
+        body = list(zip(c.rows, c.cells))[1:]
+        # a line on the edge of two body rows is in one of them (the lower, as a centre on a rule is), so one line
+        # never counts as two under-split rows
+        owner: dict[int, int] = {}
+        for i, ln in enumerate(lines):
+            near = [k for k, ((top, bot), _) in enumerate(body) if top - 1 <= ln["cy"] <= bot + 1]
+            if near:
+                owner[i] = next((k for k in near if body[k][0][0] <= ln["cy"] < body[k][0][1]), near[-1])
+        for k, (_, row) in enumerate(body):
             hit = False
             for (x0, x1, _) in row:
-                for ln in lines:
-                    if not top - 1 <= ln["cy"] <= bot + 1:
+                for i, ln in enumerate(lines):
+                    if owner.get(i) != k:
                         continue
                     ws = [w for w in ln["w"] if x0 - 0.5 <= cx(w) <= x1 + 0.5]
                     for a_, b_ in zip(ws, ws[1:]):

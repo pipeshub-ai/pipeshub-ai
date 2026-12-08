@@ -119,7 +119,7 @@ def repair_cuts(cuts: Sequence[float], body: list[Line], lo: float, hi: float) -
 
 def cell_rule_split(band: list[Line], a: float, b: float, hrules: Sequence[Rule], bounds: Sequence[tuple[float, float]]) -> list[list[Line]]:
     """A rule inside a band that spans one column's text from its left to its right end, with text of that column above
-    and below it, closes a cell of that column (separately ruled key cells beside one shared description): the band
+    it and on or below it (a line centred on a rule is in the band below), closes a cell of that column (separately ruled key cells beside one shared description): the band
     is cut there before the record rule runs."""
     cuts_y: list[float] = []
     for p, s0, s1 in hrules:
@@ -131,7 +131,7 @@ def cell_rule_split(band: list[Line], a: float, b: float, hrules: Sequence[Rule]
                 continue
             tx0 = min(float(w["x0"]) for w in cw)
             tx1 = max(float(w["x1"]) for w in cw)
-            if s0 <= tx0 + CELL_RULE_EDGE and s1 >= tx1 - CELL_RULE_EDGE and any(cy(w) < p for w in cw) and any(cy(w) > p for w in cw):
+            if s0 <= tx0 + CELL_RULE_EDGE and s1 >= tx1 - CELL_RULE_EDGE and any(cy(w) < p for w in cw) and any(cy(w) >= p for w in cw):
                 cuts_y.append(p)
                 break
     if not cuts_y:

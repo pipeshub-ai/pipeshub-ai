@@ -209,3 +209,25 @@ def test_one_body_gap_under_a_wide_header_channel_is_a_strong_defect() -> None:
     c, words = _header_channels_cand((88.0, 105.0))
     d = tq.defects(c, words, [], [], c.bbox)
     assert d["under_split"] == 1 and d["strong"]
+
+
+def _boundary_cand(body_tops: list[float]) -> tuple[tq.Cand, list[dict]]:
+    # header channel 50-63 is narrow; each body line's gap (40-55) lines up with it
+    words = [word("Alpha", 0.0, 0.0, 50.0), word("Beta", 63.0, 0.0, 27.0)]
+    for top in body_tops:
+        words += [word("aaa", 0.0, top, 40.0), word("bbb", 55.0, top, 20.0)]
+    rows = [(0.0, 10.0), (20.0, 40.0), (40.0, 60.0)]
+    cells = [[(0.0, 300.0, "x")] for _ in rows]
+    return tq.Cand("t", 2, rows, cells, 1, [["x"] for _ in rows], (0.0, 0.0, 300.0, 60.0)), words
+
+
+def test_a_body_line_on_the_edge_of_two_rows_counts_once_toward_under_split() -> None:
+    c, words = _boundary_cand([36.0])  # centre 40: on the edge of both body rows
+    d = tq.defects(c, words, [], [], c.bbox)
+    assert d["under_split"] == 1 and not d["strong"]
+
+
+def test_two_body_rows_with_a_gap_under_a_narrow_header_channel_are_a_strong_defect() -> None:
+    c, words = _boundary_cand([26.0, 46.0])
+    d = tq.defects(c, words, [], [], c.bbox)
+    assert d["under_split"] == 2 and d["strong"]

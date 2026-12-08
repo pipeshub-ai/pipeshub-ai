@@ -148,8 +148,10 @@ def test_a_group_label_over_two_columns_stays_whole_in_its_first_column(monkeypa
         assert len(ts) == 1
         g = ts[0].table_grid
         assert [len(r) for r in g] == [4] * len(g)
-        head = " ".join(g[0]) if len(g) == 4 else " ".join(g[0] + g[1])
-        assert "Group label over the two" in head
+        header = g[:-3]  # the label wraps onto one or two header rows above the three body rows
+        assert 1 <= len(header) <= 2
+        assert "Group label over the two" in " ".join(r[1] or "" for r in header), header
+        assert not any("Group" in (r[2] or "") or "label" in (r[2] or "") for r in header), header
     finally:
         pdf.close()
 
@@ -274,3 +276,17 @@ def test_a_line_centred_on_a_cell_rule_starts_the_band_below_it() -> None:
     bounds = [(0.0, 60.0), (60.0, 200.0)]
     parts = table_tiers.cell_rule_split(band, 120.0, 180.0, [(150.0, 0.0, 22.0)], bounds)
     assert [[ln["cy"] for ln in p] for p in parts] == [[130.0], [150.0, 170.0]]
+
+
+def test_a_key_centred_on_a_cell_rule_with_no_key_below_it_still_splits_the_band() -> None:
+    from app.modules.parsers.pdf import table_tiers
+    from app.modules.parsers.pdf.table_rows import band_lines
+
+    def w(text: str, x0: float, x1: float, top: float) -> dict:
+        return {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 8.0}
+
+    # the second key is centred on the rule at y=150 and no key lies strictly below it
+    band = band_lines([w("K1", 2, 20, 126), w("first", 100, 130, 126), w("K2", 2, 20, 146)])
+    bounds = [(0.0, 60.0), (60.0, 200.0)]
+    parts = table_tiers.cell_rule_split(band, 120.0, 180.0, [(150.0, 0.0, 22.0)], bounds)
+    assert [[ln["cy"] for ln in p] for p in parts] == [[130.0], [150.0]]

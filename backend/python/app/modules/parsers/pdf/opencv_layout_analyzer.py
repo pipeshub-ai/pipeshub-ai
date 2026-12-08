@@ -2779,6 +2779,18 @@ _ALIGNED_MAX_LINE_GAP = 2.5
 _ALIGNED_SETTINGS = {"vertical_strategy": "text", "horizontal_strategy": "text"}
 
 
+def _line_segments(ln: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The words of one line, split at every gap wider than ``_ALIGNED_GAP_CHAR_HEIGHTS`` character heights."""
+    ln = sorted(ln, key=lambda w: float(w["x0"]))
+    h = sorted(float(w["bottom"]) - float(w["top"]) for w in ln)[len(ln) // 2]
+    segs = [[ln[0]]]
+    for a, b in zip(ln, ln[1:]):
+        if float(b["x0"]) - float(a["x1"]) > _ALIGNED_GAP_CHAR_HEIGHTS * h:
+            segs.append([])
+        segs[-1].append(b)
+    return segs
+
+
 def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
     """Yield word lists of line runs that read as an unruled table."""
     bands: list[list[dict[str, Any]]] = []
@@ -2788,20 +2800,10 @@ def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]
         else:
             bands.append([w])
 
-    def _segments(ln: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-        ln = sorted(ln, key=lambda w: float(w["x0"]))
-        h = sorted(float(w["bottom"]) - float(w["top"]) for w in ln)[len(ln) // 2]
-        segs = [[ln[0]]]
-        for a, b in zip(ln, ln[1:]):
-            if float(b["x0"]) - float(a["x1"]) > _ALIGNED_GAP_CHAR_HEIGHTS * h:
-                segs.append([])
-            segs[-1].append(b)
-        return segs
-
     def _is_table(lines: list[list[dict[str, Any]]]) -> bool:
         if len(lines) < _ALIGNED_MIN_LINES:
             return False
-        segs = [_segments(ln) for ln in lines]
+        segs = [_line_segments(ln) for ln in lines]
         if sum(len(s) > 1 for s in segs) < _ALIGNED_MIN_SPLIT_SHARE * len(lines):
             return False
         def _edges(x_of: Callable[[dict[str, Any]], float]) -> int:
@@ -2830,9 +2832,9 @@ def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]
     def _flush() -> Iterator[list[dict[str, Any]]]:
         # Prose lines above or below the table join its block; trim them.
         lines = list(block)
-        while lines and len(_segments(lines[0])) < 2:
+        while lines and len(_line_segments(lines[0])) < 2:
             lines.pop(0)
-        while lines and len(_segments(lines[-1])) < 2:
+        while lines and len(_line_segments(lines[-1])) < 2:
             lines.pop()
         if _is_table(lines):
             yield [w for ln in lines for w in ln]
@@ -2849,6 +2851,40 @@ def _aligned_blocks(words: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]
         yield from _flush()
 
 
+def _aligned_candidates(words: list[dict[str, Any]], gutter_x: float | None) -> list[list[dict[str, Any]]]:
+    """Word lists that read as unruled tables. On a two-column page each column is searched alone, so two body columns
+    never read as one table; a block that crosses the gutter is kept whole only when it reads as a table on both sides,
+    because split at the gutter a three-column table leaves two sides too narrow to be tables."""
+    if gutter_x is None:
+        return list(_aligned_blocks(words))
+    left = [w for w in words if (float(w["x0"]) + float(w["x1"])) / 2 < gutter_x]
+    right = [w for w in words if (float(w["x0"]) + float(w["x1"])) / 2 >= gutter_x]
+    spanning = [b for b in _aligned_blocks(words) if _table_on_both_sides(b, gutter_x)]
+    taken = {id(w) for b in spanning for w in b}
+    local = [b for side in (left, right) for b in _aligned_blocks(side) if not any(id(w) in taken for w in b)]
+    return spanning + local
+
+
+def _table_on_both_sides(block: list[dict[str, Any]], gutter_x: float) -> bool:
+    """Most of the block's lines hold words on both sides of the gutter, and on each side the line pieces are table
+    cells (at most ``_ALIGNED_MAX_SEG_WORDS`` words each), not lines of prose."""
+    lines: list[list[dict[str, Any]]] = []
+    for w in sorted(block, key=lambda w: (float(w["top"]), float(w["x0"]))):
+        if lines and abs(float(lines[-1][0]["top"]) - float(w["top"])) < 3.0:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    for on_side in (lambda c: c < gutter_x, lambda c: c >= gutter_x):
+        pieces = [[w for w in ln if on_side((float(w["x0"]) + float(w["x1"])) / 2)] for ln in lines]
+        pieces = [p for p in pieces if p]
+        if len(pieces) < max(_ALIGNED_MIN_LINES, _ALIGNED_MIN_SPLIT_SHARE * len(lines)):
+            return False
+        sizes = sorted(len(s) for p in pieces for s in _line_segments(p))
+        if sizes[len(sizes) // 2] > _ALIGNED_MAX_SEG_WORDS:
+            return False
+    return True
+
+
 def _detect_aligned_tables(
     page: "Page",
     page_w: float,
@@ -2862,38 +2898,37 @@ def _detect_aligned_tables(
         if str(w.get("fontname", "")) != "_synthetic_bullet"
         and not any(_word_center_in_bbox(w, r.bbox) for r in existing)
     ]
-    if gutter_x is not None:
-        # Two body columns would otherwise read as a two-column table.
-        sides = [
-            [w for w in free if (float(w["x0"]) + float(w["x1"])) / 2 < gutter_x],
-            [w for w in free if (float(w["x0"]) + float(w["x1"])) / 2 >= gutter_x],
-        ]
-    else:
-        sides = [free]
     image_bboxes = [r.bbox for r in existing if r.type == LayoutRegionType.IMAGE]
+    taken = [r.bbox for r in existing]
+
+    def free_char(obj: dict[str, Any]) -> bool:
+        # a candidate's bbox can enclose a region whose words were left out: its characters stay out of the grid too
+        return obj.get("object_type") != "char" or not any(_word_center_in_bbox(obj, b) for b in taken)
+
     out: list[LayoutRegion] = []
-    for side in sides:
-        for words in _aligned_blocks(side):
-            bbox = (
-                min(float(w["x0"]) for w in words), min(float(w["top"]) for w in words),
-                max(float(w["x1"]) for w in words), max(float(w["bottom"]) for w in words),
-            )
-            try:
-                sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
-                grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
-            except Exception:
-                continue
-            clean, spans = _trim_with_spans(grid, spans)
-            if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
-                continue
-            if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
-                continue
-            if not _is_plausible_table(bbox, clean, page_w, page_h, image_bboxes):
-                continue
-            out.append(LayoutRegion(
-                type=LayoutRegionType.TABLE, bbox=bbox,
-                text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
-            ))
+    for words in _aligned_candidates(free, gutter_x):
+        bbox = (
+            min(float(w["x0"]) for w in words), min(float(w["top"]) for w in words),
+            max(float(w["x1"]) for w in words), max(float(w["bottom"]) for w in words),
+        )
+        try:
+            sub = page.within_bbox(_clamp_bbox(bbox, page_w, page_h))
+            if any(b[0] < bbox[2] and b[2] > bbox[0] and b[1] < bbox[3] and b[3] > bbox[1] for b in taken):
+                sub = sub.filter(free_char)
+            grid, spans = _extract_table_and_spans(sub, _ALIGNED_SETTINGS)
+        except Exception:
+            continue
+        clean, spans = _trim_with_spans(grid, spans)
+        if not clean or len(clean) < _ALIGNED_MIN_LINES or len(clean[0]) < 2:
+            continue
+        if _grid_char_coverage(clean, words) < _GRID_MIN_WORD_COVERAGE:
+            continue
+        if not _is_plausible_table(bbox, clean, page_w, page_h, image_bboxes):
+            continue
+        out.append(LayoutRegion(
+            type=LayoutRegionType.TABLE, bbox=bbox,
+            text=_grid_to_text(clean), table_grid=clean, table_row_spans=spans,
+        ))
     return out
 
 
@@ -3029,13 +3064,15 @@ def _region_bbox(
 
     The region is re-extracted later from this box, and the grid's own outer rules
     (which stick out half their thickness) must fall inside it, so it is padded by
-    the rule tolerance. Toward a neighbouring box the padding takes at most a third
+    the rule tolerance. Toward a neighbouring table the padding takes at most a third
     of the distance beyond the proximity merge gap: when both sides pad, the two
     regions are still farther apart than that gap, so two tables the merge would
-    keep apart unpadded stay apart."""
+    keep apart unpadded stay apart. ``others`` are the neighbours' unpadded published
+    extents (``_unpadded_region_bbox``), not their model boxes: a model box inside its
+    grid would overstate the distance."""
     if own is None:
         return box
-    x0, y0, x1, y1 = own[0], min(own[1], box[1]), own[2], own[3]
+    x0, y0, x1, y1 = _unpadded_region_bbox(own, box)
     pad = [_RULE_TOLERANCE, 0.0, _RULE_TOLERANCE, _RULE_TOLERANCE]  # left, top, right, bottom (top reaches the box)
 
     def room(d: float) -> float:
@@ -3051,6 +3088,15 @@ def _region_bbox(
         if v_overlap and oy0 >= y1:
             pad[3] = min(pad[3], room(oy0 - y1))
     return (x0 - pad[0], y0 - pad[1], x1 + pad[2], y1 + pad[3])
+
+
+def _unpadded_region_bbox(
+    own: tuple[float, float, float, float] | None, box: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """``_region_bbox`` before its padding: the grid's own bbox reaching up to the box's top, or the box."""
+    if own is None:
+        return box
+    return own[0], min(own[1], box[1]), own[2], own[3]
 
 
 def _may_hold_record_lines(grid: list[list[Optional[str]]]) -> bool:
@@ -3115,10 +3161,8 @@ def _prefer_model_tables(
         if sum(1 for o in boxes if o is not b and _overlap_ratio(o[0], b[0]) >= 0.9) < 2
     ]
     model: list[LayoutRegion] = []
-    pixel_boxes = [
-        _clamp_bbox((fx0 * page_w, fy0 * page_h, fx1 * page_w, fy1 * page_h), page_w, page_h)
-        for (fx0, fy0, fx1, fy1), _score in boxes
-    ]
+    # A re-extracted ruled grid is padded once every region's extent is known (``_region_bbox``).
+    own_of: dict[int, tuple[tuple[float, float, float, float], tuple[float, float, float, float]]] = {}
     for (fx0, fy0, fx1, fy1), _score in boxes:
         bbox = _clamp_bbox((fx0 * page_w, fy0 * page_h, fx1 * page_w, fy1 * page_h), page_w, page_h)
         if not _valid_bbox(bbox) or any(_boxes_overlap(bbox, m.bbox) for m in model):
@@ -3145,10 +3189,19 @@ def _prefer_model_tables(
             own_bbox = None
         if not grid or len(grid) < 2 or max(len(r) for r in grid) < 2:
             continue
-        model.append(LayoutRegion(
-            type=LayoutRegionType.TABLE, bbox=_region_bbox(own_bbox, bbox, [b for b in pixel_boxes if b != bbox]), text=_grid_to_text(grid), table_grid=grid,
-            table_row_spans=spans,
-        ))
+        region = LayoutRegion(
+            type=LayoutRegionType.TABLE, bbox=_unpadded_region_bbox(own_bbox, bbox), text=_grid_to_text(grid),
+            table_grid=grid, table_row_spans=spans,
+        )
+        if own_bbox is not None:
+            own_of[id(region)] = (own_bbox, bbox)
+        model.append(region)
+    extents = [m.bbox for m in model]
+    beside = [r.bbox for r in rule_tables if not any(_boxes_overlap(r.bbox, e) for e in extents)]
+    for i, m in enumerate(model):
+        if id(m) in own_of:
+            own, box = own_of[id(m)]
+            m.bbox = _region_bbox(own, box, extents[:i] + extents[i + 1:] + beside)
     kept = [r for r in rule_tables if not any(_boxes_overlap(r.bbox, m.bbox) for m in model)]
     return kept + model
 
@@ -3167,6 +3220,7 @@ def _apply_table_evidence(
     ruled-table decisions and returns ``legacy``; evidence applies them (see ``table_reconcile``).
     Returns the regions and the model boxes found not to be tables."""
     from app.modules.parsers.pdf import table_reconcile
+    from app.utils.error_class import log_failure
 
     mode = table_reconcile.table_extraction_mode()
     if mode == "shadow":
@@ -3185,8 +3239,9 @@ def _apply_table_evidence(
             kept.append(b)
     try:
         decisions = table_reconcile.reconcile(page, all_words, kept, legacy)
-    except Exception:  # the evidence path never loses the legacy tables
-        logger.warning("Table evidence failed; keeping the legacy tables", exc_info=True)
+    except Exception as e:  # the evidence path never loses the legacy tables
+        # a parser error can quote the page's text
+        log_failure(logger, "table_evidence.failed", e, level=logging.WARNING, include_error_text=False)
         return legacy, []
     if mode == "shadow":
         logger.info(
@@ -3845,6 +3900,7 @@ def _extract_table_and_spans(
     own = tuple(float(v) for v in largest.bbox)
     if info is not None:
         info["bbox"] = own
+        info["table"] = largest
     # The table is published with its own extent reaching up to the target's top (``_region_bbox``): its cells hold
     # every word of that extent, edge cells outside the target included, and nothing below or beside it.
     row_of: list[int] = []
@@ -4125,15 +4181,33 @@ def _reextract_table(
                 ref = bbox_words
         else:
             ref = bbox_words
-        coverage = _grid_char_coverage(clean, ref)
-        keeps_words = coverage >= _GRID_MIN_WORD_COVERAGE
-        if ruled and keeps_words and max(len(r) for r in clean) >= 2:
+        if (ruled and _grid_char_coverage(clean, ref) >= _GRID_MIN_WORD_COVERAGE and max(len(r) for r in clean) >= 2
+                and not _lattice_misses_columns(info.get("table"), target, ruled_sub)):
             return clean, info.get("bbox"), spans
+        # Every grid that enters the ranking is scored against the same words: the box's.
+        coverage = _grid_char_coverage(clean, bbox_words)
+        keeps_words = coverage >= _GRID_MIN_WORD_COVERAGE
         key = (keeps_words, float(len(clean[0])) if keeps_words else coverage)
         if key > best_key:
             best_key = key
             best, best_spans = clean, spans
     return best, None, best_spans
+
+
+def _lattice_misses_columns(
+    table: "Table | None", target: tuple[float, float, float, float], region: "Page | None",
+) -> bool:
+    """The ruled table rules only some of the box's columns: words beside it in the box sit on its rows' text lines
+    and align as a column (``table_reconcile.is_sub_area``, the evidence path's test). Words below or above it, a
+    footer or a caption, do not count."""
+    if table is None or region is None:
+        return False
+    from app.modules.parsers.pdf import table_reconcile
+
+    try:
+        return table_reconcile.is_sub_area(table, target, region.extract_words())
+    except Exception:
+        return False
 
 
 def _detect_borderless_tables(
