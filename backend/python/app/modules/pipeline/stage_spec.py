@@ -1,12 +1,13 @@
 """A stage added to the pipeline from outside the built-in set (``edition_services.extra_pipeline_stages``).
 
-The runtime registers each spec's stage after the built-in ones, builds the stage's IO with its ``io_factory``,
-runs at most ``concurrency_limit`` of its jobs at once per consumer, and asks ``enabled_for(org_id)`` before it
-claims, skips, publishes or runs a job of the stage for an org. A stage turned off for an org admits no new job
-and publishes nothing for it. A job admitted before the turn-off may still finish and write its state, and a state
-left from before the turn-off keeps its status: after a turn-on a finished state is not run again (the stages after
-it run), and an unfinished one is taken up by the sweep, which only restamps it, so it never holds newer jobs out
-of a pass.
+The runtime registers each spec's stage after the built-in ones, builds the stage's IO with its ``io_factory``, runs
+at most ``concurrency_limit`` of its jobs at once per consumer, and asks ``enabled_for(org_id)`` before it claims,
+skips, publishes or runs a job of the stage for an org. A stage turned off for an org admits no new job and
+publishes nothing for it once the turn-off is seen: a job published in the moment between that check and the
+turn-off is dropped by the worker unread, and its state is left for the sweep. A job admitted before the turn-off
+may still finish and write its state, and a state left from before the turn-off keeps its status: after a turn-on a
+finished state is not run again (the stages after it run), and an unfinished one is taken up by the sweep, which
+only restamps it, so it never holds newer jobs out of a pass.
 """
 
 from __future__ import annotations

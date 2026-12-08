@@ -14520,8 +14520,11 @@ components:
         its text: the stored reply, and what the model reads, is rebuilt from
         the ids that checked, each picked option written by its number
         (`Option 2`), so words the client sent about an option are not kept.
-        When the ids do not check there, the reply says only that a choice was
-        made.
+        `__no_preference__` is written as `[No preference]`. Typed words with
+        `__something_else__` are not kept there, so a question answered only
+        that way, and an option whose record the reader cannot open, says only
+        that a choice was made. When the ids do not check there, the reply says
+        only that a choice was made.
       items:
         type: object
         required: [questionUuid, optionIds]
