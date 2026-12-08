@@ -175,6 +175,13 @@ PATH="$TMP_ROOT/own-group:$PATH"
     check "$desc: the refusal names MODEL_SERVER_GID" "$out" "MODEL_SERVER_GID"
     [[ ! -e "$dir/secrets/api-key" && ! -e "$dir/.env" ]] && pass "$desc: nothing is written" || fail "$desc: nothing is written"
   done
+  # The group is found and only this user is in it, but the accounts cannot be listed: refused, as unchecked.
+  dir="$(copy group-no-passwd)"; mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ncase "$1" in group) echo "mine:x:$2:" ;; *) exit 2 ;; esac\n' >"$dir/bin/getent"; chmod +x "$dir/bin/getent"
+  out="$(PATH="$dir/bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
+    && fail "a group whose accounts cannot be listed is refused" \
+    || check "a group whose accounts cannot be listed is refused" "$out" "Re-run with sudo"
+  [[ ! -e "$dir/secrets/api-key" ]] && pass "and no key is written" || fail "and no key is written"
   dir="$(copy group-not-mine)"
   out="$(MODEL_SERVER_GID=4242 bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --print-env-only 2>&1)" \
     && fail "a MODEL_SERVER_GID this user is not in is refused" || check "a MODEL_SERVER_GID this user is not in is refused" "$out" "MODEL_SERVER_GID"

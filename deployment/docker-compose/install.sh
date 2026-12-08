@@ -822,13 +822,14 @@ sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for
 # primary group), and it is no common group. A group that cannot be looked up counts as shared.
 # shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
 group_is_only_mine() {
-  local gid="$1" me line m
+  local gid="$1" me line m accounts
   me="$(id -un)" || return 1
   [[ " $(id -G) " == *" ${gid} "* ]] || return 1
   line="$(getent group "$gid" 2>/dev/null)" || return 1
   case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
   for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
-  getent passwd 2>/dev/null | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  accounts="$(getent passwd 2>/dev/null)" || return 1
+  printf '%s\n' "$accounts" | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
   return 0
 }
 

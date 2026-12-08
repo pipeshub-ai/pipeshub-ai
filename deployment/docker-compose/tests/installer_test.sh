@@ -3053,6 +3053,14 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   mkdir -p "$work/bin"; printf '#!/bin/sh\nexit 2\n' >"$work/bin/getent"; chmod +x "$work/bin/getent"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
     && fail "a group that cannot be checked is refused" || check "a group that cannot be checked is refused" "$out" "Re-run with sudo"
+  # The group is found and only this user is in it, but the accounts cannot be listed: whose primary group it is
+  # cannot be checked, so it is refused too.
+  mkdir -p "$work/no-passwd"; printf '#!/bin/sh\ncase "$1" in group) echo "mine:x:$2:" ;; *) exit 2 ;; esac\n' >"$work/no-passwd/getent"
+  chmod +x "$work/no-passwd/getent"
+  out="$(cd "$work" && PATH="$work/no-passwd:$PATH" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a group whose accounts cannot be listed is refused" \
+    || check "a group whose accounts cannot be listed is refused" "$out" "Re-run with sudo"
+  [[ ! -e "$work/local-ai/api-key" ]] && pass "and no key is written" || fail "and no key is written"
   rm -rf "$work/local-ai" "$work/bin"; printf "$base_env" >"$work/.env"
   group_shim "$work" "$(id -un)" "$(id -un)"
   (cd "$work" && PATH="$work/bin:$PATH" LOCAL_LLM_GID="$(id -g)" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
