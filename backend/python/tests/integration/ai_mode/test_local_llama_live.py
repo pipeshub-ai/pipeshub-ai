@@ -34,7 +34,8 @@ from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
 from tests.support.ai_mode_world import ModeConfig
 
-pytestmark = [pytest.mark.slow, pytest.mark.timeout(1800)]
+# network: the server may be on another machine of the private network, which the unit network guard refuses.
+pytestmark = [pytest.mark.slow, pytest.mark.network, pytest.mark.timeout(1800)]
 
 STATIC = (
     "You are the workspace assistant. Answer only from the evidence in the user's message and cite it as [refN]. "

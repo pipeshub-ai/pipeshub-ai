@@ -8,6 +8,14 @@ from typing import Any
 AI_MODELS = "/services/aiModels"
 
 
+def without_deployment_secret(monkeypatch: Any) -> None:  # noqa: ANN401 - a pytest MonkeyPatch
+    """Remove the deployment's ``SECRET_KEY`` however it was given: by value or by file (``SECRET_KEY_FILE``)."""
+    from app.utils.encryption.secret_key_ring import FILE_SUFFIX, SECRET_KEY_ENV
+
+    monkeypatch.delenv(SECRET_KEY_ENV, raising=False)
+    monkeypatch.delenv(f"{SECRET_KEY_ENV}{FILE_SUFFIX}", raising=False)
+
+
 class ModeConfig:
     def __init__(self, mode: str | None = None, ai_models: dict[str, Any] | None = None) -> None:
         self.values: dict[str, Any] = {AI_MODELS: dict(ai_models or {})}

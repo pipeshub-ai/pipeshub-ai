@@ -15,6 +15,7 @@ from app.services.model_identity.call_context import ModelCallContext, bind_call
 from app.services.model_identity.principal import service_principal, user_principal
 from app.services.model_identity.workload import Workload
 from harness_core.kernel.core.usage_source import llm_usage_source
+from tests.support.ai_mode_world import without_deployment_secret
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +78,7 @@ def test_side_calls_and_service_calls_get_random_salts() -> None:
 
 
 def test_no_secret_means_no_stable_salt(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SECRET_KEY", raising=False)
+    without_deployment_secret(monkeypatch)
     monkeypatch.delenv("SECRET_KEY_FILE", raising=False)
     cache_params.reset_for_tests()
     with bind_call_context(_chat()), pytest.raises(cache_params.SaltSecretMissing):
