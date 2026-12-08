@@ -15,10 +15,8 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING, overload
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
+from collections.abc import Mapping  # noqa: TC003
+from typing import overload
 
 
 def hf_hub_offline(environ: Mapping[str, str] = os.environ) -> bool:
