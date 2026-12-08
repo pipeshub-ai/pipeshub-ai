@@ -11,7 +11,7 @@ denying what the walk admits is a gap the reader must not have either. The conne
 has passed, so a difference the copy cannot remove does not flap. A sample or a verify that fails changes nothing: it never promotes, and never reads more than before.
 
 The query service reads kg with a role that cannot write it: its demotion is a notice (``pg_notify``, which any role may send; it can only ask for the safe direction) that the worker turns
-into the demotion.
+into the demotion. A process that refuses writes (the Knowledge Hub read service) asks the same way: that request is the one write it is allowed (``allowed_write``).
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.core.db import notify
+from app.core.db import allowed_write, notify
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import (
@@ -189,7 +189,8 @@ async def _ask(db: KernelDB, org: str, app: str, *, force: bool = False) -> None
         await notify(tx, CHANNEL, json.dumps([org, app]))
         await tx.execute("/* pipeshub:kg.demote_mark */ INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, $2, ARRAY[$3]::text[])", org, app, MARKER)
     try:
-        with bind(drainer._ctx(org)):
+        # the one write a read-only process (``refuse_writes``) makes, so that the difference it saw reaches the worker
+        with bind(drainer._ctx(org)), allowed_write("kg.demote_request"):
             await db.run(go, write=True)
     except Exception:
         _ASKED.pop((org, app), None)                        # nothing was asked: the next detection asks at once

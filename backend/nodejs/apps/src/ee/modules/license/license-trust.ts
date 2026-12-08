@@ -5,9 +5,13 @@
 
 /**
  * PipesHub's license signing public keys, as PEM blocks. A build with a key
- * here trusts only these, so a license can only come from PipesHub. The image
- * build writes its key here, matching this line's exact text. A run from
- * source, with no key here, reads PIPESHUB_LICENSE_PUBLIC_KEY.
+ * here trusts only these, so a license can only come from PipesHub. Image
+ * builds write them here with docker/pin-license-keys.js, from the build
+ * argument PIPESHUB_LICENSE_PUBLIC_KEYS (the release workflow passes the
+ * repository variable of that name); it rewrites this line and the one below
+ * by their exact text. A release without the variable fails once
+ * LICENSE_ENFORCED is on; until then it keeps these lines and warns. A build
+ * with no key here reads PIPESHUB_LICENSE_PUBLIC_KEY.
  */
 export const BUILT_IN_LICENSE_PUBLIC_KEYS: readonly string[] = [];
 

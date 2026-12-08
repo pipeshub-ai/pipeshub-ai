@@ -1420,7 +1420,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_authenticated_request):
             result = await authenticate_requests(mock_request, mock_call_next)
 
         mock_call_next.assert_awaited_once_with(mock_authenticated_request)
@@ -1442,8 +1442,8 @@ class TestAuthenticateRequestsMiddleware:
 
         refusal = HTTPException(status_code=401, detail="Unauthorized")
         with (
-            patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
-            patch("app.connectors_main.mark_request_failure") as hand_over,
+            patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=refusal),
+            patch("app.api.middlewares.service_auth.mark_request_failure") as hand_over,
         ):
             result = await authenticate_requests(mock_request, mock_call_next)
 
@@ -1465,7 +1465,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=RuntimeError("unexpected")):
             with pytest.raises(RuntimeError, match="unexpected"):
                 await authenticate_requests(mock_request, mock_call_next)
 
@@ -1484,7 +1484,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=mock_request) as mock_auth:
             await authenticate_requests(mock_request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(mock_request)
@@ -1498,7 +1498,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_awaited_once_with(request)
@@ -1511,7 +1511,7 @@ class TestAuthenticateRequestsMiddleware:
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
         app.container = MagicMock()
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock) as mock_auth:
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock) as mock_auth:
             await authenticate_requests(request, mock_call_next)
 
         mock_auth.assert_not_awaited()
@@ -1527,7 +1527,7 @@ class TestAuthenticateRequestsMiddleware:
         app.container = MagicMock()
         app.container.logger.return_value = mock_logger
 
-        with patch("app.connectors_main.authMiddleware", new_callable=AsyncMock, return_value=request):
+        with patch("app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, return_value=request):
             with pytest.raises(asyncio.CancelledError):
                 await authenticate_requests(request, mock_call_next)
 
@@ -1589,7 +1589,7 @@ class TestAuthenticateRequestsThroughStarlette:
         container = MagicMock()
         container.logger.return_value = logging.getLogger(self.LOGGER_NAME)
         with patch.object(cm.app, "container", container, create=True), patch(
-            "app.connectors_main.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
+            "app.api.middlewares.service_auth.authMiddleware", new_callable=AsyncMock, side_effect=lambda request: request
         ) as auth:
             with TestClient(mini, raise_server_exceptions=True) as test_client:
                 yield test_client, auth, routes_run
