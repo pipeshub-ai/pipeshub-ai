@@ -178,9 +178,10 @@ async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
     """``check_world`` as the product runs a request: under the world's own org."""
     with bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t")):
         try:
-            found = await check_world(layer, world, scenario, browse_apps=True)
-            for viewer in world.users():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
-                keys = [key_for(r, descending=False) for r in (await listing(layer, world, viewer)).rows]
+            listed: dict[str, list[dict[str, Any]]] = {}
+            found = await check_world(layer, world, scenario, browse_apps=True, listed=listed)
+            for viewer, rows in listed.items():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
+                keys = [key_for(r, descending=False) for r in rows]
                 if keys != sorted(keys):
                     found.append(KhFinding(scenario, viewer, "order", f"rows out of the merge's order: {[k.value for k in keys][:8]}"))
             return found
