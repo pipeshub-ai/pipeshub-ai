@@ -283,7 +283,11 @@ class _Engine:
         self._lifted = False  # the last cut was a throttle and its threshold has been lifted: the pool may probe back
         self._last_cut_at = -1e9
         self._now = -1e9
-        self._last_throttle_at = -1e9
+        # Where the throttle-free stretch began (the first tick this pool is seen, or its last throttle), and where the current
+        # limit began to hold (the same, or a change of the applied limit). None: no tick yet.
+        self._clean_since: float | None = None
+        self._held_since: float | None = None
+        self._held_limit = 0
         self._good = (
             0  # the highest limit the provider carried through a throttle-free window
         )
@@ -321,10 +325,10 @@ class _Engine:
     def step(self, signals: PoolSignals) -> Decision:
         self._grew = False
         self._now = signals.now
-        self._note_clean_window(signals)
         if signals.registry_limit is not None:
             registry = max(self._floor, min(self._ceiling, signals.registry_limit))
             self._limit = registry
+        self._note_clean_window(signals)
         self._before = self._limit
         self._ingest_leads(signals)
         defer = self._law(signals)
@@ -349,20 +353,31 @@ class _Engine:
             self._reason = reason
 
     def _note_clean_window(self, s: PoolSignals) -> None:
-        """A throttle-free stretch clears the growth threshold and makes the current limit one the provider carries."""
+        """A throttle-free stretch clears the growth threshold, and a limit that has itself held through a whole stretch is one the
+        provider carries.
+
+        Both are counted from the first tick this pool is seen. A throttle restarts both; a change of the applied limit restarts the
+        second, so a limit is credited only after it has run a whole window, while a pool growing back one record at a time still
+        reaches the end of the first."""
+        if self._clean_since is None or self._held_since is None:
+            self._clean_since = self._held_since = s.now
+            self._held_limit = self._limit
+        elif self._limit != self._held_limit:
+            self._held_since, self._held_limit = s.now, self._limit
         if s.throttles:
-            if s.now - self._last_throttle_at >= CLEAN_WINDOW_SECONDS and self._good:
+            if s.now - self._clean_since >= CLEAN_WINDOW_SECONDS and self._good:
                 # a new event hit the pool while it probed: that limit is as high as it should aim again
                 self._good = min(self._good, self._limit)
-            self._last_throttle_at = s.now
-        elif s.now - self._last_throttle_at >= CLEAN_WINDOW_SECONDS:
+            self._clean_since = self._held_since = s.now
+        elif s.now - self._clean_since >= CLEAN_WINDOW_SECONDS:
+            if s.now - self._held_since >= CLEAN_WINDOW_SECONDS:
+                self._good = max(self._good, self._limit)
             if self._threshold_from_throttle and self._probe_target() > self._limit:
                 # Back from a throttled stretch: the threshold that held regrowth to one record at a time now lets it
                 # back up to just under the highest limit the provider carried, and one record at a time past that.
                 self._threshold = self._probe_target()
                 self._threshold_from_throttle = False
                 self._lifted = True
-            self._good = max(self._good, self._limit)
 
     def _ingest_leads(self, s: PoolSignals) -> None:
         if s.new_leads:

@@ -885,6 +885,8 @@ def test_a_throttle_free_window_clears_the_threshold_and_probes_back_to_the_carr
     None
 ):
     c = make(initial=24, ceiling=24)
+    for quiet in range(-95, 100, 5):  # the pool runs 24 through a long clean stretch before the incident
+        c.step(sig(c, float(quiet), in_use=c.limit))
     t = _incident(
         c, 100, 400
     )  # a long incident walks the pool down, one cut per episode
@@ -1072,3 +1074,43 @@ def test_a_probe_skips_the_nothing_landed_hold_only_after_a_throttle() -> None:
     c, t = _pool_probing_back()
     c.step(sig(c, t, mem_raw=0.72))
     assert c.step(sig(c, t + 5, unlanded=c.limit)).reason != "grow"
+
+
+# ----- the throttle-free window is counted from the first tick the pool is seen, and from every change of its limit ----------
+
+
+def test_a_limit_is_not_credited_before_it_has_run_a_whole_window() -> None:
+    c = make(initial=24, ceiling=24, landed=False)
+    c.step(sig(c, 0.0, new_leads=(5.0,) * 24, keys=(AT_TARGET,)))  # the first tick: no throttle yet
+    assert c.step(sig(c, 5.0, throttles=1)).limit < 24  # a throttle five seconds later
+    for t in range(10, 200, 5):  # then a long clean stretch at the cut limit
+        c.step(sig(c, float(t), in_use=c.limit))
+    assert c.growth_threshold is not None and c.growth_threshold < 22, (
+        "the pool never ran 24 through a clean window, so it must not probe back towards it"
+    )
+
+
+def test_a_limit_that_held_a_whole_clean_window_is_credited_and_probed_back_to() -> None:
+    c = make(initial=24, ceiling=24, landed=False)
+    c.step(sig(c, 0.0, new_leads=(5.0,) * 24, keys=(AT_TARGET,)))
+    for t in range(5, 40, 5):  # 24 holds for more than 30 s with no throttle
+        c.step(sig(c, float(t), in_use=c.limit))
+    t = _incident(c, 40, 300)  # then an incident walks it down
+    while t < 600:
+        c.step(sig(c, float(t), in_use=c.limit))
+        t += 5
+    assert c.growth_threshold == 22 and c.limit >= 22
+
+
+def test_a_limit_that_has_run_only_part_of_a_window_is_not_credited() -> None:
+    c = make(initial=12, ceiling=24, landed=False)
+    hold = {"keys": (AT_TARGET,)}  # the key is at its target: the pool stays where it is
+    c.step(sig(c, 0.0, new_leads=(5.0,) * 12, **hold))
+    for t in range(5, 100, 5):  # 12 runs a long clean stretch: it is credited
+        c.step(sig(c, float(t), in_use=c.limit, **hold))
+    for t in range(100, 110, 5):  # the policy raises the pool to 24, which runs for ten seconds only
+        c.step(sig(c, float(t), in_use=24, registry_limit=24, **hold))
+    c.step(sig(c, 110.0, in_use=24, registry_limit=24, throttles=1, **hold))  # and then the provider throttles
+    for t in range(115, 400, 5):
+        c.step(sig(c, float(t), in_use=c.limit, **hold))
+    assert c.growth_threshold is not None and c.growth_threshold < 22, "24 never ran a whole window, so it is not a level to aim back at"

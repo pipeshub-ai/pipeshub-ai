@@ -36,6 +36,16 @@ MEM_SOFT, MEM_HARD = 0.70, 0.80
 K_DECAY, K_GATE = 0.98, 0.5
 
 
+def landed_ratio_signal(mem_above_idle: float, held: int, unlanded: int, ws: float, unlanded_held_gb: float) -> float:
+    """``observed_ratio`` over the records that have landed.
+
+    ``observed_ratio`` leaves the unlanded records out by taking them to hold their declared size already. They may hold less (or
+    nothing), so their actual memory is taken out of the numerator and their declared size put back, and what it divides is exactly
+    the memory of the landed records."""
+    declared_unlanded = unlanded * ws
+    return observed_ratio(mem_above_idle - unlanded_held_gb + declared_unlanded, held * ws, declared_unlanded)
+
+
 @dataclass
 class Rec:
     t_adm: float
@@ -49,6 +59,7 @@ class Rec:
     lead_end: float = 0.0
     leased: bool = False
     warm: bool = False  # one of the first records the pool admitted
+    t_permit: float = 0.0  # when the pool admitted it (its lease wait and its lead both come after)
 
 
 @dataclass
@@ -379,6 +390,7 @@ def run(w: World, seed: int, make, trace_every: float | None = None) -> dict:
                 rec_ = Rec(t, lead, k * sp.ws, tok)
                 rec_.prep_u = rr_.uniform(0.8, 1.2)
                 rec_.warm = ordinal[p] <= sp.l0
+                rec_.t_permit = t
                 recs[p].append(rec_)
         order = list(range(P))
         rng.shuffle(order)
@@ -394,10 +406,10 @@ def run(w: World, seed: int, make, trace_every: float | None = None) -> dict:
                     r.phase = "prep"
                     r.prep_end = t + w.prep * r.prep_u
                     r.embed_ready = r.prep_end
-                    leads[p].append(t - r.t_adm)
                 if r.phase == "prep" and t >= r.prep_end:
                     r.phase = "embed"
                     r.to_send = math.ceil(r.tokens / BATCH)
+                    leads[p].append(t - r.t_permit)  # admission to the first embedding batch: the lease wait, the lead and the prep
                 if r.phase == "embed":
                     cap = w.per_record_conc or WMAX
                     while r.to_send > 0 and pin[p] < W[p] and r.in_flight < cap:
@@ -612,14 +624,20 @@ def run(w: World, seed: int, make, trace_every: float | None = None) -> dict:
                     "lease_wait": lw,
                     "cooling": t < cooldown[p],
                     "blocked": int(sp.backlog and len(recs[p]) >= pool[p]),
-                    "k_obs": observed_ratio(
+                    "k_obs": landed_ratio_signal(
                         mem_now - sp.idle,
-                        len(recs[p]) * sp.ws,
-                        (len(recs[p]) - n_landed) * sp.ws,
+                        len(recs[p]),
+                        len(recs[p]) - n_landed,
+                        sp.ws,
+                        sum(
+                            r.mem_full * (1.0 if r.lead <= 0 else min(1.0, (t - r.t_adm) / r.lead))
+                            for r in recs[p]
+                            if r.leased and r.phase == "lead"
+                        ),
                     ),
                     "unlanded": len(recs[p]) - n_landed,
                     "warm_unlanded": sum(
-                        r.warm and r.phase in ("lease", "lead") for r in recs[p]
+                        r.warm and r.phase in ("lease", "lead", "prep") for r in recs[p]
                     ),
                     "k_hat": k_hat[p],
                     "adm_n": n_w[p],
