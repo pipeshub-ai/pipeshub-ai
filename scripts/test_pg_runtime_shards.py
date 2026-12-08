@@ -4,8 +4,11 @@ Run: python3 -m unittest discover -s scripts -p 'test_pg_runtime_shards.py'
 The collection check against the real suite runs in CI (the `shards` job): python3 scripts/pg_runtime_shards.py check --collect
 """
 
+import ast
 import contextlib
+import functools
 import io
+import itertools
 import json
 import os
 import random
@@ -16,6 +19,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 import yaml
 
@@ -443,6 +447,99 @@ class TimingsTest(unittest.TestCase):
             self.assertEqual(shards.load(path), {f"{G}/t.py::a[x/y]": 1.5})
 
 
+# --- the plan tests, found from the code (PlanCoverageTest) ---------------------------------------------------------------
+# A plan test is a test function that holds a string with EXPLAIN in it, or reaches one through a name it uses: a helper, a constant, a
+# fixture (of its own file or a conftest.py above it), a self.method, an imported test helper, a top-level product function that runs
+# EXPLAIN itself, or any function of PLAN_MODULES. shortcut: a gate whose EXPLAIN is reached only through a product class's method, or through
+# an import cycle (the inner module sees none of the outer one's names), is missed; follow those if such a gate is written.
+PLAN_MODULES = ("tests/support/plan_gate.py",)
+_EXPLAIN = re.compile(r"\bEXPLAIN\b")
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_IN_PROGRESS: set[Path] = set()
+
+
+def _module_file(base: Path, parts: list[str]) -> Path | None:
+    p = base.joinpath(*parts)
+    return next((f for f in (p.with_suffix(".py"), p / "__init__.py") if f.is_file()), None)
+
+
+def _runs_explain(node: ast.AST) -> bool:
+    """A string in node, docstrings aside, holds EXPLAIN."""
+    docs = {id(b[0].value) for w in ast.walk(node) if isinstance(b := getattr(w, "body", None), list) and b and isinstance(b[0], ast.Expr)}
+    return any(isinstance(w, ast.Constant) and isinstance(w.value, str) and id(w) not in docs and _EXPLAIN.search(w.value) for w in ast.walk(node))
+
+
+@functools.cache
+def plan_symbols(path: Path, python: Path = shards.PYTHON) -> frozenset[str]:
+    """The names of the module at `path` (functions, classes, constants; "Class::method") that run EXPLAIN or judge its plan."""
+    path = path.resolve()
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    if path.is_relative_to(python) and path.relative_to(python).as_posix() in PLAN_MODULES:
+        return frozenset(n.name for n in tree.body if isinstance(n, _FUNCTIONS))
+    if path.is_relative_to(python / "app"):
+        return frozenset(n.name for n in tree.body if isinstance(n, _FUNCTIONS) and _runs_explain(n))
+    if path in _IN_PROGRESS:
+        return frozenset()
+    _IN_PROGRESS.add(path)
+    try:
+        imports: dict[str, tuple[Path, str | None]] = {}  # name -> (module, the name in it; None when the name is the module)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom):
+                base = path.parent if n.level else python
+                for _ in range(max(n.level - 1, 0)):
+                    base = base.parent
+                parts = n.module.split(".") if n.module else []
+                for a in n.names:
+                    if sub := _module_file(base, [*parts, a.name]):
+                        imports[a.asname or a.name] = (sub, None)
+                    elif module := _module_file(base, parts):
+                        imports[a.asname or a.name] = (module, a.name)
+            elif isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.asname and (module := _module_file(python, a.name.split("."))):
+                        imports[a.asname] = (module, None)
+        fixtures = {f for here in path.parents if (c := here / "conftest.py").is_file() and c != path for f in plan_symbols(c, python)}
+        defs: dict[str, ast.AST] = {}
+        for n in tree.body:
+            if isinstance(n, (*_FUNCTIONS, ast.ClassDef)):
+                defs[n.name] = n
+                defs.update({f"{n.name}::{m.name}": m for m in getattr(n, "body", []) if isinstance(n, ast.ClassDef) and isinstance(m, _FUNCTIONS)})
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                defs.update({t.id: n for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)})
+        found = {k for k, n in defs.items() if not isinstance(n, ast.ClassDef) and _runs_explain(n)}
+
+        def reaches(key: str, node: ast.AST) -> bool:
+            if isinstance(node, ast.ClassDef):
+                return any(f.startswith(f"{key}::") for f in found)
+            cls = key.partition("::")[0] if "::" in key else None
+            for w in ast.walk(node):
+                name = w.arg if isinstance(w, ast.arg) else w.id if isinstance(w, ast.Name) else None
+                if name is not None and name != key:
+                    if name in found or (isinstance(w, ast.arg) and name in fixtures):
+                        return True
+                    if name in imports and imports[name][1] is not None and imports[name][1] in plan_symbols(imports[name][0], python):
+                        return True
+                if isinstance(w, ast.Attribute) and isinstance(w.value, ast.Name):
+                    owner = w.value.id
+                    if owner in imports and imports[owner][1] is None and w.attr in plan_symbols(imports[owner][0], python):
+                        return True
+                    if owner in ("self", "cls") and cls and f"{cls}::{w.attr}" in found:
+                        return True
+            return False
+
+        while new := {k for k, n in defs.items() if k not in found and reaches(k, n)}:
+            found |= new
+        return frozenset(found)
+    finally:
+        _IN_PROGRESS.discard(path)
+
+
+def is_plan_test(nodeid: str, python: Path = shards.PYTHON) -> bool:
+    """The case (a node id relative to `python`) is a plan test: its function, or its class's method, runs or judges an EXPLAIN."""
+    file, _, name = shards._function(nodeid).partition("::")
+    return (python / file).is_file() and name in plan_symbols(python / file, python)
+
+
 class WorkflowTest(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
@@ -505,6 +602,81 @@ class WorkflowTest(unittest.TestCase):
         paths = yaml.safe_load(WORKFLOW.read_text())[True]["pull_request"]["paths"]
         for p in ("scripts/pg_runtime_shards.py", "scripts/pg_runtime_shard_durations.json", "scripts/test_pg_runtime_shards.py"):
             self.assertIn(p, paths)
+
+
+class PlanCoverageTest(unittest.TestCase):
+    """Every plan test (an EXPLAIN-based gate: PostgreSQL 17 and 18 plan differently) runs on PostgreSQL 17 on a pull request (#7528)."""
+
+    FILES: ClassVar[dict[str, str]] = {
+        "helpers.py": 'SQL = "EXPLAIN (FORMAT JSON) SELECT 1"\n\ndef plan_of(con):\n    return con.fetch(SQL)\n\ndef rows(con):\n    return con.fetch("SELECT 1")\n',
+        "conftest.py": "import pytest\n\n@pytest.fixture\ndef planned():\n    return 'EXPLAIN SELECT 1'\n",
+        "test_a.py": (
+            "import pytest\nfrom .helpers import plan_of, rows\n\n"
+            "def test_direct():\n    q = 'EXPLAIN (ANALYZE) SELECT 1'\n\n"
+            "def test_helper():\n    plan_of(None)\n\n"
+            "def test_rows_only():\n    rows(None)\n\n"
+            "def test_docstring_only():\n    \"\"\"Not an EXPLAIN gate.\"\"\"\n\n"
+            "def test_fixture(planned):\n    pass\n\n"
+            "@pytest.mark.parametrize('p', [1, 2])\ndef test_param(p):\n    _inner()\n\n"
+            "def _inner():\n    return 'EXPLAIN SELECT 2'\n\n"
+            "class TestC:\n    def _plan(self):\n        return 'EXPLAIN SELECT 3'\n\n    def test_method(self):\n        self._plan()\n\n    def test_plain(self):\n        pass\n"
+        ),
+        "test_b.py": "from . import helpers\nfrom .test_a import _inner\n\ndef test_module_attr():\n    helpers.plan_of(None)\n\ndef test_imported():\n    _inner()\n\ndef test_none():\n    pass\n",
+    }
+    PLANS: ClassVar[list[str]] = ["test_a.py::test_direct", "test_a.py::test_helper", "test_a.py::test_fixture", "test_a.py::test_param[1]", "test_a.py::test_param[2]",
+             "test_a.py::TestC::test_method", "test_b.py::test_module_attr", "test_b.py::test_imported"]
+
+    def test_a_plan_test_is_found_directly_and_through_what_it_uses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "suite"
+            root.mkdir()
+            (root / "__init__.py").write_text("")
+            for name, body in self.FILES.items():
+                (root / name).write_text(body)
+            ids = [f"suite/{i}" for i in [*self.PLANS, "test_a.py::test_rows_only", "test_a.py::test_docstring_only", "test_a.py::TestC::test_plain", "test_b.py::test_none"]]
+            self.assertEqual(sorted(i for i in ids if is_plan_test(i, Path(tmp).resolve())), sorted(f"suite/{i}" for i in self.PLANS))
+
+    def test_the_known_plan_tests_are_found_in_the_real_suite(self) -> None:
+        """Anchors: if the finder stopped seeing these, it would stop seeing plan tests at all."""
+        for nodeid in (
+            "tests/integration/pg_runtime/test_queue_contract.py::test_pg_ordered_claim_probes_the_key_index_on_a_cold_table",
+            f"{G}/test_retype_probe_plan.py::test_the_retype_statements_read_by_key_within_the_batch_targets_grants",
+            f"{G}/test_kh_listing_flat.py::test_every_listing_statement_reads_the_connector_by_an_index_and_never_scans_the_organisation[before_analyze]",
+        ):
+            self.assertTrue(is_plan_test(nodeid), nodeid)
+
+    @staticmethod
+    def jobs_on(event: str) -> list[tuple[str, int]]:
+        """The (pg, shard) legs of the python job as GitHub expands its matrix on `event`: the product, less `exclude` (a partial match)."""
+        matrix = yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["strategy"]["matrix"]
+        exclude = matrix.get("exclude", [])
+        if isinstance(exclude, str):
+            pr, other = re.fullmatch(r"\$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(.*)' \|\| '(.*)'\) \}\}", exclude).groups()
+            exclude = json.loads(pr if event == "pull_request" else other)
+        legs = [{"pg": pg, "shard": k} for pg, k in itertools.product(matrix["pg"], matrix["shard"])]
+        return [(c["pg"], c["shard"]) for c in legs if not any(all(c[k] == v for k, v in e.items()) for e in exclude)]
+
+    def test_every_plan_test_runs_on_postgresql_17_on_a_pull_request(self) -> None:
+        on_17 = {k for pg, k in self.jobs_on("pull_request") if pg == "17"}
+        self.assertEqual(sorted(k for pg, k in self.jobs_on("schedule") if pg == "17"), list(range(1, shards.SHARDS + 1)), "nightly runs 17 everywhere")
+        # the graph folder: each measured case, where the plan puts it
+        durations = shards.load()
+        owner = shards.plan(list(durations), durations)
+        plan_tests = [i for i in durations if is_plan_test(i)]
+        self.assertGreater(len(plan_tests), 50, "the finder sees the folder's plan tests")
+        missed = sorted(i for i in plan_tests if owner[i] not in on_17)
+        self.assertEqual(missed, [], f"{len(missed)} of {len(plan_tests)} plan tests run on no PostgreSQL 17 leg of a pull request (shards {sorted(on_17)})")
+        # a new, unmeasured plan test is held only if its file is one the plan keeps in the plan shards
+        suite = shards.PYTHON / G
+        files = {p.relative_to(shards.PYTHON).as_posix() for p in suite.rglob("test_*.py")}
+        with_plan_tests = {f for f in files if any(n.split("::")[-1].startswith("test") for n in plan_symbols(shards.PYTHON / f))}
+        self.assertEqual(sorted(with_plan_tests - shards.plan_files(files)), [], "files with plan tests the plan may place outside shards 1..PLAN_SHARDS")
+        # tests/integration/pg_runtime runs in the steps gated on one shard
+        steps = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"] if "tests/integration/pg_runtime" in s.get("run", "")]
+        self.assertTrue(steps)
+        for step in steps:
+            gate = re.fullmatch(r"\$\{\{ matrix\.shard == (\d+) \}\}", step.get("if", ""))
+            self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
 
 
 if __name__ == "__main__":
