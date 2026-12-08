@@ -609,7 +609,16 @@ eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 # --stop must tear down ALL profile-gated containers (not just the active
 # profile) so leftover graph/broker containers do not block network removal.
 stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
-check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"'
+check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
+uninstall_profiles_block="$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
+check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
+# The list is every profile a Compose file the installer runs names (build files are for development only).
+_all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
+_compose_profiles="$(for f in "$COMPOSE_DIR"/docker-compose*.yml; do
+    [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
+    sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
+  done | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
+check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
 check "stop uses COMPOSE_PROJECT_NAME from .env" "$stop_block" 'PROJECT_NAME="$(resolve_project_name)"'
 check "stop validates project name from .env" "$stop_block" 'require_valid_project_name "$PROJECT_NAME"'

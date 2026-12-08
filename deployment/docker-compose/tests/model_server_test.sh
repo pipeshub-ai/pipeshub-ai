@@ -337,6 +337,31 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "an unknown model is refused" "$out" "no pinned checksum"
 )
 
+# Weights copied in by hand (an air-gapped host) as 0600 in a 0700 directory: the server runs as its own user (10001)
+# and could not read them. A verified file is made readable; one whose mode cannot be changed is refused, not served.
+(
+  script="$COMPOSE_DIR/scripts/local-ai-model.sh"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$script" | head -1)"
+  bin="$TMP_ROOT/staged-bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$bin/sha256sum"; chmod +x "$bin/sha256sum"
+  stage() { mkdir -p "$1"; : >"$1/gemma-4-E4B_q4_0-it.gguf"; chmod 600 "$1/gemma-4-E4B_q4_0-it.gguf"; chmod 700 "$1"; }
+  models="$TMP_ROOT/staged"; stage "$models"
+  out="$(PATH="$bin:$PATH" bash "$script" "$models" 2>&1)" && pass "staged weights are accepted" || fail "staged weights are accepted: $out"
+  check "and verified" "$out" "is present and verified"
+  [[ -n "$(find "$models/gemma-4-E4B_q4_0-it.gguf" -perm -004)" ]] && pass "the file is readable by the server's user" \
+    || fail "the file is readable by the server's user"
+  [[ -n "$(find "$models" -maxdepth 0 -perm -001)" ]] && pass "the directory is enterable by the server's user" \
+    || fail "the directory is enterable by the server's user"
+  # As a file another account owns: chmod fails, and nothing is reported ready.
+  printf '#!/bin/sh\nexit 1\n' >"$bin/chmod"; chmod +x "$bin/chmod"
+  models="$TMP_ROOT/staged-foreign"; stage "$models"
+  out="$(PATH="$bin:$PATH" bash "$script" "$models" 2>&1)" && fail "weights the server cannot read are refused" \
+    || pass "weights the server cannot read are refused"
+  check "with the commands that fix it" "$out" "chmod a+r"
+  refute "and never as verified" "$out" "present and verified"
+  rm -f "$bin/chmod"; chmod 700 "$models"
+)
+
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
 FAIL="$(wc -l <"$FAIL_FILE" | tr -d ' ')"
 printf "Results: %s passed, %s failed\n" "$PASS" "$FAIL"

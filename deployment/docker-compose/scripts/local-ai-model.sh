@@ -36,9 +36,22 @@ sha256_of() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# The server runs as its own user (10001), not the one that put the file here: the weights (public, not a secret)
+# must be readable by any user and the directory enterable, or the server starts and cannot load them.
+servable() {
+  chmod a+r "$target" 2>/dev/null || true
+  chmod a+x "$dir" 2>/dev/null || true
+  if [[ -z "$(find "$target" -maxdepth 0 -perm -004 2>/dev/null)" || -z "$(find "$dir" -maxdepth 0 -perm -001 2>/dev/null)" ]]; then
+    echo "local-ai: the model server's user cannot read ${target}. As its owner, run:" >&2
+    echo "  chmod a+r '${target}' && chmod a+x '${dir}'" >&2
+    exit 1
+  fi
+}
+
 mkdir -p "$dir"
 if [[ -f "$target" ]]; then
   if [[ "$(sha256_of "$target")" == "$MODEL_SHA256" ]]; then
+    servable
     echo "local-ai: ${MODEL_FILE} is present and verified"
     exit 0
   fi
@@ -69,4 +82,5 @@ if [[ "$(sha256_of "$partial")" != "$MODEL_SHA256" ]]; then
   exit 1
 fi
 mv "$partial" "$target"
+servable
 echo "local-ai: ${MODEL_FILE} downloaded and verified"
