@@ -13,12 +13,17 @@ from __future__ import annotations
 import os
 import statistics as st
 from dataclasses import replace
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.services.resource_governor import record_concurrency as rc
 from app.services.resource_governor.record_concurrency import ControllerConfig
 from tests.unit.services.resource_governor.qa import record_concurrency_world as w
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 pytestmark = pytest.mark.timeout(240)
 
@@ -55,6 +60,24 @@ def seeds(request) -> list[int]:
         ("seeds", chosen)
     )  # kept in the junit report, so a CI failure names its seeds
     return chosen
+
+
+@pytest.fixture
+def replay(request: pytest.FixtureRequest) -> Callable[[Sequence[int]], list[int]]:
+    """``replay(fixed)``: the seeds a gate runs (``RECORD_CONCURRENCY_SEEDS`` when set, else its own *fixed* ones), named in the
+    terminal output and the junit report whether or not the gate fails, so every gate reports the seeds it actually ran."""
+
+    def choose(fixed) -> list[int]:
+        chosen = replayable(fixed)
+        line = f"record-concurrency seeds [{request.node.name}]: {chosen}"
+        reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(line)
+        print(line)
+        request.node.user_properties.append(("seeds", chosen))
+        return chosen
+
+    return choose
 
 
 def adapter_with(**settings) -> type:
@@ -374,8 +397,8 @@ def provider_share(adapter, seeds, hidden_tpm, configured_tpm=None) -> float:
 
 
 @pytest.mark.parametrize(("hidden_tpm", "configured_tpm"), PROVIDER_WORLDS)
-def test_the_pool_reaches_the_providers_limit(hidden_tpm, configured_tpm) -> None:
-    chosen = replayable(PROVIDER_FLOOR_SEEDS)
+def test_the_pool_reaches_the_providers_limit(hidden_tpm, configured_tpm, replay) -> None:
+    chosen = replay(PROVIDER_FLOOR_SEEDS)
     share = provider_share(w.PoolAdapter, chosen, hidden_tpm, configured_tpm)
     assert share >= PROVIDER_FLOOR_CI, (
         f"{share:.1%} of the provider limit {hidden_tpm:g}, seeds {chosen}"
@@ -386,10 +409,10 @@ def test_the_pool_reaches_the_providers_limit(hidden_tpm, configured_tpm) -> Non
     ("hidden_tpm", "configured_tpm"), [(8e5, 1e6), (4e5, 1e6), (2.5e5, 1e6)]
 )
 def test_a_pool_whose_policy_also_halves_on_a_throttle_loses_the_providers_limit(
-    hidden_tpm, configured_tpm
+    hidden_tpm, configured_tpm, replay
 ) -> None:
     # two reactors: the controller's cut and the policy's halving on the same throttle
-    chosen = replayable(PROVIDER_FLOOR_SEEDS)
+    chosen = replay(PROVIDER_FLOOR_SEEDS)
     share = provider_share(w.PolicyAlsoHalvesAdapter, chosen, hidden_tpm, configured_tpm)
     assert share < PROVIDER_FLOOR_CI, (
         f"{share:.1%} of the provider limit {hidden_tpm:g}: the control no longer fails the floor, seeds {chosen}"
@@ -479,8 +502,8 @@ def incident_recovery(adapter, controller, case, seeds) -> float:
     INCIDENT_CASES,
     ids=lambda c: f"{c[0]}-lead{c[1]}-{'cfg' if c[2] else 'nolimit'}",
 )
-def test_recovery_after_a_provider_incident_is_at_least_the_bases(case) -> None:
-    chosen = replayable(INCIDENT_SEEDS)
+def test_recovery_after_a_provider_incident_is_at_least_the_bases(case, replay) -> None:
+    chosen = replay(INCIDENT_SEEDS)
     mine = incident_recovery(w.PoolAdapter, "adaptive", case, chosen)
     base = incident_recovery(w.PoolAdapter, "today", case, chosen)
     assert mine >= 0.98 * base, f"recovery {mine:.2f} of before vs base {base:.2f}, seeds {chosen}"
@@ -488,15 +511,17 @@ def test_recovery_after_a_provider_incident_is_at_least_the_bases(case) -> None:
 
 def test_a_pool_that_never_clears_its_threshold_recovers_far_slower_after_a_long_incident(
     monkeypatch,
+    replay,
 ) -> None:
     monkeypatch.setattr(
         rc, "CLEAN_WINDOW_SECONDS", 1e12
     )  # a throttle-free stretch never ends
     case = ("len600", 60, 1e6)
-    base = incident_recovery(w.PoolAdapter, "today", case, INCIDENT_SEEDS)
+    chosen = replay(INCIDENT_SEEDS)
+    base = incident_recovery(w.PoolAdapter, "today", case, chosen)
     assert (
-        incident_recovery(w.PoolAdapter, "adaptive", case, INCIDENT_SEEDS) < 0.9 * base
-    )
+        incident_recovery(w.PoolAdapter, "adaptive", case, chosen) < 0.9 * base
+    ), f"seeds {chosen}"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -727,13 +752,10 @@ def late_memory_violations(adapter, world, seeds, *, ledger=True) -> list[str]:
 
 
 @pytest.mark.parametrize("world", LATE_MEMORY_WORLDS)
-def test_late_memory_against_equal_base(world, seeds) -> None:
-    if world[3] > 0.6:
-        # The heavy-tailed worlds run on a fixed set of seeds, so this test cannot flake: a statistical gate over fresh
-        # seeds belongs to the nightly run (tests/perf/indexing_throughput/test_record_concurrency_tail.py).
-        chosen = replayable(TAIL_FIXED_SEEDS) + list(RECORDED_SEEDS.get(world, ()))
-    else:
-        chosen = list(seeds) + list(RECORDED_SEEDS.get(world, ()))
+def test_late_memory_against_equal_base(world, replay) -> None:
+    # The heavy-tailed worlds run on a fixed set of seeds, so this test cannot flake: a statistical gate over fresh
+    # seeds belongs to the nightly run (tests/perf/indexing_throughput/test_record_concurrency_tail.py).
+    chosen = replay(TAIL_FIXED_SEEDS if world[3] > 0.6 else CI_SEEDS) + list(RECORDED_SEEDS.get(world, ()))
     assert late_memory_violations(w.PoolAdapter, world, chosen) == [], f"seeds {chosen}"
 
 
@@ -874,6 +896,28 @@ def test_regrowth_with_nothing_landed_does_not_run_out_of_memory(seed: int) -> N
     assert run["oom"] == 0, f"seed {seed}: peak {run['mem_peak']}"
 
 
+def test_every_gate_that_runs_a_fixed_seed_list_takes_it_through_replay() -> None:
+    """A fixed seed list may only be read inside a ``replay`` (or ``replayable``) call: a gate that used it bare would ignore
+    ``RECORD_CONCURRENCY_SEEDS`` and could not report the seeds it ran."""
+    import ast
+
+    tree = ast.parse(Path(__file__).read_text())
+    fixed = {"TAIL_FIXED_SEEDS", "PROVIDER_FLOOR_SEEDS", "INCIDENT_SEEDS", "CI_SEEDS"}
+    bare: list[str] = []
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_") and n.name != "test_a_replayed_seed_list_reaches_every_gate"):
+        inside = {
+            id(n)
+            for call in ast.walk(fn)
+            if isinstance(call, ast.Call) and getattr(call.func, "id", "") in {"replay", "replayable"}
+            for arg in call.args
+            for n in ast.walk(arg)
+        }
+        bare += [
+            f"{fn.name}:{n.id}" for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id in fixed and id(n) not in inside
+        ]
+    assert bare == []
+
+
 def test_a_replayed_seed_list_reaches_every_gate(monkeypatch) -> None:
     monkeypatch.delenv("RECORD_CONCURRENCY_SEEDS", raising=False)
     assert replayable(INCIDENT_SEEDS) == list(INCIDENT_SEEDS)
@@ -893,3 +937,10 @@ def test_the_simulators_ratio_covers_the_same_records_in_the_numerator_and_the_d
     assert w.landed_ratio_signal(landed, 8, 0, ws, 0.0) == pytest.approx(2.0)  # all landed
     assert w.landed_ratio_signal(landed, 12, 4, ws, 0.0) == pytest.approx(2.0)  # four more admitted, holding nothing yet
     assert w.landed_ratio_signal(landed + 0.02, 12, 4, ws, 0.02) == pytest.approx(2.0)  # holding a part of their declared size
+
+
+def test_the_simulators_ratio_reads_over_every_record_when_few_have_landed() -> None:
+    """Fewer than ``SURVIVOR_MIN_SHARE`` of the held records landed: ``observed_ratio`` reads over all of them (its documented branch,
+    pinned in test_memory_ratio), so two landed records at 2.0 among eight that hold nothing read 1.2, not 2.0."""
+    ws = 0.02
+    assert w.landed_ratio_signal(2 * ws * 2.0, 10, 8, ws, 0.0) == pytest.approx(1.2)
