@@ -19,6 +19,7 @@ from app.services.vector_db.qdrant import qdrant as qdrant_module
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from tests.support.log_capture import failure_line
+from tests.support.qdrant_writes import completed_client
 
 ID = "2ecd54bc-c6bb-6338-de51-f61fcb4b88ef"
 
@@ -26,7 +27,7 @@ ID = "2ecd54bc-c6bb-6338-de51-f61fcb4b88ef"
 def _service(replication_factor: int | None, *, prefer_grpc: bool = False) -> QdrantService:
     svc = QdrantService(QdrantConfig(host="h", port=6333, api_key="k", prefer_grpc=prefer_grpc, https=False, timeout=30))
     svc._client_kwargs = {"prefer_grpc": prefer_grpc}
-    client = AsyncMock()
+    client = completed_client()
     params = SimpleNamespace(replication_factor=replication_factor)
     client.get_collection = AsyncMock(return_value=SimpleNamespace(config=SimpleNamespace(params=params)))
     client.retrieve = AsyncMock(return_value=[SimpleNamespace(id=ID, payload={})])
