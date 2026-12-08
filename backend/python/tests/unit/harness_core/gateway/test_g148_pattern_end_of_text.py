@@ -279,74 +279,74 @@ def test_unevaluated_properties_agrees_with_stock_jsonschema_where_the_engines_a
     assert (ArgumentCheck().check("tool", document, instance) == ()) is stock
 
 
-def test_compiled_patterns_are_held_with_the_tools_validator_and_freed_with_it() -> (
+def test_every_pattern_the_rust_engine_compiles_is_matched_by_it_whatever_the_schema_holds() -> (
     None
 ):
-    import gc
-    import weakref
-
-    from harness_core.gateway import rust_patterns
-
-    check = ArgumentCheck()
-    check.check("tool", _schema("^a$"), {"path": "a"})
-    table = check._compiled["tool"][2]  # pyright: ignore[reportPrivateUsage]
-    assert table is not None and "^a$" in table.programs
-    ref = weakref.ref(table)
-    del table
-    check.check(
-        "tool", _schema("^b$"), {"path": "b"}
-    )  # the schema changed: the old table goes
-    gc.collect()
-    assert ref() is None
-    assert rust_patterns._ad_hoc.cache_info().maxsize == 16  # pyright: ignore[reportPrivateUsage]
-
-
-def test_a_tool_cannot_make_the_gateway_hold_an_unbounded_weight_of_compiled_patterns() -> (
-    None
-):
-    """``\\w{209}`` compiles to about 11 MiB in the Rust engine: a schema of many such patterns must not be held."""
-    from harness_core.gateway import rust_patterns
-
-    heavy = [rf"\w{{{n}}}x" for n in range(100, 140)]
+    """A tool with many patterns, or a long one, must still refuse ``"ls\\n"``: Python's ``re`` would accept it."""
+    fillers = {f"p{i}": {"type": "string", "pattern": f"^k{i}$"} for i in range(100)}
+    long_alternative = "^(ls|cat)$|" + "x" * 3000
     schema = {
         "type": "object",
         "properties": {
-            f"p{i}": {"type": "string", "pattern": p} for i, p in enumerate(heavy)
+            **fillers,
+            "cmd": {"type": "string", "pattern": "^(ls|cat)$"},
+            "long": {"type": "string", "pattern": long_alternative},
         },
     }
     check = ArgumentCheck()
-    check.check("tool", schema, {})
-    table = check._compiled["tool"][2]  # pyright: ignore[reportPrivateUsage]
-    assert table is not None
-    in_rust = [
-        p
-        for p, program in table.programs.items()
-        if not isinstance(program, re.Pattern)
-    ]
-    weight = sum(rust_patterns._weight(p) for p in in_rust)  # pyright: ignore[reportPrivateUsage]
-    assert weight <= rust_patterns._WEIGHT_BUDGET  # pyright: ignore[reportPrivateUsage]
-    assert len(in_rust) < len(heavy)
-    # Those held in Python's re are still enforced.
-    assert check.check("tool", schema, {"p39": "!"}) != ()
-    assert check.check("tool", schema, {"p39": "a" * 139 + "x"}) == ()
+    assert check.check("tool", schema, {"cmd": "ls"}) == ()
+    assert check.check("tool", schema, {"cmd": "ls\n"}) != ()
+    assert check.check("tool", schema, {"long": "ls\n"}) != ()
+    assert check.check("tool", schema, {"p99": "k99\n"}) != ()
 
 
-def test_a_pattern_per_tool_count_and_length_are_bounded() -> None:
+def test_a_pattern_the_rust_engine_compiles_never_reaches_pythons_re(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from harness_core.gateway import rust_patterns
 
-    many = {f"p{i}": {"type": "string", "pattern": f"^k{i}$"} for i in range(200)}
-    table = rust_patterns.PatternTable([f["pattern"] for f in many.values()], "tool")
-    in_rust = [
-        p
-        for p, program in table.programs.items()
-        if not isinstance(program, re.Pattern)
-    ]
-    assert len(in_rust) == 64
-    long_pattern = "^" + "a" * 3000 + "$"
-    assert isinstance(
-        rust_patterns.PatternTable([long_pattern], "tool").programs[long_pattern],
-        re.Pattern,
-    )
+    def forbidden(pattern: str) -> object:
+        raise AssertionError(f"Python's re was asked for {pattern!r}")
+
+    monkeypatch.setattr(rust_patterns, "_python", forbidden)
+    schema = _schema("^(a+)+$")
+    for i in range(70):  # more patterns than any per-tool bound would have allowed
+        schema["properties"][f"p{i}"] = {"type": "string", "pattern": f"^k{i}$"}
+    assert ArgumentCheck().check("tool", schema, {"path": "a" * 40 + "!"}) != ()
+
+
+def test_the_compiled_pattern_cache_is_one_bounded_lru() -> None:
+    from harness_core.gateway import rust_patterns
+
+    assert rust_patterns._rust.cache_info().maxsize == 64  # pyright: ignore[reportPrivateUsage]
+
+
+def _rss_mib() -> float:
+    with open("/proc/self/statm", encoding="ascii") as statm:
+        return int(statm.read().split()[1]) * 4096 / 2**20
+
+
+@pytest.mark.skipif(not Path("/proc/self/statm").exists(), reason="reads /proc")
+def test_many_tools_with_huge_patterns_cannot_grow_the_process_without_bound() -> None:
+    """``.{N}`` compiles to about N KiB in the Rust engine; the process-wide cache keeps at most 64 of them."""
+    from harness_core.gateway import rust_patterns
+
+    check = ArgumentCheck()
+    before = _rss_mib()
+    for tool in range(8):
+        schema = {
+            "type": "object",
+            "properties": {
+                f"p{i}": {"type": "string", "pattern": f".{{{3000 + tool * 64 + i}}}x"}
+                for i in range(64)
+            },
+        }
+        # Every pattern is used, so every one is compiled once.
+        check.check(f"tool{tool}", schema, {f"p{i}": "y" for i in range(64)})
+    grown = _rss_mib() - before
+    assert rust_patterns._rust.cache_info().currsize <= 64  # pyright: ignore[reportPrivateUsage]
+    # 512 distinct patterns of about 3.5 MiB would be about 1.8 GiB if all were kept.
+    assert grown < 700, f"RSS grew by {grown:.0f} MiB"
 
 
 def test_pattern_properties_names_are_matched_with_the_same_engine() -> None:
@@ -562,12 +562,169 @@ def test_a_remote_ref_is_never_fetched() -> None:
 def test_a_pattern_that_falls_back_to_pythons_re_is_logged_with_the_tool_name(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    from harness_core.gateway import rust_patterns
+
+    rust_patterns._python.cache_clear()  # pyright: ignore[reportPrivateUsage]
     with caplog.at_level(logging.WARNING):
         ArgumentCheck().check("my_tool", _schema("^a(?=b)"), {"path": "ab"})
     (line,) = [
         r for r in caplog.records if r.getMessage() == "gateway.pattern_unsupported"
     ]
     assert line.tool_name == "my_tool"  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_a_rust_only_pattern_is_enforced_after_many_other_patterns() -> None:
+    """A pattern Python's ``re`` rejects (``\\p{L}``) must not be skipped because the schema holds many patterns."""
+    fillers = {f"p{i}": {"type": "string", "pattern": f"^k{i}$"} for i in range(100)}
+    schema = {
+        "type": "object",
+        "properties": {**fillers, "s": {"type": "string", "pattern": "^\\p{L}+$"}},
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"s": "abc"}) == ()
+    assert check.check("tool", schema, {"s": "1"}) != ()
+
+
+def test_an_oversized_repeat_bound_is_not_an_exception() -> None:
+    digits = "0" * 4301 + "1"
+    check = ArgumentCheck()
+    # Rust reads it as a repeat of one.
+    assert check.check("tool", _schema(rf"^\w{{{digits}}}$"), {"path": "a"}) == ()
+    assert check.check("tool", _schema(rf"^\w{{{digits}}}$"), {"path": "ab"}) != ()
+    # Rust cannot compile the lookahead; Python's re raises ValueError on the digits: neither engine reads it.
+    assert check.check("tool", _schema(rf"^(?=a)\w{{{digits}}}$"), {"path": "zz"}) == ()
+
+
+def test_a_draft_4_id_in_a_subschema_scopes_its_references() -> None:
+    schema = {
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "definitions": {
+            "inner": {
+                "id": "child.json",
+                "definitions": {"leaf": {"type": "integer"}},
+                "properties": {"x": {"$ref": "#/definitions/leaf"}},
+            }
+        },
+        "properties": {"y": {"$ref": "#/definitions/inner"}},
+    }
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is True
+    assert check.check("tool", schema, {"y": {"x": 1}}) == ()
+    assert check.check("tool", schema, {"y": {"x": "s"}}) != ()
+
+
+def test_a_property_called_dollar_id_is_a_name_not_a_resource() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"$id": {"type": "string"}, "name": {"type": "string"}},
+        "required": ["name"],
+        "$defs": {"$id": {"type": "integer"}},
+        "x-meta": {"$id": 7},
+    }
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is True
+    assert check.check("tool", schema, {"name": "a", "$id": "x"}) == ()
+    assert check.check("tool", schema, {"name": 1}) != ()
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$id": "#foo",
+            "type": "object",
+            "definitions": {"c": {"type": "integer"}},
+            "properties": {"x": {"$ref": "#/definitions/c"}},
+        },
+        {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "id": "http://example.test/root.json",
+            "type": "object",
+            "definitions": {"c": {"type": "integer"}},
+            "properties": {"x": {"$ref": "#/definitions/c"}},
+        },
+        {
+            "type": "object",
+            "x-doc": {"$ref": "#/nowhere"},
+            "properties": {"x": {"type": "integer"}},
+        },
+        {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {"x": {"type": "integer"}},
+            "$dynamicRef": "#nowhere",
+        },
+        {
+            "type": "object",
+            "$defs": {"c": {"$anchor": "leaf", "type": "integer"}},
+            "properties": {"x": {"$ref": "#leaf"}},
+        },
+    ],
+)
+def test_a_schema_that_validates_in_stock_jsonschema_is_not_refused_by_the_readability_walk(
+    schema: dict[str, Any],
+) -> None:
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is True
+    assert check.check("tool", schema, {"x": 1}) == ()
+    assert check.check("tool", schema, {"x": "s"}) != ()
+
+
+def test_a_ref_into_data_that_holds_a_broken_ref_is_found_up_front() -> None:
+    schema = {
+        "type": "object",
+        "examples": [{"$ref": "#/nowhere"}],
+        "additionalProperties": {"$ref": "#/examples/0"},
+    }
+    check = ArgumentCheck()
+    assert check.readable("tool", schema) is False
+    assert {check.check("tool", schema, call) for call in ({}, {"a": 1})} == {
+        check.check("tool", schema, {})
+    }
+
+
+def test_a_ref_to_something_that_is_not_a_schema_refuses_the_call_that_reaches_it() -> (
+    None
+):
+    schema = {
+        "type": "object",
+        "properties": {"r": {"$ref": "#/required"}},
+        "required": ["r"],
+    }
+    check = ArgumentCheck()
+    (error,) = check.check("tool", schema, {"r": 1})
+    assert "not a schema" in error.problem
+    assert (
+        check.readable("tool", schema) is True
+    )  # the schema is not marked broken by one call
+
+
+def test_a_failure_of_the_readability_walk_is_refused_logged_once_and_not_retried(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from harness_core.gateway import arguments
+
+    calls: list[str] = []
+
+    def broken(root: object, resolver: object) -> str | None:
+        calls.append("walk")
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(arguments, "_unresolved_ref", broken)
+    check = ArgumentCheck()
+    schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
+    with caplog.at_level(logging.WARNING):
+        verdicts = {
+            check.check("tool", schema, call) for call in ({}, {"x": 1}, {"x": "s"})
+        }
+    assert len(verdicts) == 1
+    (only,) = verdicts
+    assert len(only) == 1 and "could not be analysed" in only[0].problem
+    assert calls == ["walk"]
+    lines = [r for r in caplog.records if r.getMessage() == "gateway.schema_unreadable"]
+    assert len(lines) == 1 and lines[0].reason == "internal_error"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @pytest.mark.parametrize("pattern", ["^a$", "^a\\\\Z", "^[a-z]+$", "(^a$|b)"])

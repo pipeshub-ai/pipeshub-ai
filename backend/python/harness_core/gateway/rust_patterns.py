@@ -17,12 +17,15 @@ What is not pydantic's reading, on purpose:
 * A pattern neither engine compiles is not enforced (logged); every other keyword still is.
 * A schema with a ``$ref`` that does not resolve (remote ones are never fetched) is refused for every call, decided once
   when it is compiled (``arguments.ArgumentCheck``): validation a call could switch off by reaching the broken
-  branch would protect nothing.
-* Compiled Rust patterns can be large (``\\w{209}`` is about 11 MiB), so they are held with the tool's validator and
-  freed with it, and a tool may hold only a bounded estimated weight of them (``_WEIGHT_BUDGET``): the rest use
-  Python's ``re``, which stores a counted repeat compactly.
-* Draft 2019-09 keeps jsonschema's own ``unevaluatedProperties`` walk (it follows ``$recursiveRef``), whose
-  ``patternProperties`` keys are matched by Python's ``re``.
+  branch would protect nothing. That check resolves every reference once, on the first call to the tool; a schema
+  with thousands of anchors pays for it then (seconds), not on later calls.
+* Compiled Rust patterns can be large (``.{10485}`` is about 10 MiB; the engine refuses more than 10 MiB per pattern),
+  so they live in one process-wide LRU of ``_RUST_CACHE`` entries, about 0.7 GiB at worst. An evicted pattern costs
+  a recompile (CPU, not memory, and never a different verdict). Every pattern the Rust engine can compile is matched
+  by it, always: Python's ``re`` brings back ``$`` before a final newline and catastrophic backtracking
+  (``^(a+)+$``), so it is only the fallback for what Rust cannot compile at all.
+* Draft 2019-09 has its own copy of jsonschema's ``unevaluatedProperties`` walk (it follows ``$recursiveRef``), with
+  ``patternProperties`` keys matched by the same engine; draft-07 has no such keyword.
 """
 
 from __future__ import annotations
@@ -35,15 +38,16 @@ from functools import cache, lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 import attrs
-from jsonschema import _keywords
+from jsonschema import _keywords, _legacy_keywords
 from jsonschema._utils import extras_msg, is_valid
 from jsonschema.exceptions import ValidationError
 from jsonschema.validators import extend, validator_for
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 from pydantic_core import ValidationError as _PydanticValidationError
+from referencing.jsonschema import lookup_recursive_ref
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 
 _log = logging.getLogger(__name__)
@@ -56,18 +60,22 @@ SCHEMA_NAME_MAPS = frozenset(
     {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
 )
 
-_AD_HOC_CACHE = 16
-_MAX_PATTERN_LENGTH = 2048
-_MAX_PATTERNS_PER_TOOL = 64
-# An estimate, not a measurement: a Unicode class repeated n times compiles to about n x 50 KiB in the Rust engine,
-# up to its own 10 MiB limit. 400 units is about 40 MiB of compiled patterns for one tool.
-_WEIGHT_BUDGET = 400
-_UNICODE_CLASS = re.compile(r"\\[wWpP]|\[\[:|\(\?i")
-_REPEAT = re.compile(r"\{(\d+)(?:,(\d*))?\}")
+_RUST_CACHE = 64
 
-Program = SchemaValidator | re.Pattern[str] | None
+_tool: ContextVar[str] = ContextVar("rust_patterns_tool", default="")
 
 
+@contextmanager
+def using(tool: str) -> Iterator[None]:
+    """Name the tool being checked, for the log lines of a pattern that has to be read by Python's ``re``."""
+    token = _tool.set(tool)
+    try:
+        yield
+    finally:
+        _tool.reset(token)
+
+
+@lru_cache(maxsize=_RUST_CACHE)
 def _rust(pattern: str) -> SchemaValidator | None:
     try:
         return SchemaValidator(core_schema.str_schema(pattern=pattern))
@@ -75,109 +83,26 @@ def _rust(pattern: str) -> SchemaValidator | None:
         return None
 
 
-def _python(pattern: str, tool: str | None) -> re.Pattern[str] | None:
-    """The pattern in Python's ``re``, for what the Rust engine cannot compile (a lookaround, a backreference)."""
-    fields = {"tool_name": tool or "", "pattern_length": len(pattern)}
+@lru_cache(maxsize=_RUST_CACHE)
+def _python(pattern: str) -> re.Pattern[str] | None:
+    """The pattern in Python's ``re``, for what the Rust engine cannot compile (a lookaround, a backreference, a
+    compiled size over its limit)."""
+    fields = {"tool_name": _tool.get(), "pattern_length": len(pattern)}
     try:
         program = re.compile(pattern)
-    except re.error:
+    except (re.error, ValueError, OverflowError, RecursionError):
         _log.warning("gateway.pattern_uncompilable", extra=fields)
         return None
     _log.warning("gateway.pattern_unsupported", extra=fields)
     return program
 
 
-def _weight(pattern: str) -> int:
-    """The estimated cost of compiling ``pattern`` in the Rust engine, in the units of ``_WEIGHT_BUDGET``."""
-    if not _UNICODE_CLASS.search(pattern):
-        return 0
-    weight = 1
-    for low, high in _REPEAT.findall(pattern):
-        weight *= max(int(high) if high else int(low), 1)
-        weight = min(weight, 10**6)
-    return weight
-
-
-class PatternTable:
-    """The compiled patterns of one tool's schema, held with its validator and freed with it."""
-
-    def __init__(self, patterns: Iterable[str], tool: str) -> None:
-        self.programs: dict[str, Program] = {}
-        spent = 0
-        for pattern in dict.fromkeys(patterns):
-            weight = _weight(pattern)
-            heavy = (
-                len(self.programs) >= _MAX_PATTERNS_PER_TOOL
-                or len(pattern) > _MAX_PATTERN_LENGTH
-                or spent + weight > _WEIGHT_BUDGET
-            )
-            program = None if heavy else _rust(pattern)
-            if program is None:
-                self.programs[pattern] = _python(pattern, tool)
-            else:
-                spent += weight
-                self.programs[pattern] = program
-
-
-@lru_cache(maxsize=_AD_HOC_CACHE)
-def _ad_hoc(pattern: str) -> Program:
-    return _rust(pattern) or _python(pattern, None)
-
-
-_active: ContextVar[PatternTable | None] = ContextVar(
-    "rust_patterns_active", default=None
-)
-
-
-@contextmanager
-def using(table: PatternTable) -> Iterator[None]:
-    """Match the patterns of one tool's schema from ``table`` for the duration of a check."""
-    token = _active.set(table)
-    try:
-        yield
-    finally:
-        _active.reset(token)
-
-
-def schema_patterns(node: object, *, names: bool = False) -> Iterator[str]:
-    """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema."""
-    if isinstance(node, list):
-        for item in cast("list[object]", node):
-            yield from schema_patterns(item)
-    elif isinstance(node, dict):
-        for key, value in cast("dict[str, object]", node).items():
-            if names:
-                yield from schema_patterns(value)
-            elif key in SCHEMA_DATA_KEYWORDS:
-                continue
-            elif key == "pattern" and isinstance(value, str):
-                yield value
-            elif key == "patternProperties" and isinstance(value, dict):
-                for name, sub in cast("dict[str, object]", value).items():
-                    yield name
-                    yield from schema_patterns(sub)
-            else:
-                yield from schema_patterns(
-                    value, names=key in SCHEMA_NAME_MAPS and isinstance(value, dict)
-                )
-
-
 def matches(pattern: str, text: str) -> bool:
-    """Whether ``pattern`` matches somewhere in ``text``, as pydantic's ``str_schema(pattern=...)`` reads it.
-
-    The pattern is looked up in the table of the tool being checked; one that is not there (a direct call) is
-    compiled into a small shared cache.
-    """
-    table = _active.get()
-    program = (
-        table.programs[pattern]
-        if table and pattern in table.programs
-        else _ad_hoc(pattern)
-    )
+    """Whether ``pattern`` matches somewhere in ``text``, as pydantic's ``str_schema(pattern=...)`` reads it."""
+    program = _rust(pattern)
     if program is None:
-        return True
-    if isinstance(program, re.Pattern):
-        return program.search(text) is not None
+        fallback = _python(pattern)
+        return True if fallback is None else fallback.search(text) is not None
     try:
         program.validate_python(text)
     except _PydanticValidationError:
@@ -296,33 +221,102 @@ def _evaluated_keys(validator: object, instance: object, schema: object) -> list
     return keys
 
 
-def _unevaluated_properties(
-    validator: object,
-    unevaluated: object,
-    instance: object,
-    schema: object,
-) -> Iterator[ValidationError]:
+def _evaluated_keys_2019(
+    validator: object, instance: object, schema: object
+) -> list[str]:
+    """Draft 2019-09's walk, as ``jsonschema._legacy_keywords.find_evaluated_property_keys_by_schema`` does it (it
+    follows ``$recursiveRef`` and reads ``additionalProperties`` and ``unevaluatedProperties`` by their keys), with
+    ``patternProperties`` keys matched by ``matches``."""
     v = cast("Any", validator)
-    if not v.is_type(instance, "object"):
-        return
-    members = cast("dict[str, object]", instance)
-    evaluated = _evaluated_keys(validator, instance, schema)
-    unevaluated_keys = []
-    for key in members:
-        if key not in evaluated:
-            for _ in v.descend(members[key], unevaluated, path=key, schema_path=key):
-                unevaluated_keys.append(key)  # noqa: PERF401
-    if unevaluated_keys:
-        if unevaluated is False:
-            listed, verb = extras_msg(sorted(unevaluated_keys, key=str))
-            yield ValidationError(
-                f"Unevaluated properties are not allowed ({listed} {verb} unexpected)"
+    if v.is_type(schema, "boolean"):
+        return []
+    node = cast("dict[str, Any]", schema)
+    members = cast("dict[str, Any]", instance)
+    evolve = v.evolve
+    keys: list[str] = []
+    ref = node.get("$ref")
+    if ref is not None:
+        resolved = v._resolver.lookup(ref)
+        keys.extend(
+            _evaluated_keys_2019(
+                evolve(schema=resolved.contents, _resolver=resolved.resolver),
+                instance,
+                resolved.contents,
             )
-        else:
-            listed, verb = extras_msg(unevaluated_keys)
-            yield ValidationError(
-                f"Unevaluated properties are not valid under the given schema ({listed} {verb} unevaluated and invalid)"
+        )
+    if "$recursiveRef" in node:
+        resolved = lookup_recursive_ref(v._resolver)
+        keys.extend(
+            _evaluated_keys_2019(
+                evolve(schema=resolved.contents, _resolver=resolved.resolver),
+                instance,
+                resolved.contents,
             )
+        )
+    for keyword in ("properties", "additionalProperties", "unevaluatedProperties"):
+        if keyword in node:
+            value = node[keyword]
+            if v.is_type(value, "boolean") and value:
+                keys += members.keys()
+            elif v.is_type(value, "object"):
+                keys += [key for key in value if key in members]
+    if "patternProperties" in node:
+        for key in members:
+            for pattern in node["patternProperties"]:
+                if matches(pattern, key):
+                    keys.append(key)
+    for name, subschema in node.get("dependentSchemas", {}).items():
+        if name in members:
+            keys += _evaluated_keys_2019(validator, instance, subschema)
+    for keyword in ("allOf", "oneOf", "anyOf"):
+        for subschema in node.get(keyword, []):
+            if next(v.descend(instance, subschema), None) is None:
+                keys += _evaluated_keys_2019(validator, instance, subschema)
+    if "if" in node:
+        if evolve(schema=node["if"]).is_valid(instance):
+            keys += _evaluated_keys_2019(validator, instance, node["if"])
+            if "then" in node:
+                keys += _evaluated_keys_2019(validator, instance, node["then"])
+        elif "else" in node:
+            keys += _evaluated_keys_2019(validator, instance, node["else"])
+    return keys
+
+
+def _unevaluated_properties_by(
+    walk: Callable[[object, object, object], list[str]],
+) -> Callable[[object, object, object, object], Iterator[ValidationError]]:
+    def keyword(
+        validator: object, unevaluated: object, instance: object, schema: object
+    ) -> Iterator[ValidationError]:
+        v = cast("Any", validator)
+        if not v.is_type(instance, "object"):
+            return
+        members = cast("dict[str, object]", instance)
+        evaluated = walk(validator, instance, schema)
+        unevaluated_keys = []
+        for key in members:
+            if key not in evaluated:
+                for _ in v.descend(
+                    members[key], unevaluated, path=key, schema_path=key
+                ):
+                    unevaluated_keys.append(key)  # noqa: PERF401
+        if unevaluated_keys:
+            if unevaluated is False:
+                listed, verb = extras_msg(sorted(unevaluated_keys, key=str))
+                yield ValidationError(
+                    f"Unevaluated properties are not allowed ({listed} {verb} unexpected)"
+                )
+            else:
+                listed, verb = extras_msg(unevaluated_keys)
+                yield ValidationError(
+                    f"Unevaluated properties are not valid under the given schema ({listed} {verb} unevaluated and invalid)"
+                )
+
+    return keyword
+
+
+_unevaluated_properties = _unevaluated_properties_by(_evaluated_keys)
+_unevaluated_properties_2019 = _unevaluated_properties_by(_evaluated_keys_2019)
 
 
 def _evolve(self: object, **changes: object) -> object:
@@ -349,12 +343,12 @@ def with_rust_patterns(cls: type[Any]) -> type[Any]:
         "additionalProperties": _additional_properties,
         "unevaluatedProperties": _unevaluated_properties,
     }
-    # Only the keywords the draft has, and `unevaluatedProperties` only where it is the 2020-12 one: draft 2019-09's
-    # walk follows `$recursiveRef`, which the copy below does not, so that draft keeps jsonschema's own.
-    if (
-        cls.VALIDATORS.get("unevaluatedProperties")
-        is not _keywords.unevaluatedProperties
-    ):
+    # Only the keywords the draft has. `unevaluatedProperties` is replaced by the copy of the walk that matches the
+    # draft's own: 2020-12's, or 2019-09's (which follows `$recursiveRef`); draft-07 has none and must not get one.
+    stock = cls.VALIDATORS.get("unevaluatedProperties")
+    if stock is _legacy_keywords.unevaluatedProperties_draft2019:
+        keywords["unevaluatedProperties"] = _unevaluated_properties_2019
+    elif stock is not _keywords.unevaluatedProperties:
         del keywords["unevaluatedProperties"]
     extended = extend(cls, {k: f for k, f in keywords.items() if k in cls.VALIDATORS})
     # Not a subclass: jsonschema replaces `evolve` on any subclass of one of its validators, and warns.
@@ -366,9 +360,7 @@ def with_rust_patterns(cls: type[Any]) -> type[Any]:
 __all__ = [
     "SCHEMA_DATA_KEYWORDS",
     "SCHEMA_NAME_MAPS",
-    "PatternTable",
     "matches",
-    "schema_patterns",
     "using",
     "with_rust_patterns",
 ]

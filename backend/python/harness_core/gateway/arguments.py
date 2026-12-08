@@ -27,13 +27,7 @@ from referencing import Registry, Resource
 from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
-from harness_core.gateway.rust_patterns import (
-    SCHEMA_DATA_KEYWORDS,
-    PatternTable,
-    schema_patterns,
-    using,
-    with_rust_patterns,
-)
+from harness_core.gateway.rust_patterns import using, with_rust_patterns
 from harness_core.tools.base import fuzzy_match_enum
 
 if TYPE_CHECKING:
@@ -253,40 +247,64 @@ _REFERENCES = ("$ref", "$dynamicRef")
 _SHOWN_REF: Final = 120
 
 
-def _unresolved_ref(node: object, resolver: object) -> str | None:
-    """The first ``$ref`` or ``$dynamicRef`` in the schema that does not resolve, in its own scope (a ``$id`` rebases
-    it), or ``None``."""
-    here = cast("Any", resolver)
-    if isinstance(node, list):
-        for item in cast("list[object]", node):
-            if (found := _unresolved_ref(item, here)) is not None:
-                return found
-        return None
-    if not isinstance(node, dict):
-        return None
-    members = cast("dict[str, object]", node)
-    if "$id" in members:
-        here = here.in_subresource(Resource.from_contents(members, default_specification=DRAFT202012))
-    for keyword in _REFERENCES:
-        target = members.get(keyword)
-        if isinstance(target, str):
-            try:
-                here.lookup(target)
-            except Unresolvable:
-                return target
-    for key, value in members.items():
-        if key not in SCHEMA_DATA_KEYWORDS and (found := _unresolved_ref(value, here)) is not None:
-            return found
-    return None
+@dataclass(frozen=True, slots=True)
+class SchemaRefusal(FieldError):
+    """A call refused because the tool's own argument schema cannot be read, not because of the arguments: nothing
+    the caller sends can fix it."""
 
 
-def _unreadable(reference: str) -> FieldError:
-    shown = reference if len(reference) <= _SHOWN_REF else reference[:_SHOWN_REF] + "..."
-    return FieldError(
+def _unreadable(why: str) -> SchemaRefusal:
+    return SchemaRefusal(
         "",
-        f"cannot be checked: the tool's argument schema cannot be read (unresolvable reference {shown})",
+        f"cannot be checked: the tool's argument schema cannot be read ({why})",
         "this is a fault in the tool's definition, not in the arguments: use another tool or tell an administrator",
     )
+
+
+def _shown_reference(reference: str) -> str:
+    return reference if len(reference) <= _SHOWN_REF else reference[:_SHOWN_REF] + "..."
+
+
+def _unresolved_ref(root: object, resolver: object) -> str | None:
+    """The first ``$ref`` or ``$dynamicRef`` that does not resolve, resolved as validation will resolve it.
+
+    The walk is the library's: it visits the schema positions of each resource's own draft
+    (``Resource.subresources``), rebases at each ``$id``/``id`` the draft recognises, and follows every reference it
+    resolves into what it points at, so a reference into ``examples`` or ``$defs`` is checked too. A name that merely
+    looks like a keyword (a property called ``$id``) is a name, not a schema.
+    """
+    seen: set[tuple[int, str]] = set()
+
+    def walk(node: object, scope: object) -> str | None:
+        resource, here = cast("Any", node), cast("Any", scope)
+        contents = resource.contents
+        if not isinstance(contents, dict):
+            return None
+        mark = (id(contents), str(getattr(here, "_base_uri", "")))
+        if mark in seen:
+            return None
+        seen.add(mark)
+        keywords = validator_for(contents, default=Draft202012Validator).VALIDATORS
+        for keyword in _REFERENCES:
+            target = contents.get(keyword)
+            if keyword in keywords and isinstance(target, str):
+                try:
+                    resolved = here.lookup(target)
+                except Unresolvable:
+                    return target
+                if isinstance(resolved.contents, dict):
+                    pointed = Resource.from_contents(
+                        resolved.contents, default_specification=resource._specification
+                    )
+                    if (found := walk(pointed, resolved.resolver)) is not None:
+                        return found
+        for sub in resource.subresources():
+            # A draft-07 `dependencies` entry may be a list of names: not a schema, nothing to rebase or walk.
+            if isinstance(sub.contents, dict) and (found := walk(sub, here.in_subresource(sub))) is not None:
+                return found
+        return None
+
+    return walk(root, resolver)
 
 
 class ArgumentCheck:
@@ -295,46 +313,50 @@ class ArgumentCheck:
     A schema the validator cannot read at all (``SchemaError``) is not a reason to refuse the call: the tool's own
     checks still run behind the gateway. A schema with a ``$ref`` that does not resolve is different: it is decided
     here, once, and every call to that tool is refused with the same error, so no call can choose to reach the broken
-    branch and skip the rest of the check.
+    branch and skip the rest of the check. The same holds if the readability check itself fails: the schema is
+    refused, logged once, and the verdict is cached like any other.
     """
 
     def __init__(self) -> None:
-        self._compiled: dict[
-            str, tuple[Mapping[str, JsonValue], Validator | None, PatternTable | None, FieldError | None]
-        ] = {}
+        self._compiled: dict[str, tuple[Mapping[str, JsonValue], Validator | None, SchemaRefusal | None]] = {}
+        self._reported: set[str] = set()
 
     def _validator(self, name: str, schema: Mapping[str, JsonValue]) -> Validator | None:
         return self._entry(name, schema)[0]
 
     def _entry(
         self, name: str, schema: Mapping[str, JsonValue]
-    ) -> tuple[Validator | None, PatternTable | None, FieldError | None]:
+    ) -> tuple[Validator | None, SchemaRefusal | None]:
         cached = self._compiled.get(name)
         if cached is not None and cached[0] == schema:
-            return cached[1], cached[2], cached[3]
+            return cached[1], cached[2]
         document = dict(schema)
         # `pattern` and `patternProperties` are matched with the engine pydantic uses (rust_patterns).
         cls = with_rust_patterns(validator_for(document, default=Draft202012Validator))
         validator: Validator | None = None
-        table: PatternTable | None = None
-        refusal: FieldError | None = None
+        refusal: SchemaRefusal | None = None
         try:
             # Not the `regex` format: a pattern Rust reads and Python's `re` does not (`^a$*`) is still a pattern.
             cls.check_schema(document, format_checker=_SCHEMA_FORMATS)
             # An empty registry: a remote `$ref` is never fetched (it would be an outbound request made on a
             # sender's say-so, on the event loop), it is just a `$ref` that does not resolve.
             candidate = cls(document, format_checker=FormatChecker(), registry=Registry())
-            missing = _unresolved_ref(document, cast("Any", candidate)._resolver)
-            if missing is None:
-                validator = candidate
-                table = PatternTable(schema_patterns(document), name)
+            try:
+                resolver = cast("Any", candidate)._resolver
+                missing = _unresolved_ref(Resource.from_contents(document, default_specification=DRAFT202012), resolver)
+            except Exception:
+                _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": "internal_error"})
+                refusal = _unreadable("it could not be analysed")
             else:
-                refusal = _unreadable(missing)
-                _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": "unresolvable_ref"})
+                if missing is None:
+                    validator = candidate
+                else:
+                    refusal = _unreadable(f"unresolvable reference {_shown_reference(missing)}")
+                    _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": "unresolvable_ref"})
         except SchemaError:
             pass
-        self._compiled[name] = (schema, validator, table, refusal)
-        return validator, table, refusal
+        self._compiled[name] = (schema, validator, refusal)
+        return validator, refusal
 
     def readable(self, name: str, schema: Mapping[str, JsonValue]) -> bool:
         return self._validator(name, schema) is not None
@@ -342,16 +364,33 @@ class ArgumentCheck:
     def check(
         self, name: str, schema: Mapping[str, JsonValue], arguments: Mapping[str, JsonValue]
     ) -> tuple[FieldError, ...]:
-        validator, table, refusal = self._entry(name, schema)
+        validator, refusal = self._entry(name, schema)
         if refusal is not None:
             return (refusal,)
-        if validator is None or table is None:
+        if validator is None:
             return ()
         found: list[FieldError] = []
-        with using(table):
-            for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
-                found.extend(e for e in _field_errors(error) if e not in found)
+        try:
+            with using(name):
+                for error in validator.iter_errors(cast("dict[str, Any]", _lenient(schema, dict(arguments)))):
+                    found.extend(e for e in _field_errors(error) if e not in found)
+        except (Unresolvable, AttributeError, TypeError):
+            # A reference the readability walk could not see (it points at something that is not a schema): this
+            # call is refused, as every call that reaches it is, and the tool is not cached as broken because of it.
+            if name not in self._reported:
+                self._reported.add(name)
+                _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": "unresolvable_at_call"})
+            return (_unreadable("a reference in it points at something that is not a schema"),)
         return tuple(sorted(found, key=lambda e: e.field)[:MAX_FIELD_ERRORS])
+
+
+def schema_refusal_text(tool: str, refusal: FieldError) -> str:
+    """What a model is told when the tool's own definition is broken: retrying cannot help."""
+    return (
+        f"{tool} cannot be called: its argument schema is broken ({refusal.problem}). Nothing was run. "
+        "This is a fault in the tool's definition, not in your arguments; do not retry this tool, "
+        "use another one or tell the user it is unavailable."
+    )
 
 
 def invalid_arguments_text(tool: str, errors: Iterable[FieldError]) -> str:
@@ -363,4 +402,11 @@ def invalid_arguments_text(tool: str, errors: Iterable[FieldError]) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["MAX_FIELD_ERRORS", "ArgumentCheck", "FieldError", "invalid_arguments_text"]
+__all__ = [
+    "MAX_FIELD_ERRORS",
+    "ArgumentCheck",
+    "FieldError",
+    "SchemaRefusal",
+    "invalid_arguments_text",
+    "schema_refusal_text",
+]

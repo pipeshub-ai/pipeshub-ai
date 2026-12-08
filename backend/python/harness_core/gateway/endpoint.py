@@ -33,7 +33,12 @@ from harness_core.engines.errors import GrantTooLarge, ToolNameTooLong
 from harness_core.engines.native_policy import POLICY_CHECK_TOOL, no_policy_verdict
 from harness_core.engines.policy import check_grant_names, check_grant_size
 from harness_core.engines.types import APPROVAL_HOLD_S
-from harness_core.gateway.arguments import ArgumentCheck, invalid_arguments_text
+from harness_core.gateway.arguments import (
+    ArgumentCheck,
+    SchemaRefusal,
+    invalid_arguments_text,
+    schema_refusal_text,
+)
 from harness_core.gateway.asking import (
     ASK_USER,
     answered_result,
@@ -609,6 +614,14 @@ class RunToolEndpoint:
         errors = self._arguments.check(name, schema, arguments)
         if not errors:
             return None
+        broken = next((e for e in errors if isinstance(e, SchemaRefusal)), None)
+        if broken is not None:
+            # The tool's own definition cannot be read: no corrected arguments will ever be accepted.
+            self._logs.warning("gateway.tool_schema_unreadable", toolName=name)
+            return McpResult(
+                text=schema_refusal_text(name, broken), is_error=True, disposition="refused",
+                retryable=False, reason_code="tool_schema_unreadable", field_errors=errors,
+            )
         self._logs.info("gateway.invalid_arguments", toolName=name, fields=[e.field for e in errors])
         return McpResult(
             text=invalid_arguments_text(name, errors), is_error=True, disposition="refused",

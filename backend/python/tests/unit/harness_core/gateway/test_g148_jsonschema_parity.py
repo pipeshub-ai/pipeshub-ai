@@ -47,6 +47,22 @@ _PINNED = {
         _utils.is_valid,
         "1a68a5aa2a7286398f8e15499b2182553c37c2f9bac7b7058fa415c9c9cd6197",
     ),
+    "_keywords.pattern": (
+        _keywords.pattern,
+        "ff726169b8850b7c6e6d1a02fd0b6deff046f2ff0be6cac97b7466674d2846f6",
+    ),
+    "_keywords.patternProperties": (
+        _keywords.patternProperties,
+        "2e7ed22d6372bca65b1cbde28edde8bc955bc9cd49120eb7a73c3b28e78e9ea5",
+    ),
+    "_keywords.additionalProperties": (
+        _keywords.additionalProperties,
+        "500c00dac931d1a62a4b421ce0a5740ca0641844521be170360577daced573fc",
+    ),
+    "_keywords.unevaluatedProperties": (
+        _keywords.unevaluatedProperties,
+        "a75c277fb1e10c7088853648beb252b5eae9260311ea503e0bbe8d20d11eeec3",
+    ),
 }
 
 
@@ -55,7 +71,7 @@ def test_the_jsonschema_helpers_the_gateway_copied_have_not_changed(name: str) -
     function, expected = _PINNED[name]
     actual = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
     assert actual == expected, (
-        f"jsonschema changed {name}: re-sync rust_patterns._evaluated_keys, then update the hash"
+        f"jsonschema changed {name}: re-sync the copy in rust_patterns (_evaluated_keys, _pattern, _pattern_properties, _additional_properties, _unevaluated_properties), then update the hash"
     )
 
 
@@ -79,14 +95,17 @@ def test_the_keywords_the_gateway_replaces_are_the_ones_it_was_written_against()
         )
 
 
-def test_draft_2019_09_keeps_jsonschemas_own_unevaluated_properties_walk() -> None:
+def test_each_draft_gets_the_copy_of_the_walk_that_matches_its_own() -> None:
+    from harness_core.gateway import rust_patterns
+
     assert (
         with_rust_patterns(Draft201909Validator).VALIDATORS["unevaluatedProperties"]
-        is _legacy_keywords.unevaluatedProperties_draft2019
+        is rust_patterns._unevaluated_properties_2019  # pyright: ignore[reportPrivateUsage]
     )
-    assert with_rust_patterns(Draft202012Validator).VALIDATORS[
-        "unevaluatedProperties"
-    ] is not (_keywords.unevaluatedProperties)
+    assert (
+        with_rust_patterns(Draft202012Validator).VALIDATORS["unevaluatedProperties"]
+        is rust_patterns._unevaluated_properties  # pyright: ignore[reportPrivateUsage]
+    )
     assert "unevaluatedProperties" not in with_rust_patterns(Draft7Validator).VALIDATORS
 
 
@@ -210,3 +229,16 @@ def test_random_schemas_get_the_same_verdict_as_stock_jsonschema(
         assert ours == stock, (document, instance)
 
     run()
+
+
+def test_draft_2019_09_matches_a_rust_only_pattern_property_without_raising() -> None:
+    """Python's ``re`` rejects ``\\p{L}``; the stock 2019-09 walk would raise ``re.error`` out of the gateway."""
+    document = {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "object",
+        "patternProperties": {"\\p{L}": {"type": "string"}},
+        "unevaluatedProperties": False,
+    }
+    assert _verdict(document, {"a": "x"}) is True
+    assert _verdict(document, {"1": "x"}) is False
+    assert _verdict(document, {"a": 1}) is False
