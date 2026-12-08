@@ -26,7 +26,11 @@ from app.ai_mode.guard import (
 )
 from app.utils.llm import ModelNotAllowedError
 from app.utils.model_egress import VettedAsyncBackend, backend_wraps
-from tests.support.ai_mode_world import ModeConfig, clear_proxy_env, without_deployment_secret
+from tests.support.ai_mode_world import (
+    ModeConfig,
+    clear_proxy_env,
+    without_deployment_secret,
+)
 
 CLOUD = {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}}
 LOCAL = {"provider": "openAICompatible", "locality": "local",

@@ -26,7 +26,11 @@ from app.ai_mode.local_wire import (
 from app.services.model_identity.call_context import ModelCallContext, bind_call_context
 from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
-from tests.support.ai_mode_world import ModeConfig, clear_proxy_env, without_deployment_secret
+from tests.support.ai_mode_world import (
+    ModeConfig,
+    clear_proxy_env,
+    without_deployment_secret,
+)
 from tests.support.fake_llama import FakeLlama
 from tests.support.log_capture import assert_not_logged
 
