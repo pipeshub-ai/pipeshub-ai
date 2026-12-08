@@ -526,6 +526,21 @@ async def test_a_change_of_hands_removes_the_grants_of_every_user_with_the_addre
 
 
 @pytest.mark.asyncio
+async def test_a_removal_that_fails_after_another_committed_still_drops_the_access_lists() -> None:
+    """The first user's removal may have committed on its own when the second fails: the access lists go anyway."""
+    processor, tx = _processor(_Config())
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+    processor._access_changed = AsyncMock()
+    tx.get_user_by_email = AsyncMock(return_value=SimpleNamespace(id="u-dave"))
+    tx.remove_user_access_to_connector = AsyncMock(side_effect=[2, RuntimeError("store down")])
+
+    with pytest.raises(RuntimeError):
+        await processor.remove_user_access_to_connector(CONNECTOR, "dave@x.com", also=["u-twin"])
+
+    processor._access_changed.assert_awaited_once_with({CONNECTOR})
+
+
+@pytest.mark.asyncio
 async def test_linking_a_source_account_checks_who_held_its_address_first() -> None:
     config = _Config()
     processor, tx = _processor(config)

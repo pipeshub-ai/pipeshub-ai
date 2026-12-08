@@ -9263,13 +9263,13 @@ class DataSourceEntitiesProcessor:
         if await self.skips_permission_writes(connector_id):
             return 0
         removed = 0
-        async with self.data_store_provider.transaction() as tx_store:
+        # Dropped even when a later removal fails: one that committed on its own (Neo4j without explicit
+        # transactions) has already taken access away.
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
             targets = [user.id] if user else []
             for user_id in [*targets, *sorted(set(also) - set(targets))]:
                 removed += await tx_store.remove_user_access_to_connector(connector_id, user_id)
-        if removed:
-            await self._access_changed([connector_id])
         return removed
 
     async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict[str, Any]]:
