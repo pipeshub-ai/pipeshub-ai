@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 from functools import cache, lru_cache
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import attrs
 from jsonschema._utils import extras_msg, is_valid
@@ -29,22 +29,6 @@ if TYPE_CHECKING:
 
 
 _log = logging.getLogger(__name__)
-
-
-class _Validator(Protocol):
-    """What the keyword functions use of a ``jsonschema`` validator."""
-
-    schema: object
-
-    def is_type(self, instance: object, type: str) -> bool: ...  # noqa: A002
-
-    def descend(
-        self,
-        instance: object,
-        schema: object,
-        path: object = None,
-        schema_path: object = None,
-    ) -> Iterator[ValidationError]: ...
 
 
 _PATTERN_CACHE = 1024
@@ -90,34 +74,33 @@ def matches(pattern: str, text: str) -> bool:
 
 
 def _pattern(
-    validator: _Validator, pattern: object, instance: object, schema: object
+    validator: object, pattern: object, instance: object, schema: object
 ) -> Iterator[ValidationError]:
-    if validator.is_type(instance, "string") and not matches(
-        str(pattern), str(instance)
-    ):
+    v = cast("Any", validator)
+    if v.is_type(instance, "string") and not matches(str(pattern), str(instance)):
         yield ValidationError(f"{instance!r} does not match {pattern!r}")
 
 
 def _pattern_properties(
-    validator: _Validator, patterns: object, instance: object, schema: object
+    validator: object, patterns: object, instance: object, schema: object
 ) -> Iterator[ValidationError]:
-    if not validator.is_type(instance, "object"):
+    v = cast("Any", validator)
+    if not v.is_type(instance, "object"):
         return
     for pattern, subschema in cast("dict[str, object]", patterns).items():
         for key, value in cast("dict[str, object]", instance).items():
             if matches(pattern, key):
-                yield from validator.descend(
-                    value, subschema, path=key, schema_path=pattern
-                )
+                yield from v.descend(value, subschema, path=key, schema_path=pattern)
 
 
 def _additional_properties(
-    validator: _Validator,
+    validator: object,
     additional: object,
     instance: object,
     schema: Mapping[str, object],
 ) -> Iterator[ValidationError]:
-    if not validator.is_type(instance, "object"):
+    v = cast("Any", validator)
+    if not v.is_type(instance, "object"):
         return
     members = cast("dict[str, object]", instance)
     known = cast("dict[str, object]", schema.get("properties", {}))
@@ -127,9 +110,9 @@ def _additional_properties(
         for key in members
         if key not in known and not any(matches(p, key) for p in patterns)
     ]
-    if validator.is_type(additional, "object"):
+    if v.is_type(additional, "object"):
         for extra in extras:
-            yield from validator.descend(members[extra], additional, path=extra)
+            yield from v.descend(members[extra], additional, path=extra)
     elif not additional and extras:
         listed = ", ".join(repr(each) for each in sorted(extras, key=str))
         if patterns:
@@ -145,13 +128,12 @@ def _additional_properties(
             )
 
 
-def _evaluated_keys(
-    validator: _Validator, instance: object, schema: object
-) -> list[str]:
+def _evaluated_keys(validator: object, instance: object, schema: object) -> list[str]:
     """The property names ``schema`` evaluates, as ``jsonschema._utils.find_evaluated_property_keys_by_schema``
     finds them, but with ``patternProperties`` keys matched by ``matches``. Keep in step with jsonschema 4.26 (the
     differential test in test_g148 compares the two)."""
-    if validator.is_type(schema, "boolean"):
+    v = cast("Any", validator)
+    if v.is_type(schema, "boolean"):
         return []
     node = cast("dict[str, Any]", schema)
     members = cast("dict[str, Any]", instance)
@@ -170,7 +152,7 @@ def _evaluated_keys(
                 )
             )
     properties = node.get("properties")
-    if properties is not None and validator.is_type(properties, "object"):
+    if properties is not None and v.is_type(properties, "object"):
         keys += properties.keys() & members.keys()
     for keyword in ("additionalProperties", "unevaluatedProperties"):
         subschema = node.get(keyword)
@@ -178,7 +160,7 @@ def _evaluated_keys(
             keys += (
                 key
                 for key, value in members.items()
-                if is_valid(validator.descend(value, subschema))
+                if is_valid(v.descend(value, subschema))
             )
     if "patternProperties" in node:
         for key in members:
@@ -190,7 +172,7 @@ def _evaluated_keys(
             keys += _evaluated_keys(validator, instance, subschema)
     for keyword in ("allOf", "oneOf", "anyOf"):
         for subschema in node.get(keyword, []):
-            if is_valid(validator.descend(instance, subschema)):
+            if is_valid(v.descend(instance, subschema)):
                 keys += _evaluated_keys(validator, instance, subschema)
     if "if" in node:
         if evolve(schema=node["if"]).is_valid(instance):
@@ -203,21 +185,20 @@ def _evaluated_keys(
 
 
 def _unevaluated_properties(
-    validator: _Validator,
+    validator: object,
     unevaluated: object,
     instance: object,
     schema: object,
 ) -> Iterator[ValidationError]:
-    if not validator.is_type(instance, "object"):
+    v = cast("Any", validator)
+    if not v.is_type(instance, "object"):
         return
     members = cast("dict[str, object]", instance)
     evaluated = _evaluated_keys(validator, instance, schema)
     unevaluated_keys = []
     for key in members:
         if key not in evaluated:
-            for _ in validator.descend(
-                members[key], unevaluated, path=key, schema_path=key
-            ):
+            for _ in v.descend(members[key], unevaluated, path=key, schema_path=key):
                 unevaluated_keys.append(key)  # noqa: PERF401
     if unevaluated_keys:
         if unevaluated is False:
@@ -232,16 +213,17 @@ def _unevaluated_properties(
             )
 
 
-def _evolve(self: _Validator, **changes: object) -> _Validator:
+def _evolve(self: object, **changes: object) -> object:
     """``Validator.evolve`` with the same keyword set kept in a subschema that names its own ``$schema``."""
+    me = cast("Any", self)
     kwargs: dict[str, Any] = dict(changes)
-    cls = type(self)
-    schema = kwargs.setdefault("schema", self.schema)
-    new_cls = with_rust_patterns(validator_for(schema, default=cast("Any", cls)))
-    for field in attrs.fields(cast("Any", cls)):
+    cls = type(me)
+    schema = kwargs.setdefault("schema", me.schema)
+    new_cls = with_rust_patterns(validator_for(schema, default=cls))
+    for field in attrs.fields(cls):
         if field.init:
-            kwargs.setdefault(str(field.alias), getattr(self, field.name))
-    return cast("_Validator", new_cls(**kwargs))
+            kwargs.setdefault(str(field.alias), getattr(me, field.name))
+    return new_cls(**kwargs)
 
 
 @cache
