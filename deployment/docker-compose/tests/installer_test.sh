@@ -2750,6 +2750,15 @@ EOF
     [[ "$out" != *"syntax error"* ]] && pass "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error" \
       || fail "LOCAL_LLM_MEMORY_LIMIT=$v is refused without a shell error"
   done
+  # The floor is the selected model's: the 26B weights alone (14,439,363,584 bytes) are more than the 12G default.
+  fresh; printf 'LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n' >>"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "the 26B model under the default limit is refused" \
+    || check "the 26B model under the default limit is refused" "$out" "below the 16384 MB gemma-4-26B_q4_0-it.gguf holds"
+  fresh; printf 'LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n' >>"$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=16G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)"
+  [[ "$out" != *"is below the"* ]] && pass "the 26B model with a 16G limit passes the floor" \
+    || fail "the 26B model with a 16G limit passes the floor"
   # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
   fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
@@ -3038,14 +3047,15 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   check_exact "and .env is left as it was" "$(cat "$work/.env")" "$before"
 )
 
-# A re-run keeps the model file .env names (a pinned one other than the default), and names it to the download.
+# A re-run keeps the model file .env names (a pinned one other than the default), and names it to the download. No
+# memory limit (0) here: the 26B model's floor is more than the default limit, and this is not what is tested.
 (
   work="$TMP_ROOT/ai-mode-model-file"; mkdir -p "$work/scripts"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
-  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n' >"$work/.env"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nPIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\nLOCAL_LLM_MEMORY_LIMIT=0\n' >"$work/.env"
   out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
     && pass "a re-run with a saved model file exits 0" || fail "a re-run with a saved model file exits 0"
   check_exact "a re-run keeps the saved model file" "$(grep '^LOCAL_LLM_MODEL_FILE=' "$work/.env" | tail -1)" \
@@ -3087,9 +3097,10 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   # holding its model in memory.
   check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
     "--profile local-ai rm -f -s local-llm"
-  # A re-run of a bundled install whose .env names the other pinned model: that file reaches the download and Compose.
+  # A re-run of a bundled install whose .env names the other pinned model (no memory limit: its floor is more than the
+  # default): that file reaches the download and Compose.
   : >"$work/up.log"; : >"$work/rm.log"
-  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n" >"$work/.env"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\nLOCAL_LLM_MEMORY_LIMIT=0\n" >"$work/.env"
   out="$(cd "$work" && umask 077 && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
   check "the download is given the saved model file" "$(cat "$work/model.log" 2>/dev/null)" "model gemma-4-26B_q4_0-it.gguf "
   check "and downloads it readable by the server's own user, whatever the caller's umask" "$(cat "$work/model.log" 2>/dev/null)" "umask 0022"
@@ -3115,6 +3126,35 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
     || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# The model directory and key file a launch used are saved, so a later run without them in the shell uses the same
+# ones (an air-gapped host must not look for its weights elsewhere). A bare directory name is saved ./NAME, the
+# directory Compose mounts (it reads a bare name as a named volume); a path .env cannot hold as written is refused.
+(
+  work="$TMP_ROOT/ai-mode-paths"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n'
+  printf "$base" >"$work/.env"
+  (cd "$work" && LOCAL_LLM_MODELS_DIR="$work/staged" LOCAL_LLM_API_KEY_FILE=./keys/k bash ./install.sh --ai-mode cpu --yes \
+    --print-env-only </dev/null >/dev/null 2>&1) && pass "--ai-mode cpu with exported paths exits 0" || fail "--ai-mode cpu with exported paths exits 0"
+  check "the exported model directory is saved" "$(cat "$work/.env")" "LOCAL_LLM_MODELS_DIR=$work/staged"
+  check "the exported key file is saved" "$(cat "$work/.env")" "LOCAL_LLM_API_KEY_FILE=./keys/k"
+  rm -f "$work/keys/k"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  [[ -s "$work/keys/k" ]] && pass "a re-run without them uses the saved key file" || fail "a re-run without them uses the saved key file"
+  check "and keeps the saved model directory" "$(cat "$work/.env")" "LOCAL_LLM_MODELS_DIR=$work/staged"
+  printf "$base" >"$work/.env"
+  (cd "$work" && LOCAL_LLM_MODELS_DIR=weights bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check "a bare model directory is saved as ./NAME" "$(cat "$work/.env")" "LOCAL_LLM_MODELS_DIR=./weights"
+  printf "$base" >"$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MODELS_DIR="$work/my models" bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a model directory .env cannot hold is refused" \
+    || check "a model directory .env cannot hold is refused" "$out" "LOCAL_LLM_MODELS_DIR ($work/my models): it holds a character"
+  [[ "$(grep -E "$ai_keys" "$work/.env")" == "" ]] && pass "and writes no AI mode setting" || fail "and writes no AI mode setting"
 )
 
 # The bundled server's entrypoint starts it only with a key file that loads a key. The pinned llama.cpp reads every

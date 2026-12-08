@@ -966,6 +966,14 @@ LOCAL_LLM_SERVER_UID=10001
 # The bundled server's weights and both slots' KV cache, held in memory (it gets no swap). Measured for Gemma 4 E4B
 # Q4_0 with 2 x 8K slots, both near full: 5.6 GiB of anonymous memory.
 LOCAL_LLM_RESIDENT_MB=6144
+# -> the MB the bundled server holds for this model file. The 26B weights alone are 14,439,363,584 bytes (13,771 MiB).
+# shortcut: the 26B floor is its weights plus 2.6 GiB for the KV cache and buffers, not measured; measure it as E4B's was.
+local_llm_resident_mb() {
+  case "$1" in
+    gemma-4-26B_q4_0-it.gguf) echo 16384 ;;
+    *) echo "$LOCAL_LLM_RESIDENT_MB" ;;
+  esac
+}
 
 # Writes KEY=VALUE to .env and to the shell's copy: .env was sourced with `set -a`, and Compose prefers the exported
 # value to --env-file's, so a changed setting written to .env alone would not reach this launch.
@@ -1000,6 +1008,13 @@ apply_ai_mode() {
     [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
     [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
     env_value_storable "$key" || die "The local model's key (${key_file}, else LOCAL_LLM_API_KEY in .env): ${ENV_STORABLE_HINT}"
+    # The model directory and key file this launch uses are saved below, so a run without them in the shell uses the
+    # same ones. Compose reads a bare directory name as a named volume: it is saved ./NAME, the directory it means.
+    case "${LOCAL_LLM_MODELS_DIR:-/}" in /*|./*|../*) ;; *) LOCAL_LLM_MODELS_DIR="./${LOCAL_LLM_MODELS_DIR}" ;; esac
+    local v
+    for v in LOCAL_LLM_MODELS_DIR LOCAL_LLM_API_KEY_FILE; do
+      env_value_storable "${!v:-}" || die "${v} (${!v}): ${ENV_STORABLE_HINT}"
+    done
     if [[ "$(id -u)" == 0 ]]; then
       gid="$LOCAL_LLM_SERVER_UID"
     else
@@ -1010,7 +1025,8 @@ user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
     # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
     # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
-    local limit_mb
+    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    floor_mb="$(local_llm_resident_mb "$model_file")"
     limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
 is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
 12GiB). Fix it in .env or unset it (default 12G)."
@@ -1019,8 +1035,8 @@ is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with 
       warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
 may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
     else
-      (( limit_mb >= LOCAL_LLM_RESIDENT_MB )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) is below the \
-${LOCAL_LLM_RESIDENT_MB} MB the local model holds in memory (it gets no swap). Raise it in .env or unset it (default 12G)."
+      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
+${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
       (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
 than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
 Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
@@ -1074,6 +1090,8 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   ai_mode_set_env LOCAL_LLM_SLOTS "${LOCAL_LLM_SLOTS:-2}"
   ai_mode_set_env LOCAL_LLM_CTX "${LOCAL_LLM_CTX:-16384}"
   ai_mode_set_env LOCAL_LLM_THREADS "${LOCAL_LLM_THREADS:-$threads}"
+  [[ -n "${LOCAL_LLM_MODELS_DIR:-}" ]] && ai_mode_set_env LOCAL_LLM_MODELS_DIR "$LOCAL_LLM_MODELS_DIR"
+  [[ -n "${LOCAL_LLM_API_KEY_FILE:-}" ]] && ai_mode_set_env LOCAL_LLM_API_KEY_FILE "$LOCAL_LLM_API_KEY_FILE"
   # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
   # before the unit ("12 G"), which would break the .env this script sources.
   [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
