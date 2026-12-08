@@ -7,7 +7,6 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.agents.constants.mcp_server_constants import get_mcp_credentials_path
 from app.agents.mcp import step_up, tool_cache
 from app.agents.mcp.client import (
     MCPClientManager,
@@ -34,6 +33,7 @@ from app.agents.mcp.service import (
 )
 from app.agents.mcp.stdio_policy import is_allowed_env_name
 from app.agents.mcp.token_refresh import refresh_credential_record
+from app.core.org_context import org_of
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from mcp.shared.exceptions import MCPError
 
@@ -64,16 +64,20 @@ async def note_credential_refused(
     Never raises."""
     if instance.get("authMode") not in _STORED_TOKEN_MODES or bool(auth.get(REFUSED_AT_FIELD)) == refused:
         return
-    path = get_mcp_credentials_path(instance["_id"], owner_id)
+    from app.harness.credentials.legacy_records import legacy_records
+
+    records = legacy_records(config_service)
+    org_id, instance_id = org_of(instance) or "", instance["_id"]
     try:
-        record = await config_service.get_config(path, default=None, use_cache=False)
+        record = await records.load("mcp", org_id, instance_id, owner_id)
         if not isinstance(record, dict) or record.get("connectedAt") != auth.get("connectedAt"):
             return
         if bool(record.get(REFUSED_AT_FIELD)) == refused:
             return
         # A new dict: the config cache holds the one get_config returned.
         kept = {key: value for key, value in record.items() if key != REFUSED_AT_FIELD}
-        await config_service.set_config(path, {**kept, REFUSED_AT_FIELD: get_epoch_timestamp_in_ms()} if refused else kept)
+        updated = {**kept, REFUSED_AT_FIELD: get_epoch_timestamp_in_ms()} if refused else kept
+        await records.save("mcp", org_id, instance_id, owner_id, updated, narrowing=refused)
     except Exception as e:
         logger.warning(f"Couldn't record whether MCP server {instance.get('_id')} refused its stored credential: {e}")
 
