@@ -1577,7 +1577,7 @@
         "backend/python/harness_core/tools/**",
         "backend/python/harness_core/gateway/endpoint.py",
         "backend/python/harness_core/gateway/arguments.py",
-        "backend/python/harness_core/gateway/portable_patterns.py",
+        "backend/python/harness_core/gateway/rust_patterns.py",
         "backend/python/harness_core/gateway/disclosure.py",
         "backend/python/harness_core/gateway/asking.py",
         "backend/python/app/harness/gateway/host.py",

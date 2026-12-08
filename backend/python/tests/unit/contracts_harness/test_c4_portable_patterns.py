@@ -1,13 +1,13 @@
-"""C4: every schema ``pattern`` means the same thing to Python ``re``, pydantic (Rust regex) and zod (JS RegExp).
+"""C4: every schema ``pattern`` means the same thing to the Tool Gateway, pydantic (Rust regex) and zod (JS RegExp).
 
-``\\s`` / ``\\S`` are not one set: Python ``re`` counts U+001C-U+001F and U+0085, Rust ``regex`` counts U+0085
+``\\s`` / ``\\S`` are not one set: Python ``re`` (the gateway's old engine) counts U+001C-U+001F and U+0085, Rust ``regex`` counts U+0085
 (Unicode White_Space, not U+001C-U+001F), and JavaScript counts U+FEFF (ECMA-262 WhiteSpace, not U+0085 or
 U+001C-U+001F). A pattern written with them accepted a path in one validator that another refused, and the
 generative test (``test_c4_generative``) saw it only when hypothesis happened to draw such a character.
 
-Both halves here are deterministic and do not depend on any draw:
+The gateway matches with pydantic's own engine (``rust_patterns.matches``). Both halves here are deterministic and do not depend on any draw:
 
-* ``test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod`` takes every ``pattern`` / ``patternProperties``
+* ``test_c4_every_pattern_reads_the_same_in_the_gateway_pydantic_and_zod`` takes every ``pattern`` / ``patternProperties``
   key in every contract schema, builds strings from it (the simplest few matches, with a probe character inserted
   at, or substituted for, each position) and demands one verdict from all three engines.
 * ``test_c4_whitespace_in_a_pattern_is_refused_by_every_validator`` drives the fields that were affected through
@@ -31,11 +31,7 @@ from pydantic import ValidationError
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.contracts import validate_contract
-from harness_core.gateway.portable_patterns import (
-    SCHEMA_DATA_KEYWORDS,
-    SCHEMA_NAME_MAPS,
-    portable_pattern,
-)
+from harness_core.gateway.rust_patterns import matches
 
 from .support import (
     CONTRACTS_ROOT,
@@ -91,12 +87,20 @@ def _engine_defined(pattern: str) -> bool:
 _BMP = tuple(chr(c) for c in range(0x10000) if not 0xD800 <= c < 0xE000)
 
 
+# Instances, not schema: a field called ``pattern`` in an example or a default is data.
+SCHEMA_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
+# Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field.
+SCHEMA_NAME_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
+)
+
+
 def _pattern_keywords(
     node: object, where: str = "#", *, names: bool = False
 ) -> Iterator[tuple[str, str]]:
     """Every ``pattern`` and ``patternProperties`` key in a schema, leaving out values that are data, not schema.
 
-    It reads the schema as the Tool Gateway does (one keyword set, imported from ``portable_patterns``):
+    It reads the schema by its keywords, not its data:
     ``examples``, ``default``, ``const`` and ``enum`` hold instances, and an instance may have a field called
     ``pattern`` (``pending-approvals`` does). In a name-to-schema map such as ``properties`` the keys are names
     the author chose, so those words are fields there.
@@ -141,7 +145,7 @@ def _bases(pattern: str) -> list[str]:
     """The simplest few strings the pattern accepts (deterministic: ``find`` shrinks, it does not draw)."""
     anchored = pattern.startswith("^") and pattern.endswith("$")
     strategy = st.from_regex(
-        re.compile(portable_pattern(pattern)),
+        re.compile(pattern[:-1] + r"\Z" if pattern.endswith("$") else pattern),
         fullmatch=anchored,
     )
     out = []
@@ -213,7 +217,7 @@ def _require_node() -> None:
 
 
 @pytest.mark.timeout(300)
-def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
+def test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod() -> None:
     _require_node()
     patterns = _patterns()
     assert len(patterns) > 60, "the walk found almost no patterns: it is broken"
@@ -231,25 +235,24 @@ def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
     disagreements = []
     accepted: set[str] = set()
     for (pattern, strings), js_verdicts in zip(jobs, js, strict=True):
-        # What the Tool Gateway's jsonschema runs: `portable_pattern` reads an anchoring `$` as the end of the text.
-        python_re = re.compile(portable_pattern(pattern))
+        # What the Tool Gateway runs: pydantic's engine, through `rust_patterns.matches`.
         rust = SchemaValidator(core_schema.str_schema(pattern=pattern))
         for text, in_js in zip(strings, js_verdicts, strict=True):
-            in_python = python_re.search(text) is not None
+            in_gateway = matches(pattern, text)
             try:
                 rust.validate_python(text)
                 in_pydantic = True
             except ValidationError:
                 in_pydantic = False
-            if in_python and in_pydantic and in_js:
+            if in_gateway and in_pydantic and in_js:
                 accepted.add(pattern)
-            if not in_python == in_pydantic == in_js:
+            if not in_gateway == in_pydantic == in_js:
                 disagreements.append(
                     (
                         patterns[pattern],
                         pattern,
                         text,
-                        {"python": in_python, "pydantic": in_pydantic, "zod": in_js},
+                        {"gateway": in_gateway, "pydantic": in_pydantic, "zod": in_js},
                     )
                 )
     # One line per pattern and probe code point keeps a failure readable.
@@ -263,7 +266,7 @@ def test_c4_every_pattern_reads_the_same_in_python_pydantic_and_zod() -> None:
         "no probe string was accepted by all three engines: the test never saw a valid value for these"
     )
     assert unique[:10] == [], (
-        f"{len(disagreements)} strings get different verdicts in Python re, pydantic and zod"
+        f"{len(disagreements)} strings get different verdicts in the gateway, pydantic and zod"
     )
 
 

@@ -1,21 +1,26 @@
-"""G-148: a closing ``$`` in a tool's argument schema is the end of the text, as pydantic and zod read it.
+"""G-148: the gateway matches a tool schema's regexes with the engine pydantic uses, so its verdict is the models'.
 
-Python's own ``$`` also matches before a trailing newline, so ``"/cache\\n"`` passed ``^/[^ ]+$`` at the Tool Gateway
-and was then refused by the pydantic and zod models that parse the same document.
+Python's ``re`` and the Rust ``regex`` crate behind pydantic-core read some patterns differently (``$`` also
+matches before a final newline in Python only), so ``"/cache\\n"`` passed ``^/[^ ]+$`` at the Tool Gateway and was
+then refused by the pydantic and zod models that parse the same document. The schema is not rewritten: ``pattern``,
+``patternProperties`` and ``additionalProperties`` use pydantic-core's own matcher, and ``$ref`` resolves as in
+stock ``jsonschema``.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.gateway.arguments import ArgumentCheck
-from harness_core.gateway.portable_patterns import portable_pattern
 
 _RUN_SPEC = (
     Path(__file__).resolve().parents[6]
@@ -45,6 +50,22 @@ def _problems(schema: dict[str, Any], path: str) -> list[str]:
     return [e.problem for e in ArgumentCheck().check("tool", schema, {"path": path})]
 
 
+def _pydantic(pattern: str) -> SchemaValidator | None:
+    """pydantic's matcher for ``pattern``, or ``None`` where the Rust engine has no such construct."""
+    try:
+        return SchemaValidator(core_schema.str_schema(pattern=pattern))
+    except Exception:
+        return None
+
+
+def _pydantic_accepts(validator: SchemaValidator, value: str) -> bool:
+    try:
+        validator.validate_python(value)
+    except Exception:
+        return False
+    return True
+
+
 @pytest.mark.parametrize("path", ["/cache\n", "/cache\n\n", "/ca\nche"])
 def test_a_value_ending_in_a_newline_does_not_match_a_dollar_anchored_pattern(
     path: str,
@@ -69,17 +90,6 @@ def test_an_older_draft_reads_the_pattern_the_same_way(draft: str) -> None:
     assert _problems(_schema("^[A-Z]+$", **{"$schema": draft}), "AB") == []
 
 
-def test_a_dollar_sign_the_pattern_escapes_stays_a_dollar_sign() -> None:
-    assert re.search(portable_pattern("^a\\$"), "a$") is not None
-    assert re.search(portable_pattern("^a\\\\$"), "a\\") is not None
-    assert re.search(portable_pattern("^a\\\\$"), "a\\\n") is None
-
-
-def test_a_pattern_without_a_closing_dollar_is_read_as_written() -> None:
-    assert re.search(portable_pattern("^abc"), "abc\n") is not None
-    assert re.search(portable_pattern("abc"), "xxabcxx") is not None
-
-
 def test_a_subschema_that_names_its_own_draft_is_read_the_same_way() -> None:
     nested = {
         "$id": "https://example.test/path.json",
@@ -92,7 +102,73 @@ def test_a_subschema_that_names_its_own_draft_is_read_the_same_way() -> None:
     assert _problems(schema, "AB") == []
 
 
-def test_pattern_property_names_are_read_the_same_way() -> None:
+# (pattern, value): each is also tried with a final newline. The verdict must be pydantic's. These are the
+# constructs a text rewrite of `$` kept getting wrong: alternation, groups, comments, verbose mode, scoped flags,
+# `$` inside a class or after an escape, and flags that appear only as text.
+_CONSTRUCTS = [
+    ("^a$|^b$", "a"),
+    ("^a$|^b$", "b"),
+    ("^(a$)", "a"),
+    ("^(?:a$)", "a"),
+    ("^(a$)+", "a"),
+    ("^a$\\b", "a"),
+    ("(?x)^a$ ", "a"),
+    ("(?x)^a$ # end $", "a"),
+    ("^a$*", "a"),
+    ("^[$]a$", "$a"),
+    ("^a\\$", "a$"),
+    ("(?m)^a$", "a"),
+    ("(?m)^a$", "b"),
+    ("(?s)^a$", "a"),
+    ("^(?m:a)$", "a"),
+    ("^(?m:b)|a$", "a"),
+    ("^\\(?m:a$", "m:a"),
+    ("^[(?m)]a$", "ma"),
+    ("^(?x:a)#$", "a#"),
+    ("^[(?x)]#a$", "(#a"),
+    ("(?x)a(?-x:#)$", "a#"),
+    ("^$(?m:$)+(?m:$)+", ""),
+    ("^a(?=$)", "a"),
+    ("^a$(?#c)", "a"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "value"), _CONSTRUCTS)
+def test_the_gateway_reads_a_pattern_as_pydantic_does(pattern: str, value: str) -> None:
+    pydantic = _pydantic(pattern)
+    for candidate in (value, value + "\n", "x" + value, "\n" + value, value + "\nb"):
+        expected = True if pydantic is None else _pydantic_accepts(pydantic, candidate)
+        assert (_problems(_schema(pattern), candidate) == []) is expected, (
+            pattern,
+            candidate,
+        )
+
+
+def test_a_pattern_the_rust_engine_cannot_compile_is_not_enforced_and_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "pattern": "^a(?=b)"},
+            "n": {"type": "integer", "minimum": 5},
+        },
+    }
+    with caplog.at_level(logging.WARNING):
+        assert ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 9}) == ()
+    assert any(r.getMessage() == "gateway.pattern_unsupported" for r in caplog.records)
+    # Every other keyword is still enforced.
+    (problem,) = ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 1})
+    assert problem.fix == "send a number at least 5"
+
+
+def test_the_compiled_pattern_cache_is_bounded() -> None:
+    from harness_core.gateway import rust_patterns
+
+    assert rust_patterns._compiled.cache_info().maxsize is not None  # pyright: ignore[reportPrivateUsage]
+
+
+def test_pattern_properties_names_are_matched_with_the_same_engine() -> None:
     schema = {
         "type": "object",
         "patternProperties": {"^k[0-9]+$": {"type": "integer"}},
@@ -101,49 +177,101 @@ def test_pattern_property_names_are_read_the_same_way() -> None:
     check = ArgumentCheck()
     assert check.check("tool", schema, {"k1": 1}) == ()
     assert check.check("tool", schema, {"k1\n": 1}) != ()
+    assert check.check("tool", schema, {"k1": "x"}) != ()
 
 
-def test_the_message_shows_the_pattern_as_written_and_data_is_left_alone() -> None:
+def test_two_overlapping_pattern_properties_keys_both_apply() -> None:
     schema = {
         "type": "object",
-        "properties": {
-            "path": {
-                "type": "string",
-                "pattern": "^[A-Z]+$",
-                "default": {"pattern": "x$"},
-            },
-            "pattern": {"type": "string", "const": "a$"},
-        },
-        "required": ["path"],
+        "patternProperties": {"^k$": {"type": "integer"}, "^k": {"minimum": 3}},
     }
-    (error,) = ArgumentCheck().check("tool", schema, {"path": "ab"})
-    assert "^[A-Z]+$" in error.problem and "\\Z" not in error.problem
-    assert ArgumentCheck().check("tool", schema, {"path": "AB", "pattern": "a$"}) == ()
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"k": 4}) == ()
+    assert check.check("tool", schema, {"k": "x"}) != ()
+    assert check.check("tool", schema, {"k": 1}) != ()
 
 
-def test_a_property_named_like_a_names_map_keeps_its_own_keywords() -> None:
-    """``properties`` inside ``properties`` is a field called ``properties``; its subschema is read as any other."""
+@pytest.mark.parametrize(
+    "ref", ["#/patternProperties/^k$", "#/patternProperties/%5Ek%24"]
+)
+def test_a_ref_to_a_pattern_properties_key_resolves(ref: str) -> None:
+    schema = {
+        "type": "object",
+        "patternProperties": {"^k$": {"type": "integer"}},
+        "properties": {"r": {"$ref": ref}},
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"r": 1}) == ()
+    assert check.check("tool", schema, {"r": "x"}) != ()
+
+
+def test_a_ref_through_defs_to_a_pattern_properties_key_resolves() -> None:
+    schema = {
+        "type": "object",
+        "$defs": {"m": {"patternProperties": {"^k$": {"type": "integer"}}}},
+        "properties": {"r": {"$ref": "#/$defs/m/patternProperties/^k$"}},
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"r": 1}) == ()
+    assert check.check("tool", schema, {"r": "x"}) != ()
+
+
+def test_a_dynamic_ref_to_a_pattern_properties_key_resolves() -> None:
+    schema = {
+        "type": "object",
+        "patternProperties": {"^k$": {"$dynamicAnchor": "K", "type": "integer"}},
+        "properties": {"r": {"$dynamicRef": "#/patternProperties/^k$"}},
+    }
+    assert ArgumentCheck().check("tool", schema, {"r": "s"}) != ()
+
+
+def test_one_call_that_reaches_an_unresolvable_ref_does_not_switch_the_check_off() -> (
+    None
+):
     schema = {
         "type": "object",
         "properties": {
-            "properties": {
-                "type": "object",
-                "properties": {"pattern": {"type": "string", "const": "a$"}},
-            },
-            "name": {
-                "type": "object",
-                "properties": {"properties": {"type": "string", "pattern": "^[A-Z]+$"}},
-            },
+            "x": {"type": "string", "pattern": "^a$"},
+            "rare": {"$ref": "#/$defs/missing"},
         },
     }
     check = ArgumentCheck()
-    assert check.check("tool", schema, {"properties": {"pattern": "a$"}}) == ()
-    assert check.check("tool", schema, {"name": {"properties": "AB"}}) == ()
-    assert check.check("tool", schema, {"name": {"properties": "AB\n"}}) != ()
+    assert check.check("tool", schema, {"x": "b"}) != ()
+    assert check.check("tool", schema, {"rare": 1}) == ()
+    assert check.check("tool", schema, {"x": "b"}) != ()
+    assert check.check("tool", schema, {"x": "a"}) == ()
+
+
+def test_a_ref_that_points_nowhere_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    schema = {"type": "object", "properties": {"r": {"$ref": "#/$defs/missing"}}}
+    with caplog.at_level(logging.WARNING):
+        assert ArgumentCheck().check("tool", schema, {"r": 1}) == ()
+    assert any(
+        r.getMessage() == "gateway.arguments_unresolvable_ref" for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize("pattern", ["^a$", "^a\\\\Z", "^[a-z]+$", "(^a$|b)"])
+def test_a_message_shows_the_authors_pattern_untouched(pattern: str) -> None:
+    (problem,) = ArgumentCheck().check("tool", _schema(pattern), {"path": "!"})
+    assert f"pattern {pattern}" in problem.problem
+    assert f"matching {pattern}" in problem.fix
+
+
+def test_a_message_that_quotes_a_pattern_inside_another_keyword_shows_the_authors_too() -> (
+    None
+):
+    schema = {
+        "type": "object",
+        "properties": {"path": {"not": {"pattern": "^b$"}}},
+        "required": ["path"],
+    }
+    (problem,) = ArgumentCheck().check("tool", schema, {"path": "b"})
+    assert "^b$" in problem.problem
 
 
 def test_a_schema_form_dependency_is_read_as_a_subschema() -> None:
-    """Draft-07 ``dependencies`` maps a property name to a subschema or to a list of names; the name is not a keyword."""
+    """Draft-07 ``dependencies`` maps a property name to a subschema or to a list of names."""
     schema = {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -161,135 +289,6 @@ def test_a_schema_form_dependency_is_read_as_a_subschema() -> None:
     assert check.check("tool", schema, {"other": 1, "path": "x"}) == ()
 
 
-def _gateway_accepts(pattern: str, value: str) -> bool:
-    return ArgumentCheck().check("tool", _schema(pattern), {"path": value}) == ()
-
-
-def _pydantic_accepts(pattern: str, value: str) -> bool | None:
-    """pydantic's (Rust regex) verdict, or ``None`` where Rust has no such construct (comments, lookarounds)."""
-    try:
-        validator = SchemaValidator(core_schema.str_schema(pattern=pattern))
-    except Exception:
-        return None
-    try:
-        validator.validate_python(value)
-    except Exception:
-        return False
-    return True
-
-
-# (pattern, value, accepted): every anchoring `$` is the end of the text, not only the last one.
-_ANCHORS = [
-    ("^a$|^b$", "a", True),
-    ("^a$|^b$", "a\n", False),
-    ("^a$|^b$", "b\n", False),
-    ("^(a$)", "a\n", False),
-    ("^(?:a$)", "a\n", False),
-    ("^(a$)+", "a\n", False),
-    ("^a$(?#c)", "a\n", False),
-    ("^a$(?#c)", "a", True),
-    ("^a$\\b", "a\n", False),
-    ("^a(?=$)", "a\n", False),
-    ("^a(?=$)", "a", True),
-    ("(?x)^a$ ", "a\n", False),
-    ("(?x)^a$ # end $", "a", True),
-    ("^a$*", "a\n", True),
-    ("^[$]a$", "$a", True),
-    ("^[$]a$", "$a\n", False),
-    ("^a\\$", "a$", True),
-    # `(?m)` makes `$` line-scoped in every engine, so the pattern is left as written.
-    ("(?m)^a$", "a\nb", True),
-    ("(?m)^a$", "b\na\n", True),
-    ("(?m)^a$", "b", False),
-    ("(?s)^a$", "a\n", False),
-]
-
-
-@pytest.mark.parametrize(("pattern", "value", "accepted"), _ANCHORS)
-def test_every_anchoring_dollar_is_the_end_of_the_text(
-    pattern: str, value: str, accepted: bool
-) -> None:
-    assert _gateway_accepts(pattern, value) is accepted
-    in_pydantic = _pydantic_accepts(pattern, value)
-    if in_pydantic is not None:
-        assert in_pydantic is accepted, "the expectation must be what pydantic does"
-
-
-def test_two_pattern_properties_keys_that_differ_only_in_dollar_stay_two_constraints() -> (
-    None
-):
-    first = {"^k$": {"type": "integer"}, "^k\\Z": {"minLength": 0}}
-    for properties in (first, dict(reversed(list(first.items())))):
-        schema = {"type": "object", "patternProperties": properties}
-        check = ArgumentCheck()
-        assert check.check("tool", schema, {"k": "x"}) != ()
-        assert check.check("tool", schema, {"k": 1}) == ()
-
-
-@pytest.mark.parametrize(
-    "ref", ["#/patternProperties/^k$", "#/patternProperties/%5Ek%24"]
-)
-def test_a_ref_to_a_pattern_properties_key_follows_the_rewritten_key(ref: str) -> None:
-    schema = {
-        "type": "object",
-        "patternProperties": {"^k$": {"type": "integer"}},
-        "properties": {"r": {"$ref": ref}},
-    }
-    check = ArgumentCheck()
-    assert check.check("tool", schema, {"r": 1}) == ()
-    assert check.check("tool", schema, {"r": "x"}) != ()
-
-
-def test_a_ref_through_defs_to_a_pattern_properties_key_follows_it_too() -> None:
-    schema = {
-        "type": "object",
-        "$defs": {"m": {"patternProperties": {"^k$": {"type": "integer"}}}},
-        "properties": {"r": {"$ref": "#/$defs/m/patternProperties/^k$"}},
-    }
-    check = ArgumentCheck()
-    assert check.check("tool", schema, {"r": 1}) == ()
-    assert check.check("tool", schema, {"r": "x"}) != ()
-
-
-def test_a_ref_that_points_nowhere_makes_the_schema_unreadable_not_the_call_refused() -> (
-    None
-):
-    schema = {
-        "type": "object",
-        "properties": {"r": {"$ref": "#/$defs/missing"}},
-        "required": ["r"],
-    }
-    check = ArgumentCheck()
-    assert check.check("tool", schema, {"r": 1}) == ()
-    assert check.check("tool", schema, {}) == ()
-    assert check.readable("tool", schema) is False
-
-
-def _text(schema: dict[str, Any], value: object) -> str:
-    (error,) = ArgumentCheck().check("tool", schema, {"path": value})
-    return f"{error.problem} | {error.fix}"
-
-
-@pytest.mark.parametrize("pattern", ["^a$", "^a\\Z", "^a\\\\Z", "^[a-z]+$"])
-def test_a_message_shows_the_pattern_exactly_as_the_author_wrote_it(
-    pattern: str,
-) -> None:
-    assert f"pattern {pattern} " in _text(_schema(pattern), "!") + " "
-    assert f"matching {pattern} " in _text(_schema(pattern), "!") + " "
-
-
-def test_a_message_that_quotes_a_pattern_inside_another_keyword_shows_the_authors_too() -> (
-    None
-):
-    schema = {
-        "type": "object",
-        "properties": {"path": {"not": {"pattern": "^b$"}}},
-        "required": ["path"],
-    }
-    text = _text(schema, "b")
-    assert "^b$" in text and r"\Z" not in text
-
-
 def test_a_schema_form_dependent_schemas_entry_is_read_as_a_subschema() -> None:
     schema = {
         "type": "object",
@@ -300,3 +299,73 @@ def test_a_schema_form_dependent_schemas_entry_is_read_as_a_subschema() -> None:
     check = ArgumentCheck()
     assert check.check("tool", schema, {"const": 1, "path": "AB"}) == ()
     assert check.check("tool", schema, {"const": 1, "path": "AB\n"}) != ()
+
+
+# A Hypothesis comparison, gateway against pydantic-core: random patterns built from the pieces that made
+# earlier readings of `$` go wrong, each value tried with and without a final newline.
+_LITERALS = [
+    "a",
+    "b",
+    "#",
+    " ",
+    "\\$",
+    "\\\\",
+    "\\]",
+    "\\n",
+    "\\b",
+    "é",
+    ".",
+]
+_CLASSES = ["[a$]", "[^]a$]", "[]$]", "[\\]$]", "[^\\n]", "[$-a]", "[(?m)]", "[#]"]
+_ATOMS = st.sampled_from([*_LITERALS, *_CLASSES, "$", "$", "^", "(?#c$)"])
+_GROUPS = st.tuples(
+    st.sampled_from(["(", "(?:", "(?s:", "(?i:", "(?-m:", "(?m:", "(?x:", "(?P<g>"]),
+    st.lists(_ATOMS, min_size=1, max_size=4).map("".join),
+).map(lambda t: t[0] + t[1] + ")")
+_ALTS = st.tuples(
+    st.lists(_ATOMS, min_size=1, max_size=3).map("".join),
+    st.lists(_ATOMS, min_size=1, max_size=3).map("".join),
+).map(lambda t: t[0] + "|" + t[1])
+_QUANT = st.sampled_from(["", "", "", "*", "+", "?", "{2}", "*?", "{0,1}"])
+_PIECE = st.tuples(st.one_of(_ATOMS, _GROUPS, _ALTS), _QUANT).map("".join)
+_PATTERN = st.tuples(
+    st.sampled_from(["", "", "^", "(?x)", "(?s)", "(?i)", "(?m)"]),
+    st.lists(_PIECE, min_size=1, max_size=5).map("".join),
+).map("".join)
+_VALUE = st.lists(
+    st.sampled_from(["a", "b", "$", "\\", "]", "#", " ", "\n", "é", "m", ":"]),
+    max_size=5,
+).map("".join)
+
+
+@settings(
+    max_examples=150,
+    derandomize=True,
+    deadline=None,
+    database=None,
+    suppress_health_check=list(HealthCheck),
+)
+@given(_PATTERN, st.lists(_VALUE, min_size=1, max_size=5))
+def test_fuzz_the_gateway_agrees_with_pydantic_on_every_pattern(
+    pattern: str, values: list[str]
+) -> None:
+    try:
+        re.compile(pattern)
+    except re.error:
+        return  # check_schema refuses it: the schema is unreadable
+    pydantic = _pydantic(pattern)
+    if pydantic is None:
+        return  # Rust has no such construct; covered above
+    schema = _schema(pattern)
+    names = {
+        "type": "object",
+        "patternProperties": {pattern: {"type": "integer"}},
+        "additionalProperties": False,
+    }
+    for value in [*values, *(v + "\n" for v in values)]:
+        expected = _pydantic_accepts(pydantic, value)
+        got = ArgumentCheck().check("tool", schema, {"path": value}) == ()
+        assert got is expected, (pattern, value)
+        # As a property name: matching names must hold an integer, others are not allowed.
+        named = ArgumentCheck().check("tool", names, {value: 1}) == ()
+        assert named is expected, (pattern, value)
