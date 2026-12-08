@@ -10,18 +10,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import spawn_detached
 from app.services.llm_gateway import rate_bucket
-from app.services.llm_gateway.fleet_breaker import install_secret_bound, read_install_secret
+from app.services.llm_gateway.fleet_breaker import (
+    install_secret_bound,
+    read_install_secret,
+)
 from app.services.llm_gateway.fleet_redis import (
     bind_fleet_redis,
     fleet_redis_config,
     get_fleet_redis,
     open_fleet_redis,
 )
+
+if TYPE_CHECKING:
+    import logging
 
 RETRY_S = 30.0
 ATTEMPT_TIMEOUT_S = 10.0
@@ -81,7 +86,9 @@ class QueryRateBinding:
         self._task = spawn_detached(self._run(), name="embed-rate-query-bind")
 
     async def _run(self) -> None:
-        while not await self.attempt():
+        while True:
+            if await self.attempt():
+                break
             await asyncio.sleep(self._retry_s)
         self._log.info("Embedding rate limiter bound in the query service")
 

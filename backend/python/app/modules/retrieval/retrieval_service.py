@@ -61,6 +61,10 @@ from app.modules.retrieval.narrowing_chunks import (
     join_flags,
     merge_chunk_responses,
 )
+from app.modules.retrieval.query_embed_rate import (
+    apply_query_limits,
+    reporting_throttles,
+)
 from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_cut import (
     RecordCut,
@@ -106,7 +110,6 @@ from app.services.graph_db.interface.graph_db_provider import (
     _unsupported_container_filters,
     requested_scope_ids,
 )
-from app.modules.retrieval.query_embed_rate import apply_query_limits, reporting_throttles
 from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.services.llm_gateway.fleet_breaker import install_secret_bound
 from app.services.model_identity.call_context import narrow_workload

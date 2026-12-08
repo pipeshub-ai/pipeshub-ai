@@ -8,12 +8,14 @@ pause the key for the fleet.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.core.org_context import spawn_detached
 from app.services.llm_gateway.embedding_gateway import EmbeddingGateway, retry_after_of
 from app.services.spend_guard.retry_policy import RetryKind
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -24,7 +26,11 @@ def apply_query_limits(config_service: Any, entry: Any) -> bool:  # noqa: ANN401
 
     No I/O, never raises. Returns whether the entry has a limit (a flip of this decides the local classification)."""
     try:
-        from app.services.llm_gateway.embed_rate import apply_embedding_limits, bucket_key_for, entry_reader
+        from app.services.llm_gateway.embed_rate import (
+            apply_embedding_limits,
+            bucket_key_for,
+            entry_reader,
+        )
         from app.utils.aimodels import rate_limit_of
 
         configuration = (entry or {}).get("configuration") or {}

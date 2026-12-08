@@ -13,7 +13,9 @@ import pytest
 from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import fleet_breaker, query_rate
 from app.services.llm_gateway import rate_bucket as rb
+from tests.support.eventually import until
 from tests.support.rate_bucket_fakes import FakeStore, make_bucket
+from tests.support.settle import settle
 
 SECRET = "s" * 64
 SKIPPED = "embed_rate_debit_skipped_total{reason=no_secret}"
@@ -67,16 +69,14 @@ async def _debit(store: FakeStore) -> int:
     return store.calls_by_op.get("DEBIT", 0)
 
 
-async def _until(predicate: Any, seconds: float = 3.0) -> None:  # noqa: ANN401
-    async with asyncio.timeout(seconds):
-        while not predicate():
-            await asyncio.sleep(0.01)
+async def _until(predicate: Any) -> None:  # noqa: ANN401
+    assert await until(predicate, 20.0), "the condition never came true"  # the limit only ends a hang
 
 
 async def test_start_up_completes_with_the_store_down_and_binds_later() -> None:
     cfg, store = _Config(), FakeStore()
     binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.02)
-    await asyncio.wait_for(binding.start(), 1.0)  # returns at once: the first read happens in the background
+    await settle(binding.start())  # returns although the first read has not come back: it happens in the background
     await _until(lambda: len(cfg.reads) >= 2)  # and is retried
     assert not binding.bound and not fleet_breaker.install_secret_bound()
     assert await _debit(store) == 0
@@ -89,6 +89,25 @@ async def test_start_up_completes_with_the_store_down_and_binds_later() -> None:
     assert rb.METRICS[SKIPPED] == 2
     assert cfg.creates == 0  # read-only, always
     assert all(r["use_cache"] is False and r["raise_on_error"] for r in cfg.reads)
+    await binding.close()
+
+
+async def test_start_up_does_not_wait_for_a_store_that_never_answers() -> None:
+    """Order, not a stopwatch: ``start`` returns while the store read is still pending."""
+
+    class Hanging(_Config):
+        def __init__(self) -> None:
+            super().__init__()
+            self.release = asyncio.Event()
+
+        async def get_config(self, *_a: Any, **_k: Any) -> Any:  # noqa: ANN401
+            await self.release.wait()
+
+    cfg = Hanging()
+    binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.02)
+    await settle(binding.start())
+    assert not binding.bound
+    cfg.release.set()
     await binding.close()
 
 
