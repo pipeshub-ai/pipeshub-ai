@@ -41,3 +41,8 @@ def test_a_per_test_file_runs_on_several_workers_and_the_others_on_one(
         workers.setdefault(mark.name.rsplit("-", 1)[0], set()).add(mark.read_text())
     assert workers[split.stem] == {"gw0", "gw1"}
     assert len(workers["test_kept_together"]) == 1
+
+
+def test_every_per_test_file_exists_and_its_tests_are_independent_of_one_another() -> None:
+    for name in PER_TEST_FILES:
+        assert (_ROOT / name).is_file(), f"{name} is listed in PER_TEST_FILES and does not exist"
