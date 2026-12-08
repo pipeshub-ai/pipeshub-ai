@@ -3472,6 +3472,9 @@ class VectorStore(Transformer):
             f"Embedding provider returned {len(vectors)} vectors for {len(texts)} texts (record {record_id}); "
             "embedding the batch one text at a time"
         )
+        # The short answer is wrong as a whole and is not used: release its rows now, in place (the caller still names this
+        # list), so they never coexist with the replacements the loop below accumulates against the batch's reservation.
+        vectors.clear()
         gate, gateway = batch.gate, batch.gateway
         batch_tuple = witnessed[-1] if witnessed else None
         recovered: list[list[float]] = []

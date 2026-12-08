@@ -503,6 +503,27 @@ async def test_the_one_by_one_recovery_of_a_short_answer_is_admitted_and_settled
     assert vector_budget().held == 0
 
 
+async def test_the_discarded_short_answer_is_released_before_the_recovery_accumulates_replacements() -> None:
+    """The short response is discarded, not kept alongside the replacements: while the first single text is sent the caller's
+    list of vectors is already empty, so at most one batch of vector rows exists against the batch's reservation. Mutation: the
+    short answer stays until the recovery returns, and both sets coexist."""
+    events: list[str] = []
+    vs = _store(events, None)
+    texts = ["alpha", "beta", "gamma"]
+    short = [[0.1] * DIMS, [0.2] * DIMS]
+    seen: list[int] = []
+    original = vs._embed_once
+
+    async def spy(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        seen.append(len(short))
+        return await original(*args, **kw)
+
+    vs._embed_once = spy  # type: ignore[method-assign]
+    vectors = await vs._recover_dense_count(texts, short, "rec-1", [], batch=vs._capture_batch_embedding())
+    assert len(vectors) == len(texts)
+    assert seen and set(seen) == {0}, seen
+
+
 async def test_a_retry_reserves_for_the_dimension_the_batch_was_captured_with() -> None:
     """The client is replaced while the batch backs off (another record published a client of another width): the retry still
     reserves for the vectors its own embedder returns. Mutation: the retry reads the store's current width."""
