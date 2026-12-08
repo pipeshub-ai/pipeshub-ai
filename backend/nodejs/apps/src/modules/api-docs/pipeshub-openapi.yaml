@@ -32146,6 +32146,72 @@ paths:
           description: The body is not JSON.
         '413':
           description: The body is larger than 16 KB.
+  /health/services/extra:
+    get:
+      tags:
+        - Health
+      summary: Added health checks that are not critical
+      description: |
+        Reports the health checks a build registers as not critical, for an admin on the
+        Services page. They are kept out of `GET /health/services`, which probes, installers
+        and the app's health gates read, so one of them never changes that answer. Each state
+        is read from memory; nothing is probed on request. `services` is empty when no such
+        check is registered. Guarded by `platformAdminCheck`: by default any admin of the
+        organization, and a build can narrow it in `config.ts`. Answered with
+        `Cache-Control: no-store`.
+      operationId: getExtraServicesHealth
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: State of each check that is not critical
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - services
+                properties:
+                  services:
+                    type: object
+                    description: Each check's name mapped to its state
+                    additionalProperties:
+                      type: string
+                      enum:
+                        - healthy
+                        - unhealthy
+                  details:
+                    type: object
+                    description: A short reason per check, present only when at least one check gives one
+                    additionalProperties:
+                      type: string
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not allowed past `platformAdminCheck`. By default that is any caller who is not an admin of this organization; a build can narrow it in `config.ts`.
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health/vector-db/memory:
     get:
       tags:
