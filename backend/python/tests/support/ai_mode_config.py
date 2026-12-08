@@ -22,19 +22,24 @@ def resolver_ready(config: Any, *, ai_mode: str | None = None) -> Any:  # noqa: 
     config.add_change_listener = MagicMock()
     config.change_feed_seen_at = MagicMock(return_value=None)
     config.publish_change_heartbeat = AsyncMock()
-    if ai_mode is not None:
-        inner = config.get_config.side_effect
-        default = config.get_config.return_value
+    inner = config.get_config.side_effect
+    wrapped = AsyncMock(return_value=config.get_config.return_value)
 
-        async def get_config(key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
-            if key == AI_MODELS_KEY:
-                return {"aiMode": {"mode": ai_mode}}
-            if inner is not None:
-                result = inner(key, *args, **kwargs)
-                return await result if hasattr(result, "__await__") else result
-            return default
+    async def get_config(key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+        if key == AI_MODELS_KEY and ai_mode is not None:
+            return {"aiMode": {"mode": ai_mode}}
+        # Read at call time: a test may set the return value after this.
+        result = wrapped.return_value
+        if inner is not None:
+            result = inner(key, *args, **kwargs)
+            result = await result if hasattr(result, "__await__") else result
+        # A bare mock is not a stored document; the resolver fails closed on one, so read it as nothing saved.
+        if key == AI_MODELS_KEY and not (result is None or isinstance(result, dict)):
+            return None
+        return result
 
-        config.get_config = AsyncMock(side_effect=get_config)
+    wrapped.side_effect = get_config
+    config.get_config = wrapped
     return config
 
 
