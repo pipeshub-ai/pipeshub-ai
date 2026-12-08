@@ -71,10 +71,9 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/test_*.py",
         "tests/unit/api",
     ),
-    # The Microsoft connectors' suites, and the connector core.
+    # The Microsoft connectors' suites.
     "connectors-ms": (
         "tests/unit/connectors/sources/microsoft",
-        "tests/unit/connectors/core",
     ),
     # web, localKB and the smaller connector directories, and the graph modules' suites.
     "connectors-b": (
@@ -89,23 +88,25 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
     ),
-    # The record consumer's replay and sweep suites, and the deployment checks.
+    # The record consumer's replay and sweep suites, the deployment checks, and the connector core, which with the
+    # source-account suites held connectors-ms over the bound.
     "messaging": (
         "tests/unit/services/messaging",
         "tests/unit/deployment",
+        "tests/unit/connectors/core",
     ),
     # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
     "sharepoint": (
         "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
         "tests/unit/schema",
     ),
-    # agents, modules/transformers and modules/pipeline, the paid-result cache, and box.
+    # agents, modules/transformers, the paid-result cache, and box. modules/pipeline runs in modules: its pause-budget
+    # simulation held this shard over the bound on a slow runner.
     "agents": (
         "tests/unit/connectors/sources/box",
         "tests/unit/agents",
         "tests/unit/agent_loop_lib",
         "tests/unit/modules/transformers",
-        "tests/unit/modules/pipeline",
         "tests/unit/services/paid_cache",
     ),
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
