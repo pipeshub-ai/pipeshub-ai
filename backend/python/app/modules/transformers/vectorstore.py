@@ -75,7 +75,7 @@ from app.models.blocks import (
     SemanticMetadata,
 )
 from app.models.entities import Record
-from app.modules.indexing import rekey_metrics
+from app.modules.indexing import keep_old_copy, rekey_metrics
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
     EMBED_DELIVERY_ID,
@@ -2270,10 +2270,15 @@ class VectorStore(Transformer):
         except Exception:  # cannot tell: nothing more is deleted
             return False
 
-    async def _run_superseded(self, record: "Record") -> bool:
+    async def _run_superseded(self, record: "Record", *, own_pending: bool = False) -> bool:
         """Whether the stored record is no longer the revision this run indexed (a newer run took the record meanwhile, for instance after
         this one lost its lease): its virtual record or its content checksum differs. The sweep deletes by what this run's revision
-        holds, so it must not run against another one."""
+        holds, so it must not run against another one.
+
+        ``own_pending``: a run that writes a replacement copy (``keep_old_copy``) writes under the record's pending virtual record while
+        the record still serves the old one. With it, the run is current while the record names its virtual record as either the served
+        or the pending one; another virtual record in both places means another run replaced it. The completion check passes it (a
+        missing point of the run's own copy is written again); the stray sweep does not (it never deletes from a copy not yet served)."""
         # A failed read raises (an outage is not a deletion): every caller treats an error as "cannot tell".
         doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value, raise_on_error=True)
         if doc is None:
@@ -2282,7 +2287,8 @@ class VectorStore(Transformer):
             return False
         current_vrid, current_md5 = doc.get("virtualRecordId"), doc.get("md5Checksum")
         if current_vrid and current_vrid != record.virtual_record_id:
-            return True
+            if not (own_pending and keep_old_copy.pending_of(doc) == record.virtual_record_id):
+                return True
         run_md5 = record.md5_hash if isinstance(record.md5_hash, str) else None
         return bool(current_md5 and run_md5 and current_md5 != run_md5)
 
@@ -4060,7 +4066,7 @@ class VectorStore(Transformer):
                 )
             return
         VECTOR_WRITE_VERIFY_MISSING.inc("after_poll", value=float(len(missing)))
-        if await self._run_superseded(record):
+        if await self._run_superseded(record, own_pending=True):
             return
         await _require_lease("the completion re-send")
         resend = [wanted[i] for i in ids if i in missing]
