@@ -6809,6 +6809,7 @@
       },
       "startsOn": "Esta clave empieza el {{date}}.",
       "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "needMoreTime": "¿Necesita más tiempo? Escriba a <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Prueba gratuita de 14 días",
         "trialDescription": "Prueba todas las funciones, incluida la sincronización de permisos, para hasta 100 usuarios. Sin tarjeta. Te enviamos un código por correo para confirmar tu dirección.",
@@ -6944,6 +6945,7 @@
     "identityLoadError": "No se pudieron cargar las cuentas de servicio.",
     "identityRetry": "Reintentar",
     "identityNone": "Aún no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio.",
+    "identityAdminOnly": "Solo un administrador puede cambiar la identidad con la que busca este agente. Pídeselo a uno.",
     "nameRequired": "El nombre es obligatorio",
     "saveAsServiceAgentFirst": "Guarde el agente como agente de servicio primero, luego configure las credenciales del conjunto de herramientas.",
     "hidePalette": "Ocultar paleta",
