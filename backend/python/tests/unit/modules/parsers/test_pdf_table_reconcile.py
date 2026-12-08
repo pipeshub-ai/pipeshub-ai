@@ -19,6 +19,7 @@ from reportlab.pdfgen import canvas
 import app.modules.parsers.pdf.opencv_layout_analyzer as ola
 from app.modules.parsers.pdf import table_reconcile as tr
 from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegionType
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -467,6 +468,40 @@ def test_words_of_a_not_table_box_are_kept_from_the_aligned_table_fallback(monke
             regions(page, [mbox((60, 288, 400, 366))], "evidence", monkeypatch)
         assert any(r.bbox == (60.0, 288.0, 400.0, 366.0) or tuple(round(v) for v in r.bbox) == (60, 288, 400, 366)
                    for r in seen[0])
+    finally:
+        pdf.close()
+
+
+def _notes_inside_an_unruled_table(c) -> None:
+    """Ten aligned rows, two short bullet notes in small type, ten more rows: the notes are too few
+    words for the lossy-table check to see them if an aligned table encloses them."""
+    y = 300.0
+    c.setFont("Helvetica", 8)
+    for row in [("Region", "2021", "2022")] + [(f"Area{i}", f"{i}.4", f"{i}.1") for i in range(9)]:
+        for x, cell in zip((72, 250, 400), row):
+            c.drawString(x, top(y), cell)
+        y += 12
+    c.setFont("Helvetica", 6)
+    for i in range(2):
+        c.drawString(260, top(y), f"- Note {i}")
+        y += 7
+    c.setFont("Helvetica", 8)
+    y += 2
+    for row in [(f"Zone{i}", f"{i}.0", f"{i}.5") for i in range(10)]:
+        for x, cell in zip((72, 250, 400), row):
+            c.drawString(x, top(y), cell)
+        y += 12
+
+
+def test_the_words_of_a_not_table_box_inside_an_aligned_table_stay_text(monkeypatch) -> None:
+    pdf, page = page_of(_notes_inside_an_unruled_table)
+    try:
+        notes = [w for w in page.extract_words() if w["text"] == "Note"]
+        box = (255.0, min(w["top"] for w in notes) - 2, 370.0, max(w["bottom"] for w in notes) + 2)
+        rs = regions(page, [mbox(box)], "evidence", monkeypatch)
+        assert [r.text for r in rs if r.type != LayoutRegionType.TABLE and "Note 0" in (r.text or "")]
+        assert not any(ola._word_center_in_bbox(w, t.bbox) for w in notes for t in tables(rs))
+        assert [t.table_grid[1] for t in tables(rs)] == [["Area0", "0.4", "0.1"], ["Zone1", "1.0", "1.5"]]
     finally:
         pdf.close()
 
@@ -976,9 +1011,8 @@ def test_a_page_evidence_failure_is_logged_without_its_text(monkeypatch, caplog)
         with caplog.at_level(logging.WARNING), patch.object(tr, "page_rules", side_effect=RuntimeError("Item1 secret cell text")):
             ds = tr.reconcile(page, page.extract_words(), [true_box()])
         assert [d.reason for d in ds] == ["page evidence failed"]
-        assert any(r.getMessage() == "table_evidence.page_failed" for r in caplog.records)
-        assert "secret cell text" not in caplog.text
-        assert all(r.exc_info is None for r in caplog.records)
+        failure_line(caplog.records, "table_evidence.page_failed", "internal", logging.WARNING,
+                     "secret cell text", handler="reconcile")
     finally:
         pdf.close()
 
@@ -991,8 +1025,22 @@ def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog
         with caplog.at_level(logging.WARNING), patch.object(tr, "reconcile", side_effect=RuntimeError("Item1 secret cell text")):
             got = [(r.type, r.bbox, r.text) for r in regions(page, box, "evidence", monkeypatch)]
         assert got == legacy
-        assert any(r.getMessage() == "table_evidence.failed" for r in caplog.records)
-        assert "secret cell text" not in caplog.text
+        failure_line(caplog.records, "table_evidence.failed", "internal", logging.WARNING,
+                     "secret cell text", handler="_apply_table_evidence")
+    finally:
+        pdf.close()
+
+
+def test_the_shadow_log_has_one_entry_per_box_evidence_decides(monkeypatch, caplog) -> None:
+    """A lower-scoring box over the same table is set aside before any decision, in both modes (docs/indexing-service.md)."""
+    pdf, page = page_of(simple)
+    try:
+        b = true_box()
+        boxes = [mbox(b), ((b[0] / W, (b[1] + 4) / H, b[2] / W, (b[3] + 4) / H), 0.6)]
+        with caplog.at_level(logging.INFO, logger=ola.logger.name):
+            regions(page, boxes, "shadow", monkeypatch)
+        logged = [r.args[0] for r in caplog.records if r.getMessage().startswith("table evidence (shadow)")]
+        assert len(logged) == 1 and len(logged[0]) == 1
     finally:
         pdf.close()
 

@@ -82,6 +82,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     _safe_text_in_bbox,
     _segment_blocks_native,
     _segment_vector_blocks,
+    _split_around_held_words,
     _split_lines_into_runs,
     _split_region_by_gutters,
     _split_words_around_tables,
@@ -101,6 +102,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     _word_center_in_bbox,
     _word_center_x,
     _word_count,
+    _words_bbox,
     _x_projections_overlap,
     _y_projections_overlap,
     extract_layout_regions,
@@ -1335,25 +1337,37 @@ class TestTablesSurviveTextBlocks:
         assert tables[0].table_grid[1] == ["North", "12.4", "13.1"]
         assert 60 < tables[0].bbox[1] < 100 and tables[0].bbox[3] < 150
 
-    def test_the_aligned_fallback_does_not_read_a_suppressed_box_inside_its_candidate(self) -> None:
+    def test_the_aligned_fallback_does_not_read_or_enclose_a_suppressed_box_inside_its_candidate(self) -> None:
         def draw(c: "Canvas") -> None:
             for i, (name, a, b) in enumerate((("Region", "2021", "2022"), ("North", "12.4", "13.1"),
-                                              ("South", "9.8", "10.2"), ("East", "15.0", "14.7"))):
+                                              ("South", "9.8", "10.2"), ("East", "15.0", "14.7"),
+                                              ("West", "7.1", "7.3"), ("Total", "44.3", "45.3"))):
                 y = 700 - 16 * i
                 c.drawString(72, y, name)
                 c.drawString(250, y, a)
                 c.drawString(400, y, b)
-            c.drawString(300, 676, "Watermark")  # between two rows, inside the table's extent
+            c.drawString(300, 660, "Watermark")  # between two rows, inside the extent of the free words
 
         page = _make_pdf_page(draw)
         words = page.extract_words(extra_attrs=["fontname", "size"])
         mark = next(w for w in words if w["text"] == "Watermark")
         suppressed = _region(LayoutRegionType.TEXT, (mark["x0"] - 1, mark["top"] - 1, mark["x1"] + 1, mark["bottom"] + 1))
         tables = _detect_aligned_tables(page, 612, 792, words, existing=[suppressed])
-        assert len(tables) == 1
-        assert tables[0].bbox[0] < suppressed.bbox[0] and tables[0].bbox[2] > suppressed.bbox[2]  # free words on both sides
-        assert not any("Watermark" in (c or "") for row in tables[0].table_grid for c in row)
-        assert tables[0].table_grid[1] == ["North", "12.4", "13.1"]
+        # the text pass reads the box's words only outside every table
+        assert not any(_word_center_in_bbox(mark, t.bbox) for t in tables)
+        assert not any("Watermark" in (c or "") for t in tables for row in t.table_grid for c in row)
+        assert [t.table_grid[1] for t in tables] == [["North", "12.4", "13.1"], ["West", "7.1", "7.3"]]
+
+    def test_a_word_left_out_at_a_cut_is_outside_every_run(self) -> None:
+        def word(text: str, top: float, bottom: float) -> dict:
+            return {"text": text, "x0": 100.0, "x1": 140.0, "top": top, "bottom": bottom}
+
+        held = [word("note", 48, 52)]
+        tall = word("tall", 45, 62)  # across the note's centre, its own centre below it
+        words = [word("a", 20, 30), word("b", 32, 42), tall, word("c", 51, 56), word("d", 64, 74)]
+        runs = _split_around_held_words(words, held)
+        assert all(tall not in r for r in runs)
+        assert not any(_word_center_in_bbox(w, _words_bbox(r)) for w in [*held, tall] for r in runs)
 
     def test_large_text_brushing_a_table_does_not_merge(self) -> None:
         table = _region(LayoutRegionType.TABLE, (50, 200, 550, 300))
