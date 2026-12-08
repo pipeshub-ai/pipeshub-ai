@@ -406,6 +406,17 @@ def _media_client_kwargs(
     return kwargs
 
 
+def _ai_mode_http_client(ai_mode_entry: tuple[str, str, Mapping[str, Any]] | None, timeout: float) -> httpx.AsyncClient:
+    """The httpx client for a media adapter that calls its provider's REST API itself, with the AI mode's request and
+    dial guards when the factory gave it an entry (as ``_media_client_kwargs`` does for the SDK adapters)."""
+    client = httpx.AsyncClient(timeout=timeout)
+    if ai_mode_entry is not None:
+        from app.ai_mode.guard import guard_http_client
+
+        guard_http_client(client, *ai_mode_entry)
+    return client
+
+
 # Where each kind of model keeps its SDK clients; shared with identity forwarding.
 _OPENAI_ROOT_CLIENTS = OPENAI_ROOT_CLIENTS
 _OPENAI_RESOURCE_CLIENTS = OPENAI_RESOURCE_CLIENTS
@@ -3286,8 +3297,6 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
     ) -> list[bytes]:
         import base64
 
-        import httpx
-
         body: Dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
@@ -3300,7 +3309,7 @@ class _OpenRouterImageAdapter(ImageGenerationAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -3634,8 +3643,6 @@ class _GeminiTTSAdapter(TTSAdapter):
     ) -> bytes:
         import base64
 
-        import httpx
-
         fmt = (response_format or self.default_format or "wav").lower()
         if fmt not in _GEMINI_TTS_VALID_FORMATS:
             fmt = "wav"
@@ -3661,7 +3668,7 @@ class _GeminiTTSAdapter(TTSAdapter):
         # OpenAI adapter but don't forward it.
         _ = speed
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4091,8 +4098,6 @@ class _WisprFlowSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         wav_bytes = await _transcode_to_wispr_wav(audio)
         if len(wav_bytes) > _WISPR_MAX_WAV_BYTES:
             raise RuntimeError(
@@ -4118,7 +4123,7 @@ class _WisprFlowSTTAdapter(STTAdapter):
             "properties": properties,
         }
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 60.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4237,8 +4242,6 @@ class _GeminiSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         effective_mime = _gemini_stt_mime(mime, filename)
         prompt = _GEMINI_STT_TRANSCRIBE_PROMPT
         if language:
@@ -4266,7 +4269,7 @@ class _GeminiSTTAdapter(STTAdapter):
             "generationConfig": {"responseModalities": ["TEXT"]},
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
@@ -4380,8 +4383,6 @@ class _OpenRouterSTTAdapter(STTAdapter):
     ) -> str:
         import base64
 
-        import httpx
-
         fmt = _openrouter_stt_format(mime, filename)
         body: Dict[str, Any] = {
             "model": self.model,
@@ -4399,7 +4400,7 @@ class _OpenRouterSTTAdapter(STTAdapter):
             "Content-Type": "application/json",
         }
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with _ai_mode_http_client(self.ai_mode_entry, 120.0) as client:
             response = await client.post(url, headers=headers, json=body)
 
         if response.status_code >= 400:
