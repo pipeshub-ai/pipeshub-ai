@@ -82,6 +82,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     _safe_text_in_bbox,
     _segment_blocks_native,
     _segment_vector_blocks,
+    _split_around_held_words,
     _split_lines_into_runs,
     _split_region_by_gutters,
     _split_words_around_tables,
@@ -101,6 +102,7 @@ from app.modules.parsers.pdf.opencv_layout_analyzer import (
     _word_center_in_bbox,
     _word_center_x,
     _word_count,
+    _words_bbox,
     _x_projections_overlap,
     _y_projections_overlap,
     extract_layout_regions,
@@ -1355,6 +1357,17 @@ class TestTablesSurviveTextBlocks:
         assert not any(_word_center_in_bbox(mark, t.bbox) for t in tables)
         assert not any("Watermark" in (c or "") for t in tables for row in t.table_grid for c in row)
         assert [t.table_grid[1] for t in tables] == [["North", "12.4", "13.1"], ["West", "7.1", "7.3"]]
+
+    def test_a_word_left_out_at_a_cut_is_outside_every_run(self) -> None:
+        def word(text: str, top: float, bottom: float) -> dict:
+            return {"text": text, "x0": 100.0, "x1": 140.0, "top": top, "bottom": bottom}
+
+        held = [word("note", 48, 52)]
+        tall = word("tall", 45, 62)  # across the note's centre, its own centre below it
+        words = [word("a", 20, 30), word("b", 32, 42), tall, word("c", 51, 56), word("d", 64, 74)]
+        runs = _split_around_held_words(words, held)
+        assert all(tall not in r for r in runs)
+        assert not any(_word_center_in_bbox(w, _words_bbox(r)) for w in [*held, tall] for r in runs)
 
     def test_large_text_brushing_a_table_does_not_merge(self) -> None:
         table = _region(LayoutRegionType.TABLE, (50, 200, 550, 300))

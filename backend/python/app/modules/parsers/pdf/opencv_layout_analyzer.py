@@ -2919,17 +2919,31 @@ def _split_around_held_words(
     words: list[dict[str, Any]], held: list[dict[str, Any]],
 ) -> list[list[dict[str, Any]]]:
     """*words* cut into the runs above, between and below the centres of the *held* words inside their bbox, so no
-    run's bbox holds one; a word across a cut is in no run. *words* whole when its bbox holds none."""
+    run's bbox holds one; a word across a cut is in no run, nor inside one's bbox. *words* whole when its bbox holds
+    none."""
+    def centre(w: dict[str, Any]) -> float:
+        return (float(w["top"]) + float(w["bottom"])) / 2
+
     bbox = _words_bbox(words)
-    cuts = sorted({(float(w["top"]) + float(w["bottom"])) / 2 for w in held if _word_center_in_bbox(w, bbox)})
+    cuts = {centre(w) for w in held if _word_center_in_bbox(w, bbox)}
     if not cuts:
         return [words]
-    runs: list[list[dict[str, Any]]] = [[] for _ in range(len(cuts) + 1)]
-    for w in words:
-        t, b = float(w["top"]), float(w["bottom"])
-        if not any(t <= c <= b for c in cuts):
-            runs[sum(1 for c in cuts if c < t)].append(w)
-    return [r for r in runs if r]
+    while True:
+        ordered = sorted(cuts)
+        runs: list[list[dict[str, Any]]] = [[] for _ in range(len(ordered) + 1)]
+        left_out: list[dict[str, Any]] = []
+        for w in words:
+            t, b = float(w["top"]), float(w["bottom"])
+            if any(t <= c <= b for c in ordered):
+                left_out.append(w)
+            else:
+                runs[sum(1 for c in ordered if c < t)].append(w)
+        runs = [r for r in runs if r]
+        # a left-out word whose centre a run's bbox holds would be in neither the grid nor the text: cut there too
+        more = {centre(w) for w in left_out if any(_word_center_in_bbox(w, _words_bbox(r)) for r in runs)} - cuts
+        if not more:
+            return runs
+        cuts |= more
 
 
 def _aligned_region(
