@@ -5,6 +5,10 @@ import {
 } from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
+import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
+import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
+import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -439,6 +443,12 @@ describe('Application', () => {
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
+    // worker expect none
+    recordOrgHarnessReader(null);
+    installOrgLifecycleService(null);
+    installOrgEraser(null);
+    installOrgEraseHooks(null);
   });
 
   // =========================================================================
