@@ -16,8 +16,9 @@ in a sync of a busy repo.
 
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -44,6 +45,7 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 from .common.utils import (
@@ -57,7 +59,7 @@ from .common.utils import (
     resume_point,
     sync_window_start,
 )
-from .constants import PR_PAGE_SIZE
+from .constants import ISSUE_PAGE_SIZE, PR_PAGE_SIZE
 from .models import GitHubLiterals, RecordUpdate
 
 if TYPE_CHECKING:
@@ -132,6 +134,17 @@ class PullRequestsSync:
         c = self.c
         owner, repo_name = repo.owner.login, repo.name
         group_id = f"{repo.id}-pull-requests"
+        if getattr(repo, "has_pull_requests", True) is False:
+            # GitHub answers 404 for the listing and hides every pull request. Mirror that
+            # as the issues step does, and drop the watermark and any saved listing place so
+            # turning pull requests back on reads them all again.
+            # Unconditional: an unreadable checkpoint reads as {} and must not keep the watermark or a saved place.
+            # Written before the removal, so a removal that fails part way still leaves a run that lists every PR.
+            await c.issues._write_checkpoint(group_id, {
+                GitHubLiterals.LAST_SYNC_TIME.value: None, **resume_fields_to_clear(None),
+            })
+            await c.issue_reconciler.remove_all(repo, group_id, "pull")
+            return True
         checkpoint_dt = await self._checkpoint_datetime(group_id)
         window_dt = sync_window_start(c.sync_filters)
         since_dt = listing_since(checkpoint_dt, window_dt)
@@ -226,6 +239,10 @@ class PullRequestsSync:
             self.logger.info(
                 "Synced %s pull request(s) for %s across %s page(s)", processed, repo.full_name, page,
             )
+        reread = await self._reread_commented(repo, since_dt, window_dt)
+        if reread is None:
+            return False  # the checkpoint stays put, so the next sync looks again
+        watermark = max(watermark, reread)
         if watermark:
             # Also when the pages read since a saved place held nothing new:
             # the watermark then comes from the pages read before it.
@@ -233,6 +250,76 @@ class PullRequestsSync:
         if cleared := resume_fields_to_clear({**saved, **saved_place}):
             await c.issues._write_checkpoint(group_id, cleared)
         return True
+
+    async def _reread_commented(
+        self, repo: GhObject, since_dt: datetime | None, window_dt: datetime | None = None,
+    ) -> int | None:
+        """Re-read the pull requests the ``/pulls`` walk stopped before; return the newest
+        ``updated_at`` (ms) among them (0 for none), or None when it could not finish.
+
+        A new comment moves a pull request's ``updated_at`` but not its place in the
+        ``/pulls`` order, so the early stop can pass it and the checkpoint then moves past
+        its change. ``/issues`` is filtered and ordered by ``updated_at`` and lists pull
+        requests too: one call on a quiet repository. Each stub newer than the stored
+        revision (or not stored) costs one ``get_pull``. A pull request updated before the
+        sync window start (``window_dt``) is skipped, as the ``/pulls`` walk skips it.
+        """
+        c = self.c
+        # No bound: the walk read every pull request. No issues: GitHub answers 410 to the listing.
+        if since_dt is None or getattr(repo, "has_issues", True) is False:
+            return 0
+        owner, name = repo.owner.login, repo.name
+        # The listing starts a second early to recover the checkpoint's own second; the window start is a hard bound.
+        floor_ms = datetime_to_epoch_ms(window_dt) if window_dt else None
+        stubs: dict[int, int] = {}  # pull request number -> updated_at in ms
+        page, cursor = 1, None
+        while True:
+            res = await c.runtime.ds_call(
+                c.data_source.list_issues, owner, name, state="all",
+                since=since_dt - timedelta(seconds=1), sort="updated", direction="desc",
+                per_page=ISSUE_PAGE_SIZE, page=page, after=cursor,
+            )
+            if not res.success:
+                if res.status_code == HttpStatusCode.GONE.value:
+                    return 0
+                # res.error carries GitHub's response text: only its status and type are logged.
+                log_event(self.logger, "github_teams.pr_reread.listing_failed", level=logging.ERROR,
+                          repo_id=repo.id, status_code=res.status_code, error_type=res.exception_type)
+                return None
+            listed = res.data or []
+            for item in listed:
+                if "/pull/" in (getattr(item, "html_url", "") or ""):
+                    updated_ms = epoch_ms_or_now(item.updated_at)
+                    if floor_ms is None or updated_ms >= floor_ms:
+                        stubs[item.number] = updated_ms
+            if len(listed) < ISSUE_PAGE_SIZE or (cursor is not None and res.next_cursor is None):
+                break
+            if res.next_cursor is not None and res.next_cursor == cursor:
+                self.logger.error("GitHub returned the same issues cursor twice for %s; not advancing the "
+                                  "checkpoint.", repo.full_name)
+                return None
+            cursor, page = res.next_cursor, page + 1
+        if not stubs:
+            return 0
+        ids = {f"{repo.id}/pull/{n}": n for n in stubs}
+        stored = await c.data_entities_processor.get_records_by_external_ids(c.connector_id, list(ids))
+        newest = 0
+        for external_id, number in ids.items():
+            record = stored.get(external_id)
+            stored_rev = str(getattr(record, "external_revision_id", None) or "")
+            if stored_rev.isdigit() and int(stored_rev) >= stubs[number]:
+                continue
+            got = await c.runtime.ds_call(c.data_source.get_pull, owner, name, number)
+            if not got.success or got.data is None:
+                log_event(self.logger, "github_teams.pr_reread.get_pull_failed", level=logging.ERROR,
+                          repo_id=repo.id, pr_number=number, status_code=got.status_code, error_type=got.exception_type)
+                return None
+            # No record means its mapping failed: keep the checkpoint so the next run reads it again.
+            records = await self._build_pr_records(repo, [got.data])
+            if not records or not await c.issues.process_new_records(records, {}):
+                return None
+            newest = max(newest, stubs[number])  # the listing time: get_pull may already show a later change
+        return newest
 
     def _is_after(self, pr: Any, since_dt: datetime | None) -> bool:
         if since_dt is None:
@@ -412,7 +499,7 @@ class PullRequestsSync:
         pull_request = pr_res.data
 
         markdown_raw: str = getattr(pull_request, "body", "") or ""
-        body_with_images = await c.comments.embed_images_as_base64(markdown_raw)
+        body_with_images = await c.comments.embed_images_as_base64(markdown_raw, record)
         linked: set[str] = set()
         child_records, remaining = await c.comments.make_child_records_of_attachments(markdown_raw, record, linked)
 

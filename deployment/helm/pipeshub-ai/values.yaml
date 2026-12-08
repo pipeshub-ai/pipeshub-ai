@@ -719,6 +719,11 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
+  # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
+  # the mode and its settings and moves model defaults and roles to models marked local after a health
+  # check. Model calls are not yet restricted by the mode. Off by default; a mode already saved stays
+  # saved either way.
+  privateAiModes: false
   # "true" lets the Nextcloud connector use an http:// server URL; its app password is sent with
   # every request, so leave empty (https only) unless the network is trusted.
   nextcloudAllowInsecureHttp: ""
@@ -1509,6 +1514,8 @@ neo4j:
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
     # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
     NEO4J_dbms_cypher_min__replan__interval: "30m"
+    # Transaction logs are read only to recover after a crash: keep two files, not the default of days of them.
+    NEO4J_db_tx__log_rotation_retention__policy: "2 files"
 
 # Parsing in its own pods (off by default; the chart then renders exactly as
 # without this block). When enabled, a Deployment and ClusterIP Service named

@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.sources.github_teams.constants import REINDEX_SKIP
 from app.connectors.sources.github_teams.streaming import StreamingHelper
 from app.models.entities import (
     CodeFileRecord,
@@ -208,6 +209,16 @@ class TestReindexRecords:
         await helper.reindex_records([ticket])
 
         c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([ticket])
+
+    async def test_a_skipped_record_is_neither_upserted_nor_requeued(self) -> None:
+        c = make_mock_connector()
+        skipped, unchanged = _ticket_record(id="t-skip"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[REINDEX_SKIP, None])
+
+        await StreamingHelper(c).reindex_records([skipped, unchanged])
+
+        c.data_entities_processor.on_new_records.assert_not_awaited()
+        c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([unchanged])
 
     async def test_empty_list_is_noop(self) -> None:
         c = make_mock_connector()
