@@ -58,6 +58,9 @@ from app.utils import error_class
 START_CONNECTOR = """/* pipeshub:kg.browse_start_connector */ SELECT doc->>'connectorId' FROM graph.nodes WHERE org_id = $1 AND coll = ANY('{records,recordGroups}'::text[]) AND id = $2
     LIMIT 1"""
 
+# The App's key with the kg epoch of the same snapshot, which the root's facts are kept under (``grant_marks.root_facts``).
+ROOT_APP = f"/* pipeshub:kg.root_app */ SELECT (SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = $2) AS sk, {kg_read.EPOCH_SQL} AS epoch"
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -591,38 +594,58 @@ class KhBrowseMixin(PgBase):
         by_class = (bool(getattr(self._txns.get(transaction), "snapshot", False)) and kg_read.enabled() and current_or_system().kind != "system"
                     and not access.get("probe"))
 
-        async def read(tx: Tx) -> tuple[int, list[Any], dict[int, str], dict[int, int], set[int], set[int], grant_marks.Judged | None]:
-            app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
-            judged = None
+        fast_refs = {s for sk in fast for s in (top.parents[sk], group_of[sk])}
+
+        async def by_facts(tx: Tx, app_sk: int, epoch: int) -> tuple:
+            """The judging from the connector's root facts at the unit's epoch (``grant_marks.root_facts``: kept by this process, or read) and the per-request reads over them."""
+            facts, refs = await grant_marks.root_facts(tx, org, app_sk, epoch, slow, fast_refs)
+            by_judges: dict[tuple[int, ...], tuple[list[int], list[str]]] = {}
+            for sk in slow:
+                if (c := facts.chains[sk]) is not None:
+                    got = by_judges.setdefault(c[0], ([], []))
+                    got[0].append(sk)
+                    got[1].append(c[1])
+            judged = await grant_marks.decide_sks(tx, org, facts.judges, sorted(refs - top.groups - {app_sk}), access)
+            known = {s: f for s in refs if (f := facts.judges.get(s)) is not None}
+            aliens = {s for s, f in known.items() if f.coll == 2 and f.alien}
+            return [(list(j), sks, ids) for j, (sks, ids) in by_judges.items()], {s: f.id for s, f in known.items()}, {s: f.coll for s, f in known.items()}, aliens, \
+                facts.hidden, judged
+
+        async def by_keys(tx: Tx, app_sk: int | None) -> tuple:
+            """Every judge's key, for the access check to decide them all by id."""
             async with seeks(tx):
-                by_judges = list(await tx.fetch(grant_marks.ROOT_CHAIN, org, slow, app_sk)) if slow else []
-                refs = {s for r in by_judges for s in r["judges"]} | {s for sk in fast for s in (top.parents[sk], group_of[sk])}
-            if by_class and refs:
-                async def judge(t: Tx) -> grant_marks.Judged:
-                    await t.fetchval(kg_read.PROFILE)
-                    return await grant_marks.decide_sks(t, org, sorted(refs - top.groups - {app_sk}), access)
-                try:
-                    judged = await kg_read.in_savepoint(tx, judge)
-                except Exception as e:      # as the check's own kg read: a slow or failed read leaves every judge to the check
-                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
-            known = judged.rows if judged else {}
-            # the keys of the judges kg did not read, and of the fast grants when the grants are ids (``top.has`` matches kg-key grants by their sk alone)
-            need = sorted({s for s in refs if s not in known} | (set() if top.granted.by_sk else set(fast)))
+                rows = [(r["judges"], r["sks"], r["ids"]) for r in await tx.fetch(grant_marks.ROOT_CHAIN, org, slow, app_sk)] if slow else []
+            refs = {s for r in rows for s in r[0]} | fast_refs
             k = {"sks": [], "colls": [], "ids": []}
-            if need:
+            if refs:
                 async with seeks(tx):
-                    k = await tx.fetchrow(kgl.KEYS_OF, org, need)
-            keys = {**{s: r["id"] for s, r in known.items()}, **dict(zip(k["sks"], k["ids"], strict=True))}
-            colls = {**{s: r["coll"] for s, r in known.items()}, **dict(zip(k["sks"], k["colls"], strict=True))}
-            held = [s for s in refs if colls.get(s) == 2]
-            aliens = {s for s in held if s in known and known[s]["alien"]}
-            if rest := [s for s in held if s not in known]:      # a group that carries access only is no parent
-                aliens |= {r["sk"] for r in await tx.fetch(kgl.CHAIN_BY_SK, org, rest) if r["alien"]}
+                    k = await tx.fetchrow(kgl.KEYS_OF, org, sorted(refs))
+            keys, colls = dict(zip(k["sks"], k["ids"], strict=True)), dict(zip(k["sks"], k["colls"], strict=True))
+            held = [s for s in refs if colls.get(s) == 2]      # a group that carries access only is no parent
+            aliens = {r["sk"] for r in await tx.fetch(kgl.CHAIN_BY_SK, org, held) if r["alien"]} if held else set()
             hidden = set(await tx.fetchval(kgl.HIDDEN, org, app_sk)) if await tx.fetchval(kgl.HAS_HIDER, org, app_sk) else set()
-            return app_sk, by_judges, keys, colls, aliens, hidden, judged
-        app_sk, by_judges, keys, colls, aliens, hidden, judged = await self._kq(read, transaction)
+            return rows, keys, colls, aliens, hidden, None
+
+        async def read(tx: Tx) -> tuple[int, list[Any], dict[int, str], dict[int, int], set[int], set[int], grant_marks.Judged | None]:
+            got = None
+            if by_class:
+                head_row = await tx.fetchrow(ROOT_APP, org, app_id)
+                app_sk = head_row["sk"]
+                if app_sk is not None:
+                    try:
+                        got = await kg_read.in_savepoint(tx, lambda t: by_facts(t, app_sk, head_row["epoch"]))
+                    except Exception as e:      # as the check's own kg read: a slow or failed read leaves every judge to the check
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
+            else:
+                app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
+            rows, keys, colls, aliens, hidden, judged = got or await by_keys(tx, app_sk)
+            if not top.granted.by_sk and fast:      # the fast grants' keys when the grants are ids (``top.has`` matches kg-key grants by their sk alone)
+                async with seeks(tx):
+                    k = await tx.fetchrow(kgl.KEYS_OF, org, fast)
+                keys = {**dict(zip(k["sks"], k["ids"], strict=True)), **keys}
+            return app_sk, rows, keys, colls, aliens, hidden, judged
+        app_sk, rows, keys, colls, aliens, hidden, judged = await self._kq(read, transaction)
         # a marked grant's judges, as ``_chain_nodes`` gives them: its parent unless that is a group that carries access only, and its group
-        rows = [(r["judges"], r["sks"], r["ids"]) for r in by_judges]
         pairs: dict[tuple[int, int], list[int]] = {}
         for sk in fast:
             pairs.setdefault((top.parents[sk], group_of[sk]), []).append(sk)

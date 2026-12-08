@@ -346,7 +346,7 @@ class EpochKept:
     """Values derived from an org's kg rows that a kg epoch covers (kg.records and kg.links, plus rows only written together with them), each kept for one epoch under its
     key, least recently used first. A value is kept only when every statement it was read from saw the epoch it is kept under; an older epoch's never replaces a newer one.
     Bounded by ``cap()`` in units of ``size`` (read at each keep, so a test or a setting can change it). Nothing that depends on a viewer, a grant, a membership or a
-    connector's state may be kept here: no write mark counts those (kg_0034)."""
+    connector's state may be kept here: no write mark counts those (kg_0034). Instances: :data:`CLASSES_KEPT` and :data:`ROOT_FACTS_KEPT`."""
 
     def __init__(self, cap: Callable[[], int], size: Callable[[Any], int], gauge: Any) -> None:  # noqa: ANN401
         self.by_key: OrderedDict[Hashable, tuple[int, Any]] = OrderedDict()
@@ -402,6 +402,22 @@ def _classes_kept() -> EpochKept:
 
 
 CLASSES_KEPT = _classes_kept()
+# What a root browse reads of kg's rows to judge the viewer's chain-tops (``grant_marks.RootFacts``: the rows behind the grants and their judges, the App's hidden rows), per
+# connector and epoch, up to this many entries in all: about 150 bytes each, so about 45 MB a process. Facts past the cap are read, not kept.
+ROOT_FACTS_MAX = env_int("PG_KG_ROOT_FACTS_MAX", 300_000, lo=0)
+ROOT_FACTS = METRICS_BACKEND.counter("pipeshub_kg_root_facts_total", "Root browses judged from kg's rows, by where the rows' facts came from (hit: all kept for the epoch; partial; "
+                                     "miss), facts read but not kept (full: past the cap), and kept facts a fresh read disagreed with (differ: PG_KG_ROOT_FACTS_VALIDATE)", ["result"])
+ROOT_FACTS_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_root_facts_entries", "Root browse facts this process keeps, every connector", [])
+
+
+def _root_facts_kept() -> EpochKept:
+    return EpochKept(lambda: ROOT_FACTS_MAX, lambda f: max(f.size, 1), ROOT_FACTS_SIZE)
+
+
+ROOT_FACTS_KEPT = _root_facts_kept()
+# The newest epoch a root browse of each org has read in this process: facts are kept only from a second read at the same epoch, so a sync, whose every commit moves the
+# epoch, never pays for keeping facts no later browse can use.
+ROOT_SEEN: dict[str, int] = {}
 
 
 def _lines(doc: str) -> Iterator[tuple[int, list[list[Any]]]]:

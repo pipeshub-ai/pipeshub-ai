@@ -19,15 +19,21 @@ mark its rows no longer give (:data:`BY_APP`, ``unsafe``). The writer only updat
 from __future__ import annotations
 
 import json
+import logging
+import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kg.writers import KgWriter
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from app.core.db import Tx
+
+logger = logging.getLogger(__name__)
 
 CHUNK = 5000
 # The marks a grant row ``m`` should carry, from the rows of its node and of the node's parents. Every lookup by key is a seek (as kg.hierarchy, under reader.seeks): a range on
@@ -181,62 +187,172 @@ JUDGE_APPS = """/* pipeshub:kg.root_judge_apps */ SELECT n.sk, n.id FROM unnest(
     CROSS JOIN LATERAL (SELECT * FROM (SELECT * FROM kg.node_keys k WHERE k.org_id = $1 AND k.sk >= q.sk ORDER BY k.sk LIMIT 1) s WHERE s.sk = q.sk AND s.coll = 1 OFFSET 0) n"""
 
 
+class Fact(NamedTuple):
+    """What a root browse reads of one judge, from kg's rows alone: its key, its alien mark and, for a judge kg holds a row of, the part of ``kg.read.decide`` that reads only
+    the row (``verdict``: :data:`WALK`, :data:`DENY`, :data:`KIND1`, :data:`OPAQUE` or :data:`CLASS`; None: no row, so the check decides it by id)."""
+    coll: int
+    id: str
+    alien: bool
+    app: str | None                       # the row's connector
+    verdict: str | None
+    class_id: int | None
+
+
+WALK, DENY, KIND1, OPAQUE, CLASS = "walk", "deny", "kind1", "opaque", "class"
+
+
+@dataclass(frozen=True)
+class RootFacts:
+    """A connector's root-browse facts at one kg epoch (``kg.read.ROOT_FACTS_KEPT``): every input of the root's chain-top judging that is a function of kg.records, kg.links and
+    kg.node_keys only. ``chains``: a grant's node sk -> (its judges, its id) as :data:`ROOT_CHAIN` gives them, or None when it is no chain-top a browse lists; ``judges``: a
+    judge's sk -> its :class:`Fact`, or None when kg holds no key of it; ``hidden``: the rows the App's hiding groups hide. Nothing of a viewer, a grant, a membership or a
+    connector's state: those are read per request."""
+    chains: dict[int, tuple[tuple[int, ...], str] | None]
+    judges: dict[int, Fact | None]
+    hidden: frozenset[int]
+
+    @property
+    def size(self) -> int:
+        return len(self.chains) + len(self.judges) + len(self.hidden)
+
+
 @dataclass
 class Judged:
-    rows: dict[int, Any] = field(default_factory=dict)          # sk -> its kg row (the judges kg holds)
     admit: set[int] = field(default_factory=set)                # admitted by kg's classes (before the documents are read: ``access.admitted_rows``)
     deny: set[int] = field(default_factory=set)                 # denied by kg
     walk: set[int] = field(default_factory=set)                 # what ``kg.read.decide`` leaves to the walk: the access check decides them, by id
 
 
-async def decide_sks(tx: Tx, org: str, sks: list[int], access: dict[str, Any]) -> Judged:
-    """``kg.read.decide`` for nodes known by their sks (the root's judges), by the same rules in the same order; a sk kg holds no row of is left out of ``rows`` (the caller asks the
-    check about it by its id). Under the caller's kg.read.PROFILE."""
+async def chains(tx: Tx, org: str, app_sk: int, sks: list[int]) -> dict[int, tuple[tuple[int, ...], str] | None]:
+    """:data:`ROOT_CHAIN` of the nodes ``sks`` of the connector, one entry per node (None: not a row a browse may list as a chain-top)."""
+    out: dict[int, tuple[tuple[int, ...], str] | None] = dict.fromkeys(sks)
+    if sks:
+        async with seeks(tx):
+            for r in await tx.fetch(ROOT_CHAIN, org, sks, app_sk):
+                judges = tuple(r["judges"])
+                out.update({sk: (judges, i) for sk, i in zip(r["sks"], r["ids"], strict=True)})
+    return out
+
+
+async def hidden(tx: Tx, org: str, app_sk: int) -> frozenset[int]:
+    from app.services.graph_db.postgres.kg import listing as kgl
+    return frozenset(await tx.fetchval(kgl.HIDDEN, org, app_sk)) if await tx.fetchval(kgl.HAS_HIDER, org, app_sk) else frozenset()
+
+
+async def judge_facts(tx: Tx, org: str, sks: list[int]) -> dict[int, Fact | None]:
+    """The :class:`Fact` of each of ``sks``: its row (:data:`JUDGES`), whether its id is held in another collection (:data:`JUDGE_SHARED_IDS`), its connector
+    (:data:`JUDGE_APPS`), and for a sk kg holds no row of, its key (``KEYS_OF``). Under the caller's kg.read.PROFILE."""
+    from app.services.graph_db.postgres.kg import listing as kgl
     from app.services.graph_db.postgres.kg import (
         read as kg_read,  # imports drainer, which imports project, which imports this module
     )
+    rows: dict[int, Any] = {}
+    for i in range(0, len(sks), kg_read.CHUNK):
+        for r in await tx.fetch(JUDGES, org, sks[i:i + kg_read.CHUNK]):
+            rows[r["sk"]] = r
+    shared = {r["id"] for r in await tx.fetch(JUDGE_SHARED_IDS, org, [r["id"] for r in rows.values()], [r["coll"] for r in rows.values()])} if rows else set()
+    apps = sorted({r["app_sk"] for r in rows.values() if r["app_sk"] is not None})
+    app_id = {r["sk"]: r["id"] for r in await tx.fetch(JUDGE_APPS, org, apps)} if apps else {}
+    out: dict[int, Fact | None] = dict.fromkeys(sks)
+    for sk, r in rows.items():
+        app = app_id.get(r["app_sk"])
+        if r["id"] in shared or app is None:      # one id in two collections: the walk's answer is by id (kg.read.decide's "ambiguous"); no connector: the walk's
+            verdict = WALK
+        elif r["deleted"]:
+            verdict = DENY
+        elif r["kind"] == 1:
+            verdict = KIND1
+        elif r["placeholder"] or r["hidden"] or r["r13"] is not False or r["no_path"]:
+            verdict = OPAQUE
+        else:
+            verdict = CLASS
+        out[sk] = Fact(r["coll"], r["id"], r["alien"], app, verdict, r["class_id"])
+    if rest := [sk for sk in sks if sk not in rows]:
+        async with seeks(tx):
+            k = await tx.fetchrow(kgl.KEYS_OF, org, rest)
+        out.update({sk: Fact(c, i, False, None, None, None) for sk, c, i in zip(k["sks"], k["colls"], k["ids"], strict=True)})      # no row: no alien mark
+    return out
+
+
+async def decide_sks(tx: Tx, org: str, facts: dict[int, Fact | None], sks: Iterable[int], access: dict[str, Any]) -> Judged:
+    """``kg.read.decide`` for the judges ``sks`` from their facts, by the same rules in the same order: what a fact holds is read from kg's rows; whether kg serves the judge's
+    connector, the gated connectors and the class verdicts over the viewer's grants are read here, per request. A judge kg holds no row of is in none of the sets (the caller asks
+    the check about it by its id). Under the caller's kg.read.PROFILE."""
+    from app.services.graph_db.postgres.kg import read as kg_read
     j = Judged()
     gated = set(access["gated_app_ids"])
     granted = access_sql.grants_of(access)
-    for i in range(0, len(sks), kg_read.CHUNK):
-        for r in await tx.fetch(JUDGES, org, sks[i:i + kg_read.CHUNK]):
-            j.rows[r["sk"]] = r
-    rows = list(j.rows.values())
-    shared = {r["id"] for r in await tx.fetch(JUDGE_SHARED_IDS, org, [r["id"] for r in rows], [r["coll"] for r in rows])} if rows else set()
-    apps = sorted({r["app_sk"] for r in j.rows.values() if r["app_sk"] is not None})
-    app_id = {r["sk"]: r["id"] for r in await tx.fetch(JUDGE_APPS, org, apps)} if apps else {}
     served: dict[str, bool] = {}
     need: dict[int, int] = {}
-    for sk, r in j.rows.items():
-        if r["id"] in shared:      # one id in two collections: the walk's answer is by id (kg.read.decide's "ambiguous")
+    for sk in sks:
+        f = facts.get(sk)
+        if f is None or f.verdict is None:
+            continue
+        if f.verdict == WALK:
             j.walk.add(sk)
             continue
-        app = app_id.get(r["app_sk"])
-        if app is not None and app not in served:
-            served[app] = await kg_read.serves(tx, org, app)
-        if app is None or not served[app]:
+        if f.app not in served:
+            served[f.app] = await kg_read.serves(tx, org, f.app)
+        if not served[f.app] or f.verdict == OPAQUE:
             j.walk.add(sk)
-        elif r["deleted"]:
+        elif f.verdict == DENY:
             j.deny.add(sk)
-        elif r["kind"] == 1:
-            (j.admit if app in gated else j.deny).add(sk)
-        elif r["placeholder"] or r["hidden"] or r["r13"] is not False or r["no_path"]:
-            j.walk.add(sk)
-        elif app not in gated:
+        elif f.verdict == KIND1:
+            (j.admit if f.app in gated else j.deny).add(sk)
+        elif f.app not in gated:
             j.deny.add(sk)
-        elif r["class_id"] is None:
+        elif f.class_id is None:
             j.walk.add(sk)
         else:
-            need[sk] = r["class_id"]
+            need[sk] = f.class_id
     if need:
         classes = {c["id"]: (json.loads(c["clauses"]) if isinstance(c["clauses"], str) else list(c["clauses"]))
                    for c in await tx.fetch(kg_read.CLASSES, org, sorted(set(need.values())))}
         by_class = await kg_read.class_verdicts(tx, org, classes, granted)
-        await granted.see(tx, org, [j.rows[sk]["id"] for sk in need])
+        await granted.see(tx, org, [facts[sk].id for sk in need])
         for sk, c in need.items():
             if by_class.get(c) is None:
                 j.walk.add(sk)
                 continue
             plain, own = by_class[c]  # type: ignore[misc]
-            (j.admit if plain or (own and j.rows[sk]["id"] in granted) else j.deny).add(sk)
+            (j.admit if plain or (own and facts[sk].id in granted) else j.deny).add(sk)
     return j
+
+
+async def root_facts(tx: Tx, org: str, app_sk: int, epoch: int, slow: list[int], fast_refs: set[int]) -> tuple[RootFacts, set[int]]:
+    """The root's facts for the slow grants ``slow`` and for its judges (theirs and ``fast_refs``), with those judges, in a snapshot unit that read ``epoch``: what this process
+    keeps for the connector at that epoch, the rest read. What was read is kept from the second root browse of the org at that epoch on (``kg.read.ROOT_SEEN``), so a sync,
+    whose commits each move the epoch, keeps nothing. With PG_KG_ROOT_FACTS_VALIDATE=1 every kept fact used is read again and each difference counted (``differ``)."""
+    from app.services.graph_db.postgres.kg import read as kg_read
+    kept = kg_read.ROOT_FACTS_KEPT.at((org, app_sk), epoch)
+    again = kg_read.ROOT_SEEN.get(org) == epoch
+    if kg_read.ROOT_SEEN.get(org, -1) < epoch:
+        kg_read.ROOT_SEEN[org] = epoch
+    old = kept or RootFacts({}, {}, frozenset())
+    got_chains = await chains(tx, org, app_sk, [sk for sk in slow if sk not in old.chains])
+    every_chain = {**old.chains, **got_chains} if got_chains else old.chains
+    refs = {s for sk in slow if (c := every_chain[sk]) is not None for s in c[0]} | fast_refs
+    hid = old.hidden if kept else await hidden(tx, org, app_sk)
+    await tx.fetchval(kg_read.PROFILE)      # as kg.read's own reads: a slow or blocked read fails the caller's savepoint, and the root is the check's
+    got_judges = await judge_facts(tx, org, sorted(s for s in refs if s not in old.judges))
+    facts = RootFacts(every_chain, {**old.judges, **got_judges} if got_judges else old.judges, hid)
+    kg_read.ROOT_FACTS.inc("miss" if kept is None else "partial" if got_chains or got_judges else "hit")
+    if kept is not None and os.environ.get("PG_KG_ROOT_FACTS_VALIDATE") == "1":
+        await _validate(tx, org, app_sk, kept, [sk for sk in slow if sk in kept.chains], [s for s in refs if s in kept.judges])
+    if again and (kept is None or got_chains or got_judges) and not kg_read.ROOT_FACTS_KEPT.keep((org, app_sk), epoch, facts):
+        kg_read.ROOT_FACTS.inc("full")
+    return facts, refs
+
+
+async def _validate(tx: Tx, org: str, app_sk: int, kept: RootFacts, slow: list[int], refs: list[int]) -> int:
+    """Read again what ``kept`` answered for the slow grants ``slow``, the judges ``refs`` and the hidden rows, in the same snapshot, and count every entry that differs."""
+    from app.services.graph_db.postgres.kg import read as kg_read
+    fresh_chains = await chains(tx, org, app_sk, slow)
+    fresh_judges = await judge_facts(tx, org, refs) if refs else {}
+    fresh_hidden = await hidden(tx, org, app_sk)
+    n = (sum(kept.chains[sk] != v for sk, v in fresh_chains.items()) + sum(kept.judges[sk] != v for sk, v in fresh_judges.items())
+         + len(kept.hidden ^ fresh_hidden))
+    if n:
+        kg_read.ROOT_FACTS.inc("differ", value=n)
+        logger.warning("kg.root_facts.differ", extra={"app_sk": app_sk, "differences": n})
+    return n
