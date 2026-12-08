@@ -186,7 +186,10 @@ async def persist_named_entities(
                     year_less, sum(1 for e in entities if getattr(e.value, "ambiguous", False)),
                 )
         resolved = await resolver.resolve(record.org_id, entities)
-        embeddable = await writer.write(record.org_id, record.id, resolved, retry_due=retry_due)
+        embeddable = await writer.write(
+            record.org_id, record.id, resolved, retry_due=retry_due,
+            connector_id=getattr(record, "connector_id", None), record_group_id=getattr(record, "record_group_id", None),
+        )
         if entity_vector_store and embeddable:
             from app.modules.transformers.entity_vectorstore import EntityWriteOutcome
 

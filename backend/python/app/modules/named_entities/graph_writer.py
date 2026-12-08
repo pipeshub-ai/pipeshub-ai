@@ -8,12 +8,12 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
+from app.models.entities import EntityRecord
 from app.modules.named_entities.domain.kinds import (
     ALIAS_KINDS,
     VALUE_KINDS,
-    VECTOR_KINDS,
     EntityKind,
+    gets_vector_point,
     spec_for,
 )
 from app.modules.named_entities.domain.models import (
@@ -218,7 +218,10 @@ class NamedEntityGraphWriter:
 
     async def write(
         self, org_id: str, record_id: str, resolved: list[ResolvedEntity], *, retry_due: int | None = None,
+        connector_id: str | None = None, record_group_id: str | None = None,
     ) -> list[EntityRecord]:
+        """Write the record's named entities to the graph; return the points to
+        embed, each carrying the record's connector and group."""
         now = get_epoch_timestamp_in_ms()
         values = [value_document(org_id, record_id, item.entity, now) for item in resolved if item.entity.kind in VALUE_KINDS]
         resolved = [item for item in resolved if item.entity.kind not in VALUE_KINDS]
@@ -246,7 +249,7 @@ class NamedEntityGraphWriter:
             await self._reconcile(org_id, record_id, resolved, values, now, claim)
 
         await self._with_retry(claim_and_link)
-        return _embeddable(org_id, resolved)
+        return _embeddable(org_id, resolved, connector_id, record_group_id)
 
     async def clear_for_record(self, record_id: str, *, retry_due: int | None = None) -> None:
         now = get_epoch_timestamp_in_ms()
@@ -294,21 +297,15 @@ class NamedEntityGraphWriter:
             await self._graph.replace_named_entity_values(record_id, values, tx.txn)
 
 
-def _embeddable(org_id: str, resolved: list[ResolvedEntity]) -> list[EntityRecord]:
-    records = []
-    for item in resolved:
-        # A merged mention links to a node that already has its vector; embedding
-        # it here would rename that node's point to the alias.
-        if item.entity.kind not in VECTOR_KINDS or item.merged_into:
-            continue
-        records.append(
-            EntityRecord(
-                entity_id=item.graph_key,
-                entity_type=EntityType.NAMED_ENTITY,
-                name=item.entity.display_name,
-                org_id=org_id,
-                kind=item.entity.kind.value,
-                type_category=EntityTypeCategory.PREDEFINED,
-            )
+def _embeddable(
+    org_id: str, resolved: list[ResolvedEntity], connector_id: str | None, record_group_id: str | None,
+) -> list[EntityRecord]:
+    # A merged mention links to a node that already has its vector; embedding
+    # it here would rename that node's point to the alias.
+    return [
+        EntityRecord.for_named_entity(
+            item.graph_key, item.entity.display_name, org_id, item.entity.kind.value, connector_id, record_group_id,
         )
-    return records
+        for item in resolved
+        if gets_vector_point(item.entity.kind, item.merged_into)
+    ]

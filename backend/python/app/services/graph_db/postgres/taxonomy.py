@@ -122,7 +122,8 @@ class TaxonomyMixin(PgBase):
     # ---- reach -------------------------------------------------------------------------------------------------
     async def get_taxonomy_entity_membership(self, refs: list[dict[str, Any]], org_id: str, transaction: str | None = None) -> dict[tuple[str, str], dict[str, list[str]]]:
         """The distinct connectors and record groups of the live records of ``org_id`` that reach each entity (a person over ``entityRelations``
-        either way, an organisation of the org over one from the record); an entity no record reaches, or whose node is gone, maps to empty lists."""
+        either way, an organisation of the org over one from the record, a named entity over ``mentionsEntity``); an entity no record reaches, or whose
+        node is gone, maps to empty lists."""
         if not refs or not org_id:
             return {}
         by_type = _refs_by_type(refs, set(_REACH))
