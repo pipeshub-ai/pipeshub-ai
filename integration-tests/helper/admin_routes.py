@@ -39,10 +39,12 @@ _METHODS = ("get", "post", "put", "patch", "delete")
 _ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|use)\s*\(")
 _FACTORY = re.compile(r"export\s+(?:function\s+|const\s+)(create\w+Router)\b")
 # The prefix is a string literal or the name of a string constant. The router may be
-# handed through one wrapper that decides whether it serves (``whenHarnessSwitchedOn``):
-# it is still mounted at that prefix.
+# handed through one wrapper that decides whether it serves (``whenHarnessSwitchedOn``),
+# or builds it on first use (``lazy(() => createXRouter(...))``): it is still mounted
+# at that prefix.
 _MOUNT = re.compile(
-    r"\bapp\.use\(\s*(?:'([^']+)'|([A-Z][A-Z0-9_]*))\s*,\s*(?:\w+\(\s*)?(create\w+Router)\s*\(", re.S)
+    r"\bapp\.use\(\s*(?:'([^']+)'|([A-Z][A-Z0-9_]*))\s*,\s*"
+    r"(?:\w+\(\s*(?:\(\s*\)\s*=>\s*)?)?(create\w+Router)\s*\(", re.S)
 _PATH_CONST = re.compile(r"\b(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*'([^']+)'\s*;")
 _CONST_ARRAY = re.compile(r"\bconst\s+(\w+)\s*=\s*\[")
 _STRING = re.compile(r"""^\s*(['"`])(.*?)\1\s*$""", re.S)

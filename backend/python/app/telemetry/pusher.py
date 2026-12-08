@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.event_buffer import event_buffer
 from app.telemetry.flag import TELEMETRY_COLLECTION_FLAG, telemetry_enabled
 from app.telemetry.modules.collection_metrics import set_metric_collection_enabled
+from app.utils import error_class
+from app.utils.logging_fields import log_event, log_once
 from app.utils.request_context import (
     HEADER_REQUEST_ID,
     get_context,
@@ -42,6 +45,8 @@ REQUIRED_CONFIG_FIELDS = (
 
 DEFAULT_PUSH_INTERVAL_MS = 300000
 CONFIG_POLL_INTERVAL_S = 5
+# A collector outage fails every tick in every worker: one WARNING per kind per hour, DEBUG between.
+FAILURE_LOG_REPEAT_S = 3600
 
 def _as_dict(raw: object) -> dict:
     if isinstance(raw, dict):
@@ -145,7 +150,12 @@ class MetricsPusher:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self._logger.warning(f"Failed to push telemetry: {e}")
+                quiet = not log_once(f"telemetry.pusher:failed:{type(e).__name__}", FAILURE_LOG_REPEAT_S)
+                # No error text: an HTTP client's or the config store's message can quote what the remote sent.
+                error_class.log_failure(
+                    self._logger, "telemetry.push.failed", e,
+                    level=logging.DEBUG if quiet else None, include_error_text=False,
+                )
             finally:
                 reset_context(token)
             await asyncio.sleep(interval_s)
@@ -188,21 +198,22 @@ class MetricsPusher:
             async with session.post(cfg["url"], json=payload, headers=headers) as resp:
                 if resp.status == 413:
                     # The registry only grows, so a 413 would otherwise recur until restart.
-                    body = await resp.text()
-                    self._logger.warning(
-                        "Collector rejected metrics payload as too large; "
-                        f"resetting metric registry: {body[:200]}"
-                    )
+                    self._log_rejected("telemetry.metrics_push.rejected", resp, registry_reset=True)
                     METRICS_BACKEND.reset()
                 elif resp.status >= 400:
-                    body = await resp.text()
-                    self._logger.warning(
-                        f"Metrics push rejected: status={resp.status} body={body[:200]}"
-                    )
+                    # Nothing to retry: the registry is cumulative, so the next tick sends these values again.
+                    self._log_rejected("telemetry.metrics_push.rejected", resp)
                 else:
-                    self._logger.debug(
-                        f"Successfully pushed metrics"
-                    )
+                    self._logger.debug("telemetry.metrics_push.ok")
+
+    def _log_rejected(self, event: str, resp: aiohttp.ClientResponse, **fields: object) -> None:
+        # Status and content type only: the body is the remote's text (a proxy's HTML error page), never logged.
+        cls = error_class.classify_error(resp.status)
+        loud = log_once(f"telemetry.pusher:{event}:{resp.status}", FAILURE_LOG_REPEAT_S)
+        log_event(
+            self._logger, event, level=error_class.level_for(cls) if loud else logging.DEBUG,
+            status=resp.status, content_type=resp.content_type, error_class=cls, outcome="failure", **fields,
+        )
 
     @staticmethod
     def _headers(cfg: dict) -> dict:
@@ -242,7 +253,5 @@ class MetricsPusher:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(url, json=payload, headers=headers) as resp:
                 if resp.status >= 400:
-                    body = await resp.text()
-                    self._logger.warning(
-                        f"Event shipment rejected: status={resp.status} body={body[:200]}"
-                    )
+                    # The buffer was drained before the post: these events are not sent again.
+                    self._log_rejected("telemetry.events_push.rejected", resp, events_dropped=len(events))

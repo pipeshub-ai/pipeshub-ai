@@ -65,11 +65,12 @@ _LOOP = ("asyncio.events", "asyncio.base_events")  # the event loop running a ta
 
 def _first_outside(frame: FrameType | None, skip: tuple[str, ...]) -> FrameType | None:
     """The first live frame outside ``skip`` and this module, or None when the walk reaches the task's root (the loop) first."""
+    passed = skip + _PLUMBING  # built once per walk, not once per frame: this runs on every graph call
     while frame is not None:
         name = frame.f_globals.get("__name__", "")
         if name in _LOOP:
             return None
-        if name != __name__ and not name.startswith(skip + _PLUMBING):
+        if name != __name__ and not name.startswith(passed):
             return frame
         frame = frame.f_back
     return None

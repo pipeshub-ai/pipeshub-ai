@@ -284,6 +284,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "Set up email for invites and password resets"
+      },
+      "aiMode": {
+        "title": "AI mode",
+        "description": "Choose the AI mode"
       }
     },
     "systemConfig": "System configuration",
@@ -363,6 +367,10 @@
     "tour": {
       "dismiss": "Dismiss tour",
       "completedDescription": "You're all set now. If you want to know more check out <docs>documentation</docs>."
+    },
+    "stepAiMode": {
+      "title": "Choose an AI mode",
+      "intro": "The default is Cloud models unless this deployment sets a private mode. Choosing a private mode saves it, moves your model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode. You can change this later in Settings → AI Models."
     }
   },
   "nav": {
@@ -848,6 +856,7 @@
       "fileTypeNotSupported": "File type not supported",
       "notStarted": "Not started",
       "queued": "Queued",
+      "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -2954,7 +2963,9 @@
         "errorCreateTitle": "Failed to create application",
         "errorNameRequired": "App name is required.",
         "errorRedirectRequired": "At least one redirect URI is required.",
-        "errorRedirectInvalid": "Each redirect URI must be a valid http(s) URL.",
+        "errorRedirectInvalid": "Each redirect URI must be a valid URL.",
+        "errorRedirectInsecure": "Redirect URIs must use https, except on localhost or 127.0.0.1.",
+        "errorRedirectFragment": "Redirect URIs cannot contain a fragment (#).",
         "errorGrantRequired": "Select at least one grant type.",
         "errorScopeRequired": "Select at least one permission scope.",
         "errorOptionalUrlInvalid": "Optional URLs must be valid http(s) addresses when provided.",
@@ -3194,7 +3205,204 @@
       "checkingHint": "Each model gets a short test call. This usually takes under a minute.",
       "checkFailedOne": "{{model}} didn't pass the check",
       "checkFailedMany": "{{failed}} of {{total}} models didn't pass the check",
-      "checkFailedHint": "Open the panel to see why and retry."
+      "checkFailedHint": "Open the panel to see why and retry.",
+      "aiMode": {
+        "title": "AI mode",
+        "loading": "Loading the AI mode…",
+        "loadFailed": "Couldn't load the AI mode.",
+        "retry": "Try again",
+        "effective": "Current mode: {{mode}}",
+        "degraded": "The saved AI mode can't be read by this version. Choose a mode to replace it.",
+        "degradedBadge": "Degraded",
+        "clampedFrom": "Saved as {{mode}}; the deployment's setting applies instead.",
+        "floor": "This deployment requires at least {{mode}}.",
+        "custom": "Custom",
+        "advanced": "Advanced",
+        "use": "Use this mode",
+        "propagation": "Applies to new requests within 30 seconds.",
+        "privateGuarantee": "Choosing it saves the mode, moves model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode.",
+        "modes": {
+          "cloud": {
+            "name": "Cloud models",
+            "description": "Use any model you configure, hosted or local."
+          },
+          "cpu": {
+            "name": "Private · CPU",
+            "description": "Sized for servers without a GPU."
+          },
+          "gpu_small": {
+            "name": "Private · small GPU",
+            "description": "Sized for one small GPU."
+          },
+          "gpu_large": {
+            "name": "Private · large GPU",
+            "description": "Sized for one or more large GPUs."
+          },
+          "unrecognised": "Unrecognised mode ({{mode}})"
+        },
+        "states": {
+          "hidden": "Hidden",
+          "unknown": "Not checked yet",
+          "locked": "Read-only",
+          "blocked": "Blocked",
+          "available": "Available",
+          "current": "Current"
+        },
+        "sources": {
+          "stored": "Chosen by an admin",
+          "env": "Set by the deployment",
+          "default": "Default",
+          "lkg": "Last known setting"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "Add an LLM marked as running on this network.",
+          "LLM_HEALTH_UNKNOWN": "The local LLM is health-checked when you apply this mode.",
+          "EMBEDDING_NOT_LOCAL": "Change the embedding model in Embedding settings first; this re-indexes.",
+          "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
+          "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
+          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses."
+        },
+        "liveness": {
+          "live": "Live",
+          "live_per_record": "Per new record",
+          "restart": "Restart",
+          "reindex": "Reindex"
+        },
+        "steps": {
+          "validating": "Checking the request…",
+          "health_check": "Checking the local models…",
+          "saving": "Saving…",
+          "publishing": "Telling services about the change…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "Private modes are not turned on for this deployment.",
+          "AI_MODE_CONTRACT_MISMATCH": "The server's mode settings have changed. Reload the page and try again.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "This deployment doesn't allow that mode.",
+          "AI_MODE_CARD_BLOCKED": "This mode can't be chosen yet.",
+          "AI_MODE_SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
+          "AI_MODE_DIFF_CHANGED": "The AI model settings changed since this preview. Review the updated changes and confirm again.",
+          "HEALTH_CHECK_FAILED": "A local model didn't pass its health check. Nothing was changed.",
+          "HEALTH_CHECK_FAILED_model": "{{model}} didn't pass its health check. Nothing was changed.",
+          "LOCALITY_NOT_PRIVATE": "A model marked local uses a public address.",
+          "unavailable": "Couldn't change the AI mode. Please try again.",
+          "AI_MODE_SAVE_FAILED": "It isn't known whether the AI mode was saved; it may have been. Check the current mode before you try again.",
+          "AI_MODE_PUBLISH_FAILED": "The AI mode was saved, but the services were not told yet. Apply the same mode again to finish."
+        },
+        "values": {
+          "on": "On",
+          "off": "Off",
+          "none": "None",
+          "default": "Default",
+          "locality": {
+            "any": "Any model",
+            "local_only": "Local models only"
+          },
+          "agentChatMode": {
+            "agent": "Agent",
+            "quick": "Quick answers"
+          },
+          "sideCalls": {
+            "compaction": "Compaction",
+            "concept": "Concepts",
+            "critics": "Critics",
+            "expansion": "Query expansion",
+            "grep": "Text search",
+            "intent": "Intent",
+            "planner": "Planner",
+            "rewrite": "Query rewrite",
+            "verifier": "Verifier"
+          },
+          "promptProfile": {
+            "standard": "Standard",
+            "compact_plus": "Compact plus",
+            "compact": "Compact"
+          },
+          "rerankerClass": {
+            "admin": "Admin's choice",
+            "none": "None",
+            "cpu_small": "Small (CPU)",
+            "gpu_base": "Base (GPU)",
+            "gpu_large": "Large (GPU)"
+          },
+          "ocrClass": {
+            "admin": "Admin's choice",
+            "cpu": "CPU",
+            "gpu_local": "Local GPU"
+          },
+          "reasoning": {
+            "admin": "Admin's choice",
+            "off": "Off",
+            "low": "Low",
+            "on": "On"
+          }
+        },
+        "dialog": {
+          "title": "Switch to {{mode}}",
+          "loading": "Working out what changes…",
+          "roles": "Roles moved to local models",
+          "defaults": "Defaults moved to local models",
+          "blocked": "Models not marked local (the mode does not yet stop their use)",
+          "policy": "Settings that change with the mode",
+          "unresolved": "Roles with no local model (left as they are)",
+          "noChanges": "Nothing else changes.",
+          "change": "{{name}}: {{from}} → {{to}}",
+          "confirm": "Apply",
+          "cancel": "Cancel",
+          "close": "Close",
+          "applying": "Applying…",
+          "done": "{{mode}} is now the AI mode.",
+          "doneUnchanged": "Already in this mode. Nothing changed.",
+          "interrupted": "The result still isn't known: the change may yet finish on the server. Check again in a moment.",
+          "checking": "Connection lost. The result isn't known yet: checking whether the change was saved…",
+          "checkAgain": "Check again",
+          "notSaved": "Your change is not in effect: another save changed the AI model settings first. The current mode is {{mode}}. Review it and try again.",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "Advanced mode settings",
+          "intro": "These apply on top of {{mode}}. Changing any of them makes the mode Custom.",
+          "review": "Review changes",
+          "reset": "Use default",
+          "default": "Default",
+          "empty": "No settings can be changed for this mode.",
+          "range": "From {{min}} to {{max}}"
+        },
+        "unavailable": "Unavailable",
+        "settings": {
+          "webSearch": "Web search",
+          "webSearchDefault": "Web search by default",
+          "agentChatMode": "Agent chat",
+          "rerankTopN": "Results to rerank",
+          "keepMax": "Results kept",
+          "promptProfile": "Prompt size",
+          "reasoning": "Reasoning",
+          "locality": "Models allowed",
+          "builtAgents": "Built agents",
+          "sideCalls": "Helper model calls",
+          "rerankerClass": "Reranker",
+          "ocrClass": "Text recognition (OCR)",
+          "indexing": {
+            "classify": "Classify records while indexing",
+            "imageDescription": "Describe images while indexing",
+            "knowledge": "Extract knowledge while indexing",
+            "ner": "Find names and entities while indexing",
+            "relations": "Find relations while indexing",
+            "tableLlm": "Read tables with the model while indexing"
+          },
+          "retrieval": {
+            "rerankTopN": "Results to rerank",
+            "keepMax": "Results kept",
+            "sparseList": "Keyword search lists"
+          }
+        }
+      },
+      "locality": {
+        "label": "Runs on this network (local)",
+        "hint": "Private AI modes move model assignments to models marked local. The endpoint must be a loopback, private or internal address.",
+        "notPrivate": "This endpoint has a public address, so the model can't be marked local. Use a loopback, private or internal host name.",
+        "chip": "Local",
+        "removed": "This model's endpoint is not on a local address, so it is no longer marked local."
+      }
     },
     "filters": {
       "role": "Role",
@@ -3829,11 +4037,16 @@
       "panels": {
         "google": "Configure Google authentication",
         "microsoft": "Configure Microsoft authentication",
+        "samlSso": "Configure SAML SSO",
         "github": "Configure GitHub authentication"
       },
       "jit": {
         "title": "Enable just-in-time (JIT) provisioning",
         "description": "Automatically create user accounts when they sign in with {{providerName}} for the first time"
+      },
+      "xmlUpload": {
+        "parseError": "Could not parse SAML metadata from this file. Check that it is a valid IdP metadata XML.",
+        "readError": "Failed to read the file."
       },
       "riskDialog": {
         "title": "Confirm authentication changes",
@@ -6534,6 +6747,7 @@
     "viewCitations": "View citations",
     "preview": "Preview",
     "fileDetails": "File details",
+    "recordDetails": "Record details",
     "openNamedInSource": "Open {{name}} in source"
   },
   "agentBuilder": {
@@ -7318,6 +7532,10 @@
       "emailVerifiedDescription": "Your email address was updated. Sign in with your new email.",
       "emailVerifyFailedTitle": "Email verification failed",
       "emailVerifyFailedDescription": "The link may be invalid or expired.",
+      "samlErrorTitle": "Error in logging in with SAML",
+      "samlSignInFailedTitle": "Sign-in failed",
+      "samlSignInFailedDescription": "SAML SSO could not complete. Please try again.",
+      "samlAccountChangedDescription": "You signed in with a different account than the email you entered. Sign in with the matching account, or go back and enter that account's email.",
       "orgEmailVerifiedTitle": "Organisation verified",
       "orgEmailVerifiedDescription": "Your organisation is now active. Sign in to continue.",
       "orgEmailVerifyFailedTitle": "Verification failed",

@@ -369,6 +369,10 @@
       "smtp": {
         "title": "SMTP",
         "description": "設定電子郵件以傳送邀請和重設密碼"
+      },
+      "aiMode": {
+        "title": "AI 模式",
+        "description": "選擇 AI 模式"
       }
     },
     "systemConfig": "系統設定",
@@ -448,6 +452,10 @@
     "tour": {
       "dismiss": "關閉導覽",
       "completedDescription": "一切都準備好了。若想瞭解更多，請參閱<docs>說明文件</docs>。"
+    },
+    "stepAiMode": {
+      "title": "選擇 AI 模式",
+      "intro": "除非此部署指定了私有模式，否則預設是雲端模型。選擇私有模式會儲存該模式，把你的模型指派改為標記為本機的模型，並對這些模型做健康檢查。該模式目前還不會限制模型呼叫。你可以稍後在 設定 → AI 模型 中變更。"
     }
   },
   "nav": {
@@ -935,6 +943,7 @@
       "fileTypeNotSupported": "不支援的檔案類型",
       "notStarted": "尚未開始",
       "queued": "已排入佇列",
+      "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",
@@ -3006,7 +3015,9 @@
         "errorCreateTitle": "建立應用程式失敗",
         "errorNameRequired": "應用程式名稱為必填。",
         "errorRedirectRequired": "至少需要一個重新導向 URI。",
-        "errorRedirectInvalid": "每個重新導向 URI 都必須是有效的 http(s) URL。",
+        "errorRedirectInvalid": "每個重新導向 URI 都必須是有效的 URL。",
+        "errorRedirectInsecure": "重新導向 URI 必須使用 https，localhost 或 127.0.0.1 除外。",
+        "errorRedirectFragment": "重新導向 URI 不能包含片段 (#)。",
         "errorGrantRequired": "請至少選取一種授權類型。",
         "errorScopeRequired": "請至少選取一個權限範圍。",
         "errorOptionalUrlInvalid": "選填的 URL 若有填寫，必須是有效的 http(s) 位址。",
@@ -3345,7 +3356,204 @@
       "checkingHint": "每個模型會收到一次簡短的測試呼叫，通常不到一分鐘。",
       "checkFailedOne": "{{model}} 未通過檢查",
       "checkFailedMany": "{{total}} 個模型中有 {{failed}} 個未通過檢查",
-      "checkFailedHint": "開啟面板查看原因並重試。"
+      "checkFailedHint": "開啟面板查看原因並重試。",
+      "aiMode": {
+        "title": "AI 模式",
+        "loading": "正在載入 AI 模式…",
+        "loadFailed": "無法載入 AI 模式。",
+        "retry": "重試",
+        "effective": "目前模式：{{mode}}",
+        "degraded": "此版本無法讀取已儲存的 AI 模式。請選擇一個模式來取代它。",
+        "degradedBadge": "降級",
+        "clampedFrom": "已儲存為 {{mode}}；改為套用部署的設定。",
+        "floor": "此部署至少需要 {{mode}}。",
+        "custom": "自訂",
+        "advanced": "進階",
+        "use": "使用此模式",
+        "propagation": "30 秒內對新請求生效。",
+        "privateGuarantee": "選擇後會儲存該模式，把模型指派改為標記為本機的模型，並對這些模型做健康檢查。該模式目前還不會限制模型呼叫。",
+        "modes": {
+          "cloud": {
+            "name": "雲端模型",
+            "description": "使用你設定的任何模型，代管或本機皆可。"
+          },
+          "cpu": {
+            "name": "私有 · CPU",
+            "description": "適用於沒有 GPU 的伺服器。"
+          },
+          "gpu_small": {
+            "name": "私有 · 小型 GPU",
+            "description": "適用於一張小型 GPU。"
+          },
+          "gpu_large": {
+            "name": "私有 · 大型 GPU",
+            "description": "適用於一張或多張大型 GPU。"
+          },
+          "unrecognised": "無法辨識的模式（{{mode}}）"
+        },
+        "states": {
+          "hidden": "已隱藏",
+          "unknown": "尚未檢查",
+          "locked": "唯讀",
+          "blocked": "已封鎖",
+          "available": "可用",
+          "current": "目前"
+        },
+        "sources": {
+          "stored": "由管理員選擇",
+          "env": "由部署設定",
+          "default": "預設",
+          "lkg": "上次已知的設定"
+        },
+        "reasons": {
+          "NO_LOCAL_LLM": "請新增一個標記為在此網路上執行的 LLM。",
+          "LLM_HEALTH_UNKNOWN": "套用此模式時會對本機 LLM 進行健康檢查。",
+          "EMBEDDING_NOT_LOCAL": "請先在嵌入設定中更換嵌入模型；這會重新建立索引。",
+          "CAPS_TOO_LOW": "本機模型伺服器對此模式來說太小。",
+          "SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
+          "PRIVATE_ENDPOINTS_BLOCKED": "模型端點政策封鎖了私人網路位址。"
+        },
+        "liveness": {
+          "live": "即時",
+          "live_per_record": "每筆新記錄",
+          "restart": "重新啟動",
+          "reindex": "重新索引"
+        },
+        "steps": {
+          "validating": "正在檢查請求…",
+          "health_check": "正在檢查本機模型…",
+          "saving": "正在儲存…",
+          "publishing": "正在通知服務此項變更…"
+        },
+        "errors": {
+          "AI_MODE_NOT_AVAILABLE": "此部署未開啟私有模式。",
+          "AI_MODE_CONTRACT_MISMATCH": "伺服器的模式設定已變更。請重新載入頁面後再試。",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "此部署不允許該模式。",
+          "AI_MODE_CARD_BLOCKED": "暫時無法選擇此模式。",
+          "AI_MODE_SETTINGS_LOCKED": "此工作區的 AI 模型設定由其他地方管理，在這裡為唯讀。",
+          "AI_MODE_DIFF_CHANGED": "自此預覽以來 AI 模型設定已變更。請檢視更新後的變更並再次確認。",
+          "HEALTH_CHECK_FAILED": "有一個本機模型未通過健康檢查。未做任何變更。",
+          "HEALTH_CHECK_FAILED_model": "{{model}} 未通過健康檢查。未做任何變更。",
+          "LOCALITY_NOT_PRIVATE": "一個標記為本機的模型使用了公開位址。",
+          "unavailable": "無法變更 AI 模式。請重試。",
+          "AI_MODE_SAVE_FAILED": "無法確定 AI 模式是否已儲存，可能已經儲存。請先查看目前模式，再試一次。",
+          "AI_MODE_PUBLISH_FAILED": "AI 模式已儲存，但尚未通知各項服務。請再次套用同一模式以完成。"
+        },
+        "values": {
+          "on": "開",
+          "off": "關",
+          "none": "無",
+          "default": "預設",
+          "locality": {
+            "any": "任何模型",
+            "local_only": "僅本機模型"
+          },
+          "agentChatMode": {
+            "agent": "代理程式",
+            "quick": "快速回答"
+          },
+          "sideCalls": {
+            "compaction": "壓縮",
+            "concept": "概念",
+            "critics": "評審",
+            "expansion": "查詢擴充",
+            "grep": "文字搜尋",
+            "intent": "意圖",
+            "planner": "規劃器",
+            "rewrite": "查詢改寫",
+            "verifier": "驗證器"
+          },
+          "promptProfile": {
+            "standard": "標準",
+            "compact_plus": "精簡增強",
+            "compact": "精簡"
+          },
+          "rerankerClass": {
+            "admin": "管理員選擇",
+            "none": "無",
+            "cpu_small": "小型 (CPU)",
+            "gpu_base": "基礎 (GPU)",
+            "gpu_large": "大型 (GPU)"
+          },
+          "ocrClass": {
+            "admin": "管理員選擇",
+            "cpu": "CPU",
+            "gpu_local": "本機 GPU"
+          },
+          "reasoning": {
+            "admin": "管理員選擇",
+            "off": "關",
+            "low": "低",
+            "on": "開"
+          }
+        },
+        "dialog": {
+          "title": "切換到 {{mode}}",
+          "loading": "正在計算會有哪些變化…",
+          "roles": "改用本機模型的角色",
+          "defaults": "改用本機模型的預設項目",
+          "blocked": "未標記為本機的模型（該模式目前還不會阻止使用它們）",
+          "policy": "隨模式變化的設定",
+          "unresolved": "沒有本機模型的角色（維持不變）",
+          "noChanges": "其他內容不變。",
+          "change": "{{name}}：{{from}} → {{to}}",
+          "confirm": "套用",
+          "cancel": "取消",
+          "close": "關閉",
+          "applying": "正在套用…",
+          "done": "{{mode}} 現在是 AI 模式。",
+          "doneUnchanged": "已處於此模式。沒有任何變更。",
+          "interrupted": "結果仍不明確：變更可能仍會在伺服器上完成。請稍後再檢查。",
+          "checking": "連線中斷。結果尚不明確，正在檢查變更是否已儲存…",
+          "checkAgain": "再次檢查",
+          "notSaved": "你的變更未生效：另一次儲存先變更了 AI 模型設定。目前模式為 {{mode}}。請檢查後再試一次。",
+          "unresolvedRow": "{{name}}: {{model}}"
+        },
+        "drawer": {
+          "title": "進階模式設定",
+          "intro": "這些設定疊加在 {{mode}} 之上。變更其中任何一項都會使模式變為自訂。",
+          "review": "檢視變更",
+          "reset": "使用預設值",
+          "default": "預設",
+          "empty": "此模式沒有可變更的設定。",
+          "range": "從 {{min}} 到 {{max}}"
+        },
+        "unavailable": "無法使用",
+        "settings": {
+          "webSearch": "網頁搜尋",
+          "webSearchDefault": "預設網頁搜尋",
+          "agentChatMode": "代理程式聊天",
+          "rerankTopN": "重新排序結果數",
+          "keepMax": "保留結果數",
+          "promptProfile": "提示詞大小",
+          "reasoning": "推理",
+          "locality": "允許的模型",
+          "builtAgents": "已建立的代理程式",
+          "sideCalls": "輔助模型呼叫",
+          "rerankerClass": "重新排序模型",
+          "ocrClass": "文字辨識 (OCR)",
+          "indexing": {
+            "classify": "索引時對記錄分類",
+            "imageDescription": "索引時描述圖片",
+            "knowledge": "索引時擷取知識",
+            "ner": "索引時識別名稱和實體",
+            "relations": "索引時識別關係",
+            "tableLlm": "索引時用模型讀取表格"
+          },
+          "retrieval": {
+            "rerankTopN": "重新排序結果數",
+            "keepMax": "保留結果數",
+            "sparseList": "關鍵字搜尋清單"
+          }
+        }
+      },
+      "locality": {
+        "label": "在此網路上執行（本機）",
+        "hint": "私有 AI 模式會把模型指派改為標記為本機的模型。端點必須是迴路、私人或內部位址。",
+        "notPrivate": "此端點是公開位址，因此不能將模型標記為本機。請使用迴路、私人或內部主機名稱。",
+        "chip": "本機",
+        "removed": "此模型的端點不是本機位址，因此不再標記為本機。"
+      }
     },
     "common": {
       "loadingUsers": "正在載入使用者…",
@@ -3993,11 +4201,16 @@
       "panels": {
         "google": "設定 Google 驗證",
         "microsoft": "設定 Microsoft 驗證",
+        "samlSso": "設定 SAML SSO",
         "github": "設定 GitHub 驗證"
       },
       "jit": {
         "title": "啟用即時（JIT）佈建",
         "description": "使用者首次以 {{providerName}} 登入時自動建立使用者帳戶"
+      },
+      "xmlUpload": {
+        "parseError": "無法從此檔案解析 SAML 中繼資料。請確認它是有效的 IdP 中繼資料 XML。",
+        "readError": "讀取檔案失敗。"
       },
       "riskDialog": {
         "title": "確認驗證變更",
@@ -6577,6 +6790,7 @@
     "viewCitations": "檢視引用",
     "preview": "預覽",
     "fileDetails": "檔案詳細資料",
+    "recordDetails": "記錄詳細資料",
     "openNamedInSource": "在來源中開啟 {{name}}"
   },
   "agentBuilder": {
@@ -7359,6 +7573,10 @@
       "emailVerifiedDescription": "您的電子郵件地址已更新。請使用新的電子郵件登入。",
       "emailVerifyFailedTitle": "電子郵件驗證失敗",
       "emailVerifyFailedDescription": "連結可能無效或已過期。",
+      "samlErrorTitle": "使用 SAML 登入時發生錯誤",
+      "samlSignInFailedTitle": "登入失敗",
+      "samlSignInFailedDescription": "SAML SSO 無法完成。請再試一次。",
+      "samlAccountChangedDescription": "您登入的帳號與您輸入的電子郵件不一致。請使用相符的帳號登入，或返回並輸入該帳號的電子郵件。",
       "orgEmailVerifiedTitle": "組織已驗證",
       "orgEmailVerifiedDescription": "您的組織現已啟用。請登入以繼續。",
       "orgEmailVerifyFailedTitle": "驗證失敗",
