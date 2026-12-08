@@ -1,6 +1,7 @@
 """``Tx._run`` judges a statement's text once per text: the kept answer is the one judging it again gives, and a refused text stays refused."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -27,6 +28,14 @@ CASES = [
     ("/* pipeshub:p.l */ SELECT * FROM graph.nodes FOR UPDATE", None, False, True, None, "p.l"),
     ("SELECT 'graph.nodes'", None, False, False, None, "untagged"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _empty_text_memo() -> Iterator[None]:
+    """Each test starts with an empty memo, so a count of its hits does not depend on what an earlier test or run left in it."""
+    uow._text_memo.cache_clear()
+    yield
+    uow._text_memo.cache_clear()
 
 
 @pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site"), CASES)
