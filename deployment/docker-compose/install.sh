@@ -4413,19 +4413,11 @@ if [[ "$DATA_STORE" == "neo4j" ]]; then
   fi
 fi
 
+apply_ai_mode
 # Repair COMPOSE_PROFILES if it disagrees with the configured services. Without
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
-# Whether this run leaves the bundled model server: it ran (local-ai in the profiles .env started) and the mode now
-# applied uses no bundled server (cloud, another Private mode, or a server on another machine).
-_ran_bundled_server=false
-[[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] && _ran_bundled_server=true
-apply_ai_mode
-LEAVES_BUNDLED_SERVER=false
-if $_ran_bundled_server && ! { [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; }; then
-  LEAVES_BUNDLED_SERVER=true
-fi
 _EXPECTED_PROFILES="$(derive_compose_profiles)"
 if [[ "${COMPOSE_PROFILES:-}" != "$_EXPECTED_PROFILES" ]]; then
   warn "COMPOSE_PROFILES in .env ('${COMPOSE_PROFILES:-}') does not match the configured services"
@@ -5584,18 +5576,23 @@ _is_tty=false; [[ -t 1 ]] && _is_tty=true
 _PROGRESS=(--progress "$(resolve_compose_progress "$_is_tty")")
 
 # The bundled model server, just before the start of a real launch (once the images are verified). Compose leaves a
-# running service of a profile that is no longer selected: a launch that leaves the bundled server removes it, so it
-# does not keep the model in memory. llama.cpp reads its key once, at start, and Compose recreates a container for a
-# changed configuration, not for a changed secret file: a server not started with this key file's contents is removed,
-# so `up` creates it again.
+# running service of a profile that is no longer selected: a launch without the bundled server removes this project's
+# local-llm container if Docker still has one, so it does not keep the model in memory. Docker is asked, not the saved
+# profiles: a --print-env-only run or a --reconfigure drops local-ai from .env with the server still running, and a
+# removal that failed must be tried again on the next launch. llama.cpp reads its key once, at start, and Compose
+# recreates a container for a changed configuration, not for a changed secret file: a server not started with this
+# key file's contents is removed, so `up` creates it again.
 prepare_local_model_server() {
-  local key_sum
-  if $LEAVES_BUNDLED_SERVER; then
+  local key_sum existing
+  if [[ ",${COMPOSE_PROFILES:-}," != *",local-ai,"* ]]; then
+    # A failed lookup is tried as a removal, which says if it fails.
+    existing="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai \
+      ps -a -q local-llm 2>/dev/null)" || existing=unknown
+    [[ -n "$existing" ]] || return 0
     docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" --profile local-ai rm -f -s local-llm \
       >/dev/null 2>&1 || warn "Could not remove the bundled model server (local-llm); remove it with docker compose rm -f -s local-llm."
     return 0
   fi
-  [[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] || return 0
   key_sum="$(cksum <"$(local_llm_key_file)" 2>/dev/null)"
   [[ "$key_sum" != "$(cat "$LOCAL_LLM_KEY_STARTED" 2>/dev/null)" ]] || return 0
   if docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" rm -f -s local-llm >/dev/null 2>&1; then
