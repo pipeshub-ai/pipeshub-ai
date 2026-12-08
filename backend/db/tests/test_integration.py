@@ -83,7 +83,7 @@ HEADS, REVISION_HEADS = epoch_lint.expected_heads([p for p in version_locations(
 BUILT_HEADS, BUILT_REVISION_HEADS = epoch_lint.expected_heads(version_locations())
 # the tables added by the build's extra migration modules (backend/db/extra/<module>/allowlist.yaml; none in a core build) are reviewed
 # in their allowlist.yaml; a check of this tree's tables leaves them out
-EXTRA_MODULE_TABLES = sorted({x.split()[1] for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == ".yaml"])
+EXTRA_MODULE_TABLES = sorted({x[len("rel "):].split(" kind=")[0] for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == ".yaml"])
                               if x.startswith("rel ") and " kind=r " in x})
 
 
@@ -652,9 +652,9 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     url = cluster.url(name, MIGRATE)
     assert run_migrate(url).returncode == 0
     policies = ("SELECT count(*) FROM pg_policies WHERE schemaname = 'identity' AND policyname = 'jobs_all' "
-                "AND schemaname || '.' || tablename <> ALL(%s)", (EXTRA_MODULE_TABLES,))
+                "AND quote_ident(schemaname) || '.' || quote_ident(tablename) <> ALL(%s)", (EXTRA_MODULE_TABLES,))
     grants = ("SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'pipeshub_jobs' AND table_schema = 'identity' "
-              "AND table_schema || '.' || table_name <> ALL(%s) ORDER BY 1, 2", (EXTRA_MODULE_TABLES,))
+              "AND quote_ident(table_schema) || '.' || quote_ident(table_name) <> ALL(%s) ORDER BY 1, 2", (EXTRA_MODULE_TABLES,))
     gauges = {"gauge_user_counts": ["org_id", "n"], "gauge_live_orgs": ["org_id", "account_type", "domain"], "gauge_auth_configs": ["org_id", "auth_steps"]}
     readable_before = ("users", "orgs", "org_auth_config")      # what identity_0004 left the jobs role and identity_0006 takes away
     # identity_0007 (session families) and identity_0009 (used reset links) give the jobs role SELECT and DELETE on those tables, for the
@@ -664,7 +664,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
 
     def as_jobs(c, readable, n_tables, swept=swept):
         tables = [r[0] for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'identity' AND table_type = 'BASE TABLE' "
-                                          "AND table_schema || '.' || table_name <> ALL(%s)", (EXTRA_MODULE_TABLES,)).fetchall()]
+                                          "AND quote_ident(table_schema) || '.' || quote_ident(table_name) <> ALL(%s)", (EXTRA_MODULE_TABLES,)).fetchall()]
         assert len(tables) == n_tables
         c.execute("SET ROLE pipeshub_jobs")      # no app.org_id: the system context of the gauges
         for fn, cols in gauges.items():
