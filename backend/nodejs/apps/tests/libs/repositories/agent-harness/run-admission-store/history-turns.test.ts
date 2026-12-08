@@ -9,7 +9,10 @@ import {
   type CardOptionAccess,
 } from '../../../../../src/libs/utils/card-options-access'
 import { asHistory } from '../../../../../src/libs/repositories/agent-harness/history-source/mongo'
-import { runHistoryTurns } from '../../../../../src/libs/repositories/agent-harness/run-admission-store/history-turns'
+import {
+  runHistoryTurns,
+  withCheckedCardAnswers,
+} from '../../../../../src/libs/repositories/agent-harness/run-admission-store/history-turns'
 import { historySender } from '../../../../../src/modules/agent-harness/domain/session-audience'
 
 /**
@@ -87,5 +90,35 @@ describe('a durable reply to a card of records', () => {
   it('in a chat others read, the card the person answered still checks', () => {
     const turns = runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, true)
     expect(checkedHistoryCardAnswers(turns, PICK)).to.deep.equal(PICK)
+  })
+})
+
+describe('a card reply admitted: the ids the run and the saved turn keep', () => {
+  const turn = (answers?: typeof PICK) => ({
+    query: REPLY,
+    chatMode: 'quick',
+    attachments: [],
+    ...(answers !== undefined ? { answers } : {}),
+  })
+  const stored = () => runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, false)
+
+  it('ids that check reach both the run and the saved turn', () => {
+    const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: PICK }, turn(), stored())
+    expect(out.input.cardAnswers).to.deep.equal(PICK)
+    expect(out.turn.answers).to.deep.equal(PICK)
+  })
+
+  it('a regenerate whose stored ids no longer check keeps them on neither the run nor the regenerated turn', () => {
+    // A regenerate restores the stored turn, ids and all, before they are checked against the cards as stored now.
+    const restored = [{ questionUuid: 'q-version', optionIds: ['rec-gone'] }]
+    const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: restored }, turn(restored), stored())
+    expect(out.input).to.not.have.property('cardAnswers')
+    expect(out.turn).to.not.have.property('answers')
+  })
+
+  it('a reply with no ids leaves the turn as it is', () => {
+    const out = withCheckedCardAnswers({ query: REPLY }, turn(), stored())
+    expect(out.input).to.deep.equal({ query: REPLY })
+    expect(out.turn).to.deep.equal(turn())
   })
 })

@@ -823,8 +823,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   ];
   // Another person's block of answer choices is dropped whether or not its options name a record.
   const othersChoices = messages.some(
-    (m) =>
-      isOthers(m) && 'answerChoices' in (m as { answerChoices?: unknown }),
+    (m) => isOthers(m) && 'answerChoices' in (m as { answerChoices?: unknown }),
   );
   if (
     checked.length === 0 &&

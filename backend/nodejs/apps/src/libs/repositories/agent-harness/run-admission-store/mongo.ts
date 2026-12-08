@@ -12,12 +12,11 @@ import {
 } from '../../../../modules/agent-harness/domain/answered-run';
 import mongoose, { ClientSession, Types } from 'mongoose';
 import {
-  checkedHistoryCardAnswers,
   historyOpenCardReply,
   STORED_CARD_OPTIONS,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
-import { runHistoryTurns } from './history-turns';
+import { runHistoryTurns, withCheckedCardAnswers } from './history-turns';
 import {
   DURABLE_TRANSACTION_OPTIONS,
   durableCommits,
@@ -553,15 +552,11 @@ export class MongoRunAdmissionStore
         // A card reply's option ids count only as far as they check against the cards this person's history showed:
         // the run gets those, the user's message keeps them, and ids the client made up reach neither.
         const sentCardAnswers = input.cardAnswers;
-        if (input.cardAnswers !== undefined) {
-          const kept = checkedHistoryCardAnswers(
-            cardTurns ?? [],
-            input.cardAnswers,
-          );
-          const { cardAnswers: _sent, ...rest } = input;
-          input = kept !== undefined ? { ...rest, cardAnswers: kept } : rest;
-          if (kept !== undefined) turn = { ...turn, answers: kept };
-        }
+        ({ input, turn } = withCheckedCardAnswers(
+          input,
+          turn,
+          cardTurns ?? [],
+        ));
         // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
         const replyText = storedHistoryCardReply(
           cardTurns ?? previousConversations,

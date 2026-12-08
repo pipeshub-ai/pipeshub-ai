@@ -4,6 +4,10 @@ import {
   withoutSandboxCommands,
 } from '../../../../modules/agent-harness/domain/session-audience';
 import { answersOnlyTurns } from '../../../../modules/enterprise_search/utils/earlier-turns';
+import type { UserTurn } from '../../../../modules/agent-harness/ports/conversation-writer';
+import { checkedHistoryCardAnswers } from '../../../utils/card-options-access';
+
+type CardAnswer = NonNullable<UserTurn['answers']>[number];
 
 /**
  * The history turns a run reads, from the conversation as the history source read it: no sandbox command, every turn
@@ -23,4 +27,28 @@ export const runHistoryTurns = (
       ? turns
       : projectHistoryTurns(turns, audience.senderRef, audience.ownerRef);
   return readByOthers ? answersOnlyTurns(own) : own;
+};
+
+/**
+ * A card reply's option ids as far as they check against the cards `cardTurns` showed: the run's input gets those,
+ * the user's turn keeps those, and ids that do not check reach neither. A regenerate restores the turn's stored ids
+ * before this check, so a turn whose ids no longer check loses them too.
+ */
+export const withCheckedCardAnswers = <
+  I extends { cardAnswers?: CardAnswer[] },
+>(
+  input: I,
+  turn: UserTurn,
+  cardTurns: ReadonlyArray<Record<string, unknown>>,
+): { input: I; turn: UserTurn } => {
+  if (input.cardAnswers === undefined) return { input, turn };
+  const kept = checkedHistoryCardAnswers(cardTurns, input.cardAnswers);
+  const { cardAnswers: _sent, ...restInput } = input;
+  const { answers: _stored, ...restTurn } = turn;
+  return kept === undefined
+    ? { input: restInput as I, turn: restTurn }
+    : {
+        input: { ...input, cardAnswers: kept },
+        turn: { ...restTurn, answers: kept },
+      };
 };
