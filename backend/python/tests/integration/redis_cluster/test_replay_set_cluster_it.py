@@ -1,7 +1,7 @@
 """The replay-set Lua on a real Redis Cluster.
 
 Both keys of a record carry the record id as hash tag, so the two-key script never fails CROSSSLOT, for record ids
-that land on every master. The trim keeps the newest 32 deliveries and the TTL is 7 days, as on fakeredis.
+that land on every master. The trim keeps the newest 32 deliveries and the TTL is ttl_ms() (REPLAY_SET_TTL_HOURS), as on fakeredis.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ async def test_replay_set_on_a_real_cluster(redis_cluster_available) -> None:
             assert await client.zcard(replay_set.order_key(record_id)) == replay_set.REPLAY_SET_SIZE
             assert await client.hlen(replay_set.hash_key(record_id)) == replay_set.REPLAY_SET_SIZE
             ttl = await client.pttl(replay_set.hash_key(record_id))
-            assert 0 < ttl <= replay_set.REPLAY_SET_TTL_MS
+            assert 0 < ttl <= replay_set.ttl_ms()
             entries = await replay_set.read_entries(client, record_id, {"_event_id": "evt-39"})
             assert entries["evt-39"] == replay_set.StoredDelivery(flags="F", delivery_id="t-0-39", completed_at_ms=1_039)
             assert "evt-7" not in entries  # trimmed

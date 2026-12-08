@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.telemetry.backend import METRICS_BACKEND
+from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -57,7 +58,6 @@ if TYPE_CHECKING:
 
 #: Newest deliveries kept per record: more than any plausible window of redelivered events for one record.
 REPLAY_SET_SIZE = 32
-REPLAY_SET_TTL_MS = 7 * 24 * 3600 * 1000
 KEY_PREFIX = "messaging:indexed:"
 
 #: Payload keys: the envelope event id (set by the consumer from the verified envelope) and the delivery id.
@@ -74,6 +74,16 @@ REPLAYS_ACKNOWLEDGED = METRICS_BACKEND.counter(
     "Redelivered events of an already completed delivery acknowledged without work",
     ["service"],
 )
+
+
+def ttl_ms() -> int:
+    """How long a record's keys outlive its last completion: ``REPLAY_SET_TTL_HOURS``, 24 by default, 1 to 168.
+
+    A replay older than this runs again (a re-embed, never a wrong result); every indexed record holds two keys this
+    long on a ``noeviction`` Redis. In enforce mode a signed replay is refused as stale within 24 h anyway (envelope age,
+    or the PostgreSQL queue's 24 h admission cap).
+    """
+    return env_int("REPLAY_SET_TTL_HOURS", 24, lo=1, hi=168) * 3600 * 1000
 
 
 def enabled() -> bool:
@@ -174,7 +184,7 @@ async def record_delivery(
         return
     await redis.eval(  # type: ignore[misc]
         _RECORD_LUA, 2, hash_key(record_id), order_key(record_id),
-        completed_at_ms, REPLAY_SET_SIZE, REPLAY_SET_TTL_MS,
+        completed_at_ms, REPLAY_SET_SIZE, ttl_ms(),
         f"{flags}|{completed_at_ms}|{delivery_id or ''}", event_id,
     )
 
