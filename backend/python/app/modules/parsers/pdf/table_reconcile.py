@@ -536,6 +536,7 @@ def ruled_table(
         return None, [], "list"
     if len(row_of) == len(grid):
         grid, cut, notes = _trailing_rows_cut(t, grid, row_of, box, others)
+        row_of = row_of[: len(grid)]  # the cut keeps a prefix: row_of never decreases
     else:
         cut, notes = None, []
     clean = ola._trim_empty_rows_cols(grid)
@@ -545,12 +546,16 @@ def ruled_table(
     bbox = (lb[0], lb[1] if below_title is None else below_title + 0.5, lb[2], cut if cut is not None else lb[3])
     from app.modules.parsers.pdf import table_quality
 
-    scored = table_quality.candidate_from_table("lattice", 1, t)
-    scored.f = table_quality.features(scored, own, hrules, vrules, scored.bbox)
+    # Q describes the grid as published: its rows, its text and its extent. Without row provenance it is unknown.
+    table_q: float | None = None
+    if len(row_of) == len(grid):
+        scored = table_quality.candidate_from_table("lattice", 1, t, grid, row_of, bbox)
+        scored.f = table_quality.features(scored, [w for w in own if _in_box(w, bbox)], hrules, vrules, bbox)
+        table_q = table_quality.quality(scored.f)
     return (
         ola.LayoutRegion(
             type=ola.LayoutRegionType.TABLE, bbox=bbox, text=ola._grid_to_text(clean), table_grid=clean,
-            from_evidence=True, table_q=table_quality.quality(scored.f),
+            from_evidence=True, table_q=table_q,
         ),
         notes,
         "",
@@ -740,31 +745,46 @@ def reconcile(
     return [done[i] for i in range(len(boxes))]
 
 
+# Which accepted table owns the page area when two evidence decisions overlap: a drawn lattice before ruled rows
+# before a text tier (``decide_box`` tries them in that order of evidence).
+_EVIDENCE_RANK = {"group": 0, "ruled": 0, "ruled_rows": 1, "text_tier": 2}
+
+
 def apply(
     legacy: list[ola.LayoutRegion], decisions: list[Decision],
 ) -> tuple[list[ola.LayoutRegion], list[tuple[float, float, float, float]]]:
     """The regions after the decisions, and the boxes that are not tables (their words stay text).
-    A decision replaces the legacy table regions its new tables overlap; a not-table box drops the ones
-    it covers more than half of. Legacy tables elsewhere in the box stay."""
-    # Decisions act on the legacy regions only: a later box never removes a table an earlier decision put in.
-    kept = list(legacy)
-    added: list[ola.LayoutRegion] = []
-    suppressed: list[tuple[float, float, float, float]] = []
-    for d in decisions:
-        if d.kind == "none":
+
+    Every decision is checked against the legacy regions only: a decision replaces the legacy table regions its
+    accepted tables overlap; a not-table box drops the ones it covers more than half of. Legacy tables elsewhere
+    in the box stay, and a not-table box never drops another box's accepted table. When accepted tables of two
+    decisions overlap, the one with the stronger evidence (``_EVIDENCE_RANK``, then the higher Q, then the earlier
+    decision) is kept, and the other decision's tables are not used: its legacy regions stay unless the kept
+    table replaces them."""
+    order = sorted(
+        (i for i, d in enumerate(decisions) if d.tables and d.kind != "not_table"),
+        key=lambda i: (
+            _EVIDENCE_RANK.get(decisions[i].kind, len(_EVIDENCE_RANK)),
+            -max((t.table_q or 0.0) for t in decisions[i].tables),
+            i,
+        ),
+    )
+    accepted: list[ola.LayoutRegion] = []
+    for i in order:
+        tables = decisions[i].tables
+        if any(ola._boxes_overlap(t.bbox, a.bbox) for t in tables for a in accepted):
             continue
-        kept = [
-            r for r in kept
-            if r.type != ola.LayoutRegionType.TABLE or not (
-                any(ola._boxes_overlap(r.bbox, t.bbox) for t in d.tables) if d.tables
-                # nothing replaces what a not-table box drops: only a table the box mostly covers goes
-                else ola._overlap_ratio(r.bbox, d.box) > 0.5
-            )
-        ]
-        added.extend(d.tables)
-        if d.kind == "not_table":
-            suppressed.append(d.box)
-    return kept + added, suppressed
+        accepted.extend(tables)
+    not_tables = [d.box for d in decisions if d.kind == "not_table"]
+    out = [
+        r for r in legacy
+        if r.type != ola.LayoutRegionType.TABLE or not (
+            any(ola._boxes_overlap(r.bbox, t.bbox) for t in accepted)
+            # nothing replaces what a not-table box drops: only a table the box mostly covers goes
+            or any(ola._overlap_ratio(r.bbox, b) > 0.5 for b in not_tables)
+        )
+    ]
+    return out + accepted, not_tables
 
 
 def shadow_hybrid(page: Page, page_w: float, page_h: float, regions: Sequence[ola.LayoutRegion], words: list[dict[str, Any]]) -> None:

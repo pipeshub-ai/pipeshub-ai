@@ -750,3 +750,86 @@ def test_a_background_fill_draws_no_rules_but_an_outline_and_a_thin_bar_do() -> 
         assert sorted(round(x) for x, _a, _b in vs) == [50, 450]  # the outline's sides only
     finally:
         pdf.close()
+
+
+def test_a_not_table_box_never_drops_a_table_another_box_accepted() -> None:
+    from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
+
+    # a ruled table reaching past its model box, and a list box over most of it (85 % of the table is in the box)
+    legacy = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 130, 100), table_grid=[["a", "b"], ["c", "d"]])
+    table = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 130, 100), table_grid=[["a", "b"], ["c", "d"]],
+                         from_evidence=True)
+    ruled = tr.Decision((0, 0, 100, 100), "ruled", [table])
+    a_list = tr.Decision((20, 0, 150, 100), "not_table", not_table="list")
+    for decisions in ([ruled, a_list], [a_list, ruled]):
+        out, suppressed = tr.apply([legacy], decisions)
+        assert out == [table], [d.kind for d in decisions]
+        assert suppressed == [(20, 0, 150, 100)]
+
+
+def test_overlapping_evidence_tables_keep_the_stronger_evidence_whatever_the_order() -> None:
+    from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
+
+    old = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 100, 100), table_grid=[["a", "b"], ["c", "d"]])
+    elsewhere = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 250, 100, 330), table_grid=[["e", "f"], ["g", "h"]])
+    lattice = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 0, 100, 100), table_grid=[["a", "b"], ["c", "d"]],
+                           from_evidence=True)
+    # 60 % of the lattice lies in the text tier's table: the same page area (``_boxes_overlap``)
+    text = LayoutRegion(type=LayoutRegionType.TABLE, bbox=(0, 40, 100, 350), table_grid=[["x", "y"], ["z", "w"]],
+                        from_evidence=True, table_q=0.9)
+    ruled = tr.Decision((0, 0, 100, 100), "ruled", [lattice])
+    tier = tr.Decision((0, 40, 100, 350), "text_tier", [text])
+    for decisions in ([ruled, tier], [tier, ruled]):
+        out, _ = tr.apply([old, elsewhere], decisions)
+        # the text tier's table loses to the lattice, so it replaces nothing: the legacy table it alone overlaps stays
+        assert lattice in out and text not in out and elsewhere in out and old not in out
+
+
+def test_the_score_of_a_ruled_table_describes_the_published_grid() -> None:
+    from app.modules.parsers.pdf import table_quality
+
+    # one band split into three records, and a last row below the model box that is cut
+    rows = [["Reg", "Field", "Description"],
+            ["ALPHA\nBRAVO\nCHARLIE", "A\nB\nC", "First one\nSecond one\nThird one"],
+            ["DELTA", "D", "Fourth one"],
+            ["ECHO", "E", "A callout below the box"]]
+    pdf, page = page_of(lambda c: grid_table(c, 60, 300, XS, rows, rows_h=[20, 60, 20, 20]))
+    try:
+        t = max(page.find_tables(), key=lambda t: t.bbox[3] - t.bbox[1])
+        h, v = tr.page_rules(page)
+        box = (60.0, 300.0, 420.0, 400.0)
+        scored: list = []
+        real = table_quality.features
+
+        def spy(c: table_quality.Cand, words: list, *a: object, **kw: object) -> dict:
+            scored.append((c, words))
+            return real(c, words, *a, **kw)
+
+        with patch.object(table_quality, "features", side_effect=spy):
+            region, _, why = tr.ruled_table(t, page.extract_words(), v, box, [box], h)
+        assert region is not None, why
+        assert [r[0] for r in region.table_grid] == ["Reg", "ALPHA", "BRAVO", "CHARLIE", "DELTA"]
+        assert region.table_q is not None
+        cand, words = scored[-1]
+        assert cand.bbox == region.bbox, "scored over the published extent, not the drawn table with the cut row"
+        assert not any("ECHO" in str(w["text"]) for w in words)
+        assert len(cand.rows) == len(cand.cells) == 3  # the drawn rows kept: header, the split band, DELTA
+        assert cand.cells[1][0][2] == "ALPHA\nBRAVO\nCHARLIE"  # a drawn row holds the text of its records
+    finally:
+        pdf.close()
+
+
+@pytest.mark.parametrize("gap", [1.5, -3.0], ids=["near", "overlapping"])
+def test_a_table_read_by_the_order_of_evidence_is_never_merged_with_a_neighbouring_table(gap: float) -> None:
+    accepted = ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=(60.0, 300.0, 200.0, 400.0), text="a b",
+                                table_grid=[["a", "b"], ["c", "d"]], from_evidence=True, table_q=0.9)
+    other = ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=(200.0 + gap, 300.0, 330.0, 400.0), text="e f",
+                             table_grid=[["e", "f"], ["g", "h"]])
+    for order in ([accepted, other], [other, accepted]):
+        out = ola._resolve_overlaps(list(order))
+        assert len(out) == 2
+        kept = next(r for r in out if r.from_evidence)
+        assert kept.table_grid == [["a", "b"], ["c", "d"]] and kept.table_q == 0.9 and kept.bbox == accepted.bbox
+    # two legacy tables that close still merge, as before
+    legacy = ola.LayoutRegion(type=LayoutRegionType.TABLE, bbox=accepted.bbox, text="a b", table_grid=[["a", "b"], ["c", "d"]])
+    assert len(ola._resolve_overlaps([legacy, other])) == 1
