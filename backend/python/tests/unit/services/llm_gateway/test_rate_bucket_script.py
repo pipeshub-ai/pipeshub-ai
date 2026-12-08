@@ -58,7 +58,7 @@ async def test_lua_matches_reference(shard) -> None:
         members = [f"pod{i}" for i in range(8)]
         for i in range(10):
             now += rng.choice([1000, 50_000, 700_000, 5_000_000, 90_000_000, -3_600_000_000, 40_000_000_000])
-            args = _random_args(rng, 1, members)
+            args = _random_args(rng, 1, members, an_guess=int(float(state.fields.get("an", now))))
             state2, expect = ops.step(state, args, None, now)
             got = await _lua(redis, script, args, now)
             assert got == expect, (seed, i, args)
@@ -72,7 +72,8 @@ async def test_lua_matches_reference(shard) -> None:
             state, expect = ops.step(state, args, None, now)
             assert await _lua(redis, script, args, now) == expect, (seed, "burst", j)
         for j in rng.sample(range(40), 12):
-            args = ops.args_of("SETTLE", rpm=600, tpm=200_000, member="pod1", cost_r=-1, cost_t=-rng.randint(0, 900), ok=1, epoch=0)
+            args = ops.args_of("SETTLE", rpm=600, tpm=200_000, member="pod1", cost_r=-1, cost_t=-rng.randint(0, 900), ok=1, epoch=0,
+                            seq=rng.choice([-1, int(float(state.fields.get("an", now))), 3]))
             state, expect = ops.step(state, args, None, now + j)
             assert await _lua(redis, script, args, now + j) == expect, (seed, "settle", j)
         await _same_store(redis, state)
@@ -80,12 +81,13 @@ async def test_lua_matches_reference(shard) -> None:
 
 
 def test_production_script_has_no_clock_argument() -> None:
-    """production reads Redis TIME, takes nothing from ARGV past the sixteen arguments, and the template defines
-    now in one place only."""
-    assert "ARGV[17]" not in RATE_BUCKET_LUA
+    """production reads Redis TIME, takes nothing from ARGV past the seventeen arguments (the last is ``seq``), and the
+    template defines now in one place only."""
+    assert "ARGV[18]" not in RATE_BUCKET_LUA
+    assert "ARGV[17]" in RATE_BUCKET_LUA
     assert "redis.call('TIME')" in RATE_BUCKET_LUA
     assert RATE_BUCKET_LUA.count("local now") == 1
-    assert "ARGV[17]" in clocked_script()
+    assert "ARGV[18]" in clocked_script()
     assert clocked_script().count("local now") == 1
 
 
@@ -326,11 +328,15 @@ def test_negative_no_pn_reset() -> None:
     assert "streak_not_reset" in check_pause_escalation(m.step)
 
 
+TOKENS_PER_CALL = 100
+
+
 def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> tuple[float, float]:
     """Indexing and queries on one key for 180 s: the indexing share and the offered load, as fractions of the target."""
     kw = {"rpm": 600} if dim == "rpm" else {"tpm": 60_000}
     b = SimBucket(step_fn=step_fn, **kw)
-    rate = rate_per_s(kw.get("rpm") or kw["tpm"])
+    unit = 1 if dim == "rpm" else TOKENS_PER_CALL  # a token call is a hundred tokens: a hundredth of the steps for the same shares
+    rate = rate_per_s(kw.get("rpm") or kw["tpm"]) / unit
     rng = random.Random(seed)
     horizon = b.now + 300e6
     t, queries = b.now, []
@@ -341,11 +347,11 @@ def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> 
     while b.now < horizon:
         while qi < len(queries) and queries[qi] <= b.now:
             saved, b.now = b.now, queries[qi]
-            b.call("DEBIT", kind="query", **{"cost_r" if dim == "rpm" else "cost_t": 1})
+            b.call("DEBIT", kind="query", **{"cost_r" if dim == "rpm" else "cost_t": unit})
             b.now = max(saved, b.now)
             qi += 1
             offered += 1
-        send, _ = b.admit_wait(**{"cost_r" if dim == "rpm" else "cost_t": 1})
+        send, _ = b.admit_wait(**{"cost_r" if dim == "rpm" else "cost_t": unit})
         sends.append(send)
     last = [s for s in sends if s >= horizon - 240e6]
     done_q = [q for q in queries if horizon - 240e6 <= q < horizon]

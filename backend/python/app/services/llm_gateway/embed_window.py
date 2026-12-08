@@ -105,9 +105,10 @@ class Headroom:
 class RecordGate:
     """One record's concurrency: a semaphore whose limit follows ``per_record``."""
 
-    def __init__(self, window: EmbedWindow, limit: int) -> None:
+    def __init__(self, window: EmbedWindow, limit: int, fixed: int | None = None) -> None:
         self.window = window
-        self.sem = CrossLoopSemaphore(limit)
+        self.fixed = fixed  # the operator's per-record count, when set: it replaces ``per_record``, the process window still applies
+        self.sem = CrossLoopSemaphore(fixed or limit)
 
     @property
     def limit(self) -> int:
@@ -155,7 +156,12 @@ class EmbedWindow:
         self._batch_tokens = 0.0
         self._cap_bytes = max_inflight
         self._admit_tokens = 0.0  # tokens admitted in this interval
+        self._admit_requests = 0.0  # requests admitted in this interval
+        self._req_rate = 0.0  # requests a second this process admits, averaged
+        self._occupied = 0.0  # slot-seconds in use so far in this interval
+        self._occupied_at = clock()
         self._busy_s = 0.0  # seconds the process has been busy without a break
+        self._active_at = clock()  # the last moment work was seen: a slot taken or handed back, a batch admitted
         self._tok_rate = 0.0  # tokens a second this process admits, averaged
         self._util = 0.0  # share of the window's slots in use, averaged
         self.supply_bound = False
@@ -166,8 +172,6 @@ class EmbedWindow:
         self._idle = 0  # consecutive intervals with nothing admitted and nothing in flight
         self.hand_backs_at_cap = 0
         # Read-only accumulators for ``headroom()``: nothing here is cleared and nothing in the window's own rules reads it.
-        self._req_rate = 0.0  # requests a second this process admits, averaged like ``_tok_rate``
-        self._admit_requests = 0.0
         self._slot_wait_s = 0.0
         self._slot_waits = 0
         self._byte_wait_s = 0.0
@@ -254,10 +258,10 @@ class EmbedWindow:
     # -- records --
 
     @contextlib.contextmanager
-    def record(self) -> Iterator[RecordGate]:
-        """A record's gate for the length of its embedding."""
+    def record(self, fixed: int | None = None) -> Iterator[RecordGate]:
+        """A record's gate for the length of its embedding; ``fixed`` is a per-record count that replaces the window's."""
         with self._lock:
-            gate = RecordGate(self, 1)
+            gate = RecordGate(self, 1, fixed)
             self._records.add(gate)
             self._apply_locked()
         try:
@@ -284,7 +288,7 @@ class EmbedWindow:
         self._sem.set_limit(self._w)
         per = self._per_record_locked()
         for gate in list(self._records):
-            gate.sem.set_limit(per)
+            gate.sem.set_limit(gate.fixed or per)
         GAUGES["embed_rate_window"] = self._w
         GAUGES["embed_rate_inflight_cap"] = self._cap_locked()
         for by in ("rate", "window", "bytes"):
@@ -307,6 +311,8 @@ class EmbedWindow:
             raise
         slot = Slot(self)
         with self._lock:
+            self._account_occupancy_locked()
+            self._active_at = self.clock()
             self._slot_wait_s += max(0.0, self.clock() - asked)
             self._slot_waits += 1
             self._in_use += 1
@@ -316,6 +322,8 @@ class EmbedWindow:
             yield slot
         finally:
             with self._lock:
+                self._account_occupancy_locked()
+                self._active_at = self.clock()
                 self._in_use -= 1
                 if slot._admitted_at is not None:
                     held = max(0.0, self.clock() - slot._admitted_at)
@@ -331,6 +339,7 @@ class EmbedWindow:
         admission counts as granted without a wait (``wait_s`` when not given)."""
         with self._lock:
             self._admits += 1
+            self._active_at = self.clock()
             self._admissions_total += 1
             if (wait_s if bucket_wait_s is None else bucket_wait_s) < ZERO_WAIT_S:
                 self._zero_wait_total += 1
@@ -352,6 +361,13 @@ class EmbedWindow:
             self._apply_locked()
 
     # -- recompute --
+
+    def _account_occupancy_locked(self) -> None:
+        """Add the slot-seconds since the last change: ``_in_use`` is integrated over time, so the share of slots in use does not
+        depend on whether a completion or the next acquisition is seen first."""
+        now = self.clock()
+        self._occupied += self._in_use * max(0.0, now - self._occupied_at)
+        self._occupied_at = now
 
     def _tick(self) -> None:
         with self._lock:
@@ -378,14 +394,16 @@ class EmbedWindow:
         return self._share_locked(self._tok_rate, limits.tpm), self._share_locked(self._req_rate, limits.rpm)
 
     def _share_of_limit_locked(self) -> float | None:
-        """This process's admitted rate as a share of what the key's token limit allows it to send, None when unknown."""
-        return self._shares_locked()[0]
+        """This process's admitted rate as a share of what the key's limit allows it to send (the larger of the token and the request
+        share), None when unknown."""
+        shares = [share for share in self._shares_locked() if share is not None]
+        return max(shares) if shares else None
 
     def _note_supply_locked(self, now: float, p50: float) -> None:
         """Say when the process, not the window or the bucket, is what holds the key below its limit: slots idle, no queue at
         the bucket, and less than ``SUPPLY_BOUND_BELOW`` of the limit used. It is the number of records in the process that holds it down."""
         share = self._share_of_limit_locked()
-        busy = self._tok_rate > 0 and self._idle < IDLE_INTERVALS_BEFORE_DECAY and self._busy_s >= SUPPLY_WARM_UP_S
+        busy = (self._tok_rate > 0 or self._req_rate > 0) and self._idle < IDLE_INTERVALS_BEFORE_DECAY and self._busy_s >= SUPPLY_WARM_UP_S
         self.supply_bound = bool(
             busy and share is not None and share < SUPPLY_BOUND_BELOW and p50 < WAIT_P50_BINDING_S and self._util < 0.9
         )
@@ -440,10 +458,17 @@ class EmbedWindow:
         p50 = waits[len(waits) // 2] if waits else 0.0
         binding = self._admits >= 1 and (self._saturated or self._in_use >= self._w) and p50 < WAIT_P50_BINDING_S
         quick = 1.0 - math.exp(-dt / SUPPLY_TIME_CONSTANT_S)
+        self._account_occupancy_locked()
         self._tok_rate += quick * (self._admit_tokens / dt - self._tok_rate)
         self._req_rate += quick * (self._admit_requests / dt - self._req_rate)
-        self._util += quick * (min(1.0, self._in_use / max(1, self._w)) - self._util)
-        self._busy_s = self._busy_s + dt if (self._admits >= 1 or self._in_use > 0) else 0.0
+        self._util += quick * (min(1.0, self._occupied / (dt * max(1, self._w))) - self._util)
+        if self._admits >= 1 or self._in_use > 0:
+            # Only the time work was seen counts: a slot still held is busy up to now, otherwise up to the last activity, so an
+            # idle stretch after the last batch (nothing ticked meanwhile) is not added as continuous activity.
+            seen_until = now if self._in_use > 0 else min(now, self._active_at)
+            self._busy_s += min(dt, max(0.0, seen_until - (now - dt)))
+        else:
+            self._busy_s = 0.0
         self._note_supply_locked(now, p50)
         loaded = self._admits >= 1 and (self._saturated or self._in_use >= self._w)
         # The 30 s average lags a ramp; while the process is loaded its own rate over the last second is the better estimate.
@@ -462,6 +487,7 @@ class EmbedWindow:
         self._admits = 0
         self._admit_tokens = 0.0
         self._admit_requests = 0.0
+        self._occupied = 0.0
         self._saturated = self._in_use >= self._w
         self._waits = []
         self._apply_locked()
@@ -501,10 +527,12 @@ def metrics_snapshot() -> dict[str, Any] | None:
     limited = [w for w in windows if w._limits is not None and w._limits() is not None]
     if not limited:
         return None
+    for w in limited:
+        w.tick()  # nothing may have ticked the window since its work stopped: the rates and the supply verdict decay here
     shares = [w.used_share() for w in limited]
     order = {"records": 3, "bytes": 2, "window": 1, "rate": 0}
     by = max((w.bound_by for w in limited), key=order.__getitem__)
     return {
         "used_share": max((x for x in shares if x is not None), default=0.0), "bound_by": by,
-        "supply_bound_total": float(sum(w.supply_bound_total for w in limited)),
+        "supply_bound_total": float(sum(w.supply_bound_total for w in windows)),  # a lifetime count: a limit removed from a key keeps it
     }

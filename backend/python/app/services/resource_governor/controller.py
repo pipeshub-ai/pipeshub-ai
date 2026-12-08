@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from app.services.resource_governor import shape_scan
 from app.services.resource_governor.container_link import auto_inputs as _auto_inputs
 from app.services.resource_governor.download_ahead import (
     HEAVY_DOWNLOAD_AHEAD,
@@ -276,6 +277,9 @@ class ResourceGovernor:
         # Records too big for the count limits reserve their memory here.
         self.memory_budget = MemoryBudget()
         self.memory_budget.limit = free_memory_share_bytes(initial_snapshot, self._worker_count)
+        # The lowest working set of the cgroup any sample has read: the idle baseline a record's estimate sits on.
+        self._idle_bytes: int | None = None
+        self._note_idle(initial_snapshot)
         # Heavy records downloaded but not yet holding a parse permit.
         self.download_ahead = DownloadAhead(HEAVY_DOWNLOAD_AHEAD)
 
@@ -510,6 +514,7 @@ class ResourceGovernor:
         are left as-is (never revoked, per plan principle 4).
         """
         self._running = True
+        shape_scan.governor_started()
         try:
             while self._running:
                 delay = self._sample_interval + self._rng() * self._jitter
@@ -524,6 +529,7 @@ class ResourceGovernor:
                     self._logger.exception("ResourceGovernor sample failed; keeping previous limits")
         finally:
             self._running = False
+            shape_scan.governor_stopped()
 
     def stop(self) -> None:
         self._running = False
@@ -555,10 +561,28 @@ class ResourceGovernor:
         if signal is not None:
             signal.close()
 
+    def _note_idle(self, snapshot: ResourceSnapshot) -> None:
+        used = snapshot.mem_working_set_raw_bytes
+        if used is None:
+            used = snapshot.mem_working_set_bytes
+        if used is not None and (self._idle_bytes is None or used < self._idle_bytes):
+            self._idle_bytes = used
+
+    def refusal_memory(self) -> tuple[int, int] | None:
+        """``(limit, idle)`` in bytes for refusing a record no installation of this size can parse: the cgroup's
+        memory limit (the host's total where there is none) and the lowest working set sampled so far. ``None``
+        while either is unknown: nothing is refused on a guess."""
+        with self._stats_lock:
+            limit = self._last_snapshot.mem_limit_bytes
+        if not limit or limit <= 0 or self._idle_bytes is None:
+            return None
+        return int(limit), int(self._idle_bytes)
+
     async def _sample_once(self) -> None:
         now = self._clock()
         snapshot = await asyncio.to_thread(self._probe.snapshot)
         self.memory_budget.limit = free_memory_share_bytes(snapshot, self._worker_count)
+        self._note_idle(snapshot)
         lanes = self._lanes
         if lanes is not None:
             try:

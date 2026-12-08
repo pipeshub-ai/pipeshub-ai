@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.core.db.errors import TooManyConnections
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.services.resource_governor.feedback import get_default_downstream_feedback
-from app.services.vector_db.models import SearchFailureKind
+from app.services.vector_db.models import SearchFailureKind, VectorWriteNotCompleted
 from app.telemetry.modules.vector_traffic_metrics import (
     VECTOR_LANE_IN_USE,
     VECTOR_LANE_LIMIT,
@@ -180,6 +180,9 @@ def transient_failure_kind(service: IVectorDBService, error: BaseException) -> S
         return SearchFailureKind.TIMEOUT
     if isinstance(error, ConnectionError):
         return SearchFailureKind.UNAVAILABLE
+    if isinstance(error, VectorWriteNotCompleted):
+        # The server stopped waiting for the shard: a slow store, which the governor must slow down for. Other statuses say nothing about load.
+        return SearchFailureKind.TIMEOUT if error.status == "wait_timeout" else None
     kind = service.transient_search_error(error)
     # A mocked service answers with a mock; only a real verdict counts.
     return kind if isinstance(kind, SearchFailureKind) else None

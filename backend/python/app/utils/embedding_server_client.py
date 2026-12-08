@@ -89,6 +89,20 @@ async def _note_response_async(response: httpx.Response) -> None:
     _note_response(response)
 
 
+def _guard_server_clients(*clients: object) -> None:
+    """The AI mode's request hook and, while the server's address is private, its dial guard (``app/ai_mode/guard.py``)."""
+    from app.ai_mode.guard import guard_http_client
+
+    for client in clients:
+        guard_http_client(client, "embedding", "default", {"configuration": {}})
+
+
+def _sdk_http_clients(embeddings: object) -> list[object]:
+    from app.services.model_identity.transport.client_paths import iter_http_clients
+
+    return list(iter_http_clients(embeddings))
+
+
 def _begin_attempt() -> None:
     """A new attempt of the call being made: what earlier attempts saw produced vectors that were thrown away."""
     seen = _responses.get()
@@ -125,6 +139,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         self._announcement: tuple[float, bool] | None = None
         self._http = httpx.Client(timeout=self.timeout, event_hooks={"response": [_note_response]})
         self._http_async = httpx.AsyncClient(timeout=self.timeout, event_hooks={"response": [_note_response_async]})
+        _guard_server_clients(self._http, self._http_async)
         # Falls back to the process-wide default so this shares a pause
         # signal with ParsingClient/DoclingClient in the same indexing
         # worker without every construction site needing to plumb one in.
@@ -177,6 +192,7 @@ class EmbeddingServerEmbeddings(Embeddings):
                 extra_body={"trust_remote_code": True} if self.trust_remote_code else None,
                 default_headers={PARSE_CLASS_HEADER: cls.value},
             )
+            _guard_server_clients(*_sdk_http_clients(inner))
         return inner
 
     def bulk_gate(self) -> BulkGate:
@@ -338,6 +354,7 @@ class EmbeddingServerEmbeddings(Embeddings):
             base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
             max_retries=0, timeout=self.timeout,
         )
+        _guard_server_clients(client._client)
         try:
             body = {"model": self.model, "input": texts, "trust_remote_code": self.trust_remote_code}
             return call_with_retry(

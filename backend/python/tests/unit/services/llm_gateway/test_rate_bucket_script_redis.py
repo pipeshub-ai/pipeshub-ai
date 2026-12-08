@@ -168,7 +168,7 @@ async def test_real_lua_matches_reference(fleet) -> None:  # noqa: F811
         state, now = ops.BucketState(), 1_700_000_000_000_000 + rng.randint(0, 10**9)
         for i in range(12):
             now += rng.choice([1000, 50_000, 700_000, 5_000_000, 90_000_000, -3_600_000_000])
-            args = _random_args(rng, 1, ["a", "b", "c"])
+            args = _random_args(rng, 1, ["a", "b", "c"], an_guess=int(float(state.fields.get("an", now))))
             state, expect = ops.step(state, args, None, now)
             got = normalise(await client.eval(script, 2, s, m, *[args[n] for n in ops.ARG_NAMES], str(int(now))))
             assert got == expect, (seed, i, args)

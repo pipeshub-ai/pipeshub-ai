@@ -138,6 +138,9 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     _no_admin("PUT", f"{_CM}/ai-models/roles",
               "reassigns which model plays each role for the org; no validator follows the check"),
     AdminRoute("GET", f"{_CM}/ai-models/download-progress"),
+    AdminRoute("GET", f"{_CM}/ai-mode"),
+    AdminRoute("POST", f"{_CM}/ai-mode/preview", admin="invalid"),
+    AdminRoute("PUT", f"{_CM}/ai-mode", admin="invalid"),
     AdminRoute("GET", f"{_CM}/ai-models/:modelType", admin="invalid"),
     AdminRoute("POST", f"{_CM}/ai-models/providers", admin="invalid"),
     AdminRoute("POST", f"{_CM}/ai-models/discover", admin="invalid"),
@@ -196,10 +199,35 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
               "exchanges an OAuth code and stores the result; no validator follows the check"),
     # tokens_manager/routes/health.routes.ts (read-only: estimates index memory)
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
+    # Same file (read-only: status of the health checks that are not critical)
+    AdminRoute("GET", "/api/v1/health/services/extra"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.
     AdminRoute("POST", "/api/v1/license", admin="admin_body"),
+    # Trial, development key, purchase and subscription: an admin's request goes on to the billing service.
+    AdminRoute("POST", "/api/v1/license/trial/start",
+        admin=None, why_no_admin="registers with the billing service and asks it to email a trial code"),
+    AdminRoute("POST", "/api/v1/license/trial/verify",
+        admin=None, why_no_admin="asks the billing service for the trial key and installs it"),
+    AdminRoute("POST", "/api/v1/license/email/start",
+        admin=None, why_no_admin="registers with the billing service and asks it to email a code"),
+    AdminRoute("POST", "/api/v1/license/email/verify",
+        admin=None, why_no_admin="asks the billing service to check the emailed code"),
+    AdminRoute("POST", "/api/v1/license/development",
+        admin=None, why_no_admin="asks the billing service for a development key and installs it"),
+    AdminRoute("POST", "/api/v1/license/checkout",
+        admin=None, why_no_admin="opens a checkout on the billing service and stores its poll token"),
+    AdminRoute("POST", "/api/v1/license/checkout/poll",
+        admin=None, why_no_admin="asks the billing service for a checkout's status and installs a paid key"),
+    AdminRoute("POST", "/api/v1/license/checkout/returned",
+        admin=None, why_no_admin="tells the billing service a checkout was left unpaid"),
+    AdminRoute("GET", "/api/v1/license/subscription",
+        admin=None, why_no_admin="asks the billing service for the subscription and installs a newer key"),
+    AdminRoute("POST", "/api/v1/license/subscription/seats",
+        admin=None, why_no_admin="changes the seats on the billing service, which charges the card on file"),
+    AdminRoute("POST", "/api/v1/license/subscription/portal",
+        admin=None, why_no_admin="asks the billing service for a billing portal link"),
     # No row for GET /api/v1/license/notice: any signed-in user reads it (ORG_READ, no admin check).
     # No row for GET /api/v1/license/grace: public on purpose, no sign-in; it answers only when the upgrade grace ends.
     # user_management/routes/org.routes.ts

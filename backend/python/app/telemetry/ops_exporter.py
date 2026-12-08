@@ -410,7 +410,9 @@ class SnapshotWriter:
         self._warned = False
         self._retired = False
         self._write_lock = threading.Lock()
-        self.path = self._dir / (f"{self._pid}-{self._start}.json" if self._start else f"{self._pid}.json")
+        # One file per writer, on every platform: the process start time exists only where /proc does, and two writers in one
+        # process (a restart in place, a test) must never share a file, whose later write would replace the earlier one's counters.
+        self.path = self._dir / (f"{self._pid}-{self._start}-{self._nonce}.json" if self._start else f"{self._pid}-{self._nonce}.json")
 
     def retire(self) -> None:
         """No more writes: a round still running when the process leaves must not bring the file back

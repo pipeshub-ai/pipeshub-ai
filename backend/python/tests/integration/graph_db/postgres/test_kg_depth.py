@@ -346,6 +346,7 @@ async def test_a_prev_page_and_a_cursor_across_a_change_of_ready_list_what_the_w
     assert used
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics of kg.records
 async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch) -> None:
     """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, its connector
     ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order), and reads

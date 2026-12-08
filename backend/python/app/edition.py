@@ -118,3 +118,9 @@ def worker_config_service(base: object) -> object:
     returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
     belong to the whole install, so it is ``base``."""
     return base
+
+
+def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:
+    """Writers of a record's ``reason`` that this build has besides the shared ones listed in
+    ``tests/unit/test_wait_reason_writers.py``: (file under ``app/``, form, value written, how many). None here."""
+    return ()

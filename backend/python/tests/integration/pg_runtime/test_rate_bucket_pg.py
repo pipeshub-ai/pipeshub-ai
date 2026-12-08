@@ -212,3 +212,38 @@ async def test_stalled_holder_reads_as_busy_never_as_a_store_error(make_state, k
 
     await asyncio.gather(stall(), *(caller(i, e) for i, e in enumerate(engines)))
     assert outcomes and set(outcomes) == {"ok"}, {o: outcomes.count(o) for o in set(outcomes)}
+
+
+async def test_an_unsent_refund_of_an_earlier_ticket_does_not_reopen_a_later_send_time(make_state, key) -> None:
+    """Two admissions of 15 requests at 1,200 a minute (about 0.9 s of the rate each at the bucket's target) start 0.76 s
+    apart. Refunding the first as unsent, with its grant's number, leaves the second's slot alone, so the next admission starts after it, not inside it."""
+    engine = rb.PgEngine(await make_state())
+    limits = rb.RateLimits(rpm=1200)
+
+    async def admit() -> rb.Reply:
+        reply = await engine.call(key, rb._args("ADMIT", limits, member="p0", cost_r=15))
+        assert reply.code == ops.OK and reply.seq >= 0, reply
+        return reply
+
+    first, second = await admit(), await admit()
+    assert second.seq == first.seq + 1
+    await engine.call(key, rb._args("SETTLE", limits, member="p0", cost_r=-15, ok=0, epoch=-1, seq=first.seq))
+    third = await admit()
+    assert third.head[0] >= second.head[0] + 500_000, (second.head, third.head)
+
+
+async def test_the_last_grants_unsent_refund_goes_in_the_next_batch_and_the_others_cost_nothing(make_state, key) -> None:
+    """Through ``RateBucket`` on the batching engine: refunding the earlier of two tickets sends nothing; refunding the last
+    sends one SETTLE with the next flush, and the next admission starts without waiting for the slot that came back."""
+    engine = rb.PgEngine(await make_state())
+    bucket = rb.RateBucket(key, engine, _registry(), member="pod0")
+    first = await bucket.admit(rb.Cost(1, 0))
+    second = await bucket.admit(rb.Cost(1, 0))
+    before = rb.METRICS["embed_rate_refund_not_tail_total"]
+    seen = engine.transactions
+    await bucket.settle(first, None, ok=False)
+    await bucket.drain()
+    assert engine.transactions == seen and rb.METRICS["embed_rate_refund_not_tail_total"] == before + 1
+    await bucket.settle(second, None, ok=False)
+    await bucket.drain()
+    assert engine.transactions == seen + 1

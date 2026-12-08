@@ -70,7 +70,8 @@ async function fetchCallerTeamIds(
     const teamIds: string[] = [];
     for (let page = 1; page <= TEAM_MEMBERSHIP_MAX_PAGES; page += 1) {
       const commandOptions: AICommandOptions = {
-        uri: `${appConfig.connectorBackend}/api/v1/entity/user/teams?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}`,
+        // membersOnly: an administrator otherwise gets every team in the org, not only the ones they are in.
+        uri: `${appConfig.connectorBackend}/api/v1/entity/user/teams?page=${String(page)}&limit=${String(TEAM_MEMBERSHIP_PAGE_SIZE)}&membersOnly=true`,
         method: HttpMethod.GET,
         headers: {
           ...(req.headers as Record<string, string>),

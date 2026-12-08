@@ -40,6 +40,7 @@ from app.services.vector_db.traffic import (
     reset_vector_traffic,
 )
 from app.services.vector_db.wire_executor import vector_wire_executor
+from tests.support.qdrant_writes import update_result
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -185,9 +186,10 @@ async def test_proto_build_on_vector_wire_before_permit(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(QdrantUtils, "vector_points_to_grpc", staticmethod(spy))
 
-    async def upsert(collection_name: str, points: Any) -> None:  # noqa: ANN401
+    async def upsert(collection_name: str, points: Any) -> rest.UpdateResult:  # noqa: ANN401
         log.append(("send", threading.current_thread().name, traffic._in_call.get()))
         assert isinstance(points[0], grpc.PointStruct)
+        return update_result()
 
     svc.client.upsert = AsyncMock(side_effect=upsert)
     governed = govern_vector_traffic(svc, VectorLane.INDEXING)
@@ -214,7 +216,7 @@ async def test_busy_record_cpu_pool_does_not_make_a_flush_read_as_slow(monkeypat
     """Two threads of pure-Python work (the record chunker's pool) must not delay the build into the governed call."""
     monkeypatch.setenv(traffic.SLOW_CALL_ENV, "0.5")
     svc = _service()
-    svc.client.upsert = AsyncMock(return_value=None)
+    svc.client.upsert = AsyncMock(return_value=update_result())
     governed = govern_vector_traffic(svc, VectorLane.INDEXING)
     _, rows = _points(_seed(), 60, 32)
     stop = threading.Event()
@@ -351,10 +353,11 @@ async def test_upsert_accepts_grpc_pointstruct_or_falls_back(monkeypatch: pytest
         # if a client upgrade stops accepting gRPC points, the adapter falls back to a Batch built from the rows
         calls: list[Any] = []
 
-        async def refuse_then_accept(collection_name: str, points: Any, **kw: Any) -> None:  # noqa: ANN401
+        async def refuse_then_accept(collection_name: str, points: Any, **kw: Any) -> rest.UpdateResult:  # noqa: ANN401
             calls.append(points)
             if isinstance(points, list) and isinstance(points[0], grpc.PointStruct):
                 raise TypeError("Unsupported point type")
+            return update_result()
 
         svc.client = AsyncMock()
         svc.client.upsert = AsyncMock(side_effect=refuse_then_accept)
@@ -374,12 +377,13 @@ async def test_prepared_upserts_leave_the_process_warning_filters_alone() -> Non
     in_flight = 0
     all_in_flight, filter_installed = asyncio.Event(), asyncio.Event()
 
-    async def slow(collection_name: str, points: Any, **kw: Any) -> None:  # noqa: ANN401
+    async def slow(collection_name: str, points: Any, **kw: Any) -> rest.UpdateResult:  # noqa: ANN401
         nonlocal in_flight
         in_flight += 1
         if in_flight == flushes:
             all_in_flight.set()
         await filter_installed.wait()  # every upsert is inside its await while the filter goes in
+        return update_result()
 
     svc.client.upsert = AsyncMock(side_effect=slow)
 

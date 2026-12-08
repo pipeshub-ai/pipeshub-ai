@@ -40,13 +40,13 @@ def test_share_is_the_larger_of_the_token_and_the_request_share() -> None:
     assert h.share == max(h.rpm_share, h.tpm_share)
 
 
-def test_an_rpm_only_key_has_a_share_where_the_old_figure_has_none() -> None:
+def test_an_rpm_only_key_has_a_share_and_the_used_share_is_the_same_figure() -> None:
     clock = Clock()
     w = _window(clock, RateLimits(rpm=600))
     _run_seconds(w, clock, 60, requests=1, tokens=100, per_second=8)
-    assert w.used_share() is None  # the existing figure needs a TPM
     h = w.snapshot()
     assert h.tpm_share is None and h.rpm_share is not None and h.share == h.rpm_share and h.share > 0.5
+    assert w.used_share() == h.rpm_share  # the figure counts a request limit alone, as it does on main
 
 
 def test_no_limit_means_no_share() -> None:
