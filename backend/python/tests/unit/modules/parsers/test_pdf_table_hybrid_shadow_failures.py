@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING, Never
 from unittest.mock import patch
 
@@ -24,6 +25,8 @@ from app.services.resource_governor import (
     set_default_downstream_feedback,
 )
 from app.services.resource_governor.feedback import DownstreamFeedback
+from tests.support.eventually import until
+from tests.support.log_capture import assert_not_logged
 from tests.support.table_shadow import (
     CountingGate,
     FakeGovernor,
@@ -46,9 +49,11 @@ def env(tmp_path, monkeypatch, caplog) -> Iterator[None]:
     caplog.set_level(logging.INFO, logger="app.modules.parsers.pdf.table_hybrid_flow")
     fb = DownstreamFeedback()
     set_default_downstream_feedback(fb)
-    yield
-    assert get_default_downstream_feedback().drain().is_empty  # no downstream event after any failure case
-    set_default_downstream_feedback(None)
+    try:
+        yield
+        assert get_default_downstream_feedback().drain().is_empty  # no downstream event after any failure case
+    finally:
+        set_default_downstream_feedback(None)
 
 
 class Service:
@@ -279,8 +284,7 @@ async def test_every_table_leaves_phase_two_with_a_route_and_a_reason_and_no_lin
     await run_doc(svc, 4)
     tables, docs = parse_logs(caplog)
     assert len(tables) == 4 and all(t["route"] and t["reason"] and t["would_route"] and t["would_reason"] for t in tables)
-    logged = " ".join(r.getMessage() for r in caplog.records)
-    assert "w00" not in logged and "w12" not in logged  # the grid words of the fixture boxes never reach a log line
+    assert_not_logged(caplog.records, "w00", "w12")  # the grid words of the fixture boxes never reach a log line
 
 
 async def test_a_second_document_while_one_runs_is_shadow_busy_and_still_writes_its_line(caplog) -> None:
@@ -410,17 +414,33 @@ async def test_a_deadline_shortfall_is_reported_as_deadline_not_service_busy(cap
     assert set(reasons(tables)) == {"deadline"} and docs[0]["deadline_hit"] is True
 
 
+class _StoppedClock:
+    """``time`` with ``monotonic`` moved only by the test."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(time, name)
+
+
 async def test_a_deadline_that_runs_out_after_the_first_table_is_deadline_too(caplog, monkeypatch) -> None:
     svc = Service()
     original = svc.sup.run_table
+    clock = _StoppedClock()
+    monkeypatch.setattr(ts, "time", clock)
+    monkeypatch.setattr(mod, "time", clock)
 
     async def slow_first(spec: dict, png: bytes) -> dict:
-        await asyncio.sleep(0.4)
+        clock.now += 0.4
         return await original(spec, png)
 
     svc.sup.run_table = slow_first  # type: ignore[method-assign]
     monkeypatch.setattr(ts, "START_ESTIMATE_PER_STEP_S", 0.02)  # a 56-step table needs 1.12 s: the first fits in 1.2 s, the second (0.8 s left) does not
-    await run_doc(svc, 2, doc_s=1.2)
+    await run_doc(svc, 2, doc_s=1.2, clock=clock.monotonic)
     tables, _ = parse_logs(caplog)
     by = {t["key"]: t["reason"] for t in tables}
     assert by["p1:b0"] == "none" and by["p1:b1"] == "deadline"
@@ -463,3 +483,38 @@ async def test_a_document_without_a_parse_wall_logs_null_and_counts_its_table_pa
     await run_doc(Service(), 8)  # six boxes to a page: two pages
     _, docs = parse_logs(caplog)
     assert docs[0]["layout_parse_wall_s"] is None and docs[0]["table_pages"] == 2
+
+
+async def test_the_slot_is_held_until_the_spool_is_removed(monkeypatch, caplog) -> None:
+    """A document admitted while the previous spool is still being removed would put a second spool on disk."""
+    import threading
+
+    svc = Service()
+    coord = flow.ShadowCoordinator(TableStructureClient("http://svc", svc.transport()))
+    removing, release = threading.Event(), threading.Event()
+    real_remove = flow.remove_spool
+
+    def slow_remove(path: str) -> None:
+        removing.set()
+        release.wait(10)
+        real_remove(path)
+
+    async def no_phase2(*_a) -> None:
+        return None
+
+    monkeypatch.setattr(flow, "remove_spool", slow_remove)
+    monkeypatch.setattr(coord, "_phase2", no_phase2)
+    first = coord.admit("rec-1", "req-1")
+    assert first is not None
+    task = coord.start(first, "rec-1", "req-1")
+    try:
+        assert await until(removing.is_set)
+        assert coord.admit("rec-2", "req-2") is None
+        _, docs = parse_logs(caplog)
+        assert docs[-1]["record_id"] == "rec-2" and docs[-1]["outcome"] == "shadow_busy:queue_full"
+    finally:
+        release.set()
+        await task
+    nxt = coord.admit("rec-3", "req-3")
+    assert nxt is not None
+    coord.abandon(nxt)

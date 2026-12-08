@@ -151,18 +151,15 @@ async def test_shutdown_leaves_no_child() -> None:
     assert not alive(pid)
 
 
-async def test_too_little_memory_is_an_error_not_a_start(tmp_path) -> None:
+async def test_too_little_memory_is_an_error_not_a_start(tmp_path, monkeypatch) -> None:
     marker = tmp_path / "loads"
-    os.environ["PIPESHUB_TABLE_FAKE_MARKER"] = str(marker)
-    try:
-        s = supervisor(memory_available=lambda: 1024)
-        r = await s.run_table(spec("a"), PNG)
-        assert r == {"status": "error", "err": "memory"}
-        assert not marker.exists()
-        s2 = supervisor(memory_available=lambda: None)
-        assert (await s2.run_table(spec("a"), PNG))["err"] == "memory"
-    finally:
-        os.environ.pop("PIPESHUB_TABLE_FAKE_MARKER", None)
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_MARKER", str(marker))
+    s = supervisor(memory_available=lambda: 1024)
+    r = await s.run_table(spec("a"), PNG)
+    assert r == {"status": "error", "err": "memory"}
+    assert not marker.exists()
+    s2 = supervisor(memory_available=lambda: None)
+    assert (await s2.run_table(spec("a"), PNG))["err"] == "memory"
 
 
 async def test_missing_weights_are_an_error() -> None:
@@ -173,26 +170,22 @@ async def test_missing_weights_are_an_error() -> None:
     assert (await s.run_table(spec("a"), PNG)) == {"status": "error", "err": "weights"}
 
 
-async def test_the_child_loads_the_model_once_for_many_tables(tmp_path) -> None:
+async def test_the_child_loads_the_model_once_for_many_tables(tmp_path, monkeypatch) -> None:
     marker = tmp_path / "loads"
-    os.environ["PIPESHUB_TABLE_FAKE_MARKER"] = str(marker)
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_MARKER", str(marker))
     s = supervisor()
     try:
         for i in range(3):
             assert (await s.run_table(spec(f"t{i}"), PNG))["status"] == "ok"
         assert len(marker.read_text().split()) == 1
     finally:
-        os.environ.pop("PIPESHUB_TABLE_FAKE_MARKER", None)
         await s.shutdown()
 
 
-async def test_the_child_does_not_see_the_services_secrets_or_import_the_service(tmp_path) -> None:
-    os.environ["SOME_SERVICE_SECRET"] = "hunter2"
-    try:
-        env = ts._child_env()
-        assert "SOME_SERVICE_SECRET" not in env and "PATH" in env
-    finally:
-        os.environ.pop("SOME_SERVICE_SECRET", None)
+async def test_the_child_does_not_see_the_services_secrets_or_import_the_service(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SOME_SERVICE_SECRET", "hunter2")
+    env = ts._child_env()
+    assert "SOME_SERVICE_SECRET" not in env and "PATH" in env
     import subprocess
 
     code = "import sys, app.services.docling.table_structure_child as c; print(sorted(m for m in sys.modules if m.startswith(('app.services.docling', 'app.docling_main', 'fastapi'))))"
@@ -221,13 +214,15 @@ async def test_a_child_that_ignores_terminate_is_killed_after_the_grace_period(m
         await s.shutdown()
 
 
-async def test_after_a_cancelled_table_the_next_answer_is_its_own() -> None:
+async def test_after_a_cancelled_table_the_next_answer_is_its_own(tmp_path, monkeypatch) -> None:
+    received = tmp_path / "received"
+    monkeypatch.setenv("PIPESHUB_TABLE_FAKE_RECEIVED", str(received))
     s = supervisor()
     try:
         await s.run_table(spec("a"), PNG)
         pid = s.child_pid
         task = asyncio.create_task(s.run_table(spec("sleep-3", tokens=7), PNG))
-        await asyncio.sleep(0.4)
+        assert await until(received.exists)  # the child holds the table and owes its answer
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -259,7 +254,14 @@ async def test_an_answer_for_another_request_is_discarded_and_the_child_replaced
         await s.shutdown()
 
 
+@pytest.fixture
+def own_supervisor(monkeypatch) -> None:
+    """The process's supervisor slot, restored after the test whatever it asserts."""
+    monkeypatch.setitem(ts._holder, "s", None)
+
+
 @pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "-inf", "abc"])
+@pytest.mark.usefixtures("own_supervisor")
 def test_a_bad_model_timeout_is_ignored_with_a_warning_by_the_service_and_the_client(monkeypatch, caplog, value) -> None:
     import logging
 
@@ -268,19 +270,16 @@ def test_a_bad_model_timeout_is_ignored_with_a_warning_by_the_service_and_the_cl
 
     monkeypatch.setenv("PDF_TABLE_MODEL_TIMEOUT_S", value)
     caplog.set_level(logging.WARNING)
-    ts.set_supervisor(None)
     assert ts.get_supervisor().model_timeout_ceiling == 120.0 and flow.model_timeout_s() == 120.0 == sch.model_timeout_s()
     assert "PDF_TABLE_MODEL_TIMEOUT_S" in caplog.text
-    ts.set_supervisor(None)
 
 
+@pytest.mark.usefixtures("own_supervisor")
 def test_a_good_model_timeout_is_the_same_in_the_service_and_the_client(monkeypatch) -> None:
     from app.modules.parsers.pdf import table_hybrid_flow as flow
 
     monkeypatch.setenv("PDF_TABLE_MODEL_TIMEOUT_S", "45.5")
-    ts.set_supervisor(None)
     assert ts.get_supervisor().model_timeout_ceiling == 45.5 == flow.model_timeout_s()
-    ts.set_supervisor(None)
 
 
 def test_an_image_whose_header_is_too_large_is_refused_before_it_is_decoded(monkeypatch) -> None:

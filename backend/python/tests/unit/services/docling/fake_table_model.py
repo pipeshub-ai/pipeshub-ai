@@ -35,6 +35,9 @@ class FakeRunner:
     def run(self, spec: dict[str, Any], image: object) -> dict[str, Any]:
         tid = spec["id"]
         if tid.startswith("sleep-"):
+            if os.environ.get("PIPESHUB_TABLE_FAKE_RECEIVED"):
+                with open(os.environ["PIPESHUB_TABLE_FAKE_RECEIVED"], "a") as f:
+                    f.write(f"{tid}\n")
             time.sleep(float(tid.split("-", 1)[1]))
         if tid == "print":
             print("a library printed on stdout", flush=True)  # must not corrupt the frames
