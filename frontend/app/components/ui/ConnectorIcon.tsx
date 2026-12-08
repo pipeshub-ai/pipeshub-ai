@@ -336,7 +336,6 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   // Broad fallbacks (last — only match if nothing specific matched)
   // Google toolset slugs are bare (`docs`, `sheets`); check them before the `google` catch-all.
   ['docs', 'google-docs'], ['sheets', 'google-sheets'],
-  ['meet', 'google-meet', true], ['forms', 'google-forms', true], ['slides', 'google-slides', true],
   ['google', 'google-drive'], ['microsoft', 'sharepoint'], ['365', 'sharepoint'],
   ['azure', 'azure-blob'], ['drive', 'google-drive'],
   ['calendar', 'google-calendar'],
@@ -347,6 +346,11 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['kb', 'kb'],
   ['knowledge-base', 'knowledge-base'],
 ];
+
+// Matched against the whole name only: "Microsoft Forms" is not Google Forms.
+const BARE_GOOGLE_NAMES = new Map<string, ConnectorType>([
+  ['meet', 'google-meet'], ['forms', 'google-forms'], ['slides', 'google-slides'],
+]);
 
 /**
  * Resolve any arbitrary connector string to a ConnectorType.
@@ -361,6 +365,8 @@ export function resolveConnectorType(input: string): ConnectorType {
   // Normalize: lowercase, replace spaces/underscores with hyphens
   const normalized = input.toLowerCase().replace(/[_\s]+/g, '-');
   if (normalized in CONNECTOR_ICONS) return normalized as ConnectorType;
+  const bare = BARE_GOOGLE_NAMES.get(normalized);
+  if (bare) return bare;
 
   // Fuzzy match
   const words = normalized.split(/[^a-z0-9]+/);
