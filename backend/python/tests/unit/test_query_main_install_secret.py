@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import fleet_breaker, query_rate
 from app.services.llm_gateway import rate_bucket as rb
 from tests.support.rate_bucket_fakes import FakeStore, make_bucket
@@ -51,10 +52,16 @@ def _unbound(monkeypatch: pytest.MonkeyPatch) -> None:
     rb.set_debit_gate(None)
 
 
+def _adapter(bucket_factory: Any) -> er.EmbeddingRateAdapter:  # noqa: ANN401
+    return er.EmbeddingRateAdapter("openAI", {"apiKey": "k"}, "m", object(), registry=rb.LimitsRegistry(), bucket_factory=bucket_factory)
+
+
 async def _debit(store: FakeStore) -> int:
+    """Both debit forms, through the wrapper's own functions (the one place the gate is asked)."""
     bucket = make_bucket(store, "q1")
-    await bucket.debit(rb.Cost(1, 100), kind="query")
-    bucket.debit_threadsafe(rb.Cost(1, 100), kind="query")
+    adapter = _adapter(lambda _k: bucket)
+    await er._debit(adapter, rb.Cost(1, 100), "query")
+    er._debit_threadsafe(adapter, rb.Cost(1, 100), "query")
     await asyncio.sleep(0.05)
     await bucket.drain()
     return store.calls_by_op.get("DEBIT", 0)
@@ -112,6 +119,57 @@ async def test_a_store_that_is_not_bound_is_named_apart_from_the_secret(monkeypa
     rb.set_debit_gate(query_rate.debit_gate)
     assert await _debit(FakeStore()) == 0
     assert rb.METRICS["embed_rate_debit_skipped_total{reason=no_store}"] == 2
+
+
+async def test_a_missing_store_is_counted_under_its_reason_once_per_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no store bound, looking the bucket up raises before any debit is built; the reason-labelled counter must still count the
+    attempt, exactly once (the gate is asked before the lookup, and nowhere else)."""
+    monkeypatch.setattr(query_rate, "_store_bound", lambda: False)
+    fleet_breaker.bind_install_secret(SECRET)
+    rb.set_debit_gate(query_rate.debit_gate)
+
+    def no_store(_key: Any) -> Any:  # noqa: ANN401
+        raise rb.RateBucketStoreError("no fleet store")
+
+    adapter = _adapter(no_store)
+    await er._debit(adapter, rb.Cost(1, 100), "query")
+    er._debit_threadsafe(adapter, rb.Cost(1, 100), "query")
+    assert rb.METRICS["embed_rate_debit_skipped_total{reason=no_store}"] == 2
+    assert rb.METRICS["embed_rate_debits_skipped_total"] == 0  # not counted a second time as a lookup failure
+
+
+async def test_a_failed_redis_config_read_binds_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configuration read that fails must not read as "nothing stored": the binding would settle on the environment's Redis and
+    never look again. It stays unbound and retries; once the read succeeds it binds the configured one."""
+    opened: list[Any] = []
+
+    async def open_store(_log: Any, redis_config: Any) -> tuple[Any, Any]:  # noqa: ANN401
+        opened.append(redis_config)
+        return object(), None
+
+    class Config(_Config):
+        def __init__(self) -> None:
+            super().__init__()
+            self.redis_down = True
+            self.redis_reads: list[bool] = []
+
+        async def get_redis_config(self, *, raise_on_error: bool = False) -> str:
+            self.redis_reads.append(raise_on_error)
+            if self.redis_down and raise_on_error:
+                raise ConnectionError("configuration store down")
+            return "env-default-redis" if self.redis_down else "configured-redis"
+
+    cfg = Config()
+    cfg.fail, cfg.value = False, SECRET
+    monkeypatch.setattr(query_rate, "_store_bound", lambda: bool(opened))
+    monkeypatch.setattr(query_rate, "open_fleet_redis", open_store)
+    monkeypatch.setattr(query_rate, "bind_fleet_redis", lambda _fleet: None)
+    binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.01)
+    assert await binding.attempt() is False
+    assert opened == [] and cfg.redis_reads == [True]  # asked to raise, and nothing was bound from the environment
+    cfg.redis_down = False
+    assert await binding.attempt() is True
+    assert opened == ["configured-redis"]
 
 
 async def test_a_failing_gate_skips_and_never_raises() -> None:

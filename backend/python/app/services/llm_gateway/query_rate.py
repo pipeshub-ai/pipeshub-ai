@@ -73,7 +73,7 @@ class QueryRateBinding:
         return self.bound
 
     async def _open_store(self) -> tuple[Any, Any]:
-        return await open_fleet_redis(self._log, await fleet_redis_config(self._config))
+        return await open_fleet_redis(self._log, await fleet_redis_config(self._config, raise_on_error=True))
 
     async def start(self) -> None:
         """Install the gate and bind in the background, retrying until bound. Never raises and never delays start-up."""

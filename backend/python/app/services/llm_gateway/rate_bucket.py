@@ -952,13 +952,11 @@ class RateBucket:
 
     async def debit(self, cost: Cost, *, kind: Literal["index", "query"]) -> None:
         """Charge load that is not admitted (queries, the wire floor). Never waits, never raises."""
-        if not debits_blocked():
-            self.writes.debit(kind, cost)
+        self.writes.debit(kind, cost)
 
     def debit_threadsafe(self, cost: Cost, *, kind: Literal["index", "query"]) -> None:
         """``debit`` from any thread: posts to the home loop and returns."""
-        if not debits_blocked():
-            self.writes.debit(kind, cost)
+        self.writes.debit(kind, cost)
 
     async def members(self) -> tuple[int, int]:
         """(live, seen in the last 10 minutes); observability only, no rule reads it."""

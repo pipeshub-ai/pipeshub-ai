@@ -844,6 +844,11 @@ class RetrievalService:
                         rate_limit=rate_limit_of(selected_config.get("configuration")),
                     )
 
+                if selected_config is not None and install_secret_bound() != secret_bound:
+                    # The secret was bound while the client was being built: the limits above were registered under the key
+                    # made without it, and this query would go out uncounted. Register them under the key it resolves now.
+                    apply_query_limits(self.config_service, selected_config)
+
                 self._cached_dense_embeddings = dense_embeddings
                 self._cached_embedding_config_hash = config_hash
                 self._cached_embedding_is_local = is_local
