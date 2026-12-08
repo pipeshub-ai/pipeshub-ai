@@ -6,6 +6,7 @@ is a real failed read and not a stub that answers for it.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 import secrets
@@ -20,6 +21,7 @@ from app.edition import save_config_record
 from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import rate_bucket as rb
 from tests.support.eventually import until
+from tests.support.fresh_module import fresh_copy
 from tests.unit.services.llm_gateway.embed_rate_support import WireEmbeddings
 
 if TYPE_CHECKING:
@@ -181,8 +183,9 @@ async def test_a_read_that_shows_no_entry_for_the_key_changes_nothing(config: Co
 # --- the 60 s re-read -------------------------------------------------------------------------------------------------------
 
 
-def test_the_reread_interval_is_sixty_seconds() -> None:
-    assert er.REREAD_EVERY_S == 60.0
+def test_the_reread_interval_is_sixty_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBEDDING_RATE_LIMITS_REREAD_S", raising=False)  # a supported override in the runner's environment is not the default
+    assert fresh_copy(er).REREAD_EVERY_S == 60.0
 
 
 async def test_a_process_that_applied_limits_re_reads_them_with_no_event(
@@ -212,3 +215,68 @@ async def test_the_reread_task_is_one_per_process_and_survives_a_failing_refresh
     assert er._periodic is first  # one task for the process
     assert await until(lambda: len(calls) >= 4)  # it keeps going after a failed read
     assert not first.done()
+
+
+# --- the selected model of a legacy entry, and ordering of reads ----------------------------------------------------------------
+
+
+def _two_model_entry(rate_limit: dict[str, Any]) -> dict[str, Any]:
+    e = entry(rate_limit)
+    e["configuration"]["model"] = "model-a, model-b"
+    return e
+
+
+async def test_limits_are_registered_for_the_model_the_caller_selected(config: ConfigurationService) -> None:
+    """A saved entry that lists ``a,b`` can build ``b``: the adapter looks up the key of ``b``, so that is the key whose limits
+    are registered and refreshed (the first model's key when the caller names none)."""
+    registry = rb.LimitsRegistry()
+    e = _two_model_entry({"requestsPerMinute": 90})
+    key_b = er.bucket_key_for("openAI", e["configuration"], "model-b")
+    await save(config, e)
+    key = er.apply_embedding_limits(e, er.entry_reader(config, key_b, "model-b"), registry=registry, model_name="model-b")
+    assert key == key_b and key != er.bucket_key_for("openAI", e["configuration"])
+    assert registry.get(key_b) == rb.RateLimits(rpm=90)
+    await save(config, _two_model_entry({"requestsPerMinute": 45}))
+    await er.refresh_all_limits()
+    assert registry.get(key_b) == rb.RateLimits(rpm=45)  # the refresher found the entry for the selected model's key
+    first = er.apply_embedding_limits(e, er.entry_reader(config, er.bucket_key_for("openAI", e["configuration"])), registry=registry)
+    assert first == er.bucket_key_for("openAI", e["configuration"])  # no model named: the first model, as before
+
+
+async def test_an_older_read_finishing_late_does_not_put_its_limit_back() -> None:
+    """The periodic read starts before a change and finishes after the on-demand read that saw it: its stale answer is dropped."""
+    registry = rb.LimitsRegistry()
+    gates = [asyncio.Event(), asyncio.Event()]
+    answers = [entry({"requestsPerMinute": 100}), entry({"requestsPerMinute": 7})]
+    calls = 0
+
+    async def reader() -> dict[str, Any]:
+        nonlocal calls
+        i = calls
+        calls += 1
+        await gates[i].wait()
+        return answers[i]
+
+    key = er.apply_embedding_limits(entry({"requestsPerMinute": 500}), reader, registry=registry)
+    old = asyncio.create_task(er._REFRESHERS[key]())  # starts first, finishes last
+    await until(lambda: calls == 1)
+    new = asyncio.create_task(er._REFRESHERS[key]())
+    await until(lambda: calls == 2)
+    gates[1].set()
+    await new
+    assert registry.get(key) == rb.RateLimits(rpm=7)
+    gates[0].set()
+    await old
+    assert registry.get(key) == rb.RateLimits(rpm=7)  # not 100: the older read does not overwrite the newer one
+
+
+async def test_a_failing_reader_is_logged_with_the_failure_fields_and_no_error_text(caplog: pytest.LogCaptureFixture) -> None:
+    async def reader() -> None:
+        raise ConnectionError("secret-host.internal:5432 refused")
+
+    key = er.apply_embedding_limits(entry({"requestsPerMinute": 5}), reader, registry=rb.LimitsRegistry())
+    with caplog.at_level(logging.DEBUG, logger=er.logger.name):
+        await er._REFRESHERS[key]()
+    rec = next(r for r in caplog.records if r.getMessage() == "embed_rate.limits_refresh_failed")
+    assert getattr(rec, "outcome", None) == "failure" and getattr(rec, "error_class", None)
+    assert "secret-host" not in str(getattr(rec, "error_message", "")) + rec.getMessage()

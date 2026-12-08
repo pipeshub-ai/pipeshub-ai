@@ -229,8 +229,9 @@ def count_requests(counter: Any) -> Iterator[Any]:  # noqa: ANN401 - anything wi
     """Add every request the hooks see inside this block to ``counter.wire_requests`` (a ticket, or a floor count).
 
     The count is independent of ``wire_scope``: a caller's own scope keeps judging its call, and this one only counts. A hop to a
-    thread that copies the context (``asyncio.to_thread``, ``run_in_executor``) is counted; a request sent from a bare
-    ``ThreadPoolExecutor`` worker is not, so a call that fans out that way is charged its expected cost and no more."""
+    thread that copies the context is counted: ``asyncio.to_thread`` does so itself, while ``loop.run_in_executor(None, fn)`` does
+    not and needs ``contextvars.copy_context().run`` (``run_in_executor(None, ctx.run, fn)``). A request sent from a bare
+    ``ThreadPoolExecutor`` worker is not counted, so a call that fans out that way is charged its expected cost and no more."""
     token = _counter.set(counter)
     try:
         yield counter

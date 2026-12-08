@@ -328,11 +328,15 @@ def test_negative_no_pn_reset() -> None:
     assert "streak_not_reset" in check_pause_escalation(m.step)
 
 
+TOKENS_PER_CALL = 100
+
+
 def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> tuple[float, float]:
     """Indexing and queries on one key for 180 s: the indexing share and the offered load, as fractions of the target."""
     kw = {"rpm": 600} if dim == "rpm" else {"tpm": 60_000}
     b = SimBucket(step_fn=step_fn, **kw)
-    rate = rate_per_s(kw.get("rpm") or kw["tpm"])
+    unit = 1 if dim == "rpm" else TOKENS_PER_CALL  # a token call is a hundred tokens: a hundredth of the steps for the same shares
+    rate = rate_per_s(kw.get("rpm") or kw["tpm"]) / unit
     rng = random.Random(seed)
     horizon = b.now + 300e6
     t, queries = b.now, []
@@ -343,11 +347,11 @@ def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> 
     while b.now < horizon:
         while qi < len(queries) and queries[qi] <= b.now:
             saved, b.now = b.now, queries[qi]
-            b.call("DEBIT", kind="query", **{"cost_r" if dim == "rpm" else "cost_t": 1})
+            b.call("DEBIT", kind="query", **{"cost_r" if dim == "rpm" else "cost_t": unit})
             b.now = max(saved, b.now)
             qi += 1
             offered += 1
-        send, _ = b.admit_wait(**{"cost_r" if dim == "rpm" else "cost_t": 1})
+        send, _ = b.admit_wait(**{"cost_r" if dim == "rpm" else "cost_t": unit})
         sends.append(send)
     last = [s for s in sends if s >= horizon - 240e6]
     done_q = [q for q in queries if horizon - 240e6 <= q < horizon]
