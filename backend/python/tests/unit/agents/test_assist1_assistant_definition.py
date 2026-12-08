@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
+from starlette.datastructures import QueryParams
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY, assistant_mcp_servers
 from app.api.middlewares.auth import AUTH_POLICY_ATTR
@@ -147,7 +148,7 @@ class TestAssistantMcpServers:
 def _request(user: dict[str, Any]) -> MagicMock:
     request = MagicMock()
     request.state.user = dict(user)
-    request.query_params = {}
+    request.query_params = QueryParams()
     request.app.state.toolset_registry = "registry"
     return request
 

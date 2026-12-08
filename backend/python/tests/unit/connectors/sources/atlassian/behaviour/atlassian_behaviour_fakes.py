@@ -438,6 +438,11 @@ class FakeConfigService:
         self.saved[path] = value
         return True
 
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.saved if k.startswith(directory)]
 

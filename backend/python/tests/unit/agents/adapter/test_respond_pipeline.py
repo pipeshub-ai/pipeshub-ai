@@ -557,6 +557,20 @@ class TestCancelledPath:
         assert event_types == ["answer_chunk", "complete"]
         assert sink.events[0]["data"]["accumulated"] == "Here is the partial answer"
 
+    async def test_stopped_answer_saves_a_closed_diff_with_recounted_headers(self) -> None:
+        # The live display repairs a closed diff block; the saved stopped answer must not bring the miscount back.
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        streamed = "Fix:\n\n```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,9 +1,9 @@\n a\n-b\n+c\n```\n\nNext I"
+
+        result = await finalizer.run(
+            agent_success=False, agent_error="Cancelled", agent_output=None,
+            event_sink=_RecordingSink(), streamed_answer=streamed, agent_cancelled=True,
+        )
+
+        assert result["status"] == "stopped"
+        assert "@@ -1,2 +1,2 @@" in result["answer"] and "@@ -1,9 +1,9 @@" not in result["answer"]
+
     async def test_cancelled_before_any_text_streamed_persists_an_empty_answer_not_a_fallback(
         self,
     ) -> None:
@@ -665,3 +679,27 @@ class TestBudgetRefusal:
         assert result["errorCode"] == "budget_exceeded"
         assert "usage limit" in result["answer"]
         assert result["answer"] != _USER_MESSAGES["unknown"]
+
+
+_MISCOUNTED_DIFF = "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,7 +1,9 @@\n a\n-b\n+c\n d\n```"
+_RECOUNTED_DIFF = "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n```"
+
+
+class TestDiffBlocksInTheAnswer:
+    async def test_miscounted_hunk_header_is_recounted_in_answer_parts_and_complete_event(self) -> None:
+        """The answer a person copies (complete event, saved parts) carries a diff git can apply, even when the model
+        miscounted its hunk header: only the counts change."""
+        context = make_context()
+        finalizer = AnswerFinalizer(context, CitationCollector(context))
+        sink = _RecordingSink()
+        answer = f"Fix:\n\n{_MISCOUNTED_DIFF}"
+
+        result = await finalizer.run(
+            agent_success=True, agent_error=None, agent_output=answer, event_sink=sink, streamed_answer=answer,
+        )
+
+        assert result["answer"] == f"Fix:\n\n{_RECOUNTED_DIFF}"
+        complete = next(e for e in sink.events if e["event"] == "complete")
+        assert complete["data"]["answer"] == result["answer"]
+        final_parts = [p for p in result.get("parts") or [] if p.get("type") == "text" and p.get("isFinal")]
+        assert all(_RECOUNTED_DIFF in p["content"] for p in final_parts)

@@ -14,7 +14,7 @@ from app.services.artifact_registry.models import Actor
 
 
 def _service(graph=None) -> ArtifactGalleryService:
-    # Listing as the graph's own permissions grant it, whichever edition is installed.
+    # Listing as the graph's own permissions grant it, whichever build is installed.
     return ArtifactGalleryService(graph or AsyncMock(), NoChatContentAccess())
 
 

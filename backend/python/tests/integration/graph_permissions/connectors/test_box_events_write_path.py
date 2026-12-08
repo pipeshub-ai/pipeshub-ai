@@ -162,13 +162,15 @@ async def test_a_persons_grant_is_removed_by_the_primitive(box: Enterprise) -> N
         return out
 
     node = f"{CollectionNames.RECORDS.value}/{record_id}"
-    assert (CollectionNames.PEOPLE.value, person_id) in holders(await provider.get_edges_to_node(node, CollectionNames.PERMISSION.value))
+    before = holders(await provider.get_edges_to_node(node, CollectionNames.PERMISSION.value))
+    assert (CollectionNames.PEOPLE.value, person_id) in before
 
     removed = await connector.data_entities_processor.remove_principal_grant(connector.connector_id, "doc", "PERSON", person_id)
 
     after = holders(await provider.get_edges_to_node(node, CollectionNames.PERMISSION.value))
     assert removed == 1 and (CollectionNames.PEOPLE.value, person_id) not in after
-    assert (CollectionNames.USERS.value, box.members["bob"]) in after
+    # bob's grant stays, held by bob's user or, with the connector's accounts in the graph, by his source account
+    assert after == before - {(CollectionNames.PEOPLE.value, person_id)} and after
 
 
 async def moved_into_dee(box: Enterprise, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401

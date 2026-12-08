@@ -86,21 +86,22 @@ class GeminiMultimodalProvider(IMultimodalEmbeddingProvider):
             if self.sdk_retries is not None else None
         )
         client = genai.Client(api_key=self.api_key, http_options=http_options)
-        if self.sdk_retries is not None:
-            # With aiohttp installed the SDK sends async requests through it and sends one again after a lost reply, whatever
-            # the retry options say: through httpx it repeats nothing.
-            from app.services.llm_gateway.wire import route_genai_through_httpx
+        # Every client this provider builds, the health probe's included (it sets no retries): with aiohttp installed the
+        # SDK sends async requests through it, where no hook sees them, and sends one again after a lost reply whatever
+        # the retry options say. Through httpx it repeats nothing and the AI-mode guard sees every request.
+        from app.ai_mode.guard import install_ai_mode_guards
+        from app.services.llm_gateway.wire import (
+            find_http_clients,
+            install_wire_hook,
+            route_genai_through_httpx,
+        )
 
-            route_genai_through_httpx(client)
-            # This client does not come from a model factory, so its requests carry no hooks yet: install them, or a failed
-            # request is not counted in the wire scope of the gateway attempt.
-            from app.services.llm_gateway.wire import (
-                find_http_clients,
-                install_wire_hook,
-            )
-
-            for http in find_http_clients(client):
-                install_wire_hook(http)
+        route_genai_through_httpx(client)
+        # This client does not come from a model factory, so its requests carry no hooks yet: install them, or a failed
+        # request is not counted in the wire scope of the gateway attempt.
+        for http in find_http_clients(client):
+            install_wire_hook(http)
+        install_ai_mode_guards(client, "embedding", "gemini", None)
         semaphore = asyncio.Semaphore(_CONCURRENCY_LIMIT)
 
         async def embed_single(i: int, image_ref: str) -> ImageEmbeddingResult:

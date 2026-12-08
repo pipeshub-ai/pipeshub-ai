@@ -35,8 +35,8 @@ describe('OIDCProviderController', () => {
     mockFirstPartyDeviceAppService = {
       getOrCreate: sinon.stub().resolves('pipeshub-agent'),
     }
-    // Built as the Enterprise edition does, so the shared discovery logic is
-    // exercised; the Community answer has its own test below.
+    // Built with discovery offered, so the shared discovery logic is
+    // exercised; the answer when it is not offered has its own test below.
     controller = new OIDCProviderController(
       mockOAuthTokenService,
       mockScopeValidatorService,
@@ -82,6 +82,7 @@ describe('OIDCProviderController', () => {
         'client_secret_post',
       ])
       expect(config.introspection_endpoint_auth_methods_supported).to.deep.equal([
+        'none',
         'client_secret_basic',
         'client_secret_post',
       ])

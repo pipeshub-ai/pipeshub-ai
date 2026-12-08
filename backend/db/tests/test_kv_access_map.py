@@ -57,6 +57,8 @@ _META = "re:^/services/connectors/[^/]+/metadataSchemas/"
 READS = {
     "kv": {
         "/services/aiModels": ("app/embedding_main.py::_local_model_in_use", "config_node_constants.AI_MODELS.value"),         # also utils/llm.py::is_local_cpu_embedding_configured (docling, parsing), extraction/client.py::ExtractionClient._context_length_ceiling
+        # the AI mode resolver lowers a Private mode to what the probed local endpoints serve (ai_mode/resolver.py, StoredCapsReader)
+        "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/secretKeys": ("app/api/middlewares/auth.py::isJwtTokenValid", "config_node_constants.SECRET_KEYS.value"),  # parsing and extraction routes; policy_store.py::IdentityPolicyStore.pseudonym_key (pseudonyms)
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),  # routes/parsing.py::_parse_file, routes/extraction.py::classify
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (pusher bound at start)
@@ -90,6 +92,8 @@ READS = {
         "/services/opensearch": ("app/services/vector_db/opensearch/opensearch.py::OpenSearchService.connect", "config_node_constants.OPENSEARCH.value"),
         "/services/redis-vector": ("app/services/vector_db/redis/redis_vector.py::RedisVectorService._load_config", "config_node_constants.REDIS_VECTOR.value"),
         "/services/aiModels": ("app/modules/transformers/entity_vectorstore.py::EntityVectorStore._load_embedding_configs", "config_node_constants.AI_MODELS.value"),
+        # the AI mode resolver lowers a Private mode to what the probed local endpoints serve (ai_mode/resolver.py, StoredCapsReader)
+        "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),
         "/services/namedEntities": ("app/modules/named_entities/domain/config.py::load_named_entity_config", "config_node_constants.NAMED_ENTITIES.value"),
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
