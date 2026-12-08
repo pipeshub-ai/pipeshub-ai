@@ -631,8 +631,8 @@ describe('knowledge_base/utils - functional tests', () => {
 
         it('refuses with a 413 when the new file is over the limit', async () => {
           const put = flatDocument(12)
-          // Only its length is read before the refusal, so no 100 MB buffer is needed.
-          const file = { ...makeFile('report.pdf'), buffer: { length: BUFFER_WRITE_MAX_BYTES + 1 } }
+          // Not zero-filled: only its length is read before the refusal.
+          const file = { ...makeFile('report.pdf'), buffer: Buffer.allocUnsafe(BUFFER_WRITE_MAX_BYTES + 1) }
 
           try {
             await replace(file)

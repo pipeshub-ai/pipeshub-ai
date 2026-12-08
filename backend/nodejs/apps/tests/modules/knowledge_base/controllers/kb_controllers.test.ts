@@ -3143,7 +3143,7 @@ describe('Knowledge Base Controller', () => {
 
     it('should update record with file upload', async () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls()
-      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({})
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3173,7 +3173,7 @@ describe('Knowledge Base Controller', () => {
 
     it('writes no INFO line for an update (the access line has it), and never logs the file itself', async () => {
       stubUpdateRecordFileUploadConnectorCalls()
-      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({})
       const info = sinon.stub(Logger.prototype, 'info')
       const debug = sinon.stub(Logger.prototype, 'debug')
 
@@ -3365,7 +3365,7 @@ describe('Knowledge Base Controller', () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls({
         existingExternalRecordId: null,
       })
-      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({})
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3395,7 +3395,7 @@ describe('Knowledge Base Controller', () => {
           version: 2,
         },
       })
-      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({})
 
       const handler = updateRecord(
         createMockKeyValueStore(),
@@ -3427,7 +3427,7 @@ describe('Knowledge Base Controller', () => {
       const connectorStub = stubUpdateRecordFileUploadConnectorCalls({
         getRecordStatus: 404,
       })
-      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves()
+      const uploadStub = sinon.stub(kbUtils, 'uploadNextVersionToStorage').resolves({})
 
       const handler = updateRecord(
         createMockKeyValueStore(),

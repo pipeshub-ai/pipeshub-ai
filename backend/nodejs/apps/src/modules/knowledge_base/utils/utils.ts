@@ -991,11 +991,21 @@ export const uploadNextVersionToStorage = async (
     if (status === HTTP_STATUS.BAD_REQUEST) {
       // Storage refuses a new version of an unversioned document with a 400 that shares its status with
       // other refusals, so the document itself says which this is.
-      const info = await axiosInstance.get(
-        `${storageUrl}/api/v1/document/internal/${documentId}`,
-        { headers: { Authorization: `Bearer ${storageToken}` } },
-      );
-      const document = info.data as StoredDocumentInfo | undefined;
+      let document: StoredDocumentInfo | undefined;
+      try {
+        const info = await axiosInstance.get(
+          `${storageUrl}/api/v1/document/internal/${documentId}`,
+          { headers: { Authorization: `Bearer ${storageToken}` } },
+        );
+        document = info.data as StoredDocumentInfo | undefined;
+      } catch (lookupError) {
+        // A document storage answers for but won't describe leaves its own refusal standing; a storage that can't
+        // answer (5xx, unreachable) is reported as such, never hidden behind that refusal.
+        const lookupStatus = (lookupError as { response?: { status?: number } })
+          .response?.status;
+        if (lookupStatus !== undefined && lookupStatus < 500) throw error;
+        throw lookupError;
+      }
       if (document && !document.isVersionedFile) {
         return replaceStoredFile(
           storageUrl,
