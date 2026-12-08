@@ -484,8 +484,16 @@ def entry_reader(config_service: Any, key: BucketKey, model_name: str | None = N
         from app.utils.llm import load_ai_models
 
         ai_models = await load_ai_models(config_service, raise_on_error=True)
-        for candidate in ai_models.get("embedding") or []:
-            if isinstance(candidate, dict) and _key_of_entry(candidate, model_name) == key:
+        candidates = [c for c in ai_models.get("embedding") or [] if isinstance(c, dict)]
+        if model_name:
+            # An entry that lists the selected model is that model's entry: two entries with one credential and endpoint but
+            # different models are told apart by it, whatever their order. A name no entry lists is an override of the
+            # default entry's model, and falls through to the key match below.
+            for candidate in candidates:
+                if model_name in iter_model_names(candidate.get("configuration")) and _key_of_entry(candidate, model_name) == key:
+                    return candidate
+        for candidate in candidates:
+            if _key_of_entry(candidate, model_name) == key:
                 return candidate
         return None
 

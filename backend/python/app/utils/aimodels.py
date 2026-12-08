@@ -514,6 +514,9 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "serviceAccountJson": configuration.get("serviceAccountJson"),
             "project": configuration.get("project"),
             "location": configuration.get("location"),
+            # Whether a limit is configured decides if the client is wrapped to charge a bucket and if a private endpoint counts
+            # as local. The limit's value does not: it is applied to the registry without a rebuild.
+            "rateLimited": rate_limit_of(configuration) is not None,
             "identityForwarding": settings_from_config({"configuration": configuration}).fingerprint,
         })
     return hashlib.sha256(
