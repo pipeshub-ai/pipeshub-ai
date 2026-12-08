@@ -91,7 +91,7 @@ def test_only_the_indexing_record_path_admits() -> None:
     admitting = sorted(k for k, s in sites.CALL_SITES.items() if s.kind == sites.ADMIT)
     assert admitting == [
         "modules/transformers/embed_admission.py::embed_images_admitted",
-        "modules/transformers/vectorstore.py::VectorStore._embed_documents_with_retry",
+        "modules/transformers/vectorstore.py::VectorStore._embed_once",
         "modules/transformers/vectorstore.py::VectorStore._process_image_embeddings",
     ]
 

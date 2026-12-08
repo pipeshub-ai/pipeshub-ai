@@ -458,3 +458,23 @@ async def test_a_reservation_below_what_the_points_hold_is_refused_not_clamped()
     vs.vector_db_service.upsert_points.assert_not_awaited()
     assert reservation.nbytes == 8
     reservation.release()
+
+
+async def test_the_one_by_one_recovery_of_a_short_answer_is_admitted_and_settled_per_text() -> None:
+    """A provider that answers a batch with too few vectors makes the store send each text alone. Every one of those requests
+    reserves, is admitted by the shared bucket and settles, so the recovery cannot send past what the key allows."""
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    vs = _store(events, None)
+    texts = ["alpha", "beta", "gamma"]
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with (
+        patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway),
+        patch.object(embed_admission, "limiter_for", return_value=FakeAdapter(bucket)),
+    ):
+        batch = vs._capture_batch_embedding()
+        vectors = await vs._recover_dense_count(texts, [[0.1] * DIMS], "rec-1", [], batch=batch)
+    assert len(vectors) == len(texts)
+    assert events == ["admit", "send", "settle"] * len(texts), events
+    assert [ok for _actual, ok in bucket.settled] == [True] * len(texts)
+    assert vector_budget().held == 0
