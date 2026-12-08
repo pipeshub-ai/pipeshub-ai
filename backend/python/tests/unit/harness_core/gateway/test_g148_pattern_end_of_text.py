@@ -58,6 +58,16 @@ def _pydantic(pattern: str) -> SchemaValidator | None:
         return None
 
 
+def _expected(pattern: str, pydantic: SchemaValidator | None, value: str) -> bool:
+    """pydantic's verdict; where Rust cannot compile the pattern, Python's ``re`` (what the gateway falls back to)."""
+    if pydantic is not None:
+        return _pydantic_accepts(pydantic, value)
+    try:
+        return re.search(pattern, value) is not None
+    except re.error:
+        return True
+
+
 def _pydantic_accepts(validator: SchemaValidator, value: str) -> bool:
     try:
         validator.validate_python(value)
@@ -137,14 +147,14 @@ _CONSTRUCTS = [
 def test_the_gateway_reads_a_pattern_as_pydantic_does(pattern: str, value: str) -> None:
     pydantic = _pydantic(pattern)
     for candidate in (value, value + "\n", "x" + value, "\n" + value, value + "\nb"):
-        expected = True if pydantic is None else _pydantic_accepts(pydantic, candidate)
+        expected = _expected(pattern, pydantic, candidate)
         assert (_problems(_schema(pattern), candidate) == []) is expected, (
             pattern,
             candidate,
         )
 
 
-def test_a_pattern_the_rust_engine_cannot_compile_is_not_enforced_and_is_logged(
+def test_a_pattern_the_rust_engine_cannot_compile_is_still_enforced_with_pythons_re(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     schema = {
@@ -155,11 +165,118 @@ def test_a_pattern_the_rust_engine_cannot_compile_is_not_enforced_and_is_logged(
         },
     }
     with caplog.at_level(logging.WARNING):
-        assert ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 9}) == ()
+        check = ArgumentCheck()
+        assert check.check("tool", schema, {"path": "ab", "n": 9}) == ()
+        (bad,) = check.check("tool", schema, {"path": "zzz", "n": 9})
+        assert "does not match the pattern ^a(?=b)" in bad.problem
+        (low,) = check.check("tool", schema, {"path": "ab", "n": 1})
+        assert low.fix == "send a number at least 5"
     assert any(r.getMessage() == "gateway.pattern_unsupported" for r in caplog.records)
-    # Every other keyword is still enforced.
-    (problem,) = ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 1})
-    assert problem.fix == "send a number at least 5"
+
+
+def test_a_backreference_pattern_refuses_a_bad_value() -> None:
+    schema = _schema("^(a)\\1$")
+    assert _problems(schema, "aa") == []
+    assert _problems(schema, "ab") != []
+
+
+def test_only_a_pattern_neither_engine_compiles_is_not_enforced_and_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "pattern": "(unclosed"},
+            "n": {"type": "integer", "minimum": 5},
+        },
+    }
+    with caplog.at_level(logging.WARNING):
+        assert ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 9}) == ()
+        (low,) = ArgumentCheck().check("tool", schema, {"path": "zzz", "n": 1})
+    assert low.field == "n"
+    assert any(r.getMessage() == "gateway.pattern_uncompilable" for r in caplog.records)
+
+
+def test_unevaluated_properties_names_are_matched_with_the_same_engine() -> None:
+    schema = {
+        "type": "object",
+        "patternProperties": {"^k$": {"type": "integer"}},
+        "unevaluatedProperties": False,
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"k": 1}) == ()
+    assert check.check("tool", schema, {"k\n": 1}) != ()
+
+
+@pytest.mark.parametrize(
+    ("schema", "instance"),
+    [
+        (
+            {
+                "properties": {"a": {}},
+                "patternProperties": {"^k[0-9]$": {}},
+                "unevaluatedProperties": False,
+            },
+            {"a": 1, "k1": 2, "z": 3},
+        ),
+        (
+            {
+                "allOf": [{"patternProperties": {"^k": {}}}],
+                "unevaluatedProperties": False,
+            },
+            {"k1": 1},
+        ),
+        (
+            {
+                "allOf": [{"patternProperties": {"^k": {}}}],
+                "unevaluatedProperties": False,
+            },
+            {"z": 1},
+        ),
+        (
+            {
+                "if": {"required": ["a"]},
+                "then": {"properties": {"b": {}}},
+                "else": {"properties": {"c": {}}},
+                "unevaluatedProperties": False,
+            },
+            {"a": 1, "b": 2},
+        ),
+        (
+            {
+                "if": {"required": ["a"]},
+                "then": {"properties": {"b": {}}},
+                "else": {"properties": {"c": {}}},
+                "unevaluatedProperties": False,
+            },
+            {"c": 2},
+        ),
+        (
+            {
+                "dependentSchemas": {"a": {"properties": {"b": {}}}},
+                "unevaluatedProperties": {"type": "integer"},
+            },
+            {"a": 1, "b": "x", "z": "s"},
+        ),
+        (
+            {
+                "$defs": {"d": {"properties": {"p": {}}}},
+                "$ref": "#/$defs/d",
+                "unevaluatedProperties": False,
+            },
+            {"p": 1, "q": 2},
+        ),
+    ],
+)
+def test_unevaluated_properties_agrees_with_stock_jsonschema_where_the_engines_agree(
+    schema: dict[str, Any], instance: dict[str, Any]
+) -> None:
+    """The gateway keeps its own copy of jsonschema's evaluated-keys walk; this holds it to the original."""
+    from jsonschema import Draft202012Validator
+
+    document = {"type": "object", **schema}
+    stock = Draft202012Validator(document).is_valid(instance)
+    assert (ArgumentCheck().check("tool", document, instance) == ()) is stock
 
 
 def test_the_compiled_pattern_cache_is_bounded() -> None:
