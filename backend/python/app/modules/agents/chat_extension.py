@@ -3,7 +3,7 @@
 `get_chat_extension()` returns the hooks the running edition installs (see
 `app.edition_services.chat_extension`). `ChatExtension` itself is the default:
 every hook keeps the behaviour of a chat that belongs to one user, so an
-edition only overrides what it changes.
+override only replaces what it changes.
 
 Imports here stay lazy: `app.edition_services` imports this module early.
 """
