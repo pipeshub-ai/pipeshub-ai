@@ -4247,7 +4247,7 @@ describe('chatSessions helpers', () => {
     expect(answers.authorUserId).to.deep.equal({ $in: [owner, null] })
   })
 
-  it('findSessionIdsMatchingContent matches an own answer only while the reader check still shows it to its asker', async () => {
+  it('findSessionIdsMatchingContent matches an own answer: no label hides an answer from its asker', async () => {
     const kept = new mongoose.Types.ObjectId()
     const lost = new mongoose.Types.ObjectId()
     const chats: any = {
@@ -4294,7 +4294,7 @@ describe('chatSessions helpers', () => {
     })
     try {
       const ids = await findSessionIdsMatchingContent(VALID_OID2, 'hello', { ownerId: owner, parts: [OWN_PART] })
-      expect(ids.map(String)).to.deep.equal([String(kept)])
+      expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
     }

@@ -2246,10 +2246,13 @@ async function judgeRows(
             labelled.map(keyOf).filter((k): k is string => k !== undefined),
           )
           .catch(() => new Map<string, StoredVerdict>());
+  // The reader's own answer, read in its own chat, is never hidden by its label (a fork's read still is).
+  const askersOwn = (row: ReaderRow): boolean =>
+    opts.chatsRead === undefined && judge.askerOf(row) === reader.userId;
   const toJudge = labelled.filter((row) => {
     const key = keyOf(row);
     const hit = key === undefined ? undefined : stored.get(key);
-    if (!hit) return true;
+    if (!hit || (hit.v !== 'visible' && askersOwn(row))) return true;
     out.set(idOf(row._id) as string, {
       verdict: hit.v,
       ...(hit.reason !== undefined && { reason: hit.reason as HiddenReason }),
@@ -2276,15 +2279,8 @@ async function judgeRows(
         judge.validUntil,
         now,
       );
-      // A check that could not settle does not hide an answer from its own asker, as nothing did before labels: its
-      // label names what her own run read. The run's new answer stays as the label decided it (retrieval checked its
-      // access); any other goes on through the per-record view (`basis: 'asker'`). A check that settled a denial still
-      // hides it.
-      if (
-        verdict.verdict === 'unchecked' &&
-        judge.askerOf(row) === reader.userId
-      ) {
-        verdict = fresh.has(id)
+      if (verdict.verdict !== 'visible' && askersOwn(row)) {
+        verdict = fresh.has(id) && verdict.verdict === 'unchecked'
           ? { verdict: 'visible', validUntil: now + UNCHECKED_TTL_MS }
           : {
               verdict: 'visible',

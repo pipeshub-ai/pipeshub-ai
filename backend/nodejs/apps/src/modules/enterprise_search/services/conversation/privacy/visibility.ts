@@ -4481,10 +4481,14 @@ async function judgeRows(
             labelled.map(keyOf).filter((k): k is string => k !== undefined),
           )
           .catch(() => new Map<string, StoredVerdict>());
+  // The reader's own answer, read in its own chat: a fork deciding what to copy (`chatsRead`) still goes by the label.
+  // A verdict stored before such an answer was always theirs to read is judged again.
+  const askersOwn = (row: ReaderRow): boolean =>
+    opts.chatsRead === undefined && judge.askerOf(row) === reader.userId;
   const toJudge = labelled.filter((row) => {
     const key = keyOf(row);
     const hit = key === undefined ? undefined : stored.get(key);
-    if (!hit) return true;
+    if (!hit || (hit.v !== 'visible' && askersOwn(row))) return true;
     out.set(idOf(row._id) as string, {
       verdict: hit.v,
       ...(hit.reason !== undefined && { reason: hit.reason as HiddenReason }),
@@ -4508,21 +4512,19 @@ async function judgeRows(
         judge.validUntil,
         now,
       );
-      // A check that could not settle does not hide an answer from its own asker, as nothing did before labels: its
-      // label names what her own run read. The run's new answer stays as the label decided it (retrieval checked its
-      // access); any other goes on through the per-record view (`basis: 'asker'`). A check that settled a denial still
-      // hides it.
-      if (
-        verdict.verdict === 'unchecked' &&
-        judge.askerOf(row) === reader.userId
-      ) {
-        verdict = fresh.has(id)
-          ? { verdict: 'visible', validUntil: now + UNCHECKED_TTL_MS }
-          : {
-              verdict: 'visible',
-              basis: 'asker',
-              validUntil: now + UNCHECKED_TTL_MS,
-            };
+      // No label hides an answer from its own asker, whatever it built on: they read it when it was written. It goes on
+      // as the asker's (`basis: 'asker'`), through the per-record view, as before labels; a run's new answer whose
+      // check could not settle stays as the label decided it (retrieval checked its access). Other readers, and a
+      // share's checks, still go by the label.
+      if (verdict.verdict !== 'visible' && askersOwn(row)) {
+        verdict =
+          fresh.has(id) && verdict.verdict === 'unchecked'
+            ? { verdict: 'visible', validUntil: now + UNCHECKED_TTL_MS }
+            : {
+                verdict: 'visible',
+                basis: 'asker',
+                validUntil: now + UNCHECKED_TTL_MS,
+              };
       }
       // An answer shared with the reader at the version it shows: its text, when they cannot see it whole.
       if (verdict.verdict === 'hidden' && judge.covered(row, versionOf(row))) {
@@ -5953,8 +5955,8 @@ const notTheirsReason = (
 
 /**
  * A hidden row as a reader gets it: its fixed fields (`hiddenView`), the fixed text and the marker the app shows a
- * hidden answer by. An answer's asker, who had what it used when it was written, lost it (`no_longer_accessible`), as
- * did the readers of a copy its share showed; anyone else is told one class of reason (`NOT_THEIRS`): what they can't
+ * hidden answer by. The readers of a copy whose share ended lost it (`no_longer_accessible`); an answer never hides from
+ * its own asker (`judgeRows`), and anyone else is told one class of reason (`NOT_THEIRS`): what they can't
  * open (`no_access`), its asker's own access (`personal`), an agent they can't use (`agent`), a deleted source
  * (`deleted`), or its asker's stop (`stopped`); a check that could not run says so, as it is worth trying again. A card
  * hides the same way. With no reader named, as lost.
@@ -5966,10 +5968,8 @@ export function hiddenRowFor(
 ): Record<string, unknown> {
   const unchecked =
     verdict.verdict === 'unchecked' || verdict.reason === 'check_failed';
-  const lost =
-    reader === undefined ||
-    isCopy(row) ||
-    rowAuthorOf(row, reader.ownerId) === reader.userId;
+  // An asker's own answer never hides from them (`judgeRows`): "lost" is a copy's whose share ended, or no reader's.
+  const lost = reader === undefined || isCopy(row);
   const why = notTheirsReason(row, verdict.reason);
   return {
     ...hiddenView(row),

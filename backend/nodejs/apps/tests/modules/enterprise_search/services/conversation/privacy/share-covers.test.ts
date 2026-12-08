@@ -117,9 +117,9 @@ describe('whom a share covers', () => {
           const { carols, bobs, w } = chain()
           for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('visible')
           stop(carols)
-          for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('hidden')
-          // Dana and Carol open R themselves: the answer is theirs to read whole.
-          for (const who of [DANA, CAROL]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('visible')
+          expect(await verdictOf(way, w, PRIYA, room, bobs)).to.equal('hidden')
+          // Dana and Carol open R themselves: the answer is theirs to read whole. Bob asked it: it is never hidden from him.
+          for (const who of [DANA, CAROL, BOB]) expect(await verdictOf(way, w, who, room, bobs), who).to.equal('visible')
         })
 
         it('a share whose own sources only its asker opens covers the rest by its consent, while what it counts on stands', async () => {
@@ -162,7 +162,8 @@ describe('whom a share covers', () => {
           expect(await verdictOf(way, w, PRIYA, room, built)).to.equal('visible')
           stop(first)
           expect(await verdictOf(way, w, PRIYA, room, built)).to.equal('hidden')
-          expect(await verdictOf(way, w, BOB, room, built)).to.equal('hidden')
+          // Its own asker still reads it.
+          expect(await verdictOf(way, w, BOB, room, built)).to.equal('visible')
         })
 
         it('a share with one person counts on another as a share with everyone does', async () => {
@@ -382,7 +383,8 @@ describe('whom a share covers', () => {
         stop(carols)
         for (const who of [BOB, PRIYA, DANA]) {
           expect(await verdictOf(way, w, who, room, copy), who).to.equal('hidden')
-          expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+          // Bob asked the answer built on it: it is never hidden from him.
+          expect(await verdictOf(way, w, who, room, later), who).to.equal(who === BOB ? 'visible' : 'hidden')
         }
       })
     }
@@ -456,7 +458,8 @@ describe('whom a share covers', () => {
         stop(first)
         for (const who of [PRIYA, BOB]) {
           expect(await verdictOf(way, w, who, room, message), who).to.equal('hidden')
-          expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+          // Bob asked the answer built on it: it is never hidden from him.
+          expect(await verdictOf(way, w, who, room, later), who).to.equal(who === BOB ? 'visible' : 'hidden')
         }
         // What it counts on is Carol's own, so it holds for her.
         expect(await verdictOf(way, w, CAROL, room, message)).to.equal('consented')
