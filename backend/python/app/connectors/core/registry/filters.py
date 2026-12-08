@@ -291,6 +291,7 @@ class SyncFilterKey(str, Enum):
     CREATED_BY = "created_by"
     USERS = "users"
     GROUPS = "groups"
+    SHARED_MAILBOXES = "shared_mailboxes"
 
     # SQL Connectors
     TABLES = "tables"

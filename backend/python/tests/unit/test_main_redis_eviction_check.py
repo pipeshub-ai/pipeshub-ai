@@ -19,6 +19,7 @@ CHECKED = {
     "parsing_main.py": "check_main_redis_eviction_policy",
     "extraction_main.py": "check_main_redis_eviction_policy",
     "docling_main.py": "check_main_redis_eviction_policy",
+    "kh_read_main.py": "check_main_redis_eviction_policy",
     "indexing_main.py": "_check_redis_eviction_policy",
 }
 # No connection to PipesHub's Redis at all.

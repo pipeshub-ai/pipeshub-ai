@@ -92,18 +92,27 @@ def plain_text_windows(text: str) -> list[str]:
     return _windows(text)
 
 
-def plain_text_block(index: int, window: str, line_number: int | None = None) -> Block:
+def plain_text_block(
+    index: int, window: str, line_number: int | None = None, data_format: DataFormat = DataFormat.TXT,
+) -> Block:
     """A TEXT block of *window*; ``line_number`` is where its first line sits in the file, so lines can be read back by number."""
     return Block(
-        index=index, type=BlockType.TEXT, format=DataFormat.TXT, data=window,
+        index=index, type=BlockType.TEXT, format=data_format, data=window,
         citation_metadata=CitationMetadata(line_number=line_number) if line_number else None,
     )
 
 
-def plain_text_to_blocks(text: str) -> BlocksContainer:
-    """*text* as TEXT blocks of whole lines, each at most ``WINDOW_CHARS`` characters."""
+def plain_text_to_blocks(text: str, data_format: DataFormat = DataFormat.TXT) -> BlocksContainer:
+    """*text* as TEXT blocks of whole lines, each at most ``WINDOW_CHARS`` characters.
+
+    A repository's source lines pass ``DataFormat.CODE``: the vector store then packs their lines into pieces instead
+    of splitting them into sentences, which cuts code and data at every line (one point per line). Positional, as
+    ``parse_pool.submit`` forwards positional arguments only.
+    """
     return BlocksContainer(
-        blocks=[plain_text_block(i, window, line) for i, (line, window) in enumerate(_numbered_windows(text))]
+        blocks=[
+            plain_text_block(i, window, line, data_format) for i, (line, window) in enumerate(_numbered_windows(text))
+        ]
     )
 
 

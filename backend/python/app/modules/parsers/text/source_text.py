@@ -15,7 +15,10 @@ from __future__ import annotations
 from app.config import file_types
 from app.config.file_types import Route
 
-__all__ = ["REWRITING_ROUTES", "SOURCE_TEXT_ROUTE", "is_document_name", "is_repository_connector", "reads_as_source_text", "repository_connector_names"]
+__all__ = [
+    "PACKED_SOURCE_EXTENSIONS", "PACKED_SOURCE_TEXT_ROUTE", "REWRITING_ROUTES", "SOURCE_TEXT_ROUTE", "is_document_name", "is_repository_connector",
+    "packs_source_lines", "reads_as_source_text", "repository_connector_names",
+]
 
 #: The parser label of a copy built this way (``parser_identity``): a record of a repository connector read by one of the
 #: rewriting readers before has another label, so only those records are rebuilt when the labels are compared.
@@ -53,3 +56,18 @@ def is_repository_connector(connector_name: str | None) -> bool:
 def reads_as_source_text(connector_name: str | None, route: Route | None, record_name: str | None = None) -> bool:
     """Whether a file of this connector, routed to ``route``, is indexed as plain lines (a Markdown file keeps its reader)."""
     return route in REWRITING_ROUTES and is_repository_connector(connector_name) and not is_document_name(record_name)
+
+
+# Per-line points keep exact lookups in prose-like markup (HTML, LICENSE, scripts); packing JSON, YAML and CSS saves ~1 GB a repository.
+PACKED_SOURCE_EXTENSIONS = frozenset(
+    ext for ft in file_types.FILE_TYPES if ft.packs_source_lines for ext in ft.extensions
+)
+
+#: The parser label of a packed copy: its points differ from a prose-lines copy, so a twin or a promotion never crosses them.
+PACKED_SOURCE_TEXT_ROUTE = "source_text_packed"
+
+
+def packs_source_lines(record_name: str | None) -> bool:
+    """Whether a repository file read as its own lines is marked code text, so the vector store packs its lines into pieces."""
+    _, dot, ext = (record_name or "").rpartition(".")
+    return bool(dot) and ext.lower() in PACKED_SOURCE_EXTENSIONS

@@ -279,12 +279,13 @@ const attachmentRefSchema = z.object({
 });
 
 /** A chat message's text, the same limit on a new chat and on every follow-up. */
+// Spaces alone are no question: they started a blank chat.
 const chatQuerySchema = z
   .string(messageWhenMissing('Query is required'))
-  .min(1, { message: 'Query is required' })
   .max(100000, {
     message: 'Query exceeds maximum length of 100000 characters',
-  });
+  })
+  .refine((query) => query.trim().length > 0, { message: 'Query is required' });
 
 const enterpriseSearchCreateBodySchema = z.object({
   query: chatQuerySchema,

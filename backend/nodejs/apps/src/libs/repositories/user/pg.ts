@@ -780,6 +780,20 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
+  async countLive(
+    orgId: string,
+    withServiceAccounts: boolean,
+  ): Promise<number> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ n: string }>(
+        "/* pipeshub:identity.user_count_live */ SELECT count(*) AS n FROM identity.users u WHERE u.org_id = $1 AND NOT u.is_deleted AND ($2 OR u.kind <> 'service')",
+        [k.orgId, withServiceAccounts],
+      );
+      return Number(rows[0]?.n ?? 0);
+    });
+  }
+
   // ---- address checks
   async existsLiveEmail(email: string): Promise<boolean> {
     return (await this.getLiveByEmailAmbient(email)) !== null;
@@ -1278,8 +1292,12 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
-  async changeEmail(id: string, email: string): Promise<UserDto | null> {
-    return this.moveAddress(id, email);
+  async changeEmail(
+    id: string,
+    email: string,
+    extra?: { onlyLive?: boolean },
+  ): Promise<UserDto | null> {
+    return this.moveAddress(id, email, extra?.onlyLive === true);
   }
 
   async correctEmail(id: string, email: string): Promise<void> {
@@ -1288,10 +1306,12 @@ export class PgUserRepository implements UserRepository, Importable {
 
   /**
    * Moves the account's address. A taken address is the unique key of (organisation, address) refusing the update.
+   * With `onlyLive` a removed account is left as it is; the row lock orders this against a concurrent removal.
    */
   private async moveAddress(
     id: string,
     email: string,
+    onlyLive = false,
   ): Promise<UserDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
@@ -1302,7 +1322,7 @@ export class PgUserRepository implements UserRepository, Importable {
         [k.orgId, oid],
       );
       const row = cur.rows[0];
-      if (!row) return null;
+      if (!row || (onlyLive && row.is_deleted)) return null;
       rule(row.kind, row.role, next);
       const { rows } = await k.query<UserRow>(
         `/* pipeshub:identity.user_set_email */ UPDATE identity.users u SET email = $3, updated_at = $4 WHERE u.org_id = $1 AND u.id = $2::text RETURNING ${COLS}`,

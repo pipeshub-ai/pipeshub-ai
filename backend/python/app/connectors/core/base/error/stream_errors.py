@@ -18,6 +18,7 @@ import ssl
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.utils.url_fetcher import HostCheckError
 
 # A dead connector is reported as 409, not 403/401:
 #   - 401 would trip the frontend's axios interceptor, which treats any 401 as
@@ -498,7 +499,18 @@ def connection_failure(exc: BaseException | None, *, connector: str | None = Non
     return mapped if mapped.status_code in _CONNECTION_STATUSES else None
 
 
+def _refused_host(exc: BaseException | None) -> bool:
+    # A client can wrap the address guard's refusal in a ConnectionError; retrying won't help.
+    while exc is not None:
+        if isinstance(exc, HostCheckError):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 def _outage(exc: BaseException | None) -> HTTPException | None:
+    if _refused_host(exc):
+        return None
     mapped = connection_failure(exc)
     return mapped if mapped is not None and mapped.status_code in _OUTAGE_STATUSES else None
 

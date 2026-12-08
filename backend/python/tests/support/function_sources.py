@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
@@ -45,3 +46,9 @@ def functions_of_source(source: str) -> Mapping[str, str]:
     return MappingProxyType(
         {n.name: segment(lines, n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
     )
+
+
+@lru_cache(maxsize=None)
+def functions_of_file(path: Path) -> Mapping[str, str]:
+    """:func:`functions_of_source` of the text of ``path``."""
+    return functions_of_source(path.read_text())

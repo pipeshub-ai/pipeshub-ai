@@ -44,7 +44,9 @@ FAKE_SAAS_MCP = "http://pxh-fake-saas:8090/mcp"
 
 
 class SeedError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP status of the answer that failed the call, if there was one
 
 
 def call(method: str, path: str, body: Any = None, token: str | None = None,  # noqa: ANN401
@@ -62,7 +64,7 @@ def call(method: str, path: str, body: Any = None, token: str | None = None,  # 
             return (json.loads(raw) if raw else None), dict(response.headers)
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")[:600]
-        raise SeedError(f"{method} {path} -> {error.code}: {detail}") from None
+        raise SeedError(f"{method} {path} -> {error.code}: {detail}", error.code) from None
 
 
 def sign_in() -> str:
@@ -153,19 +155,22 @@ def create_mcp_instance(token: str) -> str:
     return instance_id
 
 
-def approve_mcp_tools(token: str, instance_id: str) -> None:
-    """With the MCP hub on (run.sh E2E_MCP_HUB=1) an agent takes only tools an admin approved: approve what the
-    scripted SaaS lists now, as the admin's MCP server page does. A stack without the hub has nothing to approve, and
-    neither has an open-source build, which has no pre-approval: there the route falls through to the web app's page."""
+def approve_mcp_tools(token: str, instance_id: str) -> bool:
+    """On a build that has an admin approve a server's MCP tools (``mcpToolApproval`` in /my-mcp-servers, an edition's
+    setting), an agent takes only tools an admin approved: approve what the scripted SaaS lists now, as the admin's MCP
+    server page does. A build without it (``mcpToolApproval`` false or absent, as on every server from before the
+    field) has no manifest route, so the GET is never sent; where it is sent, any failure, a 404 included, is raised.
+    The capability is the gate, not the answer's status: since #7471 an unknown GET under /api answers a JSON 404, and
+    before it the web app's HTML page, and neither tells a build with no approval from one whose handler lost the
+    instance. Returns whether it approved: False where the build has no approval, so that a later run on a build that
+    has it still does."""
     mine, _ = call("GET", "/api/v1/mcp-servers/my-mcp-servers?includeTools=false", token=token)
-    if not (mine or {}).get("mcpHub"):
-        return
-    try:
-        manifest, _ = call("GET", f"/api/v1/mcp-servers/instances/{instance_id}/manifest", token=token)
-    except json.JSONDecodeError:
-        return
+    if not (mine or {}).get("mcpToolApproval"):
+        return False
+    manifest, _ = call("GET", f"/api/v1/mcp-servers/instances/{instance_id}/manifest", token=token)
     tools = [{"name": t["name"], "digest": t["digest"]} for t in (manifest or {}).get("tools") or []]
     call("PUT", f"/api/v1/mcp-servers/instances/{instance_id}/manifest", {"tools": tools}, token=token)
+    return True
 
 
 def grant_mcp(token: str, key: str, mcp_instance: str) -> None:
@@ -226,6 +231,8 @@ def require_live(token: str, state: dict[str, Any], *, model: bool = False, mcp:
     print(f"E2E seed: re-seeding the lost {what}", file=sys.stderr)
     for key in lost:
         state.pop(key)
+    if "mcpInstanceId" in lost:
+        state.pop("mcpApproved", None)  # a new server has its tools approved afresh
     save_state(state)
 
 
@@ -248,12 +255,22 @@ def seed_durable() -> None:
     require_live(token, state, mcp=True)
     if not state.get("mcpInstanceId"):
         state["mcpInstanceId"] = create_mcp_instance(token)
+        # A new (or re-seeded, E2E_SEED_HEAL) server: the agents seeded before it take it, once the grants succeed.
+        state["mcpGrantsPending"] = True
         save_state(state)
-        approve_mcp_tools(token, state["mcpInstanceId"])
-        # A re-seeded server (E2E_SEED_HEAL) has a new id: the agents seeded before it take it.
+    # Marked only once an approval went through (not on a build without one, which a later run may meet with it), so a
+    # run that failed in it, or ran before the capability was on, is retried by the next one.
+    if not state.get("mcpApproved") and approve_mcp_tools(token, state["mcpInstanceId"]):
+        state["mcpApproved"] = True
+        save_state(state)
+    if state.get("mcpGrantsPending"):
+        # grant_mcp replaces an agent's MCP attachments, so only a server this seed made is granted, never one that
+        # an earlier run granted (an existing state without the marker keeps its agents' attachments).
         for key in ("engineAgentKey", "toolAgentKey"):
             if state.get(key):
                 grant_mcp(token, state[key], state["mcpInstanceId"])
+        state.pop("mcpGrantsPending")
+        save_state(state)
     engines.prepare_org(lambda method, path, body: call(method, path, body, token=token)[0],
                         [os.environ.get("E2E_ENGINE") or engines.default_kind()])
     if not state.get("engineAgentKey"):

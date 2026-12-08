@@ -47,6 +47,19 @@ on:
       - 'backend/nodejs/apps/tests/support/layering.ts'
       - 'frontend/lib/contracts/**'
       - 'frontend/package.json'
+      # AI mode: both languages' endpoint classifiers and the provider table, run against each other.
+      - 'backend/python/app/ai_mode/**'
+      - 'backend/python/app/utils/url_fetcher.py'
+      - 'backend/python/app/utils/aimodels.py'
+      - 'backend/python/app/utils/embedding_server_client.py'
+      - 'backend/python/app/config/constants/ai_models.py'
+      - 'backend/nodejs/apps/src/modules/configuration_manager/controller/cm_controller.ts'
+      - 'backend/python/app/services/ai_models/decision/**'
+      - 'backend/python/app/config/ai_models/**'
+      - 'backend/python/tests/unit/ai_mode/**'
+      - 'backend/python/tests/cohesion/test_ai_mode_*.py'
+      - 'backend/nodejs/apps/src/modules/ai_mode/**'
+      - 'backend/nodejs/apps/tests/support/ai_mode/**'
       - '.github/workflows/contracts-codegen.yml'
   push:
     branches: [main]
@@ -117,6 +130,16 @@ jobs:
         run: >-
           python -m pytest -q -n 4 tests/unit/harness/gateway/test_tg18_mcp_conformance.py
           tests/unit/harness/gateway/test_mcp_transport.py
+
+      # The endpoint classifiers in Python and Node must agree on every generated URL, and the provider table must
+      # match the code that builds the model clients; Node is required, so a missing Node half fails.
+      - name: AI mode classifiers and provider table, both languages
+        working-directory: backend/python
+        env:
+          PXH_REQUIRE_NODE: '1'
+        run: >-
+          python -m pytest -q tests/unit/ai_mode tests/cohesion/test_ai_mode_contract.py
+          tests/cohesion/test_ai_mode_provider_targets.py
 
       - name: Import-linter contracts
         working-directory: backend/python

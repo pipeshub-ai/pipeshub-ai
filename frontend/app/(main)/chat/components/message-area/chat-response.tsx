@@ -17,6 +17,7 @@ import { ResponseTabs, responseTabIds } from './response-tabs';
 import { ConfidenceIndicator } from './confidence-indicator';
 import { SearchDegradedNote } from './search-degraded-note';
 import { AccessNotices, type AccessNotice } from '@/app/components/feedback/access-notice';
+import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { AnswerContent } from './answer-content';
 import { QuoteSelectionLayer } from './quote-selection-toolbar';
 import { StatusMessageComponent } from './status-message';
@@ -171,6 +172,7 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
+import { useChatPageOptions } from '../../chat-page-options';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
@@ -377,6 +379,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
   const panelScope = useContext(AnswerPanelScope);
+  const { embedded } = useChatPageOptions();
   const panelTakesTabs = panelScope?.column === true;
   // From 1024px the tabs are not drawn under the question (the right column, or a room's own panel, holds them), so the
   // answer starts 16px under the question, with no line between them. Below that the inline tabs follow the question.
@@ -1432,6 +1435,7 @@ export const ChatResponse = React.memo(function ChatResponse({
             {!isStreaming && answerShown ? <VerificationPanel parts={effectiveParts} /> : null}
 
             {!isStreaming && searchDegraded && <SearchDegradedNote />}
+            {!isStreaming && <LimitedSourcesNote />}
             {!isStreaming && <AccessNotices notices={accessNotices} />}
 
             {/* UX-06: a typed error's one-click next step, under its words; only the newest reply offers it. */}
@@ -1831,7 +1835,8 @@ export const ChatResponse = React.memo(function ChatResponse({
           chunks that are suppressed. */}
       {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
-          spread={panelScope?.column === false}
+          // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
+          spread={panelScope?.column === false && !embedded}
           activeTab={activeTab}
           onTabChange={setActiveTab}
           idBase={tabIdBase}

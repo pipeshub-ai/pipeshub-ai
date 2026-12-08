@@ -1,4 +1,6 @@
 import { editionBoot } from '../src/config';
+import { setSeatGuard } from '../src/libs/edition/seat-guard';
+import { setSignInGate } from '../src/libs/edition/sign-in-gate';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -426,6 +428,9 @@ describe('Application', () => {
 
   afterEach(() => {
     sandbox.restore();
+    // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
+    setSeatGuard();
+    setSignInGate();
   });
 
   // =========================================================================
@@ -1145,6 +1150,7 @@ describe('Application', () => {
           setHeader: sinon.stub(),
           type: sinon.stub().returnsThis(),
           send: sinon.stub(),
+          json: sinon.stub(),
         };
         layer.route.stack[0].handle({ path: reqPath }, res, () => {});
         return res;
@@ -1162,11 +1168,36 @@ describe('Application', () => {
         });
       }
 
-      it('still serves the root shell for other unknown URLs', () => {
-        const res = callFallback('/sign-in');
-        expect(res.statusCode).to.equal(200);
-        expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
-      });
+      for (const reqPath of [
+        '/api',
+        '/api/v1/does-not-exist',
+        '/api/v1/oauth2/token',
+        '/.well-known/nope',
+        '/.well-known/oauth-protected-resource',
+        '/.well-known/missing.json',
+        '/api/v1/missing.json',
+        '/mcp',
+        '/mcp/nope',
+        '/MCP/nope',
+        '/API/v1/does-not-exist',
+      ]) {
+        it(`answers a JSON 404, not the shell, for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(404);
+          expect(res.sendFile.called).to.be.false;
+          expect(res.json.firstCall.args[0]).to.deep.equal({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${reqPath}` },
+          });
+        });
+      }
+
+      for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
+        it(`still serves the root shell for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(200);
+          expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
+        });
+      }
     });
   });
 
@@ -1995,6 +2026,89 @@ describe('Application', () => {
       expect(slackIdx).to.be.greaterThan(-1);
       expect(jsonIdx).to.be.greaterThan(-1);
       expect(slackIdx).to.be.lessThan(jsonIdx);
+    });
+  });
+
+  // =========================================================================
+  // GET /api/v1/health/live — liveness, no I/O, ahead of the rate limiter
+  // =========================================================================
+  describe('liveness route', () => {
+    const servers: http.Server[] = [];
+
+    afterEach(async () => {
+      await Promise.all(
+        servers.splice(0).map(
+          (server) => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+        ),
+      );
+    });
+
+    async function serve(maxRequestsPerMinute: number, deepHandler: express.RequestHandler): Promise<string> {
+      const config = createMockAppConfig();
+      config.maxRequestsPerMinute = maxRequestsPerMinute;
+      sandbox.stub(appConfigModule, 'loadAppConfig').resolves(config);
+      sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns(createMockCmConfig());
+      sandbox.stub(messageBrokerModule, 'ensureMessageTopicsExist').resolves();
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      stubAllContainers(sandbox);
+      const deep = express.Router();
+      deep.get('/', deepHandler);
+      (healthRoutes.createHealthRouter as sinon.SinonStub).returns(deep);
+      const application = new Application();
+      await application.initialize();
+      const expressApp = (application as unknown as { app: express.Express }).app;
+      const server = http.createServer((req, res) => { expressApp(req, res); });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    const hang: express.RequestHandler = () => {
+      // The stores and the connector never answer: the deep check never ends.
+    };
+
+    it('answers while the stores and connector hang', async () => {
+      const origin = await serve(1000, hang);
+
+      // Control: the deep route is the one that waits.
+      const deepStarted = Date.now();
+      const deep = await fetch(`${origin}/api/v1/health`, { signal: AbortSignal.timeout(1500) }).then(
+        () => 'answered',
+        () => 'timed out',
+      );
+      expect(deep).to.equal('timed out');
+      expect(Date.now() - deepStarted).to.be.at.least(1400);
+
+      const started = Date.now();
+      const res = await fetch(`${origin}/api/v1/health/live`, { signal: AbortSignal.timeout(5000) });
+      expect(Date.now() - started).to.be.lessThan(1000);
+      expect(res.status).to.equal(200);
+      expect(await res.json()).to.deep.equal({ status: 'alive' });
+    });
+
+    it('is not rate limited', async () => {
+      const origin = await serve(2, (_req, res) => { res.json({ status: 'healthy' }); });
+
+      // Control: a limited route returns 429 once the limit is spent.
+      const deepStatuses: number[] = [];
+      for (let i = 0; i < 4; i++) deepStatuses.push((await fetch(`${origin}/api/v1/health`)).status);
+      expect(deepStatuses).to.include(429);
+
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${origin}/api/v1/health/live`);
+        expect(res.status, `request ${i + 1}`).to.equal(200);
+        await res.text();
+      }
+    });
+
+    it('renders the same answer to a caller that sends a token or none', async () => {
+      const origin = await serve(1000, hang);
+      for (const headers of [{}, { authorization: 'Bearer not-a-token' }] as Array<Record<string, string>>) {
+        const res = await fetch(`${origin}/api/v1/health/live`, { headers });
+        expect(res.status).to.equal(200);
+        expect(res.headers.get('content-type')).to.match(/application\/json/);
+        expect(await res.json()).to.deep.equal({ status: 'alive' });
+      }
     });
   });
 });

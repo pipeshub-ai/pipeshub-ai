@@ -21,6 +21,8 @@ from app.services.graph_db.postgres.access import (
     CHILDREN_OPEN,
     NODE_INFO,
     PARENTS,
+    _info,
+    _parents,
 )
 from app.services.graph_db.postgres.kg.reader import seeks
 from tests.support import plan_gate
@@ -88,7 +90,8 @@ async def test_the_membership_read_never_gets_the_generic_plan(kb_world) -> None
             await tx._con.execute("SET LOCAL plan_cache_mode = auto")
             return out
         seen = await p._txn(t).run(plans)
-        assert any(n.endswith("_pkey") for n in seen["force_custom_plan"]) and not any(n.endswith("to_id_idx") for n in seen["force_custom_plan"]), seen
+        # by the asked records: the primary key, or the edges to apps by grantee (graph_0033), whose predicate's ``from_id >= ''`` the asked ids imply
+        assert any(n.endswith(("_pkey", "edges_app_by_grantee")) for n in seen["force_custom_plan"]) and not any(n.endswith("to_id_idx") for n in seen["force_custom_plan"]), seen
         assert any(n.endswith("to_id_idx") for n in seen["force_generic_plan"]), f"the generic plan no longer reads edges_by_target: {seen}"
         # eight checks in the one unit: the sixth and later runs would take the generic plan
         for _ in range(8):
@@ -203,11 +206,12 @@ async def test_a_batch_of_virtual_record_ids_is_read_by_index_probes_at_any_size
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
-async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the_statistics_do_not_know_the_org_in(pg_db) -> None:
+async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the_statistics_do_not_know_the_org_in(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hop of the walk down from a group with 2,000 children, half of them inheriting from it. On a leaf whose statistics put the org at a row (its rows
     written after the last analyse) the joins of the hop read the org's nodes and scanned the group's edges once per node, then the org's inherit edges once
     per child: ~2 million buffers (3 s) here, and past the statement timeout in CI, where the search scope then came back empty. One org per leaf, each
-    analysed before its rows are written: every edge and node is read by its key, a few buffers per child, with the same answer."""
+    analysed before its rows are written: every edge and node is read by its key, a few buffers per child, with the same answer. The walk up's reads join a node
+    to each row the same way: on a nodes leaf whose last analyse saw a few rows on its pages (a large delete, vacuumed), they scanned the leaf once per child."""
     kids = 2000
     admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
     orgs: list[str] = []
@@ -224,6 +228,9 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
             await admin.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                 SELECT $1, 'nodeRelations', 'recordGroups', 'big', 'records', 'c' || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb FROM generate_series(1, $2::int) g
                 UNION ALL SELECT $1, 'inheritPermissions', 'records', 'c' || g, 'recordGroups', 'big', '', '{}'::jsonb FROM generate_series(1, $2::int / 2) g""", o, kids)
+        # every nodes leaf as its last analyse left it after a large delete was vacuumed: three rows on all of its pages. Analysed for real, a leaf holds whatever the tests
+        # before this one left there, and only some of their states make the planner scan the leaf.
+        await admin.execute("UPDATE pg_class SET reltuples = 3, relpages = greatest(pg_relation_size(oid) / 8192, 1) WHERE relnamespace = 'graph'::regnamespace AND relname ~ '^nodes_h[0-9]+$'")
         for o in orgs:
             for sql, args, taken in ((CHILDREN, ("app", []), kids // 2), (CHILDREN_OPEN, (), kids)):
                 async def explain(tx: Tx, sql: str = sql, args: tuple = args, o: str = o) -> tuple[object, int]:
@@ -238,20 +245,35 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
                 assert not (bad := plan_gate.unkeyed(plan, "nodes", r"\bid = ")), (leaf, bad)
                 assert not (bad := plan_gate.unkeyed(plan, "edges", r"\bfrom_id\b")), (leaf, bad)
                 assert plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0) < 8 * kids, (leaf, plan.get("Shared Hit Blocks"))
-            # the walk up, as it runs (no seek settings): every child's parent edge with the parent's node, and every child's node, each node by its key
+            # the walk up, as it runs (under the seek settings): every child's parent edge with the parent's node, and every child's node, each node by its key
             ids = [f"c{g}" for g in range(1, kids + 1)]
             for sql, args in ((PARENTS, (ids, ["PARENT_CHILD", "ATTACHMENT"])), (NODE_INFO, (["records"] * kids, ids))):
                 async def explain_up(tx: Tx, sql: str = sql, args: tuple = args, o: str = o) -> tuple[object, int]:
-                    return await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, o, *args), len(await tx.fetch(sql, o, *args))
+                    async with seeks(tx):
+                        return await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, o, *args), len(await tx.fetch(sql, o, *args))
                 with in_org(o):
                     ran, got = await pg_db.run(explain_up)
                 plan = plan_gate.root(ran)
                 assert got == kids, (o, got)
                 assert not (bad := plan_gate.unkeyed(plan, "nodes", r"\bid = ")), (o, bad)
                 assert plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0) < 8 * kids, (o, plan.get("Shared Hit Blocks"))
+        # and the walk up sends them so: each under the seek settings
+        sent: list[tuple[str, str]] = []
+        fetch = Tx.fetch
+
+        async def spy(self: Tx, sql: str, *args: object) -> list[asyncpg.Record]:
+            if sql in (PARENTS, NODE_INFO):
+                sent.append((sql, await self.fetchval("SELECT current_setting('enable_seqscan')")))
+            return await fetch(self, sql, *args)
+        monkeypatch.setattr(Tx, "fetch", spy)
+        with in_org(orgs[0]):
+            await pg_db.run(lambda tx: _parents(tx, orgs[0], [("records", "c1")]))
+            await pg_db.run(lambda tx: _info(tx, orgs[0], [("records", "c1")]))
+        assert sent == [(PARENTS, "off"), (NODE_INFO, "off")], sent
     finally:
         for o in orgs:
             await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", o)
             await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", o)
             await admin.execute("DELETE FROM kg.graph_changes WHERE org_id = $1", o)
+        await admin.execute("ANALYZE graph.nodes")         # real statistics again in place of the written ones
         await admin.close()

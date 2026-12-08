@@ -73,6 +73,8 @@ deployment/native/smoke.sh <out>/pipeshub-native      # start for real into a fr
 - `build-py.sh <bundle>`: Python 3.12 from python-build-standalone (`uv python install`), CPU-only PyTorch, the backend's and
   the schema tools' dependencies, and the source, with bytecode compiled at build time.
 - `build-node.sh <bundle>`: the Node runtime, the API built and pruned to production dependencies, and the web UI as a static export.
+  The licence public keys are pinned into the API as the Docker images pin them: set `PIPESHUB_LICENSE_PUBLIC_KEYS`, and
+  `PIPESHUB_LICENSE_KEYS_REQUIRED=true` for a release (it then fails without a key once the licence is enforced).
 
 Every source is pinned in `versions.env`. Each tarball is checked against its SHA-256 before it is unpacked: the published
 checksums for PostgreSQL, OpenSSL and Node, and the tag archive's for pgvector and pg_textsearch. Python comes from uv, which

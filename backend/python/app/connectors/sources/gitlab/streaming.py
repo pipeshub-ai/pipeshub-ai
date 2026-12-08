@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from app.config.constants.arangodb import MimeTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import connector_not_ready
+from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.models.entities import CodeFileRecord, Record, RecordType
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.streaming import create_stream_record_response
@@ -69,6 +70,9 @@ class StreamingHelper:
                 media_type=MimeTypes.BLOCKS.value,
                 headers=_blocks_download_headers(record),
             )
+
+        if is_work_period(record):
+            return await stream_work_period(c.data_entities_processor, record)
 
         if record.record_type == RecordType.PULL_REQUEST.value:
             blocks = await c.merge_requests.build_pull_request_blocks(record)

@@ -643,6 +643,7 @@ class TestCreatePersonalRecordGroup:
                 assert len(args) == 2
                 assert "My Drive" in args[0][0].description or "Drive" in args[0][0].name
                 assert "Shared with Me" in args[1][0].description
+                assert connector._my_drive_root_ids == {"root-id"}, "the sweep skips this root for every other user"
 
     @pytest.mark.asyncio
     async def test_raises_if_no_drive_id(self, connector):
@@ -1987,6 +1988,7 @@ def connector():
         dep.org_id = "org-1"
         dep.on_new_app_users = AsyncMock()
         dep.on_new_record_groups = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)
         dep.on_new_records = AsyncMock()
         dep.on_record_deleted = AsyncMock()
         dep.on_record_metadata_update = AsyncMock()

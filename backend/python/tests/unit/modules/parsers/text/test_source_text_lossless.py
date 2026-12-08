@@ -6,6 +6,7 @@ import random
 import pytest
 
 from app.agents.actions.code_graph.text_lines import text_lines_of
+from app.models.blocks import DataFormat
 from app.modules.parsers.text.plain_text_parser import (
     WINDOW_CHARS,
     plain_text_to_blocks,
@@ -81,3 +82,41 @@ def test_blank_lines_between_windows_are_still_counted() -> None:
     assert kept[0] == "first"
     assert kept[-1] == "last"
     assert len(kept) == 5002
+
+
+@pytest.mark.parametrize("ext", sorted(_BODIES))
+def test_source_lines_are_marked_code_with_the_same_windows_and_line_numbers(ext: str) -> None:
+    """A repository's lines are marked code text so the vector store packs them; nothing else about the blocks changes."""
+    text = _BODIES[ext] * 200
+    as_text = plain_text_to_blocks(text).blocks
+    as_source = plain_text_to_blocks(text, DataFormat.CODE).blocks
+    assert len(as_source) > 1
+    assert {b.format for b in as_text} == {DataFormat.TXT}
+    assert {b.format for b in as_source} == {DataFormat.CODE}
+    assert [(b.data, b.citation_metadata) for b in as_source] == [(b.data, b.citation_metadata) for b in as_text]
+    dumped = plain_text_to_blocks(text, DataFormat.CODE).model_dump(mode="json")
+    assert text_lines_of({"block_containers": dumped}).numbered() == text_lines_of(
+        {"block_containers": plain_text_to_blocks(text).model_dump(mode="json")}).numbered()
+
+
+@pytest.mark.parametrize(("name", "packed"), [
+    ("en-US.json", True), ("values.yaml", True), ("ci.YML", True), ("globals.css", True),
+    ("index.html", False), ("LICENSE", False), ("deploy.sh", False), ("notes.txt", False), ("build.log", False),
+    ("json", False), (None, False),
+])
+def test_only_json_yaml_and_css_are_packed(name: str | None, packed: bool) -> None:
+    from app.modules.parsers.text.source_text import (
+        PACKED_SOURCE_EXTENSIONS,
+        packs_source_lines,
+    )
+
+    assert packs_source_lines(name) is packed
+    assert frozenset({"json", "yaml", "yml", "css"}) == PACKED_SOURCE_EXTENSIONS  # derived from the file-type table
+
+
+def test_the_format_travels_to_a_parse_worker_as_a_positional_argument() -> None:
+    """``parse_pool.submit(fn, *args)`` pickles the call and forwards positional arguments only."""
+    import pickle
+
+    fn, args = pickle.loads(pickle.dumps((plain_text_to_blocks, (_JSON, DataFormat.CODE))))
+    assert {b.format for b in fn(*args).blocks} == {DataFormat.CODE}
