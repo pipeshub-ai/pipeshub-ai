@@ -29,7 +29,7 @@ from app.connectors.api.router import (
     update_connector_instance_name,
 )
 from app.connectors.core.constants import ConnectorRequestKeys as K
-from app.config.constants.arangodb import CollectionNames, ProgressStatus  # noqa: F401
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.modules.code_graph.enabled import CODE_GRAPH_ENABLED
 from app.connectors.core.sync.sync_dispatcher import SyncSpec, get_dispatcher
 from app.connectors.sources.local_folder import scan
@@ -40,6 +40,7 @@ from app.connectors.sources.local_repo.connector import (
 )
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, current_org_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_lookup import read_or_503
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,8 @@ READ = Depends(require_scopes(OAuthScopes.CODE_READ, OAuthScopes.CODE_WRITE))
 REKICK_AFTER_MS = 20_000
 # A commit that is still not synced this long after it was made, with no sync running, is reported as stuck instead of syncing for ever.
 STUCK_AFTER_MS = 120_000
+# At most this many failed files are named in a status; ``indexing.failed`` still counts them all.
+FAILED_FILES_SHOWN = 50
 # shortcut: these locks, and the store's thread locks, serialise work inside one process. They hold because the connectors service runs one
 # worker (app.edition_services.max_connector_workers() == 1); with more, two processes could write one mirror at once, so move the locks
 # to the database (or a file lock on the repository directory) before raising that number.
@@ -310,6 +313,13 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         # Searchable, but never "ready" while a record is FAILED: it is missing from the index.
         state = "partial"
         out["note"] = f"{counts['failed']} file(s) failed to index and cannot be searched; the rest is ready."
+    if counts["failed"]:
+        # raise_on_error and read_or_503: an unreadable graph is a 503, never "no failed files". ``reason`` is the stored, user-facing one.
+        rows = await read_or_503(graph.get_documents_paginated(
+            CollectionNames.RECORDS.value, limit=FAILED_FILES_SHOWN, sort_field="externalRecordId", raise_on_error=True,
+            filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
+            return_fields=["externalRecordId", "reason"]))
+        out["failedFiles"] = [{"path": r.get("externalRecordId"), "reason": r.get("reason")} for r in rows]
     out["state"] = state
     return out
 
