@@ -89,6 +89,29 @@ class Harness:
         self.model.predict = wrapped
 
     def run(self, pdf_path: str, page_no: int, words: list[dict[str, Any]], box: tuple[float, ...], cap: int) -> tuple[Any, ...] | None:
+        got = self._predict(pdf_path, page_no, words, box, cap)
+        if got is None:
+            return None
+        responses, tokens = got
+        by_box = {(round(t["bbox"]["l"], 2), round(t["bbox"]["t"], 2), round(t["bbox"]["r"], 2), round(t["bbox"]["b"], 2)): t["id"] for t in tokens}
+        return signature(responses, by_box)
+
+    def header_tags(
+        self, pdf_path: str, page_no: int, words: list[dict[str, Any]], box: tuple[float, ...], cap: int,
+    ) -> dict[tuple[int, int, int, int], tuple[Any, Any]] | None:
+        """The model's own (column_header, row_header) per cell span, as the library returns them."""
+        got = self._predict(pdf_path, page_no, words, box, cap)
+        if got is None:
+            return None
+        return {
+            (el["start_row_offset_idx"], el["end_row_offset_idx"], el["start_col_offset_idx"], el["end_col_offset_idx"]):
+            (el.get("column_header"), el.get("row_header"))
+            for el in got[0]
+        }
+
+    def _predict(
+        self, pdf_path: str, page_no: int, words: list[dict[str, Any]], box: tuple[float, ...], cap: int,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
         doc = pdfium.PdfDocument(pdf_path)
         pg = doc[page_no - 1]
         w, h = pg.get_size()
@@ -102,8 +125,7 @@ class Harness:
         out = self.pred.multi_table_predict({"width": w * SCALE, "height": h * SCALE, "image": img, "tokens": copy.deepcopy(tokens)}, [tbl], do_matching=True)[0]
         if not self._ended["v"]:
             return None
-        by_box = {(round(t["bbox"]["l"], 2), round(t["bbox"]["t"], 2), round(t["bbox"]["r"], 2), round(t["bbox"]["b"], 2)): t["id"] for t in tokens}
-        return signature(out["tf_responses"], by_box)
+        return out["tf_responses"], tokens
 
 
 def product_request(pdf_path: str, page_no: int, words: list[dict[str, Any]], box: tuple[float, ...], cap: int, *, mutate: str | None = None) -> tuple[dict[str, Any], bytes]:
