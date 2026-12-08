@@ -3106,7 +3106,9 @@ export class PgConversationRepository
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.message_type IN ('bot_response', 'error')
             AND (m.harness->>'runId' = ANY($3::text[])
-              OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.label_history) e WHERE e->>'runId' = ANY($3::text[])))
+              OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.label_history) e WHERE e->>'runId' = ANY($3::text[]))
+              OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(m.parts) = 'array' THEN m.parts ELSE '[]'::jsonb END) p
+                WHERE p->>'runId' = ANY($3::text[])))
           ORDER BY m.session_id, m.seq`),
         [k.orgId, sessions, runs],
       );

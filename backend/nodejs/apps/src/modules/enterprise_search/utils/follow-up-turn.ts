@@ -22,6 +22,7 @@ import { AppConfig } from '../../tokens_manager/config/config';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
@@ -146,7 +147,11 @@ export async function appendPlainFollowUp(
   return {
     conversation,
     userRow,
-    run: { requestedBy: authorUserId, inReplyTo: userRow._id },
+    run: {
+      requestedBy: authorUserId,
+      inReplyTo: userRow._id,
+      ...sentRunId(body),
+    },
   };
 }
 

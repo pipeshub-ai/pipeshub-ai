@@ -31,7 +31,7 @@ const legacyPayload = (kind: Kind, conversationId: string) => ({
 })
 
 const inert = ['authorUserId', 'requestedBy', 'inReplyTo']
-const flagOnly = ['creationKey', 'activeRun', 'clientMessageId', 'filesShared', 'shareToolResults', 'runId']
+const flagOnly = ['creationKey', 'activeRun', 'clientMessageId', 'filesShared', 'shareToolResults']
 
 describe('by default a first send behaves as before', () => {
   beforeEach(() => registerAppUpstreams(worldAppConfig))
@@ -67,6 +67,9 @@ describe('by default a first send behaves as before', () => {
       expect(String(question!.authorUserId)).to.equal(String(ACTORS.A.userId))
       expect(String(reply!.requestedBy)).to.equal(String(ACTORS.A.userId))
       for (const row of [question!, reply!]) expect(Object.keys(row).filter((k) => flagOnly.includes(k))).to.deep.equal([])
+      // The answer keeps the run the AI backend ran under (the body's), so a file that run wrote finds it.
+      expect(question).to.not.have.property('runId')
+      expect(reply!.runId).to.equal('client-run-1')
       expect(Object.keys(question!).filter((k) => inert.includes(k))).to.deep.equal(['authorUserId'])
     })
 
@@ -98,6 +101,8 @@ describe('by default a first send behaves as before', () => {
       expect(w.handles).to.have.length(0)
       const [question, reply] = w.rowsOf(fresh!._id)
       for (const row of [question!, reply!]) expect(Object.keys(row).filter((k) => flagOnly.includes(k))).to.deep.equal([])
+      expect(question).to.not.have.property('runId')
+      expect(reply!.runId).to.equal('client-run-1')
     })
   }
 })
