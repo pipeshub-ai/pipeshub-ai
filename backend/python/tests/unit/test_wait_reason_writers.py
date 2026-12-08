@@ -46,6 +46,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/chatbot.py', 'dict', 'outcome.reason'): 1,
     ('api/routes/health.py', 'dict', 'error[:_PROVIDER_REASON_MAX_CHARS]'): 1,
     ('api/routes/health.py', 'dict', 'shown'): 3,
+    ('api/routes/local_repos.py', 'dict', "r.get('reason')"): 1,
     ('api/routes/mcp_servers.py', 'keyword', "'provider_error'"): 1,
     ('api/routes/mcp_servers.py', 'keyword', 'reason'): 1,
     ('api/routes/mcp_servers.py', 'keyword', "response['error']"): 1,

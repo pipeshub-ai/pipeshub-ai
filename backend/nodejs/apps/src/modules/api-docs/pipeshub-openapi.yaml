@@ -31788,6 +31788,20 @@ components:
         note:
           type: string
           description: Present when the state is `partial`; says how many files failed to index.
+        failedFiles:
+          type: array
+          maxItems: 50
+          description: Only in `GET /local-repos/{repoKey}` (not in the list or a push's answer), and only when `indexing.failed` is not zero. The files that failed to index (at most 50, ordered by path; `indexing.failed` counts them all), each with the reason stored for it.
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+                description: The file's path in the repository.
+              reason:
+                type: string
+                nullable: true
+                description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
           description: Why the state is `failed` or `stuck`.
@@ -78727,7 +78741,7 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed`), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed` and `failedFiles`), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
         coalesced with a newer commit.
       operationId: getLocalRepo
@@ -78747,6 +78761,8 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '503':
+          description: The repository's connector or its failed files could not be read from the graph just now; try again
     delete:
       tags:
         - Local Repositories
