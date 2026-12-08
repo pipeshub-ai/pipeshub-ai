@@ -49,10 +49,14 @@ async def test_noscript_on_the_owning_node_reloads(engine) -> None:
 
 
 async def test_negative_untagged_keys_are_crossslot(engine) -> None:
-    """control: the same script over two keys without the hash tag is refused with CROSSSLOT by the real cluster."""
+    """control: the same script over two keys without the hash tag is refused for spanning two slots.
+
+    redis-py's cluster client refuses it before sending ("all keys must map to the same key slot");
+    a client that sends it gets the server's CROSSSLOT.
+    """
     from app.services.llm_gateway.rate_bucket_lua import RATE_BUCKET_LUA
 
     _, provider = engine
     client = provider.get_client()
-    with pytest.raises(Exception, match="CROSSSLOT|same slot"):
+    with pytest.raises(Exception, match="CROSSSLOT|same key slot"):
         await client.eval(RATE_BUCKET_LUA, 2, "plain-state-key-a", "plain-member-key-b", "MEMBERS", *["0"] * 15)
