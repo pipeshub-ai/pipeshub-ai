@@ -1,7 +1,7 @@
 """The Knowledge Hub read service: the connectors service's Knowledge Hub routes, served by worker processes that only read.
 
 It mounts the Knowledge Hub router and ``/health``, with the connectors service's request authentication. It runs no sync, consumer,
-migration, schema step or background job, except the Knowledge Hub plan keeper (plans are kept per database connection, so each worker
+migration, schema step or background job, except the Knowledge Hub plan keeper (plans are kept per database connection and connector class indexes per process, so each worker
 keeps its own). Every write unit of work in it is refused (``refuse_writes``), and its read units run ``READ ONLY``. It needs a database the
 connectors service has already set up: it never sets one up itself. ``KH_READ_WORKERS`` (``app.capacity.kh_read``) says how many worker
 processes the supervisor starts; 0 starts none, and the connectors service keeps serving these routes either way.
