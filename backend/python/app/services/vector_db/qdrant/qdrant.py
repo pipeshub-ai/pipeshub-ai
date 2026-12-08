@@ -5,6 +5,8 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 """
 
 import asyncio
+import contextlib
+import logging
 import os
 import threading
 import time
@@ -126,6 +128,7 @@ from app.services.vector_db.qdrant.utils import (
 )
 from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -153,6 +156,8 @@ MAX_WAL_CAPACITY_MB = 1024
 QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
+_REPLICATION_CACHE_SECONDS = 60.0
+_REPLICATION_READ_ATTEMPTS = 3
 
 
 def _is_not_found_error(exc: Exception) -> bool:
@@ -228,6 +233,12 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         turbo_bits=BALANCED_QUANTIZATION.turbo_bits,
         tiers=replace(config.tiers, quantized=BALANCED_QUANTIZATION.memory, hnsw=BALANCED_HNSW_MEMORY),
     )
+
+
+def _wal_capacity_mb(config: CollectionConfig) -> int:
+    """The operator's WAL capacity, lowered to what the collection says it needs at most."""
+    configured = int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
+    return min(configured, config.wal_capacity_mb) if config.wal_capacity_mb is not None else configured
 
 
 # How long a read server release is trusted: long enough that collection creates do not each ask, short enough that an
@@ -737,7 +748,16 @@ class QdrantService(IVectorDBService):
     @client.setter
     def client(self, value: Optional[AsyncQdrantClient]) -> None:
         self._client_override = value
-        self._replication_cache().clear()  # another client may reach another server
+        self._drop_replication()  # another client may reach another server
+
+    def _swap_clients_for(self, client_kwargs: dict) -> list[AsyncQdrantClient]:
+        """The clients built for other connection settings, taken out of use (none when the settings are the same)."""
+        if self._client_kwargs == client_kwargs:
+            return []
+        with self._clients_lock:
+            old = list(self._clients.values())
+            self._clients.clear()
+        return old
 
     def _get_client_for_current_loop(self) -> AsyncQdrantClient:
         try:
@@ -798,7 +818,7 @@ class QdrantService(IVectorDBService):
                 raise ValueError("Qdrant configuration not found")
 
             cfg = QdrantConfig.from_dict(raw)
-            self._replication_cache().clear()  # a new connection may reach another server, whose collections are laid out as it says
+            self._drop_replication()  # a new connection may reach another server, whose collections are laid out as it says
 
             client_kwargs: dict = dict(
                 host=cfg.host,
@@ -820,6 +840,7 @@ class QdrantService(IVectorDBService):
                     "grpc.keepalive_permit_without_calls": 1,
                 }
 
+            stale = self._swap_clients_for(client_kwargs)
             self._client_kwargs = client_kwargs
             # A new client may reach another server (or the same one upgraded): its release is read again.
             self._version = None
@@ -827,6 +848,11 @@ class QdrantService(IVectorDBService):
             # fails fast on bad kwargs; clients for other loops are created
             # lazily on first use.
             self._get_client_for_current_loop()
+            for old in stale:  # built for the settings this call replaced; their transport must not be sized for the new ones
+                try:
+                    await old.close()
+                except Exception as e:
+                    log_failure(logger, "qdrant.replaced_client_close_failed", e, level=logging.WARNING, include_error_text=False)
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
                 f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
@@ -837,7 +863,7 @@ class QdrantService(IVectorDBService):
             raise
 
     async def disconnect(self) -> None:
-        self._replication_cache().clear()
+        self._drop_replication()
         with self._clients_lock:
             clients = list(self._clients.values())
             self._clients.clear()
@@ -1048,7 +1074,9 @@ class QdrantService(IVectorDBService):
             if config.enable_sparse
             else None
         )
-        optimizers_config = OptimizersConfigDiff(default_segment_number=8)
+        # One optimization job per shard at a time: unlimited jobs on a big first load saturate the disk and stall
+        # every write. Reconcile moves older collections to the same value (_pending_storage_patches).
+        optimizers_config = OptimizersConfigDiff(default_segment_number=8, max_optimization_threads=1)
 
         hnsw_kwargs: dict = {
             "on_disk": _on_disk(tiers.hnsw, legacy=config.on_disk_hnsw),
@@ -1072,9 +1100,7 @@ class QdrantService(IVectorDBService):
             sparse_vectors_config=sparse_vectors_config,
             optimizers_config=optimizers_config,
             hnsw_config=hnsw_config,
-            wal_config=WalConfigDiff(
-                wal_capacity_mb=int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
-            ),
+            wal_config=WalConfigDiff(wal_capacity_mb=_wal_capacity_mb(config)),
         )
         if quantization_config is not None:
             create_kwargs["quantization_config"] = quantization_config
@@ -1172,30 +1198,54 @@ class QdrantService(IVectorDBService):
     def _forget_dense_quantization(self, collection_name: str) -> None:
         self._quantization_cache().pop(collection_name, None)
 
-    def _replication_cache(self) -> dict[str, int]:
+    def _replication_cache(self) -> dict[str, tuple[float, int]]:
         return self.__dict__.setdefault("_replication_factors", {})
 
-    def _forget_replication(self, collection_name: str) -> None:
-        self._replication_cache().pop(collection_name, None)
+    def _replication_lock(self) -> threading.Lock:
+        return self.__dict__.setdefault("_replication_lock_", threading.Lock())
 
-    async def _replication_factor(self, collection_name: str) -> int:
-        """The collection's replication factor, read once and kept until it is created or deleted through this service.
+    def _drop_replication(self) -> None:
+        """Forget every known factor. The cache is replaced, never edited, so a read already under way keeps the old one and cannot refill this."""
+        with self._replication_lock():
+            self.__dict__["_replication_factors"] = {}
+
+    def _forget_replication(self, collection_name: str) -> None:
+        with self._replication_lock():  # the copy and the swap are one step: a concurrent drop is not overwritten
+            self.__dict__["_replication_factors"] = {k: v for k, v in self._replication_cache().items() if k != collection_name}
+
+    async def _replication_factor(self, collection_name: str, client: AsyncQdrantClient | None = None) -> int:
+        """The collection's replication factor, kept for ``_REPLICATION_CACHE_SECONDS`` or until it is created or deleted through
+        this service (another process may change it, hence the expiry).
 
         A failed read raises and is not cached, so a caller that needs the answer never reads as if there were one replica.
-        """
-        cache = self._replication_cache()
-        known = cache.get(collection_name)
-        if known is not None:
-            return known
-        raw = await self.get_collection(collection_name)
-        factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
-        cache[collection_name] = factor
-        return factor
+        An answer read while the cache was dropped or the collection forgotten (a recreate, a new client) may describe the
+        old collection, so it is read again; if that keeps happening the read fails rather than guess.
 
-    async def _read_options(self, collection_name: str) -> dict:
+        ``client`` is the client the caller will send its request through: the factor is read through it, so the two agree.
+        If it is no longer the service's client when the answer arrives, the answer is right for that request and is not cached.
+        """
+        for _ in range(_REPLICATION_READ_ATTEMPTS):
+            cache = self._replication_cache()
+            known = cache.get(collection_name)
+            if known is not None and time.monotonic() < known[0]:
+                return known[1]
+            if client is None:
+                raw = await self.get_collection(collection_name)
+            else:
+                raw = await client.get_collection(collection_name)
+            factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
+            with self._replication_lock():
+                if client is not None and client is not self.client:
+                    return factor
+                if self._replication_cache() is cache:
+                    cache[collection_name] = (time.monotonic() + _REPLICATION_CACHE_SECONDS, factor)
+                    return factor
+        raise RuntimeError("the replication factor changed under the read; retry")
+
+    async def _read_options(self, collection_name: str, client: AsyncQdrantClient | None = None) -> dict:
         """``consistency=ALL`` for an id read inside ``strong_reads()`` on a replicated collection; nothing otherwise, so a
         read outside the block sends today's request byte for byte."""
-        if strong_reads_active() and await self._replication_factor(collection_name) > 1:
+        if strong_reads_active() and await self._replication_factor(collection_name, client) > 1:
             return {"consistency": ReadConsistencyType.ALL}
         return {}
 
@@ -1225,7 +1275,15 @@ class QdrantService(IVectorDBService):
             return points
         source = list(points)
         loop = asyncio.get_running_loop()
-        built = await loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        job = loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        try:
+            built = await asyncio.shield(job)
+        except asyncio.CancelledError:
+            # The thread cannot be stopped and keeps building: wait for it, so the wire bytes the caller holds over this
+            # call stay held until the memory is gone, then let the cancellation through.
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(job)
+            raise
         return PreparedGrpcPoints(built, source)
 
     async def _dense_quantization(self, collection_name: str) -> Optional[DenseQuantization]:
@@ -1484,12 +1542,14 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         if not ids:
             return []
-        raw_points = await self.client.retrieve(  # type: ignore
+        client = self.client  # the one that sends, and the one the replication factor is read through
+        options = await self._read_options(collection_name, client)
+        raw_points = await client.retrieve(  # type: ignore
             collection_name=collection_name,
             ids=list(ids),
             with_payload=True,
             with_vectors=False,
-            **await self._read_options(collection_name),
+            **options,
         )
         return [VectorPoint(id=str(p.id), payload=p.payload or {}) for p in raw_points]
 
@@ -1497,12 +1557,14 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         if not ids:
             return set()
-        raw_points = await self.client.retrieve(  # type: ignore
+        client = self.client  # the one that sends, and the one the replication factor is read through
+        options = await self._read_options(collection_name, client)
+        raw_points = await client.retrieve(  # type: ignore
             collection_name=collection_name,
             ids=list(ids),
             with_payload=False,
             with_vectors=False,
-            **await self._read_options(collection_name),
+            **options,
         )
         return {str(p.id) for p in raw_points}
 

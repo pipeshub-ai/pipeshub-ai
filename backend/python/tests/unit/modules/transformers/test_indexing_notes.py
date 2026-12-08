@@ -53,7 +53,7 @@ async def test_concurrent_batches_note_how_many_failed() -> None:
             raise ConnectionError("down")
 
     vs._embed_and_upsert_documents = embed
-    docs = [Document(page_content="x" * 10, metadata={}) for _ in range(5)]
+    docs = [Document(page_content=f"x{i}" * 10, metadata={}) for i in range(5)]
 
     async def run() -> None:
         with patch("app.modules.transformers.vectorstore._DEFAULT_DOCUMENT_BATCH_SIZE", 1), \
@@ -96,7 +96,7 @@ async def test_a_sequential_batch_failure_notes_one_failed_batch(error: Exceptio
             raise error
 
     vs._embed_and_upsert_documents = embed
-    docs = [Document(page_content="x" * 10, metadata={}) for _ in range(3)]
+    docs = [Document(page_content=f"x{i}" * 10, metadata={}) for i in range(3)]
 
     async def run() -> None:
         with patch("app.modules.transformers.vectorstore._LOCAL_CPU_DOCUMENT_BATCH_SIZE", 1), \

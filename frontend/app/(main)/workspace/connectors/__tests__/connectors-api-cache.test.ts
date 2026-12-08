@@ -49,6 +49,16 @@ describe('connector writes refresh the cached team connector lists (and the demo
     expect(revalidate).toHaveBeenCalledWith(SWR_NS.connectorConfigs);
   });
 
+  it('a failed sign-in refreshes them too: it can mark the connector signed out', async () => {
+    api.get.mockRejectedValue(new Error('400'));
+
+    await expect(
+      ConnectorsApi.completeConnectorOAuthCallback({ code: 'c', state: 's', oauthError: null, baseUrl: '' })
+    ).rejects.toThrow('400');
+
+    expect(revalidate).toHaveBeenCalledWith(SWR_NS.connectorConfigs);
+  });
+
   it('a failed auth save refreshes nothing', async () => {
     api.put.mockRejectedValue(new Error('500'));
 

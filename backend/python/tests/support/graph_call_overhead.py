@@ -7,6 +7,7 @@ once against a provider and returns, per interleaved block pair, the process CPU
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import statistics
 import time
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
 RECORDS_AT_ONCE = 32
+WARM_BLOCKS = 3
 
 
 @pytest.fixture
@@ -40,7 +42,7 @@ async def measure_overhead(
     one_call: Callable[[], Awaitable[object]], record_id: str, *, pairs: int, per_record: int = 20,
 ) -> list[tuple[float, float]]:
     """``[(on_us, off_us), ...]``: CPU microseconds per call of ``RECORDS_AT_ONCE`` records each making ``per_record`` calls,
-    metrics on then off, interleaved so a drift of the host moves both."""
+    metrics on and off in interleaved blocks, the order alternating pair by pair so a drift of the host moves both."""
 
     async def record_job() -> None:
         gcm.bind_counters(gcm.RecordGraphCounters(record_id))  # this task's own context
@@ -52,17 +54,36 @@ async def measure_overhead(
         await asyncio.gather(*(asyncio.create_task(record_job()) for _ in range(RECORDS_AT_ONCE)))
         return (time.process_time() - started) / (RECORDS_AT_ONCE * per_record) * 1e6
 
-    previous = os.environ.pop("GRAPH_CALL_METRICS", None)
-    try:
-        await block()  # warm the pool and the statement-name cache
-        pairs_out: list[tuple[float, float]] = []
-        for _ in range(pairs):
+    async def block_with(metrics_on: bool) -> float:
+        if metrics_on:
             os.environ.pop("GRAPH_CALL_METRICS", None)
-            on = await block()
+        else:
             os.environ["GRAPH_CALL_METRICS"] = "off"
-            pairs_out.append((on, await block()))
+        return await block()
+
+    previous = os.environ.pop("GRAPH_CALL_METRICS", None)
+    # A full collection rescans every object alive since import (about 300k in this process), 150-200 ms on a small runner. It lands
+    # in whichever block crosses the threshold and moves that block by hundreds of microseconds per call, so it is moved out of
+    # the measured heap. The garbage the calls make is still collected inside the blocks.
+    gc.collect()
+    gc.freeze()
+    try:
+        for _ in range(WARM_BLOCKS):  # the pool, the statement-name cache, and a JIT-compiling server warm up before anything is kept
+            await block_with(True)
+            await block_with(False)
+        pairs_out: list[tuple[float, float]] = []
+        for index in range(pairs):
+            # Alternate which side runs first, so a drift of the host or the server within a pair falls on each side equally.
+            if index % 2 == 0:
+                on = await block_with(True)
+                off = await block_with(False)
+            else:
+                off = await block_with(False)
+                on = await block_with(True)
+            pairs_out.append((on, off))
         return pairs_out
     finally:
+        gc.unfreeze()
         os.environ.pop("GRAPH_CALL_METRICS", None)
         if previous is not None:
             os.environ["GRAPH_CALL_METRICS"] = previous

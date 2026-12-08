@@ -1,4 +1,6 @@
 import { editionBoot } from '../src/config';
+import { setSeatGuard } from '../src/libs/edition/seat-guard';
+import { setSignInGate } from '../src/libs/edition/sign-in-gate';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -426,6 +428,9 @@ describe('Application', () => {
 
   afterEach(() => {
     sandbox.restore();
+    // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
+    setSeatGuard();
+    setSignInGate();
   });
 
   // =========================================================================
@@ -1145,6 +1150,7 @@ describe('Application', () => {
           setHeader: sinon.stub(),
           type: sinon.stub().returnsThis(),
           send: sinon.stub(),
+          json: sinon.stub(),
         };
         layer.route.stack[0].handle({ path: reqPath }, res, () => {});
         return res;
@@ -1162,11 +1168,36 @@ describe('Application', () => {
         });
       }
 
-      it('still serves the root shell for other unknown URLs', () => {
-        const res = callFallback('/sign-in');
-        expect(res.statusCode).to.equal(200);
-        expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
-      });
+      for (const reqPath of [
+        '/api',
+        '/api/v1/does-not-exist',
+        '/api/v1/oauth2/token',
+        '/.well-known/nope',
+        '/.well-known/oauth-protected-resource',
+        '/.well-known/missing.json',
+        '/api/v1/missing.json',
+        '/mcp',
+        '/mcp/nope',
+        '/MCP/nope',
+        '/API/v1/does-not-exist',
+      ]) {
+        it(`answers a JSON 404, not the shell, for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(404);
+          expect(res.sendFile.called).to.be.false;
+          expect(res.json.firstCall.args[0]).to.deep.equal({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${reqPath}` },
+          });
+        });
+      }
+
+      for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
+        it(`still serves the root shell for ${reqPath}`, () => {
+          const res = callFallback(reqPath);
+          expect(res.statusCode).to.equal(200);
+          expect(res.sendFile.firstCall.args[0]).to.match(/[\\/]public[\\/]index\.html$/);
+        });
+      }
     });
   });
 

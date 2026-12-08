@@ -477,6 +477,28 @@ class TestWhoIsLinked:
         assert {"fold-z", "file-z"} <= db.readable(EMAIL[ALICE])
         assert written == {"fold-z", "file-z"}, "what alice reads, by its own grant or through its folder, is written again; the private file is not"
 
+    async def test_unlicensed_a_returning_accounts_directly_shared_file_still_gets_its_content(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        add(box_api, db, ALICE)
+        add(box_api, db, "u-zed")
+        box_api.add_file("file-z", "shared.txt", "u-zed")
+        box_api.collaborate("file-z", ALICE)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        db.active_emails.discard(mail("u-zed"))
+        box_api.set_status("u-zed", "inactive")
+        await connector.run_sync()
+        box_api.set_status("u-zed", "active")
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+        batches = len(db.record_batches)
+
+        await connector.run_sync()
+
+        # No collaborator is read, so "nobody in PipesHub reads it" is unknown, not true: written, grants kept.
+        written = {r.external_record_id for batch in db.record_batches[batches:] for r in batch}
+        assert "file-z" in written
+
     @pytest.mark.parametrize("kind", ["incremental", "connector full", "platform full"])
     async def test_a_returning_owner_outside_pipeshub_gets_what_it_shared_with_everyone_back(self, box_api, db, checkpoints, kind) -> None:
         add(box_api, db, ALICE)

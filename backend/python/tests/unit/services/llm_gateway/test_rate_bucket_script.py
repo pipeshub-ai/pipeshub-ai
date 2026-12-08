@@ -19,6 +19,7 @@ from app.services.llm_gateway.rate_bucket_lua import RATE_BUCKET_LUA
 from tests.support.rate_bucket_clock import _random_args, clocked_script, normalise
 from tests.support.rate_bucket_sim import (
     START_US,
+    TARGET,
     SimBucket,
     rate_per_s,
     saturate,
@@ -41,12 +42,15 @@ async def _same_store(redis, state: ops.BucketState) -> None:
     assert stored == state.members
 
 
-@pytest.mark.parametrize("shard", range(20 if os.environ.get("RATE_BUCKET_FULL") == "1" else 6))
+SEQUENCES_PER_TEST = 20  # one test stays a few seconds of CPU, far inside the per-test timeout on a loaded runner
+
+
+@pytest.mark.parametrize("shard", range(100 if os.environ.get("RATE_BUCKET_FULL") == "1" else 30))
 async def test_lua_matches_reference(shard) -> None:
-    """2,000 seeded random sequences (100 per shard; 600 unless RATE_BUCKET_FULL=1) of every op, invalid arguments and clock jumps, each with a
+    """2,000 seeded random sequences (20 per test; 600 unless RATE_BUCKET_FULL=1) of every op, invalid arguments and clock jumps, each with a
     burst segment (200 ADMITs inside 1 s from 8 members, then SETTLEs out of order); replies and stored strings identical."""
     script = clocked_script()
-    for seed in range(shard * 100, shard * 100 + 100):
+    for seed in range(shard * SEQUENCES_PER_TEST, (shard + 1) * SEQUENCES_PER_TEST):
         rng = random.Random(seed)
         redis = fakeredis.FakeAsyncRedis(decode_responses=True)
         state = ops.BucketState()
@@ -512,6 +516,60 @@ def test_negative_callers_limit() -> None:
         )
     )
     assert "over_limit_60s" in check_lowest_wins(m.step)
+
+
+def check_refund_at_reserved_rate(step_fn) -> list[str]:
+    bad: list[str] = []
+    unit_600, unit_60 = 60e6 / (600 * TARGET), 60e6 / (60 * TARGET)
+    # a reserves 10 tokens at 600 TPM; b then records 60 TPM and reserves 1 token behind it; a cancels
+    b = SimBucket(tpm=600, member="a", step_fn=step_fn)
+    t0 = b.now
+    assert b.call("ADMIT", cost_t=10).code == ops.OK
+    assert b.call("ADMIT", member="b", tpm=60, cost_t=1).code == ops.OK
+    held = float(b.state.fields["tt"])
+    b.call("SETTLE", cost_t=-10, ok=0)
+    if float(b.state.fields["tt"]) < held - 10 * unit_600 - 1:
+        bad.append("refund_erases_others_reservation")
+    if abs(float(b.state.fields["tt"]) - (t0 + 10 * unit_600 + unit_60 - 10 * unit_600)) > 2:
+        bad.append("refund_not_the_charged_time")
+    # one limit for everyone: a refund still returns its whole charge
+    b = SimBucket(tpm=600, step_fn=step_fn)
+    tt0 = b.now
+    b.call("ADMIT", cost_t=5)
+    b.call("ADMIT", cost_t=5)
+    b.call("SETTLE", cost_t=-5, ok=0)
+    if abs(float(b.state.fields["tt"]) - (tt0 + 5 * unit_600)) > 2:
+        bad.append("agreed_rate_refund_changed")
+    # a settler with no limit of its own on a dimension gives nothing back there
+    b = SimBucket(member="b", tpm=60, step_fn=step_fn)
+    b.call("ADMIT", cost_t=1)
+    held = float(b.state.fields["tt"])
+    b.call("SETTLE", member="c", tpm=0, cost_t=-1, ok=0)
+    if float(b.state.fields["tt"]) != held:
+        bad.append("unlimited_settler_refunds")
+    # a usage correction upward is charged at the enforced (lowest) rate
+    b = SimBucket(tpm=600, member="a", step_fn=step_fn)
+    b.call("ADMIT", member="b", tpm=60, cost_t=0)
+    before = float(b.state.fields["tt"])
+    b.call("SETTLE", cost_t=2, ok=1)
+    if abs(float(b.state.fields["tt"]) - (before + 2 * unit_60)) > 2:
+        bad.append("correction_not_at_lowest_rate")
+    return bad
+
+
+def test_refund_returns_no_more_than_its_charge() -> None:
+    """a refund is converted at no more than the settler's own limit, so a lower limit recorded after the reservation cannot
+    turn it into time other callers reserved; at one agreed limit a refund returns its whole charge; a correction upward is
+    charged at the lowest limit."""
+    assert check_refund_at_reserved_rate(ops.step) == []
+
+
+def test_negative_refund_at_current_rate() -> None:
+    """converting a refund at the lowest limit now (the old rule) hands back ten times the charge."""
+    m = mutant(("            c.tat[d] = max(now, c.tat[d] + delta * _settle_unit(c, d, delta))\n",
+                "            c.tat[d] = max(now, c.tat[d] + delta * c.unit[d])\n"))
+    bad = check_refund_at_reserved_rate(m.step)
+    assert "refund_erases_others_reservation" in bad and "unlimited_settler_refunds" in bad
 
 
 # --- over 60 s of the limit ----------------------------------------------------------------------------------------
