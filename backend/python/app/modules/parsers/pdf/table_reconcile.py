@@ -33,6 +33,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pdfplumber.utils import curve_to_edges, line_to_edge
+
 from app.modules.parsers.pdf import opencv_layout_analyzer as ola
 from app.modules.parsers.pdf.table_rows import band_lines
 from app.utils.error_class import log_failure
@@ -157,20 +159,21 @@ def _merge(segs: list[list[float]]) -> list[list[float]]:
 
 def page_rules(page: Page) -> tuple[list[Rule], list[Rule]]:
     """Horizontal rules ``[y, x0, x1]`` and vertical rules ``[x, y0, y1]`` the page draws, merged. pdfplumber gives every
-    rectangle four edges; a rectangle that is only filled draws a rule only when it is a thin bar (``_fill_rules``),
-    never the outline of a background fill."""
+    rectangle four edges and every other path one edge per side; a rectangle or path that is only filled draws a rule
+    only when it is a thin bar (``_fill_rules``), never the outline of a background fill. A filled outline with an
+    extra vertex on a side is a curve to pdfplumber, not a rect, so curves are judged by the same paint test."""
     hs: list[list[float]] = []
     vs: list[list[float]] = []
-    for e in page.edges:
-        if e.get("object_type") == "rect_edge":
-            continue
+    edges = [line_to_edge(ln) for ln in page.lines]
+    edges += [e for c in page.curves if c.get("stroke") for e in curve_to_edges(c)]
+    for e in edges:
         x0, x1, t, b = float(e["x0"]), float(e["x1"]), float(e["top"]), float(e["bottom"])
         if e.get("orientation") == "h" and x1 - x0 >= RULE_MIN_LEN:
             hs.append([(t + b) / 2, x0, x1])
         elif e.get("orientation") == "v" and b - t >= RULE_MIN_LEN:
             vs.append([(x0 + x1) / 2, t, b])
-    for r in page.rects:
-        if r.get("stroke"):
+    for r in [*page.rects, *(c for c in page.curves if not c.get("stroke"))]:
+        if r["object_type"] == "rect" and r.get("stroke"):
             x0, x1, t, b = float(r["x0"]), float(r["x1"]), float(r["top"]), float(r["bottom"])
             rh, rv = [(t, x0, x1), (b, x0, x1)], [(x0, t, b), (x1, t, b)]
         else:
@@ -181,8 +184,8 @@ def page_rules(page: Page) -> tuple[list[Rule], list[Rule]]:
 
 
 def _fill_rules(r: dict[str, Any]) -> tuple[list[Rule], list[Rule]]:
-    """The rule a filled, unstroked rectangle draws: one when it is a bar at most ``SNAP`` thick (a header rule is often
-    drawn that way), none when it is a background fill."""
+    """The rule a filled, unstroked rectangle or path draws: one when it is a bar at most ``SNAP`` thick (a header
+    rule is often drawn that way), none when it is a background fill."""
     x0, x1, t, b = float(r["x0"]), float(r["x1"]), float(r["top"]), float(r["bottom"])
     if b - t <= SNAP and x1 - x0 > SNAP:
         return [((t + b) / 2, x0, x1)], []

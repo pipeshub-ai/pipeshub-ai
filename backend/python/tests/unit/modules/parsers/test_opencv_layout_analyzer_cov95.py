@@ -1319,6 +1319,23 @@ class TestTablesSurviveTextBlocks:
         tables = _detect_aligned_tables(page, 612, 792, words, existing=[], gutter_x=gutter)
         assert tables and all(t.bbox[2] < gutter for t in tables)  # the list alone; the prose beside it stays prose
 
+    def test_two_tables_one_above_the_other_across_the_gutter_stay_two_tables(self) -> None:
+        """A left-column table whose rows end where a right-column table's rows start: the whole-page search joins
+        the six lines, and each side holds three of them, but no line holds cells on both sides."""
+        def draw(c: "Canvas") -> None:
+            c.setFont("Helvetica", 9)
+            for i in range(3):
+                for k, x in enumerate((60, 120, 180)):
+                    c.drawString(x, 700 - 14 * i, f"L{i}c{k}")
+            for i in range(3):
+                for k, x in enumerate((320, 390, 460)):
+                    c.drawString(x, 658 - 14 * i, f"R{i}c{k}")
+
+        page = _make_pdf_page(draw)
+        tables = _detect_aligned_tables(page, 612, 792, _flow_words(page), existing=[], gutter_x=300.0)
+        assert sorted(t.table_grid[0][0] for t in tables) == ["L0c0", "R0c0"]
+        assert all(t.bbox[2] < 300 or t.bbox[0] > 300 for t in tables)
+
     def test_unruled_aligned_table_is_found_and_prose_is_not(self) -> None:
         def draw(c: "Canvas") -> None:
             c.drawString(72, 740, "The results of the survey are summarised in the table below for each region.")
