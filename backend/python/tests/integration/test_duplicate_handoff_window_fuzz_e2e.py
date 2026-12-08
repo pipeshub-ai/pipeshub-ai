@@ -88,12 +88,20 @@ def _rig(world: e2e._World):  # noqa: F811, ANN202
     return g, states, io, clock, handler, sweep
 
 
-async def _due_pass(g, sweep, clock: list[int], org_id: str) -> None:
+async def _due_pass(g, sweep, clock: list[int], org_id: str, working: tuple[str, ...] = ()) -> None:
     """The next sweep pass that finds due every copy the last one deferred: at least a grace period later, and no earlier than their due times
-    (a copy that could not be settled waits as long as it has owed, at most ``OWED_RETRY_CAP_MS``)."""
+    (a copy that could not be settled waits as long as it has owed, at most ``OWED_RETRY_CAP_MS``).
+
+    ``working`` are the twins whose classification is running: a running classification keeps stamping ``lastExtractionTimestamp``, so each is
+    stamped at the new time. Left at its first stamp, the simulated clock would age it past stale recovery's window and the sweep would rightly
+    treat it as abandoned (nothing to wait for), which is not the schedule these tests drive."""
     horizon = clock[0] + OWED_RETRY_CAP_MS + DUPLICATE_RECONCILE_GRACE_MS
     dues = [row[due] for stage, (_marker, due) in OWED_FIELDS.items() for row in await g.owed_copies_due(org_id, stage, horizon, None, 1000)]
     clock[0] = max(clock[0] + DUPLICATE_RECONCILE_GRACE_MS + 1, max(dues, default=0))
+    for twin_id in working:
+        twin = await g.get_document(twin_id, RECORDS)
+        if twin is not None and twin.get("extractionStatus") == "IN_PROGRESS":
+            assert await g.update_node(twin_id, RECORDS, {"lastExtractionTimestamp": clock[0]})
     _ = await sweep.run_org(org_id)
 
 
@@ -112,6 +120,7 @@ async def test_random_handoff_schedules_end_with_the_twins_classification(world:
     if inline:
         processor.settle_owed_copy = sweep.settle_copy
     attached = [f for n, f in world.files.items() if n.startswith("attached")]
+    twins = tuple(f.twin_id for f in attached)
     pending_states = [("QUEUED", None), ("IN_PROGRESS", None), ("PAUSED", None), ("NOT_STARTED", True)]
     plan = {}
     seen: dict[str, set] = {}
@@ -132,7 +141,7 @@ async def test_random_handoff_schedules_end_with_the_twins_classification(world:
             assert (await processor._check_duplicate_by_md5(f.content, dict(doc))).skip_indexing is True
         await _observe(g, attached, seen)
         for _ in range(rng.randint(0, 3)):
-            await _due_pass(g, sweep, clock, world.org_id)
+            await _due_pass(g, sweep, clock, world.org_id, twins)
             await _observe(g, attached, seen)
         lost = 0
         for f in order:
@@ -153,10 +162,10 @@ async def test_random_handoff_schedules_end_with_the_twins_classification(world:
                     await handler.handle(FollowerJob(org_id=world.org_id, virtual_record_id=f.vrid, rev=f.rev, stage=stage,
                                                      row=True, attempt=1))
             if rng.random() < 0.3:
-                await _due_pass(g, sweep, clock, world.org_id)
+                await _due_pass(g, sweep, clock, world.org_id, twins)
                 await _observe(g, attached, seen)
         for _ in range(3):
-            await _due_pass(g, sweep, clock, world.org_id)
+            await _due_pass(g, sweep, clock, world.org_id, twins)
             await _observe(g, attached, seen)
 
     wrong = []
