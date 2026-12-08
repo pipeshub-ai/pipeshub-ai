@@ -148,8 +148,10 @@ def test_a_group_label_over_two_columns_stays_whole_in_its_first_column(monkeypa
         assert len(ts) == 1
         g = ts[0].table_grid
         assert [len(r) for r in g] == [4] * len(g)
-        head = " ".join(g[0]) if len(g) == 4 else " ".join(g[0] + g[1])
-        assert "Group label over the two" in head
+        header = g[:-3]  # the label wraps onto one or two header rows above the three body rows
+        assert 1 <= len(header) <= 2
+        assert "Group label over the two" in " ".join(r[1] or "" for r in header), header
+        assert not any("Group" in (r[2] or "") or "label" in (r[2] or "") for r in header), header
     finally:
         pdf.close()
 
