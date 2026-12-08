@@ -135,6 +135,7 @@ from app.sources.client.http.exception.exception import VectorDBEmptyError
 from app.utils.aimodels import (
     embedding_config_hash,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.chat_helpers import (
     GRAPH_BATCH_CHUNK_SIZE,
@@ -818,8 +819,9 @@ class RetrievalService:
                     provider = selected_config["provider"]
                     self.logger.info(f"Using embedding provider: {provider}")
                     dense_embeddings = await build_embeddings(self.config_service, selected_config)
+                    selected_configuration = selected_config.get("configuration") or {}
                     is_local = is_local_cpu_embedding_provider(
-                        provider, (selected_config.get("configuration") or {}).get("endpoint")
+                        provider, selected_configuration.get("endpoint"), rate_limit_of(selected_configuration)
                     )
 
                 self._cached_dense_embeddings = dense_embeddings

@@ -168,6 +168,7 @@ from app.utils.aimodels import (
     _ambient_cloud_credentials_allowed,
     embedding_config_hash,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.embedding_gate import GateFailFast
 from app.utils.embedding_retry import (
@@ -1680,6 +1681,7 @@ class VectorStore(Transformer):
         self._embedding_model_lock = asyncio.Lock()
         self.api_key = None
         self.embedding_endpoint = None
+        self.embedding_rate_limit: Any = None  # the configured limits of the active client, kept with it (None: no limit)
         self.model_name = None
         self.embedding_provider = None
         self.embedding_size: int | None = None
@@ -2874,7 +2876,7 @@ class VectorStore(Transformer):
 
         try:
             if isinstance(dense_embeddings, EmbeddingServerEmbeddings) or is_local_cpu_embedding_provider(
-                provider, (configuration or {}).get("endpoint")
+                provider, (configuration or {}).get("endpoint"), rate_limit_of(configuration or {})
             ):
                 # The local embedding server is not paid and keeps its own client retry: it does not pass the gateway.
                 embedding_size = len(await dense_embeddings.aembed_query("test"))
@@ -2910,6 +2912,7 @@ class VectorStore(Transformer):
         self.embedding_endpoint = (
             configuration.get("endpoint") if configuration else None
         )
+        self.embedding_rate_limit = rate_limit_of(configuration) if configuration else None
         self.model_name = model_name
         self.region_name = (
             configuration.get("region") if configuration else None
@@ -3176,7 +3179,7 @@ class VectorStore(Transformer):
 
     def _is_local_cpu_embedding(self) -> bool:
         return is_local_cpu_embedding_provider(
-            self.embedding_provider, self.embedding_endpoint
+            self.embedding_provider, self.embedding_endpoint, self.embedding_rate_limit
         )
 
     def _batches_by_tokens(self) -> bool:
