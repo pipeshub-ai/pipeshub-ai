@@ -2864,11 +2864,17 @@ def _table_on_both_sides(block: list[dict[str, Any]], gutter_x: float) -> bool:
             lines[-1].append(w)
         else:
             lines.append([w])
-    for on_side in (lambda c: c < gutter_x, lambda c: c >= gutter_x):
-        pieces = [[w for w in ln if on_side((float(w["x0"]) + float(w["x1"])) / 2)] for ln in lines]
-        pieces = [p for p in pieces if p]
-        if len(pieces) < max(_ALIGNED_MIN_LINES, _ALIGNED_MIN_SPLIT_SHARE * len(lines)):
-            return False
+    halves = [
+        ([w for w in ln if (float(w["x0"]) + float(w["x1"])) / 2 < gutter_x],
+         [w for w in ln if (float(w["x0"]) + float(w["x1"])) / 2 >= gutter_x])
+        for ln in lines
+    ]
+    # Counted per line, not per side: a table that ends in one column where another starts in the other column gives
+    # each side its share of the lines, but no line crosses the gutter.
+    if sum(1 for a, b in halves if a and b) < max(_ALIGNED_MIN_LINES, _ALIGNED_MIN_SPLIT_SHARE * len(lines)):
+        return False
+    for side in (0, 1):
+        pieces = [h[side] for h in halves if h[side]]
         sizes = sorted(len(s) for p in pieces for s in _line_segments(p))
         if sizes[len(sizes) // 2] > _ALIGNED_MAX_SEG_WORDS:
             return False
