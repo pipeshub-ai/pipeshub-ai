@@ -172,7 +172,7 @@ async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: 
     account gives nothing)."""
     layer.variant = variant
     scenarios = [s for s in load_all() if s.final_world().links]
-    generated = gen.linked_cover()
+    generated = gen.linked_cover(proptest=25)      # every proptest world: cheap, and random shapes the traits do not measure
     assert scenarios and generated
     await layer.preload([*(s.final_world() for s in scenarios), *(w for _, w in generated)])
     runner = ConformanceRunner(layer)

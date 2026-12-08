@@ -51,7 +51,7 @@ async def test_linked_source_accounts_equal_the_oracle(account_layers, withdrawn
     still answer as the oracle does (the account's grants and badges reach the user inside the link's connector only, and nothing else; a
     withdrawn account gives nothing)."""
     scenarios = [s for s in load_all() if s.final_world().links]
-    generated = gen.linked_cover()
+    generated = gen.linked_cover(proptest=25)      # every proptest world: cheap, and random shapes the traits do not measure
     assert scenarios and generated
     for layer in withdrawn_layers if withdrawn else account_layers:
         runner = ConformanceRunner(layer)

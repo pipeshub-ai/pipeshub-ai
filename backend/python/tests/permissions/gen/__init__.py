@@ -73,9 +73,11 @@ def _link_traits(world: World) -> set[tuple[str, object]]:
     return out
 
 
-def linked_cover() -> list[tuple[str, World]]:
+def linked_cover(proptest: int = 0) -> list[tuple[str, World]]:
     """The fewest generated worlds (first seed, as ``linked``) that together hold every link trait the linked worlds of every generator hold,
-    with at least one world of each generator: the database suites check these instead of ``linked(n)``, whose worlds repeat the same traits."""
+    with at least one world of each generator: the database suites check these instead of ``linked(n)``, whose worlds repeat the same traits.
+    With ``proptest``, also the first that many linked proptest worlds (about 25 nodes each, so cheap): their random shapes are coverage the
+    traits do not measure."""
     pool = [(f"{kind}-{seed}-{i}", w) for seed in seeds()[:1] for kind in sorted(GENERATORS)
             for i, w in enumerate(generate(kind, seed, world_count())) if w.links]
     traits = [_link_traits(w) for _, w in pool]
@@ -86,4 +88,5 @@ def linked_cover() -> list[tuple[str, World]]:
         best = max((i for i in range(len(pool)) if i not in picked), key=lambda i: (len(traits[i] & need), -i))
         picked.append(best)
         need -= traits[best]
-    return [pool[i] for i in sorted(picked)]
+    extra = [i for i, (name, _) in enumerate(pool) if name.startswith("proptest-")][:proptest]
+    return [pool[i] for i in sorted({*picked, *extra})]

@@ -162,3 +162,13 @@ def test_the_linked_cover_holds_every_link_trait_and_every_generator_in_fewer_wo
     assert set().union(*(gen._link_traits(w) for _, w in cover)) == set().union(*(gen._link_traits(w) for _, w in every))
     assert {name.split("-")[0] for name, _ in cover} == set(gen.GENERATORS)
     assert set(cover) <= set(every) and len(cover) < len(every)
+
+
+def test_the_linked_cover_with_proptest_adds_those_proptest_worlds_once() -> None:
+    from . import gen
+
+    cover, wide = gen.linked_cover(), gen.linked_cover(proptest=25)
+    proptest = [name for name, _ in gen.linked(25) if name.startswith("proptest-")]
+    assert set(cover) <= set(wide) and len({name for name, _ in wide}) == len(wide)
+    assert set(proptest) <= {name for name, _ in wide}
+    assert {name for name, _ in wide if name.startswith("adversarial-")} == {name for name, _ in cover if name.startswith("adversarial-")}
