@@ -19,9 +19,12 @@ Only the standard library is imported at module level: the embedding server impo
 
 from __future__ import annotations
 
+import json
 import os
+import posixpath
 import sys
 import threading
+from pathlib import Path
 from typing import Final
 
 from app.ai_mode.contract import InvalidAiModeEnv
@@ -38,15 +41,34 @@ _RERANKER: Final = "cross-encoder/ettin-reranker-32m-v1"  # app.modules.reranker
 _RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
 _RERANKER_INT8: Final = ("openvino/openvino_model_qint8_quantized.xml", "openvino/openvino_model_qint8_quantized.bin")
 PINNED_REVISIONS: Final = {PRIVATE_MODE_EMBEDDING_MODEL: PRIVATE_MODE_EMBEDDING_REVISION, _RERANKER: _RERANKER_REVISION}
-# The repositories Docling's PDF pipeline (layout, TableFormer) loads, at the revision Docling asks for.
-DOCLING_REPOS: Final = ("docling-project/docling-layout-heron", "docling-project/docling-models")
+# The repositories Docling's PDF pipeline (layout, TableFormer in either mode) loads: the revision Docling asks for and
+# the files it reads there (a test keeps them equal to the installed Docling's).
+_TABLEFORMER: Final = tuple(
+    f"model_artifacts/tableformer/{mode}/{name}"
+    for mode in ("accurate", "fast") for name in ("tm_config.json", f"tableformer_{mode}.safetensors")
+)
+DOCLING_FILES: Final = {
+    "docling-project/docling-layout-heron": ("main", ("config.json", "model.safetensors", "preprocessor_config.json")),
+    "docling-project/docling-models": ("v2.3.0", ("config.json", *_TABLEFORMER)),
+}
+DOCLING_REPOS: Final = tuple(DOCLING_FILES)
 # Same as embedding_main.MODEL_DOWNLOAD_IGNORE_PATTERNS (a test keeps them equal): runtimes sentence-transformers
 # never loads, plus the model card's images.
 IGNORE_PATTERNS: Final = [
     "*.onnx", "*.msgpack", "*.h5", "*.tflite", "*.ot", "onnx/**", "openvino/**", "coreml/**",
 ]
-# Files whose presence means a sentence-transformers snapshot can load with no network.
+# Files every sentence-transformers snapshot needs; ``modules.json`` then names the modules whose files are checked too.
 _REQUIRED: Final = ("config.json", "modules.json", "tokenizer_config.json")
+# One of each group. An interrupted download leaves the files it finished, so the weights and tokenizer are looked for.
+_WEIGHTS: Final = ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json", "pytorch_model.bin.index.json")
+_TOKENIZER: Final = ("tokenizer.json", "tokenizer.model", "sentencepiece.bpe.model", "spiece.model", "vocab.txt", "vocab.json")
+# What a module type (the class name in ``modules.json``) loads from its folder; Normalize and other types load nothing.
+_MODULE_FILES: Final = {
+    "Transformer": (("config.json",), _WEIGHTS, _TOKENIZER),
+    "Pooling": (("config.json",),),
+    "Dense": (("config.json",), _WEIGHTS),
+    "LayerNorm": (("config.json",), _WEIGHTS),
+}
 # A store that answers does so in milliseconds; one not started yet is given up on quickly.
 SETTINGS_READ_TIMEOUT_S: Final = 3.0
 
@@ -147,24 +169,46 @@ def _extra(embedding_model: str | None) -> tuple[str, ...]:
     return (embedding_model,) if embedding_model and embedding_model not in PINNED_REVISIONS else ()
 
 
+def _cached(repo: str, revision: str | None, name: str) -> str | None:
+    from huggingface_hub import try_to_load_from_cache
+
+    path = try_to_load_from_cache(repo, name, revision=revision)
+    return path if isinstance(path, str) else None
+
+
+def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
+    """Whether the snapshot holds what sentence-transformers loads: each module's config, weights (every shard of a
+    sharded checkpoint) and tokenizer, plus ``extra``."""
+    if not all(_cached(repo, revision, f) for f in _REQUIRED + extra):
+        return False
+    try:
+        for module in json.loads(Path(_cached(repo, revision, "modules.json") or "").read_text()):
+            folder = module.get("path") or ""
+            for group in _MODULE_FILES.get(str(module.get("type") or "").rsplit(".", 1)[-1], ()):
+                found = next((p for f in group if (p := _cached(repo, revision, posixpath.join(folder, f)))), None)
+                if found is None:
+                    return False
+                if found.endswith(".index.json"):
+                    shards = set(json.loads(Path(found).read_text())["weight_map"].values())
+                    if not all(_cached(repo, revision, posixpath.join(folder, s)) for s in shards):
+                        return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False  # an unreadable or malformed modules.json or index: the model would not load either
+    return True
+
+
 def missing(embedding_model: str | None = None) -> list[str]:
     """The Private-mode models the cache cannot serve offline, and ``embedding_model`` when it is not a pinned one
     (at the revision a plain fetch stores). Reads the disk only."""
-    from huggingface_hub import try_to_load_from_cache
-
-    from app.modules.parsers.pdf.docling_models import cached_docling_models
-
-    gaps = []
-    for repo, revision in PINNED_REVISIONS.items():
-        files = _REQUIRED + (_RERANKER_INT8 if repo == _RERANKER else ())
-        if not all(isinstance(try_to_load_from_cache(repo, f, revision=revision), str) for f in files):
-            gaps.append(repo)
+    gaps = [
+        repo for repo, revision in PINNED_REVISIONS.items()
+        if not _loadable(repo, revision, _RERANKER_INT8 if repo == _RERANKER else ())
+    ]
+    gaps.extend(repo for repo in _extra(embedding_model) if not _loadable(repo, None))
     gaps.extend(
-        repo for repo in _extra(embedding_model)
-        if not all(isinstance(try_to_load_from_cache(repo, f), str) for f in _REQUIRED)
+        repo for repo, (revision, files) in DOCLING_FILES.items()
+        if not all(_cached(repo, revision, f) for f in files)
     )
-    cached = set(cached_docling_models())
-    gaps.extend(repo for repo in DOCLING_REPOS if repo not in cached)
     return gaps
 
 
