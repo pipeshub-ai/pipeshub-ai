@@ -6735,6 +6735,7 @@
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
       "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Kostenlose 14-Tage-Testversion",
         "trialDescription": "Testen Sie alle Funktionen, einschließlich der Berechtigungssynchronisierung, für bis zu 100 Benutzer. Keine Karte nötig. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen.",
@@ -6870,6 +6871,7 @@
     "identityLoadError": "Dienstkonten konnten nicht geladen werden.",
     "identityRetry": "Erneut versuchen",
     "identityNone": "Noch keine Dienstkonten. Erstellen Sie eines unter Arbeitsbereich → Dienstkonten.",
+    "identityAdminOnly": "Nur eine Administratorin oder ein Administrator kann die Identität ändern, mit der dieser Agent sucht. Bitten Sie jemanden darum.",
     "nameRequired": "Name ist erforderlich",
     "saveAsServiceAgentFirst": "Speichern Sie den Agenten zuerst als Service-Agent, dann konfigurieren Sie die Toolset-Anmeldedaten.",
     "hidePalette": "Palette ausblenden",

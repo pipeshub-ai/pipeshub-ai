@@ -74,6 +74,17 @@ spec:
             # saturation metrics is per process, so more workers would admit that many each.
             - name: PARSING_UVICORN_WORKERS
               value: "1"
+            {{- $drainSet := false }}
+            {{- range .Values.parsing.extraEnv }}
+            {{- if eq .name "PARSING_DRAIN_ANSWER_SECONDS" }}{{ $drainSet = true }}{{ end }}
+            {{- end }}
+            {{- if not $drainSet }}
+            # A parse still running this long after the pod is told to stop is answered "stopping, send it again"
+            # instead of being cut when the kubelet kills the pod: the grace period less 20 s, never under 5 s.
+            # An extraEnv entry of the same name replaces this one.
+            - name: PARSING_DRAIN_ANSWER_SECONDS
+              value: {{ max 5 (sub (int .Values.parsing.terminationGracePeriodSeconds) 20) | quote }}
+            {{- end }}
             {{- range .Values.parsing.extraEnv }}
             {{- if ne .name "PARSING_UVICORN_WORKERS" }}
             {{- list . | toYaml | nindent 12 }}
