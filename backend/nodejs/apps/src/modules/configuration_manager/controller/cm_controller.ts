@@ -4391,12 +4391,10 @@ export const updateAIModelProvider =
           return;
         }
         if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
-          res.status(409).json({
-            status: 'error',
-            message:
-              'The embedding model changed while this was being saved. Reload it and try again.',
-          });
-          return;
+          // Through the error middleware, so the refusal is logged once with the request's fields.
+          throw new ConflictError(
+            'The embedding model changed while this was being saved. Reload it and try again.',
+          );
         }
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({
