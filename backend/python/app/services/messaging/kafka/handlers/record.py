@@ -54,7 +54,7 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES, EntityType
-from app.models.record_convert import convert_record_dict_to_record
+from app.models.record_convert import convert_record_dict_to_record, stamp_parse_outcome
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import (
@@ -2172,6 +2172,8 @@ class RecordEventHandler(BaseEventService):
                 record_obj.semantic_metadata = SemanticMetadata.model_validate(
                     raw_semantic
                 )
+            # The stored blocks were read the way the blob record says; the graph document may still carry an older parse's flag.
+            stamp_parse_outcome(record_obj, whole_document_ocr=blob.get("is_vlm_ocr_processed") is True)
             ctx = TransformContext(
                 record=record_obj,
                 settings={"skip_blob": True},

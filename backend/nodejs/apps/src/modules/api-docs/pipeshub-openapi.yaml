@@ -11070,6 +11070,7 @@ components:
             isVLMOcrProcessed:
               type: boolean
               nullable: true
+              description: True when OCR read the whole document the last time it was indexed (a scanned file). False for a document read from its text layer, including one with a few pages read by OCR, and after a re-index that read the text layer. Null before the record was first indexed.
             mimeType:
               type: string
               nullable: true
@@ -17877,6 +17878,7 @@ components:
         isVLMOcrProcessed:
           type: boolean
           nullable: true
+          description: True when OCR read the whole document the last time it was indexed (a scanned file). False for a document read from its text layer, including one with a few pages read by OCR, and after a re-index that read the text layer. Null before the record was first indexed.
         deletedByUserId:
           type: string
           nullable: true

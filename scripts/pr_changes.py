@@ -104,6 +104,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
         f"{COMPOSE}/docker-compose.yml",
         f"{COMPOSE}/env.template",
+        # test_compose_parsing_overlay.py reads the parsing overlay.
+        f"{COMPOSE}/docker-compose.parsing.yml",
         f"{COMPOSE}/tests/capacity_blank_env_test.sh",
         "deployment/helm/pipeshub-ai/templates/deployment.yaml",
         "deployment/helm/pipeshub-ai/values.yaml",
@@ -335,9 +337,19 @@ CONNECTOR_SHARDS = {
 }
 # The shards a pull request can run, in the workflow's order. Each one waits for
 # an approval and then takes about three hours, so these rules save the most.
-IT_SHARDS = (*CONNECTOR_SHARDS, "core", "demo")
+IT_SHARDS = (*CONNECTOR_SHARDS, "core", "demo", "parsing_page_ocr")
 _SHARD_OF = {marker: shard for shard, markers in CONNECTOR_SHARDS.items() for marker in markers}
 _SHARD_OF["demo"] = "demo"
+_SHARD_OF["parsing_page_ocr"] = "parsing_page_ocr"
+
+# What only the page OCR shard (and, for the parsers folder, core) runs: the fake model provider the shard points the
+# app at, and the journeys and PDFs that use it. The fake provider lives under perf/, so this comes before IT_NO_STACK.
+IT_PAGE_OCR = (
+    "integration-tests/perf/fake_ai/**",
+    "integration-tests/parsers/test_parsing_service_page_ocr.py",
+    "integration-tests/parsers/fixtures/*.pdf",
+    "deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml",
+)
 
 # Changes no shard builds, starts or collects. integration-tests/unit runs in the
 # helper job (and first in every shard); sdk_tests and perf have workflows of
@@ -538,6 +550,8 @@ def _integration_shards_for(path: str) -> set[str]:
         return set()
     if matches(path, IT_DEMO):
         return {"demo"}
+    if matches(path, IT_PAGE_OCR):
+        return {"parsing_page_ocr"}
     if matches(path, IT_NO_STACK) or (path.startswith(".github/workflows/") and path != IT_WORKFLOW):
         return set()
     if code := _CONNECTOR_CODE.match(path):

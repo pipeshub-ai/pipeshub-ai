@@ -16,14 +16,17 @@ import pdfplumber
 from app.exceptions.indexing_exceptions import MultimodalModelNotConfiguredError
 from app.models.blocks import Block, BlockType
 from app.modules.parsers.encryption import raise_if_pdf_needs_password
+from app.modules.parsers.parse_pool import ParseAbandonedError
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.services.docling.client import (
     MAX_PAGES_ENV,
+    DoclingNotServing,
     DoclingUnavailableError,
     docling_max_pages,
     docling_takes,
 )
+from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -260,6 +263,12 @@ class SmartPDFParser:
                     raise
                 # Docling may read what PdfPlumber could not: retry once it serves again, not a verdict on the file.
                 raise exc  # noqa: B904 - keeps its ServiceCallError cause
+            except (ParseAdmissionTimeout, ParseAbandonedError):
+                # The local parser had no pool slot, so nothing here is a verdict on the file: the record waits for
+                # Docling, uncounted, whichever way Docling was unavailable.
+                if isinstance(exc, DoclingNotServing):
+                    raise exc  # noqa: B904 - keeps its ServiceCallError cause
+                raise DoclingNotServing(str(exc), status_code=exc.status_code) from exc
         except ParseError as exc:
             if self._large is None or primary is self._large or exc.code in _NOT_RETRIED:
                 return await self._ocr_after(exc, content, record_name, config, ocr_fallback=ocr_fallback)

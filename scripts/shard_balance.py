@@ -39,7 +39,7 @@ HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake"})
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
 # runs on the nightly only. Core must leave them out, or they run twice.
-SOLO_SHARDS = ("demo", "ai_agents")
+SOLO_SHARDS = ("demo", "parsing_page_ocr", "ai_agents")
 
 _SHARD_LINE = re.compile(r'^\s*CONN_SHARD_(\d+):\s*"([^"]*)"\s*$', re.MULTILINE)
 _CORE_MARKER_LINE = re.compile(
@@ -161,7 +161,7 @@ def _always_excludes(expression: str, name: str) -> bool:
         return False
     others = sorted(_marker_names(tree) - {name})
     # A core line names a handful of markers. Past this, fail closed.
-    if len(others) > 12:
+    if len(others) > 14:
         return False
     for mask in range(1 << len(others)):
         env = {var: bool(mask & (1 << index)) for index, var in enumerate(others)}
