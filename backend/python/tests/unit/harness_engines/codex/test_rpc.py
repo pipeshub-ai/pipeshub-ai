@@ -140,6 +140,7 @@ async def test_closing_while_a_turn_reads_ends_the_reader() -> None:
     await asyncio.sleep(0)
     await rpc.close()
     assert isinstance(await asyncio.wait_for(reader, 5), StreamEnd)
+    assert rpc.incoming.empty()
 
 
 async def test_rp4_when_stdout_ends_pending_requests_fail_and_the_reader_sees_the_end() -> None:
@@ -158,3 +159,4 @@ async def test_rp4_when_stdout_ends_pending_requests_fail_and_the_reader_sees_th
     await asyncio.sleep(0)
     assert rpc.stderr_tail.endswith(b"diagnostics\n")
     await rpc.close()
+    assert rpc.incoming.empty(), "closing after the process ended queues no second end"
