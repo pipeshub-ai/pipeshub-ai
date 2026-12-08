@@ -1108,7 +1108,7 @@ async def test_run_sync_raises_the_platforms_incomplete_error_when_a_repo_failed
         c.run_state = SyncRunState()
         c.logger = MagicMock()
         c.record_sync_point = MagicMock()
-        c.data_entities_processor = MagicMock()
+        c.data_entities_processor = MagicMock(withdraw_team_app_edge=AsyncMock())
         c.repos = MagicMock()
         c.repos.timestamps.cancel = AsyncMock()
         c.runtime = MagicMock()
