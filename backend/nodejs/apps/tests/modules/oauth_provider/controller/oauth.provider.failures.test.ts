@@ -437,6 +437,7 @@ describe('OAuthProviderController failures', function () {
   describe('POST /introspect', () => {
     // RFC 7662 2.3: an answer we could not compute is an error, never active:false (which tells the caller to drop the token).
     it('answers our failure 503 temporarily_unavailable, without our text, and logs it once', async () => {
+      app.getAppByClientId.resolves({ isConfidential: true })
       app.verifyClientCredentials.resolves({})
       token.introspectToken.rejects(new Error(STORE_DOWN))
       const c = controller()
@@ -460,6 +461,7 @@ describe('OAuthProviderController failures', function () {
       new BadRequestError('token issued to another client'),
     ]) {
       it(`answers a thrown ${error.constructor.name} active:false and logs nothing above DEBUG`, async () => {
+        app.getAppByClientId.resolves({ isConfidential: true })
         app.verifyClientCredentials.resolves({})
         token.introspectToken.rejects(error)
         const c = controller()

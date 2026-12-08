@@ -113,7 +113,8 @@ class SlotLease:
         ``TimeoutError`` when none frees in time."""
         ttl = self._ttl_s if ttl_s is None else ttl_s
         started = self._now()
-        self._reclaim_expired(started)
+        # A slot taken back here goes to the queue first: a later waiter may have no expiry left to wake it.
+        self._grant_waiters(started)
         if not self._waiters:
             index = self._free_slot_for(conversation)
             if index is not None:
@@ -160,7 +161,7 @@ class SlotLease:
         """Slot ``index`` if it is free and nobody waits for a slot (warming a slot never delays a call). With
         ``unused_only``, also only if no conversation has used it, so a warm-up never replaces one's history."""
         now = self._now()
-        self._reclaim_expired(now)
+        self._grant_waiters(now)
         if self._waiters or index >= self.total_slots or self._slots[index].holder is not None:
             return None
         if self.held() >= self.total_slots:
@@ -176,6 +177,12 @@ class SlotLease:
         if waiter in self._waiters:
             self._waiters.remove(waiter)
             heapq.heapify(self._waiters)
+
+    def renew(self, lease: Lease, ttl_s: float) -> None:
+        """Hold ``lease`` for ``ttl_s`` more from now, if it was not taken back."""
+        for slot in self._slots:
+            if slot.holder == lease.generation:
+                slot.expires_at = self._now() + ttl_s
 
     def release(self, lease: Lease) -> None:
         self._release_generation(lease.generation)

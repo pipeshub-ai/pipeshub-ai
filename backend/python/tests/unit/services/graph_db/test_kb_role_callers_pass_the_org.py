@@ -80,9 +80,13 @@ def test_no_caller_outside_the_graph_layer_leaves_the_org_out() -> None:
         rel = path.relative_to(app_dir).as_posix()
         if rel.startswith("services/graph_db/") or rel == "harness/knowledge/graph.py":
             continue
+        source = path.read_text(encoding="utf-8-sig")
+        # A call names the method in its text: parsing only those files keeps this inside the shard's timeout.
+        if "get_user_kb_permission" not in source:
+            continue
         bare.extend(
             f"{rel}:{node.lineno}"
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig")))
+            for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get_user_kb_permission"
             and not any(k.arg == "org_id" for k in node.keywords)
         )

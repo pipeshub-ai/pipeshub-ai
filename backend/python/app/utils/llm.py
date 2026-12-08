@@ -23,6 +23,7 @@ from app.utils.aimodels import (
     get_stt_model,
     get_tts_model,
     is_local_cpu_embedding_provider,
+    rate_limit_of,
 )
 from app.utils.model_placement import model_placement
 from app.utils.run_model_scope import scoped_helper_model, scoped_image_model
@@ -491,7 +492,7 @@ async def is_local_cpu_embedding_configured(
         )
         configuration = config.get("configuration") or {}
         return is_local_cpu_embedding_provider(
-            config.get("provider"), configuration.get("endpoint")
+            config.get("provider"), configuration.get("endpoint"), rate_limit_of(configuration)
         )
     except Exception:
         logger.warning(

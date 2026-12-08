@@ -4,9 +4,11 @@ resolves to a public address and a client no hook can see all send nothing."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import socket
+import threading
 from typing import Any
 
 import httpcore
@@ -24,7 +26,7 @@ from app.ai_mode.guard import (
 )
 from app.utils.llm import ModelNotAllowedError
 from app.utils.model_egress import VettedAsyncBackend, backend_wraps
-from tests.support.ai_mode_world import ModeConfig
+from tests.support.ai_mode_world import ModeConfig, without_deployment_secret
 
 CLOUD = {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}}
 LOCAL = {"provider": "openAICompatible", "locality": "local",
@@ -46,8 +48,11 @@ class Sink:
         return httpx.Response(200, json={"ok": True})
 
 
-async def test_a_cached_cloud_client_is_refused_after_the_switch_and_sends_nothing() -> None:
-    """The client was built (and used) in cloud mode, as a long-lived service keeps it; then the org goes cpu."""
+async def test_a_cached_cloud_client_is_refused_after_the_switch_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client was built (and used) in cloud mode, as a long-lived service keeps it; then the org goes cpu. It is
+    LangChain's cached client for the OpenAI address, so its transport is put back for later tests."""
     from app.services.llm_gateway.wire import find_http_clients
     from app.utils.aimodels import get_generator_model
 
@@ -58,7 +63,7 @@ async def test_a_cached_cloud_client_is_refused_after_the_switch_and_sends_nothi
     assert clients
     sink = Sink()
     client = clients[0]
-    client._transport = httpx.MockTransport(sink)
+    monkeypatch.setattr(client, "_transport", httpx.MockTransport(sink))
     await client.post("https://api.openai.com/v1/chat/completions", json={"messages": []})
     assert len(sink.requests) == 1
     config.set_mode("cpu")
@@ -87,7 +92,7 @@ async def test_a_local_model_is_allowed_and_a_private_mode_without_the_secret_re
     client = httpx.AsyncClient(transport=httpx.MockTransport(sink))
     guard_http_client(client, "llm", "openAICompatible", LOCAL)
     await client.get("http://llm.internal:8080/v1/models")
-    monkeypatch.delenv("SECRET_KEY", raising=False)
+    without_deployment_secret(monkeypatch)
     with pytest.raises(LocalityRefused, match="SECRET_KEY"):
         await client.get("http://llm.internal:8080/v1/models")
     assert len(sink.requests) == 1
@@ -233,11 +238,11 @@ async def test_a_model_no_hook_can_see_is_refused_in_a_private_mode() -> None:
 async def test_a_botocore_client_is_refused_while_the_org_is_private() -> None:
     config = ModeConfig("cloud")
     await runtime.resolve_for_call(config)
-    guard._boto_refusal()
+    guard.refuse_cloud_request()
     config.set_mode("cpu")
     await runtime.resolve_for_call(config)
     with pytest.raises(LocalityRefused):
-        guard._boto_refusal()
+        guard.refuse_cloud_request()
 
 
 async def test_the_embedding_server_client_is_guarded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,6 +382,146 @@ async def test_models_for_one_server_keep_their_own_locality_whichever_is_built_
     assert len(sink.requests) == 1
 
 
+async def test_models_for_one_server_built_at_the_same_time_keep_their_own_locality(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model funnel builds in worker threads, and both models take LangChain's cached client for the server. The
+    second build starts once the first has chosen its client and finishes choosing before the first guards it, unless
+    choosing and guarding are one step (the first then holds the step until its wait runs out)."""
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_generator_model
+
+    real = guard._separate_shared_clients
+    first_chose, second_chose = threading.Event(), threading.Event()
+    calls: list[bool] = []
+
+    def separate(model: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        first = not calls
+        calls.append(kwargs["local"])
+        real(model, **kwargs)
+        if first:
+            first_chose.set()
+            second_chose.wait(0.5)
+        else:
+            second_chose.set()
+
+    monkeypatch.setattr(guard, "_separate_shared_clients", separate)
+    endpoint = f"http://llm-{secrets.token_hex(4)}.internal:8080/v1"
+    local = dict(LOCAL, configuration={**LOCAL["configuration"], "endpoint": endpoint})
+    unmarked = {key: value for key, value in local.items() if key != "locality"}
+
+    async def second() -> Any:  # noqa: ANN401
+        await asyncio.to_thread(first_chose.wait, 5)
+        return await asyncio.to_thread(get_generator_model, "openAICompatible", local)
+
+    unmarked_llm, local_llm = await asyncio.gather(
+        asyncio.to_thread(get_generator_model, "openAICompatible", unmarked), second(),
+    )
+    assert calls == [False, True]
+    config = ModeConfig("cpu")
+    runtime.remember_config_service(config)
+    sink = Sink()
+    clients = []
+    for llm, allowed in ((local_llm, True), (unmarked_llm, False)):
+        (client,) = [c for c in find_http_clients(llm) if isinstance(c, httpx.AsyncClient)]
+        clients.append(client)
+        client._transport = httpx.MockTransport(sink)
+        if allowed:
+            await client.get(f"{endpoint}/models")
+        else:
+            with pytest.raises(LocalityRefused):
+                await client.get(f"{endpoint}/models")
+    assert clients[0] is not clients[1]
+    assert len(sink.requests) == 1
+
+
+async def test_an_unhashable_model_with_no_client_is_still_refused_in_a_private_mode() -> None:
+    """Voyage's embeddings are a pydantic model (no ``__hash__``) holding no HTTP client a hook could see."""
+    from app.services.llm_gateway.embed_rate import unwrap_embeddings
+    from app.utils.aimodels import get_embedding_model
+
+    model = get_embedding_model("voyage", {"provider": "voyage", "configuration": {"model": "voyage-3", "apiKey": "k"}})
+    # The remote client comes wrapped by its rate adapter; the model it wraps is the unhashable one.
+    with pytest.raises(TypeError):
+        hash(unwrap_embeddings(model))
+    assert guard.is_unguarded(model)
+    await refuse_unguarded(ModeConfig("cloud"), model)
+    with pytest.raises(ModelNotAllowedError):
+        await refuse_unguarded(ModeConfig("cpu"), model)
+
+
+async def test_a_wrapper_around_an_unguarded_model_is_refused_as_the_model_is() -> None:
+    """The guards see the model beneath the rate limit and the edition's decorators; the caller holds the outer one."""
+
+    class Forwarding:
+        def __init__(self, inner: object) -> None:
+            self.inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
+    class NoClient:
+        pass
+
+    unguarded = install_ai_mode_guards(NoClient(), "embedding", "voyage", {"configuration": {}})
+    outer = Forwarding(Forwarding(unguarded))
+    assert guard.is_unguarded(outer)
+    with pytest.raises(ModelNotAllowedError):
+        await refuse_unguarded(ModeConfig("cpu"), outer)
+    assert not guard.is_unguarded(Forwarding(NoClient()))
+
+
+def test_a_refused_botocore_request_is_never_counted_as_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wire's before-send handler spends the job's send allowance; it is registered before the guard (as the
+    Bedrock image embedder does), and the refusal must still run first."""
+    import boto3
+
+    from app.services.llm_gateway import wire
+
+    counted: list[str] = []
+    monkeypatch.setattr(wire, "admit_request", lambda: counted.append("admit"))
+    monkeypatch.setattr(wire, "note_request_sent", lambda: counted.append("sent"))
+    monkeypatch.setattr(guard, "_private_now_sync", lambda: True)
+    client = boto3.client("bedrock-runtime", region_name="us-east-1", aws_access_key_id="a", aws_secret_access_key="b")
+    wire.install_boto_hooks(client)
+    install_ai_mode_guards(client, "embedding", "bedrock", None)
+    with pytest.raises(LocalityRefused):
+        client.meta.events.emit("before-send.bedrock-runtime.InvokeModel", request=None)
+    assert counted == []
+    monkeypatch.setattr(guard, "_private_now_sync", lambda: False)
+    client.meta.events.emit("before-send.bedrock-runtime.InvokeModel", request=None)
+    assert counted == ["admit", "sent"]
+
+
+@pytest.mark.parametrize("mode", ["cloud", "cpu"])
+async def test_a_decision_model_reached_through_a_proxy_sends_only_in_cloud_mode(
+    mode: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decision client builds its own HTTP client per call, with the environment's proxy mounts."""
+    from app.services.ai_models.decision import PredicateQuestion, get_decision_model
+    from app.services.ai_models.decision import clients as decision_clients
+
+    config = ModeConfig(mode)
+    runtime.remember_config_service(config)
+    sink = Sink()
+
+    def proxied(endpoint: str | None, *, timeout: float) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(sink), mounts={"http://": httpx.MockTransport(sink)})
+
+    monkeypatch.setattr(decision_clients, "guarded_async_client", proxied)
+    entry = {**LOCAL, "configuration": {**LOCAL["configuration"], "apiKey": "k"}}
+    model = get_decision_model("openAICompatible", entry)
+    call = model.decide("text", [PredicateQuestion(name="q", instructions="Is it?")], max_attempts=1)
+    if mode == "cloud":
+        with contextlib.suppress(decision_clients.DecisionModelError):
+            await call
+        assert len(sink.requests) == 1
+    else:
+        with pytest.raises(decision_clients.DecisionModelError, match="proxy"):
+            await call
+        assert sink.requests == []
+
+
 # An undecided mode (the AI settings cannot be read) may still reach a local model, only directly and only at a
 # private address; a cloud model is refused (``test_a_cloud_request_is_refused_when_the_mode_cannot_be_read``, and
 # ``test_a_blocking_client_on_the_event_loop_refuses_a_cloud_request_once_its_mode_is_stale`` for a blocking client).
@@ -443,3 +588,150 @@ def test_an_undecided_mode_salts_a_blocking_call_to_a_local_model() -> None:
     (sent,) = sink.requests
     assert json.loads(sent.content)["messages"][0]["content"].startswith("<conversation id=")
     assert runtime.process_config_service() is config
+
+
+async def test_a_blocking_mode_read_runs_with_the_calling_threads_org() -> None:
+    """The read a worker thread runs on the event loop carries that thread's org, as request child work."""
+    from app.core.org_context import OrgContext, bind, bound_org_id
+
+    loop = asyncio.get_running_loop()
+    seen: list[str | None] = []
+
+    async def read() -> str | None:
+        seen.append(bound_org_id())
+        return bound_org_id()
+
+    def in_worker() -> str | None:
+        ctx = OrgContext(org_id="org-7", user_id="u1", kind="user", source="jwt", request_id="r1")
+        with bind(ctx):
+            return runtime.run_blocking(loop, read)
+
+    assert await asyncio.to_thread(in_worker) == "org-7"
+    assert seen == ["org-7"]
+
+
+@pytest.mark.parametrize("local_first", [True, False])
+async def test_models_for_one_server_built_at_once_keep_their_own_locality(
+    local_first: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Builds run in worker threads: both may pick LangChain's shared client before either marks it."""
+    import contextlib
+    import threading
+
+    from app.services.llm_gateway.wire import find_http_clients
+    from app.utils.aimodels import get_generator_model
+
+    def entries() -> tuple[dict[str, Any], dict[str, Any]]:
+        endpoint = f"http://llm-{secrets.token_hex(4)}.internal:8080/v1"
+        local = dict(LOCAL, configuration={**LOCAL["configuration"], "endpoint": endpoint})
+        return local, {key: value for key, value in local.items() if key != "locality"}
+
+    local, unmarked = entries()
+    first_picked = threading.Event()
+    barrier = threading.Barrier(2, timeout=1)
+    separate = guard._separate_shared_clients
+
+    def both_pick_before_either_marks(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        separate(*args, **kwargs)
+        first_picked.set()
+        with contextlib.suppress(threading.BrokenBarrierError):  # held apart by the guard's lock
+            barrier.wait()
+
+    monkeypatch.setattr(guard, "_separate_shared_clients", both_pick_before_either_marks)
+    order = [local, unmarked] if local_first else [unmarked, local]
+    first = asyncio.create_task(asyncio.to_thread(get_generator_model, "openAICompatible", order[0]))
+    # The second build starts once the first has picked LangChain's client, so it finds that client cached.
+    assert await asyncio.to_thread(first_picked.wait, 30)
+    second = await asyncio.to_thread(get_generator_model, "openAICompatible", order[1])
+    models = {id(order[0]): await first, id(order[1]): second}
+    runtime.remember_config_service(config := ModeConfig("cpu"))
+    sink = Sink()
+    endpoint = local["configuration"]["endpoint"]
+    for entry, allowed in ((local, True), (unmarked, False)):
+        (client,) = [c for c in find_http_clients(models[id(entry)]) if isinstance(c, httpx.AsyncClient)]
+        client._transport = httpx.MockTransport(sink)
+        if allowed:
+            await client.get(f"{endpoint}/models")
+        else:
+            with pytest.raises(LocalityRefused):
+                await client.get(f"{endpoint}/models")
+    assert len(sink.requests) == 1
+    assert config.reads > 0
+
+
+VOYAGE = {"provider": "voyage", "configuration": {"model": "voyage-3", "apiKey": "k"}}
+
+
+async def test_an_unhashable_model_no_hook_can_see_is_refused_in_a_private_mode() -> None:
+    from app.utils.aimodels import get_embedding_model
+
+    model = get_embedding_model("voyage", VOYAGE)
+    await refuse_unguarded(ModeConfig("cloud"), model)
+    with pytest.raises(ModelNotAllowedError):
+        await refuse_unguarded(ModeConfig("cpu"), model)
+
+
+async def test_a_voyage_batch_after_a_switch_to_a_private_mode_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.utils import custom_embeddings
+    from app.utils.custom_embeddings import VoyageEmbeddings
+
+    config = ModeConfig("cloud")
+    await runtime.resolve_for_call(config)
+    loop = asyncio.get_running_loop()
+    sent: list[Any] = []
+
+    class Answer:
+        status_code = 200
+        headers: dict[str, str] = {}
+        text = ""
+
+        def json(self) -> dict[str, Any]:
+            return {"data": [{"embedding": [0.0]}]}
+
+    def post(**kwargs: Any) -> Answer:  # noqa: ANN401
+        sent.append(kwargs)
+        # The org switches while the job's first batch is out.
+        asyncio.run_coroutine_threadsafe(asyncio.to_thread(config.set_mode, "cpu"), loop).result()
+        return Answer()
+
+    monkeypatch.setattr(custom_embeddings.requests, "post", post)
+    model = VoyageEmbeddings(voyage_api_key="k", model="voyage-3", batch_size=1, max_retries=3)
+    with pytest.raises(LocalityRefused):
+        await model.aembed_documents(["a", "b", "c"])
+    assert len(sent) == 1
+
+
+async def test_a_decision_request_to_a_cloud_model_is_refused_in_a_private_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.ai_models.decision import (
+        PredicateQuestion,
+        clients,
+        get_decision_model,
+    )
+    from app.services.ai_models.decision.types import DecisionModelError
+
+    sink = Sink()
+    monkeypatch.setattr(clients, "guarded_async_client",
+                        lambda _url, *, timeout: httpx.AsyncClient(transport=httpx.MockTransport(sink), timeout=timeout))
+    runtime.remember_config_service(config := ModeConfig("cpu"))
+    question = [PredicateQuestion(name="q", instructions="Is this a greeting?")]
+    cloud = get_decision_model("openAI", {"provider": "openAI", "configuration": {"model": "d", "apiKey": "k"}})
+    with pytest.raises(DecisionModelError) as refused:
+        await cloud.decide("hello", question, max_attempts=1)
+    assert isinstance(refused.value.__cause__, LocalityRefused)
+    assert sink.requests == []
+    local = get_decision_model("openAICompatible", {**LOCAL, "configuration": {**LOCAL["configuration"], "apiKey": "k"}})
+    await local.decide("hello", question, max_attempts=1)
+    assert len(sink.requests) == 1
+    assert config.reads > 0
+
+
+def test_a_direct_transport_for_a_cloud_model_sends_through_the_guarded_client() -> None:
+    from app.agents.agent_loop.direct_transport import build_direct_transport
+    from app.utils.aimodels import get_generator_model
+
+    llm = get_generator_model("openAI", CLOUD)
+    transport = build_direct_transport(llm, "gpt-4o-mini")
+    assert transport is not None
+    client = transport._client._client
+    assert any(getattr(hook, guard.GUARD_MARKER, None) is True for hook in client.event_hooks["request"])
+

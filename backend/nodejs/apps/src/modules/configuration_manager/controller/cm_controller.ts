@@ -186,6 +186,7 @@ import {
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import {
   assertLocalityDeclarable,
@@ -4222,43 +4223,60 @@ export const updateAIModelProvider =
           activeEmbeddingAfter?.modelKey === modelKey;
       }
 
-      const aiCommandOptions: AICommandOptions = {
-        uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
-        method: HttpMethod.POST,
-        headers: req.headers as Record<string, string>,
-        body: healthCheckPayload,
-      };
-
-      // Don't use nested try/catch with next() inside
-      const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
-      const aiResponseData =
-        (await aiServiceCommand.execute()) as AIServiceResponse;
-
-      throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
-      if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
-        const errData: any = aiResponseData?.data ?? {};
-        const reasonMessage =
-          modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
-            ? embeddingRefusalMessage(aiResponseData)
-            : healthCheckFailureMessage(
-                errData,
-                `Failed to do health check of ${modelType} configuration, check credentials again`,
-              );
-
-        // The reason is written for the admin filling in the dialog ("Incorrect
-        // API key provided"); the provider's text is never logged.
-        logger.warn('ai_model.health_check.failed', {
-          model_type: modelType,
-          provider,
-          status: aiResponseData?.statusCode,
+      // A save that changes only the model's rate limit changes nothing the probe
+      // would check, and the probe can be refused while the provider is limiting
+      // requests, which is when a lower limit is needed. A change of the default
+      // or of the active embedding model is not such a save.
+      const rateLimitOnly =
+        targetModelType === 'embedding' &&
+        activeEmbeddingBefore?.modelKey === activeEmbeddingAfter?.modelKey &&
+        isRateLimitOnlyUpdate(targetModel, {
+          configuration: mergedConfiguration as Record<string, unknown>,
+          isDefault: isDefault as boolean,
+          isMultimodal: isMultimodal as boolean,
+          isReasoning: isReasoning as boolean,
+          contextLength: contextLength as number | null | undefined,
         });
-        res.status(aiResponseData?.statusCode ?? 500).json({
-          error: {
-            status: 'error',
-            message: reasonMessage,
-          },
-        });
-        return;
+
+      if (!rateLimitOnly) {
+        const aiCommandOptions: AICommandOptions = {
+          uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
+          method: HttpMethod.POST,
+          headers: req.headers as Record<string, string>,
+          body: healthCheckPayload,
+        };
+
+        // Don't use nested try/catch with next() inside
+        const aiServiceCommand = new AIServiceCommand(aiCommandOptions);
+        const aiResponseData =
+          (await aiServiceCommand.execute()) as AIServiceResponse;
+
+        throwIfUnavailableBeforeCheck(aiResponseData, 'check the AI model');
+        if (!aiResponseData?.data || aiResponseData.statusCode !== 200) {
+          const errData: any = aiResponseData?.data ?? {};
+          const reasonMessage =
+            modelType === 'embedding' && isEmbeddingInUseRefusal(aiResponseData)
+              ? embeddingRefusalMessage(aiResponseData)
+              : healthCheckFailureMessage(
+                  errData,
+                  `Failed to do health check of ${modelType} configuration, check credentials again`,
+                );
+
+          // The reason is written for the admin filling in the dialog ("Incorrect
+          // API key provided"); the provider's text is never logged.
+          logger.warn('ai_model.health_check.failed', {
+            model_type: modelType,
+            provider,
+            status: aiResponseData?.statusCode,
+          });
+          res.status(aiResponseData?.statusCode ?? 500).json({
+            error: {
+              status: 'error',
+              message: reasonMessage,
+            },
+          });
+          return;
+        }
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4292,14 +4310,29 @@ export const updateAIModelProvider =
       // Set inside the mutate callback, so assert boolean to stop narrowing to false.
       let forwardingCredentialsCleared = false as boolean;
       let movedDuringCheck = false as boolean;
+      let activeChangedDuringSave = false as boolean;
       let localityRemoved = false as boolean;
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
         ]).mutate((latest) => {
           movedDuringCheck = false;
+          activeChangedDuringSave = false;
           const current = findModelEntry(latest, modelKey);
           if (!current || current.modelType !== targetModelType) {
+            throw new AiModelsWriteAborted();
+          }
+          // The probe was skipped because this save changes only the rate limit of the
+          // model that was (or was not) embedding when it was read. If another save
+          // changed which model embeds, or this model's default mark, in between, the
+          // request now does more than that and has not been checked: refuse it.
+          if (
+            rateLimitOnly &&
+            (activeEmbeddingModel(latest.embedding)?.modelKey !==
+              activeEmbeddingBefore?.modelKey ||
+              current.model.isDefault !== targetModel.isDefault)
+          ) {
+            activeChangedDuringSave = true;
             throw new AiModelsWriteAborted();
           }
           // A credential rotation can land during the health check; keep its keys.
@@ -4368,6 +4401,12 @@ export const updateAIModelProvider =
               'This model was moved to another endpoint while it was being checked. Reload it and enter the credentials again.',
           });
           return;
+        }
+        if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
+          // Through the error middleware, so the refusal is logged once with the request's fields.
+          throw new ConflictError(
+            'The embedding model changed while this was being saved. Reload it and try again.',
+          );
         }
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({

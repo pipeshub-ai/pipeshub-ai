@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 
-from db import epoch_lint, locations
+from db import epoch_lint, locations, surface
 from db.lib import ddl
 from db.locations import version_locations
 
@@ -81,6 +81,28 @@ MODULES = ("platform", *DOCSTORE_BRANCHES, "retrieval")
 _EXTRA = locations.extra_locations()
 HEADS, REVISION_HEADS = epoch_lint.expected_heads([p for p in version_locations() if p not in _EXTRA])
 BUILT_HEADS, BUILT_REVISION_HEADS = epoch_lint.expected_heads(version_locations())
+# the tables added by the build's extra migration modules (backend/db/extra/<module>/allowlist.yaml; none in a core build) are reviewed
+# in their allowlist.yaml; a check of this tree's tables leaves them out
+# a relation as regclass spells it: schema.table, each part bare or double-quoted ("" inside a quoted part), so " kind=" may sit in a name
+_REL_TABLE = re.compile(r'rel ((?:"(?:[^"]|"")*"|[^". ]+)\.(?:"(?:[^"]|"")*"|[^". ]+)) kind=r ')
+
+
+def _rel_table(line):
+    m = _REL_TABLE.match(line)
+    return m.group(1) if m else None
+
+
+EXTRA_MODULE_TABLES = sorted({t for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == ".yaml"])
+                              if (t := _rel_table(x))})
+
+
+def test_extra_module_table_names_are_read_as_regclass_spells_them():
+    assert _rel_table('rel identity.extra_audit kind=r owner=x rls=true') == 'identity.extra_audit'
+    assert _rel_table('rel identity."Extra Audit" kind=r owner=x') == 'identity."Extra Audit"'
+    assert _rel_table('rel identity."Extra kind=Audit" kind=r owner=x') == 'identity."Extra kind=Audit"'
+    assert _rel_table('rel "my schema"."say ""hi""" kind=r owner=x') == '"my schema"."say ""hi"""'
+    assert _rel_table('rel identity.extra_view kind=v owner=x') is None
+    assert _rel_table('relacl identity.extra_audit x SELECT') is None
 
 
 def test_fresh_install(db):
@@ -647,8 +669,10 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     cluster, name = db
     url = cluster.url(name, MIGRATE)
     assert run_migrate(url).returncode == 0
-    policies = "SELECT count(*) FROM pg_policies WHERE schemaname = 'identity' AND policyname = 'jobs_all'"
-    grants = "SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'pipeshub_jobs' AND table_schema = 'identity' ORDER BY 1, 2"
+    policies = ("SELECT count(*) FROM pg_policies WHERE schemaname = 'identity' AND policyname = 'jobs_all' "
+                "AND quote_ident(schemaname) || '.' || quote_ident(tablename) <> ALL(%s)", (EXTRA_MODULE_TABLES,))
+    grants = ("SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'pipeshub_jobs' AND table_schema = 'identity' "
+              "AND quote_ident(table_schema) || '.' || quote_ident(table_name) <> ALL(%s) ORDER BY 1, 2", (EXTRA_MODULE_TABLES,))
     gauges = {"gauge_user_counts": ["org_id", "n"], "gauge_live_orgs": ["org_id", "account_type", "domain"], "gauge_auth_configs": ["org_id", "auth_steps"]}
     readable_before = ("users", "orgs", "org_auth_config")      # what identity_0004 left the jobs role and identity_0006 takes away
     # identity_0007 (session families) and identity_0009 (used reset links) give the jobs role SELECT and DELETE on those tables, for the
@@ -657,7 +681,8 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     families = [(t, p) for t in swept for p in ("DELETE", "SELECT")]
 
     def as_jobs(c, readable, n_tables, swept=swept):
-        tables = [r[0] for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'identity' AND table_type = 'BASE TABLE'").fetchall()]
+        tables = [r[0] for r in c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'identity' AND table_type = 'BASE TABLE' "
+                                          "AND quote_ident(table_schema) || '.' || quote_ident(table_name) <> ALL(%s)", (EXTRA_MODULE_TABLES,)).fetchall()]
         assert len(tables) == n_tables
         c.execute("SET ROLE pipeshub_jobs")      # no app.org_id: the system context of the gauges
         for fn, cols in gauges.items():
@@ -678,8 +703,8 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
             c.execute("INSERT INTO identity.orgs (org_id, domain, contact_email, account_type, created_at, updated_at) VALUES (%s, 'x.test', 'a@x.test', 'business', now(), now())", (org,))
             c.execute("INSERT INTO identity.users (org_id, id, slug, email, created_at, updated_at) VALUES (%s, %s, 'user-1', 'a@x.test', now(), now())", (org, "a" * 24))
             c.execute("INSERT INTO identity.org_auth_config (org_id, id, auth_steps, created_at, updated_at) VALUES (%s, %s, '[1]', now(), now())", (org, "a" * 24))
-        assert c.execute(policies).fetchone()[0] == len(swept)
-        assert [tuple(x) for x in c.execute(grants)] == families
+        assert c.execute(*policies).fetchone()[0] == len(swept)
+        assert [tuple(x) for x in c.execute(*grants)] == families
         as_jobs(c, (), 13)      # every identity table refused (identity_0008 adds org_slugs), the gauges still answer
         for fn in gauges:
             who = [r[0] for r in c.execute("SELECT r.rolname FROM pg_roles r WHERE has_function_privilege(r.oid, %s::regprocedure, 'EXECUTE') AND NOT r.rolsuper ORDER BY 1", (f"identity.{fn}()",))]
@@ -687,16 +712,16 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     r = run_migrate(url, "downgrade", "identity_0005", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:      # the downgrade gives the jobs role back what identity_0005's code may still read
-        assert [tuple(x) for x in c.execute(grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
-        assert c.execute(policies).fetchone()[0] == 3
+        assert [tuple(x) for x in c.execute(*grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
+        assert c.execute(*policies).fetchone()[0] == 3
         as_jobs(c, readable_before, 11, swept=())      # identity_0009's sweep grant is gone; used_reset_links (identity_0002) stays
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
         c.execute("DELETE FROM identity.org_auth_config; DELETE FROM identity.users; DELETE FROM identity.orgs")
     r = run_migrate(url, "downgrade", "identity_0004", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
-        assert [tuple(x) for x in c.execute(grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
-        assert c.execute(policies).fetchone()[0] == 3
+        assert [tuple(x) for x in c.execute(*grants)] == [(t, "SELECT") for t in ("org_auth_config", "orgs", "users")]
+        assert c.execute(*policies).fetchone()[0] == 3
         assert c.execute("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'identity' AND p.proname LIKE 'gauge\\_%%'").fetchone()[0] == 0
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
     with connect(cluster, name) as c:      # PGOPTIONS does not reach the migration session (env.py sets its own options), a role setting does
@@ -705,8 +730,8 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
     assert r.returncode == 0, r.stdout
     assert epochs(cluster, name) == BUILT_HEADS
     with connect(cluster, name) as c:      # the tables are found whatever the session's search_path is
-        assert c.execute(policies).fetchone()[0] == len(swept)
-        assert [tuple(x) for x in c.execute(grants)] == families
+        assert c.execute(*policies).fetchone()[0] == len(swept)
+        assert [tuple(x) for x in c.execute(*grants)] == families
         assert c.execute("SELECT count(*) FROM information_schema.routine_privileges WHERE grantee = 'pipeshub_jobs' AND routine_schema = 'identity'").fetchone()[0] == 3
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
 

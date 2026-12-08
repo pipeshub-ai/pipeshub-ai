@@ -389,6 +389,10 @@ class EntityVectorStore:
         # One payload-index ensure per collection at a time, keyed with the drops this store has made (see _ensure_payload_indexes).
         self._index_ensures: dict[tuple[str, int, asyncio.AbstractEventLoop], asyncio.Task[None]] = {}
         self._drops = 0
+        # A new collection's index placement ({"memory": tier} or {"on_disk": True}), kept with the drop count it was
+        # made under until every index exists. Recorded before the collection exists, so every create for it, from
+        # whichever ensure (the creator's, a bare one that started first, an init retry), carries it.
+        self._pending_placement: dict[str, tuple[int, dict[str, Any]]] = {}
         # ``embedding_config_hash`` of the config the model was built from.
         self._config_hash: str | None = None
         self._config_read_at: float | None = None
@@ -968,16 +972,19 @@ class EntityVectorStore:
     async def _create_collection(self, name: str) -> None:
         guard = self._guard()
         absent_at = CollectionPinStore(self.config_service, self.logger).now()
+        config = replace(
+            new_collection_config(self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors),
+            wal_capacity_mb=_WAL_CAPACITY_MB,
+        )
+        # The configured tier wins; without one, keyword indexes are memory-mapped, as the records collections' are.
+        tier = config.tiers.payload_indexes
+        self._pending_placement[name] = (self._drops, {"memory": tier.value} if tier is not None else {"on_disk": True})
         try:
-            await self.vector_db_service.create_collection(
-                collection_name=name,
-                config=replace(
-                    new_collection_config(self._embedding_size, enable_sparse=self._capabilities.supports_sparse_vectors),
-                    wal_capacity_mb=_WAL_CAPACITY_MB,
-                ),
-            )
+            await self.vector_db_service.create_collection(collection_name=name, config=config)
         except Exception:
-            # Another replica created it first: fine at this dimension.
+            # Another replica created it first: fine at this dimension. Its indexes are that replica's to place, so
+            # this one's placement is dropped (re-sent with it after a failed read, one would move).
+            self._pending_placement.pop(name, None)
             info = await self.vector_db_service.get_collection_info(name)
             if not (info.exists and info.dense_dimension == self._embedding_size):
                 raise
@@ -987,19 +994,27 @@ class EntityVectorStore:
         await guard.replace_stale_for_writer(name, getattr(self._dense_embeddings, "model", None), absent_at)
         await self._ensure_payload_indexes(name)
 
+    def _placement(self, name: str, drops: int) -> dict[str, Any] | None:
+        pending = self._pending_placement.get(name)
+        return pending[1] if pending is not None and pending[0] == drops else None
+
     async def _ensure_payload_indexes(self, name: str) -> None:
         """Create the payload indexes the collection lacks; one run per collection at a time.
 
         Only the missing ones: creating an index that is there is an update on Qdrant that takes the collection's
         segment locks, and this ran for all of them on every start. A provider that cannot read its schema gets every
         create, which is idempotent on every provider. Callers that arrive during a run wait for it; a drop made by
-        this store starts a new key, so nobody joins the run of a collection that is gone."""
+        this store starts a new key, so nobody joins the run of a collection that is gone. A new collection's indexes
+        get its pending placement; an existing collection's keep theirs, since re-sending one with other params
+        moves or rebuilds it."""
         key = (name, self._drops, asyncio.get_running_loop())  # a task is awaited only on its own loop
         ensures = self._index_ensures
         running = ensures.get(key)
         if running is None:
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
-            running = spawn_detached(self._create_missing_payload_indexes(name), name="entity-index-ensure")
+            running = spawn_detached(
+                self._create_missing_payload_indexes(name), name="entity-index-ensure"
+            )
             ensures[key] = running
 
             def forget(done: "asyncio.Future[None]") -> None:
@@ -1028,6 +1043,7 @@ class EntityVectorStore:
             (RECORD_GROUP_IDS_FIELD, {"type": "keyword"}),
         ]
         present: frozenset[str] = frozenset()
+        drops, complete = self._drops, True
         try:
             read = await self.vector_db_service.existing_payload_indexes(name, dict(wanted))
             present = frozenset(read) if isinstance(read, (set, frozenset)) else frozenset()
@@ -1036,23 +1052,36 @@ class EntityVectorStore:
                 # Out of reach: every create after it would wait out the same timeout. Raised so the caller does not record the setup as done.
                 self.logger.warning("The entity indexes of %s could not be read, the store is unavailable: %s", name, e)
                 raise
+            if self._placement(name, drops) is None:
+                # An existing collection: re-sending an index that is there without its placement moves it (Qdrant
+                # applies an on_disk-only change), so nothing is sent; the next initialization tries again.
+                self.logger.warning("Could not read the entity indexes of %s, leaving them for the next start: %s", name, e)
+                return
             self.logger.warning("Could not read the entity indexes of %s, creating them all: %s", name, e)
         for field, schema in wanted:
             if field in present:
                 continue
+            if self._drops != drops:
+                # The collection this run read was dropped and replaced meanwhile: its creator ensures the new one.
+                return
+            # Read per create: a creator that records the placement after this run started still places the rest.
+            placement = self._placement(name, drops)
             try:
                 await self.vector_db_service.create_index(
                     collection_name=name,
                     field_name=field,
-                    field_schema=schema,
+                    field_schema={**schema, **placement} if placement else schema,
                 )
             except Exception as e:
+                complete = False
                 # Redis reports a refused index instead of hiding it; the entity
                 # index keeps working without it, as it did before.
                 self.logger.warning("Failed to create entity index %s on %s: %s", field, name, e)
                 if store_unavailable(self.vector_db_service, e) is not None:
                     # Raised, not returned: an ensure that stopped early is not a success, so initialization fails and retries.
                     raise
+        if complete and self._pending_placement.get(name, (None,))[0] == drops:
+            self._pending_placement.pop(name, None)
 
     async def _collection_mismatch(self, name: str, info: VectorCollectionInfo) -> str | None:
         """Why the existing collection cannot serve this model, or None.

@@ -22,12 +22,12 @@ APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
 # Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one edition only.
+# in one build only.
 NOT_RECORDS = (
     "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
-    "ee/",  # the paid tree: the writers only the paid edition has sit outside this shared inventory
+    "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
 )
 _STATUS_CALL = re.compile(r"update|set|reset|write|mark|requeue|persist|status|fields|dict", re.IGNORECASE)
 _QUERY_WRITE = re.compile(r"(\breason\s*:|\.reason\s*=|\bSET\b[^;]*\breason\b)")
@@ -343,6 +343,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'propagated_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'reason'): 5,

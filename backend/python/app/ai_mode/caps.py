@@ -155,8 +155,9 @@ class CapsStore:
         document["endpoints"] = endpoints
         document["version"] = 1
         stored = bool(await self._config.set_config(ENDPOINT_CAPS_KEY, document))
-        if stored:
-            _unstored.pop(key, None)
+        if stored and _unstored.get(key) is caps:
+            # A probe that wrote after this one keeps its answer, even when its own write failed.
+            del _unstored[key]
         return stored
 
 

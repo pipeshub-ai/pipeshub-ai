@@ -155,3 +155,69 @@ def test_the_rows_are_only_ever_set_by_deployment_org_and_live() -> None:
     assert set(rows) == {"aiMode.locality", "aiMode.builtAgents"}
     for dimension in rows.values():
         assert set(dimension.exposure) == {"deployment", "org", "live"}
+
+
+LOCAL_ENTRY = {"provider": "openAICompatible", "modelKey": "local", "locality": "local",
+               "configuration": {"model": "gemma", "endpoint": "http://llm.internal:8080/v1"}}
+
+
+async def _build_run_model(config: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    from app.ai_mode import runtime
+    from app.harness.credentials import sources
+
+    async def entries(*_: object, **__: object) -> list[dict[str, Any]]:
+        return [LOCAL_ENTRY]
+
+    monkeypatch.setattr(sources, "configured_llm_entries", entries)
+    runtime.reset_for_tests()
+    run = cast("RunContext", SimpleNamespace(org_id=ORG, agent=None, model=SimpleNamespace(reasoning_effort=None)))
+    policy = PinnedRunPolicy(
+        run, _pin(None), deployment=DeploymentLayer(), live=_Live(None), log=HarnessLog.named("t")  # type: ignore[arg-type]
+    )
+    services = SimpleNamespace(config_service=lambda: config)
+    return await policy._build(run, services, "local", "openaicompatible", "gemma")  # type: ignore[arg-type]
+
+
+async def test_a_mode_read_outage_leaves_the_run_to_be_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store that cannot be read just now releases the attempt (not ``RunRefused``), and nothing is built."""
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+    from app.utils.llm import LLMUnavailableError
+    from harness_core.driver import RunRefused
+    from tests.support.ai_mode_world import ModeConfig
+
+    config = ModeConfig("cpu")
+    config.fail_reads = True
+    with pytest.raises((LLMUnavailableError, AISettingsUnavailableError)) as raised:
+        await _build_run_model(config, monkeypatch)
+    assert not isinstance(raised.value, RunRefused)
+
+
+async def test_a_mode_read_outage_on_a_model_no_hook_can_see_leaves_the_run_to_be_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.ai_mode import guard
+    from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+    from app.utils.llm import LLMUnavailableError
+    from tests.support.ai_mode_world import ModeConfig
+
+    calls = 0
+
+    async def local_now(*_: object, **__: object) -> None:
+        nonlocal calls
+        calls += 1  # the funnel's check passes; the store fails by the time the built model is checked
+
+    monkeypatch.setattr("app.ai_mode.funnel.require_local_in_private_mode", local_now)
+    monkeypatch.setattr(guard, "is_unguarded", lambda _model: True)
+    config = ModeConfig("cpu")
+    config.fail_reads = True
+    with pytest.raises((LLMUnavailableError, AISettingsUnavailableError)):
+        await _build_run_model(config, monkeypatch)
+    assert calls == 1
+
+
+async def test_a_mode_this_release_does_not_know_refuses_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from harness_core.driver import RunRefused
+    from tests.support.ai_mode_world import ModeConfig
+
+    with pytest.raises(RunRefused):
+        await _build_run_model(ModeConfig("tpu_huge"), monkeypatch)

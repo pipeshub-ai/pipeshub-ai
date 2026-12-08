@@ -13,8 +13,11 @@ import sys
 import textwrap
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 PARSING_MAIN = Path(__file__).resolve().parents[2] / "app" / "parsing_main.py"
 
@@ -101,6 +104,104 @@ def test_a_service_started_the_way_the_pod_starts_it_drains_on_sigterm(tmp_path:
         assert b"done" in result["body"]
         # uvicorn re-raises the signal once it has drained, so the exit is a clean 0 or death by SIGTERM.
         assert proc.wait(timeout=20) in (0, -signal.SIGTERM)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+BACKEND = Path(__file__).resolve().parents[2]
+
+MARKED_SERVICE = textwrap.dedent(
+    """
+    import asyncio, pathlib, signal, sys
+    from contextlib import asynccontextmanager
+    import uvicorn
+    from fastapi import FastAPI
+
+    from app.services.parsing.drain import install_drain_notice, until_drain_deadline
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        before = signal.getsignal(signal.SIGTERM)
+        install_drain_notice()
+        after = signal.getsignal(signal.SIGTERM)
+        pathlib.Path(sys.argv[4]).write_text(
+            "wrapped" if after is not before and getattr(after, "_parsing_drain_wrapped", False) else "not wrapped"
+        )
+        yield
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.get("/slow")
+    async def slow():
+        async def parse():
+            pathlib.Path(sys.argv[2]).write_text("started")
+            await asyncio.sleep(120)
+        return await until_drain_deadline(parse())
+
+    @app.get("/up")
+    async def up():
+        return {}
+
+    if __name__ == "__main__":
+        uvicorn.run("marked_service:app", host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+    """
+)
+
+
+def test_a_parse_still_running_at_the_drain_deadline_is_answered_marked(tmp_path: Path) -> None:
+    """Real uvicorn 0.54: the notice wraps its SIGTERM handler, a request in the handler gets the marked 503 at the
+    deadline, a connection opened after the signal never gets an unmarked 5xx, and uvicorn still owns the exit."""
+    port = _free_port()
+    started, handlers = tmp_path / "started", tmp_path / "handlers"
+    (tmp_path / "marked_service.py").write_text(MARKED_SERVICE)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "marked_service", str(port), str(started), "unused", str(handlers)], cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": f"{tmp_path}{os.pathsep}{BACKEND}", "PARSING_DRAIN_ANSWER_SECONDS": "1"},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/up", timeout=2).read()
+                break
+            except OSError:
+                assert proc.poll() is None and time.monotonic() < deadline, "the service did not start"
+                time.sleep(0.3)
+        assert handlers.read_text() == "wrapped"
+        result: dict[str, object] = {}
+
+        def call() -> None:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/slow", timeout=30).read()
+                result["status"] = 200
+            except urllib.error.HTTPError as exc:
+                result["status"], result["mark"] = exc.code, exc.headers.get("X-Parsing-Draining")
+            except Exception as exc:
+                result["error"] = exc
+
+        thread = threading.Thread(target=call)
+        thread.start()
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert time.monotonic() < deadline and thread.is_alive(), result
+            time.sleep(0.02)
+        proc.send_signal(signal.SIGTERM)
+        thread.join(timeout=30)
+        assert result.get("status") == 503 and result.get("mark") == "1", result
+        # A new connection after the signal: refused (the listener is closed), closed unanswered, or marked; never an
+        # answer of any other kind, and never left hanging.
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/slow", timeout=3).read()
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503 and exc.headers.get("X-Parsing-Draining") == "1"
+        except (urllib.error.URLError, ConnectionError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            assert isinstance(reason, (ConnectionRefusedError, ConnectionResetError)), repr(exc)
+        else:
+            pytest.fail("a request sent after the stop signal was answered as if the service were not stopping")
+        assert proc.wait(timeout=30) in (0, -signal.SIGTERM)
     finally:
         if proc.poll() is None:
             proc.kill()

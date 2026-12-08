@@ -60,6 +60,14 @@ class TestReadCode:
         assert out["blocks"][0]["start_line"] == 5 and out["blocks"][0]["end_line"] == 15
         assert _code(out) == "\n".join(GN_LINES[4:15])
 
+    @pytest.mark.parametrize("lines", ["[5, 15]", "[5-15]", "5, 15", " 5 - 15 "])
+    async def test_a_range_written_as_a_list_reads_the_same_lines(self, lines: str) -> None:
+        # Models send "[5, 15]" as often as "5-15"; refusing it cost a quarter of one model's reads.
+        out = await _read(lines=lines)
+        assert "error" not in out
+        assert out["blocks"][0]["start_line"] == 5 and out["blocks"][0]["end_line"] == 15
+        assert _code(out) == "\n".join(GN_LINES[4:15])
+
     async def test_a_range_across_blank_lines_and_window_boundaries_is_exact(self) -> None:
         out = await _read(lines="4-9", blob=_store("\n".join(["x" * 3000] * 5 + ["", "", "tail"]) + "\n"))
         assert _code(out).split("\n")[-1] == "tail"
