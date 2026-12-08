@@ -189,6 +189,63 @@ class _VectorDBContractTests:
         finally:
             await vector_service.delete_collection(col)
 
+    async def test_a_float32_row_is_stored_as_its_list_is(self, vector_service) -> None:
+        """The writer hands a store float32 rows, prepared by ``prepare_points`` first: what is stored equals what the
+        same values as a list store."""
+        import numpy as np
+
+        from app.services.vector_db.models import SparseVector
+
+        provider = vector_service.get_service_name()
+        col = make_collection(f"{provider}_row")
+        org = "org-row"
+        values = [[0.1 * (n + 1), -0.25, 0.5 + n, 1.0 / 3.0, 0.0, 2.5, -1.5, 0.75] for n in range(4)]
+        sparse = SparseVector(indices=[3, 9], values=[0.5, 0.25])
+
+        def build(as_row: bool) -> list[VectorPoint]:
+            return [
+                VectorPoint(
+                    id=point_id(f"{'row' if as_row else 'list'}-{n}"),
+                    dense_vector=np.asarray(v, dtype=np.float32) if as_row else np.asarray(v, dtype=np.float32).tolist(),
+                    sparse_vector=sparse if provider == "qdrant" else None,
+                    payload={"page_content": f"text {n} é 日本", "metadata": {"orgId": org, "virtualRecordId": "r-row", "blockId": f"b{n}"}},
+                )
+                for n, v in enumerate(values)
+            ]
+
+        try:
+            await vector_service.create_collection(col, make_collection_config())
+            for field in ("metadata.blockId", "metadata.virtualRecordId"):
+                await vector_service.create_index(col, field, {"type": "keyword"})
+            rows = build(True)
+            await vector_service.upsert_points(col, await vector_service.prepare_points(rows))
+            await vector_service.upsert_points(col, build(False))
+
+            async def count_is(n: int) -> bool:
+                return (await vector_service.get_collection_info(col)).points_count == n
+
+            await wait_for(lambda: count_is(8), timeout=VISIBILITY_TIMEOUT)
+            await vector_service.make_searchable(col)
+            flt = await vector_service.filter_collection(must={"orgId": org, "virtualRecordId": "r-row"})
+            seen: dict[str, VectorPoint] = {}
+            offset = None
+            while True:
+                page = await vector_service.scroll_with_vectors(col, flt, 3, offset)
+                seen.update({p.id: p for p in page.points})
+                if not page.next_offset:
+                    break
+                offset = page.next_offset
+            assert len(seen) == 8
+            for n in range(4):
+                row, listed = seen[point_id(f"row-{n}")], seen[point_id(f"list-{n}")]
+                assert row.payload == listed.payload
+                assert row.dense_vector == pytest.approx(listed.dense_vector, abs=1e-3)
+                assert _unit(row.dense_vector) == pytest.approx(_unit(values[n]), abs=1e-2)
+                if provider == "qdrant":
+                    assert row.sparse_vector.indices == listed.sparse_vector.indices == sparse.indices
+        finally:
+            await vector_service.delete_collection(col)
+
     async def test_a_write_for_one_org_leaves_the_other_orgs_points_alone(self, vector_service) -> None:
         """The same virtual record id under two orgs: ids, filters and deletes of org A never reach org B."""
         provider = vector_service.get_service_name()

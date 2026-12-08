@@ -46,6 +46,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -172,7 +173,7 @@ async def new_world(graph: IGraphDBProvider, run: str, org_id: str, connector_id
         user_ids[name] = user_id
 
     # the listed-authenticators marker reads empty: no configuring user is listed in Jira
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock(list_keys_in_directory=AsyncMock(return_value=[])))
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
     processor.org_id = org_id
     processor.messaging_producer = AsyncMock()
     processor.messaging_producer.send_messages.side_effect = lambda _topic, messages, **_: [True] * len(messages)

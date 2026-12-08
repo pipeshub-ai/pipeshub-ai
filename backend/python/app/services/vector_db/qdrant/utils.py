@@ -2,6 +2,9 @@ import math
 import os
 from typing import Any, Optional
 
+import numpy as np
+from qdrant_client import grpc
+from qdrant_client.conversions.conversion import RestToGrpc
 from qdrant_client.http.models import (  # type: ignore
     Batch,
     FieldCondition,
@@ -228,6 +231,36 @@ class QdrantUtils:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _group_points(points: list[VectorPoint]) -> list[list[VectorPoint]]:
+        """Points grouped by vector set (a text point and an image point have different vector names), order within a
+        set kept. If an id appears more than once, runs are kept instead, so the later write still wins."""
+
+        def vector_set(point: VectorPoint) -> tuple[bool, bool]:
+            return (point.dense_vector is not None, point.sparse_vector is not None)
+
+        if len({p.id for p in points}) == len(points):
+            groups: dict[tuple[bool, bool], list[VectorPoint]] = {}
+            for point in points:
+                groups.setdefault(vector_set(point), []).append(point)
+            return list(groups.values())
+
+        runs: list[list[VectorPoint]] = []
+        run: list[VectorPoint] = []
+        for point in points:
+            if run and vector_set(point) != vector_set(run[0]):
+                runs.append(run)
+                run = []
+            run.append(point)
+        if run:
+            runs.append(run)
+        return runs
+
+    @staticmethod
+    def _dense_list(vector: Any) -> list[float]:  # noqa: ANN401
+        """A dense vector as the list the Qdrant models take: a float32 row's values are floats exactly."""
+        return vector.tolist() if isinstance(vector, np.ndarray) else vector
+
+    @staticmethod
     def vector_points_to_batches(points: list[VectorPoint]) -> list[Batch]:
         """Column-oriented ``Batch`` es for one upsert call: one per vector set.
 
@@ -243,13 +276,10 @@ class QdrantUtils:
         than once, runs are kept instead, so the later write still wins.
         """
         batches: list[Batch] = []
-
-        def flush(group: list[VectorPoint]) -> None:
-            if not group:
-                return
+        for group in QdrantUtils._group_points(points):
             vectors: dict[str, Any] = {}
             if group[0].dense_vector is not None:
-                vectors["dense"] = [p.dense_vector for p in group]
+                vectors["dense"] = [QdrantUtils._dense_list(p.dense_vector) for p in group]
             if group[0].sparse_vector is not None:
                 vectors["sparse"] = [
                     QdrantSparseVector(
@@ -265,26 +295,33 @@ class QdrantUtils:
                     payloads=[p.payload for p in group],
                 )
             )
-
-        def vector_set(point: VectorPoint) -> tuple[bool, bool]:
-            return (point.dense_vector is not None, point.sparse_vector is not None)
-
-        if len({p.id for p in points}) == len(points):
-            groups: dict[tuple[bool, bool], list[VectorPoint]] = {}
-            for point in points:
-                groups.setdefault(vector_set(point), []).append(point)
-            for group in groups.values():
-                flush(group)
-            return batches
-
-        run: list[VectorPoint] = []
-        for point in points:
-            if run and vector_set(point) != vector_set(run[0]):
-                flush(run)
-                run = []
-            run.append(point)
-        flush(run)
         return batches
+
+    @staticmethod
+    def vector_points_to_grpc(points: list[VectorPoint]) -> list[grpc.PointStruct]:
+        """The protobuf points a gRPC upsert sends, built once, in the order ``vector_points_to_batches`` sends them.
+
+        Uses the ``Vector.dense`` / ``Vector.sparse`` fields (``Vector.data`` is deprecated and slower from float32).
+        Pure CPU: the writer runs it on the ``vector-wire`` executor, before the governed upsert.
+        """
+        out: list[grpc.PointStruct] = []
+        for group in QdrantUtils._group_points(points):
+            for p in group:
+                named: dict[str, grpc.Vector] = {}
+                if p.dense_vector is not None:
+                    named["dense"] = grpc.Vector(dense=grpc.DenseVector(data=QdrantUtils._dense_list(p.dense_vector)))
+                if p.sparse_vector is not None:
+                    named["sparse"] = grpc.Vector(
+                        sparse=grpc.SparseVector(indices=p.sparse_vector.indices, values=p.sparse_vector.values)
+                    )
+                out.append(
+                    grpc.PointStruct(
+                        id=RestToGrpc.convert_extended_point_id(p.id),
+                        vectors=grpc.Vectors(vectors=grpc.NamedVectors(vectors=named)),
+                        payload=RestToGrpc.convert_payload(p.payload),
+                    )
+                )
+        return out
 
     # ------------------------------------------------------------------
     # Search request conversion

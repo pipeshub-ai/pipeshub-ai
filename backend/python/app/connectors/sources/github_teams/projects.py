@@ -29,6 +29,7 @@ from app.models.permission import Permission, PermissionType
 from app.sources.external.github.github_async import GhObject
 
 from .constants import HTTP_NOT_FOUND
+from .repo_scope import REPO_MISSING
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -51,6 +52,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         self._dirty_org_ids: set[int] = set()
         # Private repositories whose readers GitHub will not list to this account.
         self._unlistable_repos: list[str] = []
+        self._gone_by_name: list[str] = []
         # What could not be completed this sync (read by the connector to fail it).
         self.failures: list[str] = []
 
@@ -74,13 +76,15 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         self._dirty_org_ids = set()
         self.failures = []
         self._unlistable_repos = []
+        self._gone_by_name = []
+        c.repo_scope.hidden_names = set()  # a hide notice from an earlier run must not silence this one's
 
         repos, complete = await self.resolve_repo_scope()
         orgs_removable = complete
         if complete:
             try:
                 orgs_removable = await c.repo_scope.remove_out_of_scope(
-                    {int(r.id) for r in repos}, self._still_in_scope)
+                    {int(r.id) for r in repos}, self._still_in_scope, c.run_state.note)
             except Exception as e:
                 # A removal that failed must not keep every in-scope repository from syncing.
                 orgs_removable = False
@@ -96,6 +100,13 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                     "Some repositories in the filter could not be read. Check that the connected account can read "
                     "them; the next sync tries again."
                 )
+        # The hide notice already names the repositories PipesHub hid; do not tell the owner twice.
+        gone = [n for n in self._gone_by_name if n.lower() not in c.repo_scope.hidden_names]
+        if gone:
+            c.run_state.note(
+                f"These selected repositories were deleted, renamed, or are no longer readable by the connected "
+                f"account: {listed(gone)}. Give the account access, or remove them from the repository filter."
+            )
         if not repos:
             self.logger.warning("No GitHub repositories to sync after applying filters")
             if orgs_removable:
@@ -196,19 +207,29 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
     # Repo resolution
     # ------------------------------------------------------------------
 
-    async def _still_in_scope(self, repo_id: int) -> bool | None:
+    async def _still_in_scope(self, repo_id: int, stored_name: str = "") -> bool | str | None:
         """Ask GitHub directly whether a repository missing from the scope listing
-        still belongs to it. False only on a definite answer: 404, or the repository
-        answers but the filters no longer select it. None when GitHub did not answer."""
+        still belongs to it. False only on a definite answer: the repository answers but
+        the filters no longer select it. ``REPO_MISSING`` on a 404 for a repository the
+        filters still select (deleted, or no longer readable): it is hidden, not deleted at
+        once. None when GitHub did not answer."""
         c = self.c
         res = await c.runtime.ds_call(c.data_source.get_repo_by_id, repo_id)
         if not res.success or not res.data:
-            return False if res.status_code == HTTP_NOT_FOUND else None
-        sf = c.sync_filters
-        repo_f = sf.get(SyncFilterKey.REPO_IDS) if sf else None
-        org_f = sf.get(SyncFilterKey.ORG_IDS) if sf else None
+            if res.status_code != HTTP_NOT_FOUND:
+                return None
+            # No body to read the name from: the stored name decides whether the admin took it out.
+            selected = self._filters_select(stored_name.lower(), stored_name.split("/")[0].lower()) if stored_name else None
+            return False if selected is False else REPO_MISSING
         full_name = str(getattr(res.data, "full_name", "") or "").lower()
         owner = str(getattr(getattr(res.data, "owner", None), "login", "") or "").lower()
+        return self._filters_select(full_name, owner)
+
+    def _filters_select(self, full_name: str, owner: str) -> bool | None:
+        """Whether the sync filters select this repository (lower-case names); None with no filter to say."""
+        sf = self.c.sync_filters
+        repo_f = sf.get(SyncFilterKey.REPO_IDS) if sf else None
+        org_f = sf.get(SyncFilterKey.ORG_IDS) if sf else None
         repo_on = repo_f is not None and not repo_f.is_empty()
         org_on = org_f is not None and not org_f.is_empty()
         names = {str(v).lower() for v in repo_f.value} if repo_on else set()  # type: ignore[union-attr]
@@ -279,11 +300,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                         self.logger.error("Repository not found or inaccessible: %s (%s)", full_name, res.error)
                     continue
                 by_id[int(res.data.id)] = res.data
-            if gone:
-                c.run_state.note(
-                    f"These selected repositories were deleted, renamed, or are no longer readable by the connected "
-                    f"account: {listed(gone)}. Give the account access, or remove them from the repository filter."
-                )
+            self._gone_by_name = gone  # reported by sync_all_repos, unless the reconciler hid them
         else:
             if org_in:
                 orgs, orgs_ok = org_in, True

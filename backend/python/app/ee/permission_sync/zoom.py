@@ -43,7 +43,8 @@ class ZoomPermissionsMixin:
         4. Invitees (settings.meeting_invitees[].email) → READ each
         5. All deduplicated via seen_emails set
 
-        Returns (permissions, whether the participants were read in full).
+        Returns (permissions, whether the grants were read in full): not when the participants read failed, nor
+        when an alternative host named by user id is missing from a user listing that was cut short.
         """
         if await self.data_entities_processor.skips_permission_writes(self.connector_id):
             # Nothing read: added to, never replacing, the stored grants (which the processor keeps anyway).
@@ -63,8 +64,16 @@ class ZoomPermissionsMixin:
         settings = meeting_detail.settings if meeting_detail else ZoomMeetingSettings()
 
         # 2 — alt-hosts → READ
+        # An id missing from a whole listing names no active user; missing from a cut one, it is unknown.
+        listing = self._user_listing
+        directory_whole = listing is not None and not listing.is_cut
+        alt_hosts_read = True
         for raw_alt in settings.alternative_hosts.split(";"):
-            alt_email = raw_alt.strip().lower()
+            # Zoom lists an alternative host by address or by user id.
+            alt = raw_alt.strip()
+            alt_email = alt.lower() if "@" in alt else self._user_emails.get(alt, "")
+            if alt and not alt_email and not directory_whole:
+                alt_hosts_read = False
             if alt_email and alt_email not in seen_emails:
                 perms.append(Permission(
                     email=alt_email,
@@ -99,7 +108,7 @@ class ZoomPermissionsMixin:
                 ))
                 seen_emails.add(inv_email)
 
-        return perms, participants_read
+        return perms, participants_read and alt_hosts_read
 
     @staticmethod
     def _add_participant_permissions(

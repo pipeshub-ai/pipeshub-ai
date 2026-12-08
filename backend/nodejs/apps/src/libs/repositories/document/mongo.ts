@@ -694,7 +694,7 @@ export class MongoDocumentRepository implements DocumentRepository {
       ],
     })
       .select(
-        '_id documentPath documentName extension isVersionedFile versionHistory isDeleted',
+        '_id documentPath documentName extension isVersionedFile versionHistory isDeleted local',
       )
       .lean<DocumentTreeRow[]>();
     return docs.map((d) => toPlain<DocumentTreeRow>(d));

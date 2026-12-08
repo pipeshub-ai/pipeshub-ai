@@ -87,6 +87,23 @@ class KgWriter:
                                         *[[r[i] for r in part] for i in range(5)])
         return n
 
+    async def depth_set(self, rows: list[tuple[int, int, str, int, int]]) -> int:
+        """The stored hierarchy depths of rows (``depth``): (sk, coll code, id, kind code, depth; 0 for a row the walk does not reach), of rows the caller has just read under the connector's lock (the writer
+        is an upsert)."""
+        n = 0
+        for part in _chunks(sorted(rows)):
+            n += await self.tx.fetchval("/* pipeshub:kg.w_depth_set */ SELECT kg.w_depth_set($1::bigint[], $2::smallint[], $3::text[], $4::smallint[], $5::smallint[])",
+                                        *[[r[i] for r in part] for i in range(5)])
+        return n
+
+    async def depth_pending(self, app_sk: int, token: int) -> bool:
+        """A recompute's pending token (negative) for the connector; False when the connector has no projection state."""
+        return await self.tx.fetchval("/* pipeshub:kg.w_depth_pending */ SELECT kg.w_depth_pending($1, $2)", app_sk, token) == 1
+
+    async def depth_ready(self, app_sk: int, pending: int, token: int) -> bool:
+        """The token in place of the pending one, only where that one still stands: True when the connector's depths may be read."""
+        return await self.tx.fetchval("/* pipeshub:kg.w_depth_ready */ SELECT kg.w_depth_ready($1, $2, $3)", app_sk, pending, token) == 1
+
     async def grant_marks_set(self, rows: list[tuple[int, int, str, bool, int | None]]) -> int:
         """The placement marks of grants (``grant_marks``): (principal_sk, node_sk, gtype, parent_held, node_group); it updates the rows that exist and makes none."""
         return sum([await self.tx.fetchval("/* pipeshub:kg.w_grant_marks_set */ SELECT kg.w_grant_marks_set($1::bigint[], $2::bigint[], $3::text[], $4::boolean[], $5::bigint[])",

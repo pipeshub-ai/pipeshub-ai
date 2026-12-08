@@ -287,8 +287,8 @@ async def test_the_orphan_sweep_binds_each_mappings_org_and_skips_one_without() 
     )
 
     graph = AsyncMock()
-    graph.get_documents_paginated = AsyncMock(
-        return_value=[{"_key": "v-a", "orgId": A}, {"_key": "v-none"}]
+    graph.get_virtual_record_mappings_page = AsyncMock(
+        side_effect=lambda org_id, after_key, limit: [] if after_key else [{"_key": "v-a", "orgId": A}, {"_key": "v-none"}]
     )
     graph.get_virtual_record_ids_in_use = AsyncMock(return_value=set())
     seen: list[tuple[str, str]] = []
@@ -413,6 +413,7 @@ async def test_bulk_delete_with_an_org_other_than_the_bound_one_raises(db) -> No
 # the orphan sweep finds the owners of a row that names none from the points themselves
 def _sweep_graph(rows: list[dict]) -> AsyncMock:
     graph = AsyncMock()
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=lambda org_id, after_key, limit: [] if after_key else list(rows))
     graph.get_documents_paginated = AsyncMock(side_effect=lambda *a, **k: list(rows))
     graph.get_virtual_record_ids_in_use = AsyncMock(return_value=set())
     return graph
@@ -421,7 +422,7 @@ def _sweep_graph(rows: list[dict]) -> AsyncMock:
 async def test_the_orphan_sweep_cleans_a_row_with_no_org_org_by_org_then_drops_the_row(db) -> None:
     import app.indexing_main as m
 
-    m._unscoped_mapping_cursor = 0
+    m._unscoped_mapping_cursor = ""
     pipeline = _pipeline(db)
     swept = await m._clean_mappings_without_org(graph_provider=_sweep_graph([{"_key": VRID}]), pipeline=pipeline, logger=MagicMock(), page_size=10)
 
@@ -433,7 +434,7 @@ async def test_the_orphan_sweep_cleans_a_row_with_no_org_org_by_org_then_drops_t
 async def test_the_orphan_sweep_drops_a_row_with_no_org_and_no_points(db) -> None:
     import app.indexing_main as m
 
-    m._unscoped_mapping_cursor = 0
+    m._unscoped_mapping_cursor = ""
     pipeline = _pipeline(db)
     await m._clean_mappings_without_org(graph_provider=_sweep_graph([{"_key": "vr-nothing-left"}]), pipeline=pipeline, logger=MagicMock(), page_size=10)
 

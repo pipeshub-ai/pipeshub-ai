@@ -240,8 +240,8 @@ INDEX_LIGHT_WORKING_SET_GB = _env_float(
 # response is fewer records in flight -- CPU and memory here say nothing
 # about it. A hard symptom (throttle, exhausted pool, unreachable service)
 # halves the pool, the same response as a memory incident; a few timeouts
-# in one sample take a quarter off, one alone is more likely a pathological
-# document than a stalled dependency. Growth then waits for
+# in one sample take a quarter off (at least one), one alone is more likely
+# a pathological document than a stalled dependency. Growth then waits for
 # DOWNSTREAM_GROW_CONFIRM_SAMPLES clean samples, which at the 15s interval
 # outlasts the Neo4j pool-acquisition timeout, so it cannot resume before a
 # stall would have shown up. A pool whose mean hold time has climbed to
@@ -1068,15 +1068,19 @@ def _downstream_shrink_target(
     if feedback.incident:
         return min(current, max(floor, current // 2)), True
     if feedback.timeout_count >= DOWNSTREAM_TIMEOUT_SHRINK_THRESHOLD:
-        return min(current, max(floor, math.ceil(current * DOWNSTREAM_TIMEOUT_SHRINK_FACTOR))), False
+        return min(current, max(floor, _scaled_shrink(current, DOWNSTREAM_TIMEOUT_SHRINK_FACTOR))), False
     return None, False
 
 
+def _scaled_shrink(current: int, factor: float) -> int:
+    """``current`` scaled by *factor*, at least one lower: a pool of 3 would otherwise stay at ceil(3 x 0.75) = 3."""
+    return min(current - 1, math.ceil(current * factor))
+
+
 def _yield_shrink_target(pool: Pool, current: int, floor: int) -> int:
-    step_to = current - COUNT_POOL_STEP
-    if _is_index_pool(pool):
-        # At least one off, or a pool of 3 would stay at ceil(3 x 0.75) = 3.
-        step_to = min(step_to, math.ceil(current * YIELD_INDEX_SHRINK_FACTOR))
+    step_to = (
+        _scaled_shrink(current, YIELD_INDEX_SHRINK_FACTOR) if _is_index_pool(pool) else current - COUNT_POOL_STEP
+    )
     return min(current, max(floor, step_to))
 
 
