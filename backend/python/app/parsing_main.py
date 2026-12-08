@@ -160,9 +160,9 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
 
     from app.modules.parsers.pdf.ocr_handler import OCRHandler  # noqa: PLC0415
     ocr_handler = OCRHandler(app_logger, OCRProvider.VLM_OCR.value, config=config_service)
-    from app.ai_mode.resolver import AiModeResolver
+    from app.ai_mode.runtime import shared_resolver
     # A private AI mode's OCR policy is applied by the in-process indexing path; here OCR is refused for it.
-    ai_mode_resolver = AiModeResolver(config_service)
+    ai_mode_resolver = shared_resolver(config_service)
     default_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
     docling_ocr_parser = OCRParser(ocr_handler, docling_md_parser, ai_mode_resolver)
     

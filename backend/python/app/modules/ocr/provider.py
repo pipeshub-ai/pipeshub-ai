@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
-from app.exceptions.indexing_exceptions import DocumentProcessingError, IndexingError
+from app.ai_mode.funnel import ModelNotLocalError
+from app.exceptions.indexing_exceptions import IndexingError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -38,11 +39,11 @@ class OcrBackendError(IndexingError):
     """
 
 
-class OcrModelNotLocalError(DocumentProcessingError):
+class OcrModelNotLocalError(ModelNotLocalError):
     """In a private AI mode the only vision model set up for OCR sends requests off this network: refused before
-    anything was sent. Terminal for the record until an admin changes the model, like a missing model."""
-
-    code = "AI_MODE_PLACEMENT_REFUSED"
+    anything was sent. The model funnel's refusal (a ``DocumentProcessingError``), so terminal for the record until
+    an admin changes the model, like a missing model."""
 
     def __init__(self, doc_id: str | None = None) -> None:
-        super().__init__(OCR_MODEL_NOT_LOCAL, doc_id=doc_id)
+        super().__init__(OCR_MODEL_NOT_LOCAL)
+        self.doc_id = self.record_id = doc_id

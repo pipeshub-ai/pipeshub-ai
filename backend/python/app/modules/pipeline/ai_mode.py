@@ -7,8 +7,8 @@ cannot be decided refuses as ``app.ai_mode.errors.for_indexing`` says: a setting
 release does not know fails with a reason an admin can act on. Nothing is sent on a guess.
 
 The contract's override keys this module reads: ``indexing.classify``, ``indexing.imageDescription``,
-``indexing.knowledge``, ``indexing.ner``, ``indexing.relations`` and ``indexing.tableLlm`` (through the resolver's
-policy, as the ``IndexingPolicy`` fields).
+``indexing.knowledge``, ``indexing.ner`` and ``indexing.tableLlm`` (through the resolver's policy, as the
+``IndexingPolicy`` fields). ``indexing.relations`` is carried but no step here reads it yet.
 
 Each service that makes indexing model calls (indexing, parsing, Extraction) installs one gate when it starts
 (``install_indexing_gate``). Where none is installed nothing is gated, which is today's behaviour; cloud, and an org
@@ -22,7 +22,7 @@ import threading
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Final
 
-from app.ai_mode.budget import UNCHANGED, EndpointBudget, budget_for
+from app.ai_mode.budget import UNCHANGED, BudgetProbe, EndpointBudget, budget_for
 from app.ai_mode.contract import env_deployment_floor, load_contract
 from app.ai_mode.policy import IndexingPolicy
 from app.ai_mode.resolver import AiModeResolver, ResolvedMode
@@ -91,22 +91,23 @@ class IndexingMode:
 UNGATED: Final = IndexingMode("cloud", False, _ALL_ON, UNCHANGED)
 
 
-async def _mode_of(resolved: ResolvedMode, model_key: str | None) -> IndexingMode:
+async def _mode_of(resolved: ResolvedMode, model_key: str | None, probe: BudgetProbe | None) -> IndexingMode:
     return IndexingMode(
-        resolved.mode, resolved.private, resolved.policy.indexing, await budget_for(resolved, model_key),
+        resolved.mode, resolved.private, resolved.policy.indexing, await budget_for(resolved, model_key, probe),
     )
 
 
 class IndexingModeGate:
     """Reads an org's mode through the shared resolver (cheap while its cached read is fresh)."""
 
-    def __init__(self, resolver: AiModeResolver) -> None:
+    def __init__(self, resolver: AiModeResolver, probe: BudgetProbe | None = None) -> None:
         self.resolver = resolver
+        self.probe = probe
 
     async def mode_for(self, org_id: str, *, model_key: str | None = None) -> IndexingMode:
         """Raises ``AISettingsUnavailableError`` (retry) or ``AiModeNotUnderstoodError`` (terminal) when the mode
         cannot be decided."""
-        return await _mode_of(await self.resolver.resolve_for_indexing(org_id), model_key)
+        return await _mode_of(await self.resolver.resolve_for_indexing(org_id), model_key, self.probe)
 
     async def pipeline_policy(self, org_id: str) -> PipelinePolicy:
         return (await self.mode_for(org_id)).pipeline_policy()
@@ -132,7 +133,10 @@ def install_indexing_gate(config_service: ConfigurationService) -> IndexingModeG
     """The process's gate, built on first call. An invalid ``PIPESHUB_AI_MODE`` raises here, at start-up."""
     with _lock:
         if "gate" not in _installed:
-            _installed["gate"] = IndexingModeGate(AiModeResolver(config_service))
+            from app.ai_mode.probe import CapsBudgetProbe
+            from app.ai_mode.runtime import shared_resolver
+
+            _installed["gate"] = IndexingModeGate(shared_resolver(config_service), CapsBudgetProbe(config_service))
         return _installed["gate"]
 
 
@@ -152,14 +156,14 @@ def reset_indexing_gate() -> None:
     set_indexing_gate(None)
 
 
-async def _floor_mode() -> IndexingMode:
+async def _floor_mode(gate: IndexingModeGate) -> IndexingMode:
     """No org to read for: only the deployment's Private floor applies."""
     floor = env_deployment_floor()
     contract = load_contract()
     if floor is None or not contract.is_private(floor):
         return UNGATED
     resolved = ResolvedMode(floor, contract.policy(floor), "env", True, None, contract.version, {})
-    return await _mode_of(resolved, None)
+    return await _mode_of(resolved, None, gate.probe)
 
 
 async def indexing_mode(org_id: str | None = None, *, model_key: str | None = None) -> IndexingMode:
@@ -169,7 +173,7 @@ async def indexing_mode(org_id: str | None = None, *, model_key: str | None = No
         return UNGATED
     org = org_id or bound_org_id()
     if org is None:
-        return await _floor_mode()
+        return await _floor_mode(gate)
     return await gate.mode_for(org, model_key=model_key)
 
 

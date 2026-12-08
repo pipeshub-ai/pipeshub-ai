@@ -408,7 +408,7 @@ class ContainerUtils:
         object or a record can be skipped as a duplicate of something living
         in a different collection.
         """
-        from app.ai_mode.resolver import AiModeResolver
+        from app.ai_mode.runtime import shared_resolver
         from app.events.events import EventProcessor
 
         event_processor = EventProcessor(
@@ -421,7 +421,7 @@ class ContainerUtils:
             sink_orchestrator=sink_orchestrator,
             collection_strategy=collection_registry.strategy,
             stage_ingress=pipeline_runtime.ingress if pipeline_runtime else None,
-            ai_mode_resolver=AiModeResolver(config_service),
+            ai_mode_resolver=shared_resolver(config_service),
         )
         if pipeline_runtime is not None:
             # The classify stage releases a record's QUEUED copies; their reconcile syncs membership.
