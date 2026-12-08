@@ -711,6 +711,61 @@ def test_a_grant_that_cannot_be_published_is_not_granted(root, monkeypatch, code
     spool.close()
 
 
+def _grant_writes_fail(monkeypatch) -> None:
+    real_replace = os.replace
+
+    def failing_replace(src: str, dst: str) -> None:
+        if dst.endswith(sp.GRANT):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", failing_replace)
+
+
+def test_a_shrink_that_could_not_be_written_is_written_again_once_the_volume_recovers(root, monkeypatch) -> None:
+    """The file keeps overstating after a failed shrink (safe), and the retry puts the true figure back.
+    Kills: a shrink failure that is only logged, so an idle owner keeps the other runs' admissions waiting."""
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(768)
+    assert grant.read_text() == "768"
+    _grant_writes_fail(monkeypatch)
+    handle.release()
+    assert grant.read_text() == "768"        # overstates: never lets another run grant the same room
+    assert spool.retry_stale_grant() is True  # still failing: still stale
+    monkeypatch.undo()
+    assert spool.retry_stale_grant() is False
+    assert grant.read_text() == "0"
+    assert spool.retry_stale_grant() is False  # nothing to do
+    spool.close()
+
+
+async def test_the_sweep_task_rewrites_a_stale_grant_while_the_owner_is_idle(root, monkeypatch) -> None:
+    """Nothing else publishes for an owner with no reservations: the sweep task does, within GRANT_RETRY_S, without
+    waiting for the next sweep. Kills: retrying only on the owner's next reserve or release."""
+    from tests.support.eventually import until
+
+    monkeypatch.setattr(sp, "GRANT_RETRY_S", 0.01)
+    real_replace = os.replace
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(768)
+    sweeps: list[int] = []
+    monkeypatch.setattr(spool, "sweep", lambda: sweeps.append(1) or 0)
+    _grant_writes_fail(monkeypatch)
+    handle.release()
+    assert grant.read_text() == "768"
+    spool.ensure_sweeper(interval_s=3600.0)
+    try:
+        assert await until(lambda: len(sweeps) == 1)
+        monkeypatch.setattr(sp.os, "replace", real_replace)
+        assert await until(lambda: grant.read_text() == "0")
+        assert len(sweeps) == 1, "the retry does not sweep again before the interval"
+    finally:
+        spool.stop_sweeper()
+        spool.close()
+
+
 @pytest.mark.parametrize(("error", "waits"), [(PermissionError(13, "Permission denied"), True),
                                               (FileNotFoundError(2, "No such file"), False)])
 def test_a_run_entry_that_cannot_be_inspected_makes_admission_wait_unless_it_is_gone(root, monkeypatch, error, waits) -> None:

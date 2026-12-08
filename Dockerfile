@@ -68,6 +68,12 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts
 
 COPY backend/nodejs/apps/src ./src
+# The licence public keys the image trusts, written into the source before it is compiled. Release builds pass
+# both (release-publish.yml) and fail without a key; other builds pass neither and read the key from env at run time.
+ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
+ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
+COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
+RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
 RUN npm run build && \
     # Prune dev dependencies after build
     npm prune --production && \

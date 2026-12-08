@@ -520,6 +520,83 @@ class TestAppendTaskMarkers:
         for text in ("[source](ref1)", "[source](ref1, ref2)", "[1](ref12)"):
             assert _flatten_unusable_markdown_links(text) == text
 
+    def test_code_that_looks_like_a_link_is_left_alone(self) -> None:
+        """SWE-bench Lite django-15202: `r'^\\[(.+)\\](?::\\d{1,5})?$'` in a diff became `r'^\\(.+)\\?$'`, and
+        `d[key](arg)` became `dkey`, in the saved answer."""
+        code = "re.search(r'^\\[(.+)\\](?::\\d{1,5})?$', v)\nx = d[key](arg)\nm = a[i](b)\n"
+        for text in (
+            f"```python\n{code}```",
+            f"```diff\n{code}```\nafter",
+            f"~~~\n{code}~~~",
+            f"```python\n{code}",  # still streaming
+            "Call `handlers[name](event)` here.",
+        ):
+            assert _flatten_unusable_markdown_links(text) == text
+
+    def test_prose_around_code_is_still_flattened(self) -> None:
+        text = "[a](out/a.pdf) then\n```py\nd[k](v)\n```\nand [b](out/b.pdf) `x[0](y)`"
+        assert _flatten_unusable_markdown_links(text) == "a then\n```py\nd[k](v)\n```\nand b `x[0](y)`"
+
+    def test_link_with_a_code_label_is_still_flattened(self) -> None:
+        text = "See [`report.pdf`](sandbox:/mnt/data/report.pdf) and [`ok`](https://example.com/x)."
+        assert _flatten_unusable_markdown_links(text) == "See `report.pdf` and [`ok`](https://example.com/x)."
+
+    def test_fence_closes_only_at_a_matching_closing_line(self) -> None:
+        # "```not-a-close" and a shorter run inside a longer fence are content, not the block's end.
+        for text, expected in (
+            ("```text\n```not-a-close\nd[k](v)\n```\n[a](out/a.pdf)", "```text\n```not-a-close\nd[k](v)\n```\na"),
+            ("````text\n```\nd[k](v)\n````\n[a](out/a.pdf)", "````text\n```\nd[k](v)\n````\na"),
+            ("~~~\n```\nd[k](v)\n~~~\n[a](out/a.pdf)", "~~~\n```\nd[k](v)\n~~~\na"),
+        ):
+            assert _flatten_unusable_markdown_links(text) == expected
+
+    def test_a_crlf_closing_fence_ends_the_block(self) -> None:
+        text = "```py\r\nd[k](v)\r\n```\r\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\r\nd[k](v)\r\n```\r\na"
+
+    def test_an_escaped_backtick_opens_no_code_span(self) -> None:
+        text = "Use \\` to escape. [a](out/a.pdf) Then `x`."
+        assert _flatten_unusable_markdown_links(text) == "Use \\` to escape. a Then `x`."
+        # An escaped backslash leaves the backtick after it a real code span.
+        assert _flatten_unusable_markdown_links("\\\\`d[k](v)`") == "\\\\`d[k](v)`"
+
+    def test_a_backtick_in_a_backtick_fences_info_string_opens_no_fence(self) -> None:
+        # "```py `example`" is inline code, not a fence, so the link on the next line is prose.
+        text = "```py `example`\n[report](out/r.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py `example`\nreport"
+        # A tilde fence's info string may hold backticks.
+        text = "~~~py `example`\nd[k](v)\n~~~\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "~~~py `example`\nd[k](v)\n~~~\na"
+
+    def test_an_escaped_backtick_in_a_link_label_keeps_the_link_whole(self) -> None:
+        assert _flatten_unusable_markdown_links("[a\\`b](out/x.pdf)") == "a\\`b"
+
+    def test_an_indented_line_is_neither_a_fence_opener_nor_a_closer(self) -> None:
+        # Four spaces in, a backtick line is an indented code line, not a fence (CommonMark 4.5).
+        assert _flatten_unusable_markdown_links("    ```py\n\n[report](out/r.pdf)") == "    ```py\n\nreport"
+        text = "```py\n    ```\nd[k](v)\n```\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\n    ```\nd[k](v)\n```\na"
+
+    def test_a_quoted_line_does_not_close_a_top_level_fence(self) -> None:
+        text = "```py\n> ```\nd[k](v)\n```\n[a](out/a.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "```py\n> ```\nd[k](v)\n```\na"
+
+    def test_a_destination_holding_brackets_keeps_the_link(self) -> None:
+        assert _flatten_unusable_markdown_links("[x](https://example.com/a](b))") == "[x](https://example.com/a](b))"
+        # A label written as code may hold "](" too: the label and destination come from the tokenizer.
+        assert _flatten_unusable_markdown_links("[`a](b`](out/x.pdf)") == "`a](b`"
+
+    def test_code_in_an_outer_links_label_is_kept_as_written(self) -> None:
+        text = "[a\\] `d[k](v)`](https://example.com)"
+        assert _flatten_unusable_markdown_links(text) == text
+        assert _flatten_unusable_markdown_links("[a\\] `d[k](v)`](out/x.pdf)") == "a\\] `d[k](v)`"
+
+    def test_a_fence_inside_a_list_item_or_quote_is_code(self) -> None:
+        text = "- ```python\n  d[k](v)\n  ```\n\n[report](out/r.pdf)"
+        assert _flatten_unusable_markdown_links(text) == "- ```python\n  d[k](v)\n  ```\n\nreport"
+        code = "1. Run:\n   ```py\n   d[k](v)\n   ```\n> ```\n> e[k](v)\n> ```\n"
+        assert _flatten_unusable_markdown_links(code + "[a](out/a.pdf)") == code + "a"
+
     def test_flatten_unusable_markdown_links_direct(self):
         assert (
             _flatten_unusable_markdown_links("[Download](attachment://x.pdf)")
