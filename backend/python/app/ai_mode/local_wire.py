@@ -637,6 +637,9 @@ def install_local_runtime(model: Any, provider: str, config: Mapping[str, Any] |
     if not isinstance(endpoint, str) or not endpoint:
         return model
     model_name = getattr(model, "model_name", None) or getattr(model, "model", None)
+    if isinstance(model_name, str) and model_name and isinstance(entry.get("configuration"), Mapping):
+        # An entry can list several models ("big,small"); the probe, its stored answer and the budget are this one's.
+        entry["configuration"] = {**entry["configuration"], "model": model_name}
     for client in iter_http_clients(model):
         if isinstance(client, httpx.AsyncClient):
             if not isinstance(client._transport, LocalRuntimeTransport):

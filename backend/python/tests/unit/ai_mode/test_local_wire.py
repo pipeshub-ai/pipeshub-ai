@@ -26,7 +26,7 @@ from app.ai_mode.local_wire import (
 from app.services.model_identity.call_context import ModelCallContext, bind_call_context
 from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
-from tests.support.ai_mode_world import ModeConfig
+from tests.support.ai_mode_world import ModeConfig, without_deployment_secret
 from tests.support.fake_llama import FakeLlama
 from tests.support.log_capture import assert_not_logged
 
@@ -259,7 +259,7 @@ async def test_the_blocking_wire_refuses_a_responses_request_once_the_org_was_se
 
 
 async def test_a_private_call_without_the_secret_is_refused_before_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SECRET_KEY", raising=False)
+    without_deployment_secret(monkeypatch)
     cache_params.reset_for_tests()
     server = FakeLlama()
     _, client = await _world("cpu", server)
@@ -707,6 +707,40 @@ async def test_models_sharing_one_client_are_each_budgeted_by_their_own_capacity
         client._transport._inner = original
     sent = [(b["model"], b["max_completion_tokens"]) for b in server.bodies]
     assert sent == [("gemma-small", 256), ("gemma-big", 500)]
+
+
+async def test_a_model_chosen_from_an_entry_listing_several_is_budgeted_and_probed_as_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry may name several models; chat picks one. The call is sized by that model's context and a stale answer
+    is probed again for that model, not for the first name in the entry."""
+    from app.ai_mode import probe as probe_module
+    from app.utils.aimodels import get_generator_model
+
+    both = {**ENTRY, "modelKey": "both", "isDefault": True,
+            "configuration": {**ENTRY["configuration"], "model": "gemma-big,gemma-small"}}
+    config = ModeConfig("cpu", ai_models={"llm": [both]})
+    runtime.remember_config_service(config)
+    store = CapsStore(config)
+    await store.put(ENDPOINT, EndpointCaps("vllm", 32768, None, "gemma-big", "b", 1e12), "gemma-big")
+    await store.put(ENDPOINT, EndpointCaps("vllm", 1024, None, "gemma-small", "b", 1.0), "gemma-small")
+    probed: list[str] = []
+    monkeypatch.setattr(
+        probe_module, "refresh_in_background", lambda _config, entry: probed.append(entry["configuration"]["model"]),
+    )
+    small_llm = get_generator_model("openAICompatible", both, model_name="gemma-small")
+    client = local_runtime_async_client(small_llm)
+    assert client is not None
+    server = FakeLlama()
+    original = client._transport._inner
+    client._transport._inner = server.transport()
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await small_llm.ainvoke([("human", "hello")], max_tokens=4000)
+    finally:
+        client._transport._inner = original
+    assert [(b["model"], b["max_completion_tokens"]) for b in server.bodies] == [("gemma-small", 256)]
+    assert probed == ["gemma-small"]
 
 
 OLLAMA_ENDPOINT = "http://ollama.internal:11434"

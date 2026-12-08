@@ -565,3 +565,35 @@ async def test_a_heartbeat_that_hangs_or_fails_never_fails_the_resolve(clock: Cl
     config.publish_change_heartbeat = fails  # type: ignore[method-assign]
     clock.now += 11
     assert (await modes.resolve(ORG)).mode == "cpu"
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_observation_from_a_cache_hit_expires_with_the_document_it_came_from(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a live change feed a cached document may be 5 s old. Read at 0 s and hit again at 4 s, it vouches for
+    a blocking client's Cloud send until 5 s, not until 9 s."""
+    import secrets
+
+    from app.config import configuration_service as config_module
+    from app.config.configuration_service import ConfigurationService
+    from app.config.providers.in_memory_store import InMemoryKeyValueStore
+    from app.utils.encryption.encryption_service import EncryptionService
+
+    monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
+    monkeypatch.setattr(EncryptionService, "_instance", None)
+    monkeypatch.setattr(config_module.time, "monotonic", clock)
+    service = ConfigurationService(logging.getLogger("resolver-age"), InMemoryKeyValueStore(logging.getLogger("s")))
+    try:
+        assert await service.set_config(AI_MODELS, doc("cloud"))
+        modes = AiModeResolver(service, env_mode=None, clock=clock)
+        assert service.change_feed_seen_at() is None
+        assert (await modes.resolve(ORG)).mode == "cloud"
+        clock.now += 4
+        assert (await modes.resolve(ORG)).mode == "cloud"
+        clock.now += 0.5
+        assert modes.last_private(ORG) is False
+        clock.now += 1.5
+        assert modes.last_private(ORG) is None
+    finally:
+        await service.close()

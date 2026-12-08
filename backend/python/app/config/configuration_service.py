@@ -431,6 +431,14 @@ class ConfigurationService:
         a PostgreSQL store without a LISTEN address), or a subscription that died."""
         return getattr(self, "_change_seen_at", None)
 
+    def cached_age(self, key: str) -> float | None:
+        """Seconds since the read that filled the cached value of ``key`` began; ``None`` when it is not cached."""
+        with getattr(self, "_cache_lock", None) or threading.Lock():
+            if key not in getattr(self, "cache", {}):
+                return None
+            at = getattr(self, "_cached_at", {}).get(key)
+        return None if at is None else max(0.0, time.monotonic() - at)
+
     async def publish_change_heartbeat(self) -> None:
         """Publish a notification no value stands behind, so every subscribed process, this one included, sees its
         subscription deliver (``change_feed_seen_at``). Never raises."""

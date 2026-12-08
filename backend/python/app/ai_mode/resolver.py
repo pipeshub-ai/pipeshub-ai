@@ -141,7 +141,20 @@ class AiModeResolver:
             )
         except Exception as exc:
             return self._fallback(org_id, exc)
-        return await self._from_document(org_id, document, started)
+        return await self._from_document(org_id, document, self._document_read_at(started))
+
+    def _document_read_at(self, started: float) -> float:
+        """When the document a resolve used was read from the store, on this resolver's clock. A cache hit is as old
+        as the read that filled the cache: stamped with the hit's time, a Cloud observation would outlive the
+        document's own age limit by up to that limit again."""
+        cached_age = getattr(self._config, "cached_age", None)
+        try:
+            age = cached_age(_AI_MODELS_KEY) if callable(cached_age) else None
+        except Exception:
+            age = None
+        if isinstance(age, (int, float)) and not isinstance(age, bool) and age >= 0:
+            return min(started, self._clock() - age)
+        return started
 
     async def resolve_for_chat(self, org_id: str) -> ResolvedMode:
         """``resolve`` for a chat or agent request: an undecidable mode raises what chat already answers (an outage
