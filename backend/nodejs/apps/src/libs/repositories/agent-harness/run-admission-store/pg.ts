@@ -3,6 +3,7 @@ import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
 import {
   historyOpenCardReply,
+  idsMayAnswerACard,
   STORED_CARD_OPTIONS,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
@@ -566,7 +567,15 @@ export class PgRunAdmissionStore
     // A card reply's option ids count only as far as they check against the cards this person's history showed:
     // the run gets those, the user's message keeps them, and ids the client made up reach neither.
     const sentCardAnswers = input.cardAnswers;
-    ({ input, turn } = withCheckedCardAnswers(input, turn, cardTurns ?? []));
+    ({ input, turn } = withCheckedCardAnswers(
+      input,
+      turn,
+      cardTurns ?? [],
+      idsMayAnswerACard(
+        input.query,
+        historyOpenCardReply(previousConversations, input.query, now),
+      ),
+    ));
     // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
     const replyText = storedHistoryCardReply(
       cardTurns ?? previousConversations,

@@ -351,7 +351,8 @@ class RunContext(_Frozen):
             spec.principal_ref,
             answers_only=ext.history is not None,
         )
-        checked_answers = _checked_card_answers(snapshot, history)
+        open_card_reply = _open_card_reply(history, claim.input_text, run.created_at if run is not None else None)
+        checked_answers = _checked_card_answers(snapshot, history, open_card_reply=open_card_reply)
         return cls(
             run_id=claim.run_id,
             org_id=claim.org_id,
@@ -437,7 +438,7 @@ class RunContext(_Frozen):
             previous_conversations=history,
             history_answers_only=ext.history is not None,
             card_answers=checked_answers,
-            open_card_reply=_open_card_reply(history, claim.input_text, run.created_at if run is not None else None),
+            open_card_reply=open_card_reply,
             answer_choice=_answer_choice(snapshot),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
@@ -523,12 +524,13 @@ def pinned_parent_asks(spec: RunSpec) -> bool:
 
 
 def _checked_card_answers(
-    snapshot: RunInputSnapshot | None, history: Sequence[Mapping[str, JsonValue]],
+    snapshot: RunInputSnapshot | None, history: Sequence[Mapping[str, JsonValue]], *, open_card_reply: bool,
 ) -> tuple[dict[str, JsonValue], ...]:
     """The run's card reply ids, kept only when the run replies to a card and every one checks against a card the saved
     history showed: a question uuid of that card, an option id of that question (or the card's own "something else" /
     "no preference"). The ids are the client's; a message that is not a card reply keeps none, and one id that does not
-    check drops the whole set."""
+    check drops the whole set. Text typed rather than tapped is a card reply only while the card is open as of the
+    run's admission (``open_card_reply``), as Node's ``idsMayAnswerACard`` decides it."""
     if snapshot is None or not snapshot.card_answers:
         return ()
     from app.agents.agent_loop.card_answers import (
@@ -536,8 +538,11 @@ def _checked_card_answers(
         answers_a_card,
         checked_card_answers,
     )
+    from app.agents.agent_loop.resume import is_ask_user_question_resume_query
 
     if not answers_a_card(history, snapshot.query):
+        return ()
+    if not is_ask_user_question_resume_query(snapshot.query) and not open_card_reply:
         return ()
 
     sent = tuple(CardAnswer(a.question_uuid, a.option_ids, a.text) for a in snapshot.card_answers)

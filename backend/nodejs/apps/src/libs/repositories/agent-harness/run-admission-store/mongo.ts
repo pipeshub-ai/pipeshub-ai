@@ -13,6 +13,7 @@ import {
 import mongoose, { ClientSession, Types } from 'mongoose';
 import {
   historyOpenCardReply,
+  idsMayAnswerACard,
   STORED_CARD_OPTIONS,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
@@ -556,6 +557,10 @@ export class MongoRunAdmissionStore
           input,
           turn,
           cardTurns ?? [],
+          idsMayAnswerACard(
+            input.query,
+            historyOpenCardReply(previousConversations, input.query, now),
+          ),
         ));
         // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
         const replyText = storedHistoryCardReply(

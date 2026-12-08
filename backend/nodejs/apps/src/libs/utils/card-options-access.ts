@@ -623,6 +623,19 @@ export const isCardReply = (
 /** How a tapped reply or an approval's answer starts, after the whitespace Python's `str.lstrip()` removes. */
 // eslint-disable-next-line no-control-regex -- Python's str.lstrip() strips \x1c-\x1f too
 const ANSWER_PREFIX = /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:)/u;
+// eslint-disable-next-line no-control-regex -- Python's str.lstrip() strips \x1c-\x1f too
+const TAPPED_REPLY = /^[\s\x1c-\x1f\x85]*User selections:/u;
+
+/**
+ * Whether option ids sent with `query` may be a card reply's: the tapped `User selections:` reply, or text typed while
+ * the card it follows is open (`open`, as `openCardReply` decides it). Text typed once the card expired, or after a
+ * turn that showed none, is a request of its own: ids beside it answer nothing. Python's `answers_a_card` with the
+ * run's `open_card_reply` decides the same way.
+ */
+export const idsMayAnswerACard = (
+  query: string,
+  open: boolean | undefined,
+): boolean => TAPPED_REPLY.test(query) || open === true;
 
 /**
  * Whether `query`, typed after `rows` (the turn it follows, as `rowsBefore` gives it), answers the card that turn

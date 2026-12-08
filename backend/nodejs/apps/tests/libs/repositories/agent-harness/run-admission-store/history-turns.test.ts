@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import {
   CHOICE_MADE,
+  idsMayAnswerACard,
   NO_RECORD_OPTIONS,
   RECORD_CHOICE_QUESTION,
   STORED_CARD_OPTIONS,
@@ -103,7 +104,7 @@ describe('a card reply admitted: the ids the run and the saved turn keep', () =>
   const stored = () => runHistoryTurns(read(conversation(), STORED_CARD_OPTIONS), null, false)
 
   it('ids that check reach both the run and the saved turn', () => {
-    const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: PICK }, turn(), stored())
+    const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: PICK }, turn(), stored(), true)
     expect(out.input.cardAnswers).to.deep.equal(PICK)
     expect(out.turn.answers).to.deep.equal(PICK)
   })
@@ -111,14 +112,37 @@ describe('a card reply admitted: the ids the run and the saved turn keep', () =>
   it('a regenerate whose stored ids no longer check keeps them on neither the run nor the regenerated turn', () => {
     // A regenerate restores the stored turn, ids and all, before they are checked against the cards as stored now.
     const restored = [{ questionUuid: 'q-version', optionIds: ['rec-gone'] }]
-    const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: restored }, turn(restored), stored())
+    const out = withCheckedCardAnswers({ query: REPLY, cardAnswers: restored }, turn(restored), stored(), true)
+    expect(out.input).to.not.have.property('cardAnswers')
+    expect(out.turn).to.not.have.property('answers')
+  })
+
+  it('ids beside a request of its own are kept on neither the run nor the turn, though they check', () => {
+    const typed = 'the 2025 one'
+    const out = withCheckedCardAnswers({ query: typed, cardAnswers: PICK }, turn(PICK), stored(), false)
     expect(out.input).to.not.have.property('cardAnswers')
     expect(out.turn).to.not.have.property('answers')
   })
 
   it('a reply with no ids leaves the turn as it is', () => {
-    const out = withCheckedCardAnswers({ query: REPLY }, turn(), stored())
+    const out = withCheckedCardAnswers({ query: REPLY }, turn(), stored(), true)
     expect(out.input).to.deep.equal({ query: REPLY })
     expect(out.turn).to.deep.equal(turn())
+  })
+})
+
+describe('whether ids sent with a message may answer a card', () => {
+  it('the tapped reply may, whether or not the card is open', () => {
+    for (const open of [true, false, undefined]) expect(idsMayAnswerACard(REPLY, open), String(open)).to.equal(true)
+    expect(idsMayAnswerACard(`\x1c ${REPLY}`, undefined)).to.equal(true)
+  })
+
+  it('typed text may only while the card it follows is open', () => {
+    expect(idsMayAnswerACard('the 2025 one', true)).to.equal(true)
+    // Expired: a request of its own.
+    expect(idsMayAnswerACard('the 2025 one', false)).to.equal(false)
+    // After a turn that showed no card, or an approval's answer.
+    expect(idsMayAnswerACard('the 2025 one', undefined)).to.equal(false)
+    expect(idsMayAnswerACard('Tool approval: approve', undefined)).to.equal(false)
   })
 })

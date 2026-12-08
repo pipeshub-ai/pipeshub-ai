@@ -2,6 +2,7 @@ import { answerChoicesOf } from '../../../libs/utils/answer-choices';
 import {
   type CardOptionAccess,
   checkedCardAnswers,
+  idsMayAnswerACard,
   openCardReply,
   readableCardReply,
   readableHistoryToolResults,
@@ -218,18 +219,21 @@ export const keptCardReply = async (
   openCardReply: boolean | undefined;
 }> => {
   const messages = await getMessages(sessionId, { orgId }, tx);
+  const open = openCardReply(
+    rowsBefore(messages, messages.length).rows,
+    query,
+    Date.now(),
+  );
   const kept =
-    answers === undefined || answers.length === 0
+    answers === undefined ||
+    answers.length === 0 ||
+    !idsMayAnswerACard(query, open)
       ? undefined
       : checkedCardAnswers(messages, answers);
   return {
     answers: kept,
     query: storedCardReply(messages, query, kept),
-    openCardReply: openCardReply(
-      rowsBefore(messages, messages.length).rows,
-      query,
-      Date.now(),
-    ),
+    openCardReply: open,
   };
 };
 

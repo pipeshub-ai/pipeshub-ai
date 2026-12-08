@@ -1,11 +1,13 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import {
   historyOpenCardReply,
   openCardReply,
   readableHistoryToolResults,
 } from '../../../../src/libs/utils/card-options-access'
 import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload'
-import { buildUserQueryMessage, formatPreviousConversations } from '../../../../src/modules/enterprise_search/utils/utils'
+import { buildUserQueryMessage, formatPreviousConversations, keptCardReply } from '../../../../src/modules/enterprise_search/utils/utils'
 import { shapeHarnessFields } from '../../../../src/libs/repositories/conversation/pg-schema'
 import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 
@@ -110,5 +112,42 @@ describe('text typed after a card', () => {
     expect(payload.openCardReply).to.equal(true)
     const none = buildAiChatRequest({ kind: 'assistant' }, { query: 'x', chatMode: 'quick' }, context).payload
     expect('openCardReply' in none).to.equal(false)
+  })
+})
+
+describe('option ids sent beside text typed after a card', () => {
+  const IDS = [{ questionUuid: 'q-1', optionIds: ['eu'] }]
+  let clock: sinon.SinonFakeTimers
+  const keptAt = async (now: number, query: string) => {
+    clock = sinon.useFakeTimers({ now, toFake: ['Date'] })
+    setConversationRepository({
+      listMessages: async () => [
+        { dto: { messageType: 'user_query', content: 'Where should I travel?' } },
+        { dto: asked(card(EXPIRES))[0] },
+      ],
+    } as never)
+    return keptCardReply('507f1f77bcf86cd799439011', 'aaaaaaaaaaaaaaaaaaaaaaaa', query, IDS)
+  }
+  afterEach(() => {
+    clock?.restore()
+    setConversationRepository()
+  })
+
+  it('are a card reply\'s while the card is open', async () => {
+    const kept = await keptAt(BEFORE, 'the European one')
+    expect(kept.openCardReply).to.equal(true)
+    expect(kept.answers).to.deep.equal(IDS)
+  })
+
+  it('are kept nowhere once the card has expired: the text is a request of its own', async () => {
+    const kept = await keptAt(AFTER, 'the European one')
+    expect(kept.openCardReply).to.equal(false)
+    expect(kept.answers).to.equal(undefined)
+    expect(kept.query).to.equal('the European one')
+  })
+
+  it('on the tapped reply still check after the card expired', async () => {
+    const kept = await keptAt(AFTER, 'User selections:\n1. "Which region?" → Europe')
+    expect(kept.answers).to.deep.equal(IDS)
   })
 })

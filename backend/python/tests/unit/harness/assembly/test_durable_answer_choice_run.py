@@ -139,10 +139,20 @@ def test_the_reply_answers_the_question_it_names_not_one_with_the_same_wording()
 
 
 def test_the_text_for_a_job_comes_from_the_card_the_ids_name() -> None:
-    run = _run(_ids("u-own", "o2"))
+    """The reply's text names one option and its checked id another: the job is handed the option the id names."""
     from harness_core.gateway.asking import question_key
 
-    assert card_answer_texts(run) == {question_key(SAME_WORDS): "Handbook"}
+    labelled = (
+        HISTORY[0],
+        {**HISTORY[1], "tool_results": [
+            _card("u-own", intent="clarify", options=[("o1", "Old handbook"), ("o2", "New handbook")]),
+        ]},
+    )
+    says_old = f'User selections:\n1. "{SAME_WORDS}" → Old handbook'
+    run = _run(_ids("u-own", "o2"), query=says_old, previous=labelled)
+    assert card_answer_texts(run) == {question_key(SAME_WORDS): "New handbook"}
+    # Control: without ids the text is all there is, and it names the other option.
+    assert card_answer_texts(_run(query=says_old, previous=labelled)) == {question_key(SAME_WORDS): "Old handbook"}
 
 
 def test_a_pick_is_exposed_on_the_run_and_the_run_asks_the_block_s_question() -> None:
@@ -225,13 +235,15 @@ def test_a_reply_whose_ids_do_not_check_keeps_its_text() -> None:
     assert _run(query=POLICY_TEXT, previous=POLICY_HISTORY).query == POLICY_TEXT
 
 
-def _admitted(at_ms: int, query: str) -> RunContext:
+def _admitted(at_ms: int, query: str, input_extra: dict[str, Any] | None = None) -> RunContext:
     expiring = (HISTORY[0], {**HISTORY[1], "tool_results": [
         {**row, "result": {**row["result"], "expiresAt": "2026-01-02T00:00:00.000Z"}} for row in HISTORY[1]["tool_results"]
     ]})
     spec = w.pinned_spec(**_full_grant(w.agent_doc()))
     claim = w.claim(spec, query=query, previous=list(expiring))
-    return RunContext.from_claim(dataclasses.replace(claim, run=claim.run.model_copy(update={"created_at": at_ms})))  # type: ignore[union-attr]
+    snapshot = RunInputSnapshot.model_validate({**claim.run.input.model_dump(by_alias=True), **(input_extra or {})})  # type: ignore[union-attr]
+    return RunContext.from_claim(dataclasses.replace(claim, run=claim.run.model_copy(  # type: ignore[union-attr]
+        update={"created_at": at_ms, "input": snapshot})))
 
 
 def test_text_typed_after_a_card_is_read_as_of_the_runs_admission_not_its_claim() -> None:
@@ -242,6 +254,22 @@ def test_text_typed_after_a_card_is_read_as_of_the_runs_admission_not_its_claim(
     assert _admitted(after, "the second handbook").open_card_reply is False
     # A tapped reply is not text typed at the card.
     assert _admitted(before, TEXT).open_card_reply is False
+
+
+def test_ids_beside_text_typed_after_the_card_expired_do_not_turn_it_into_a_reply() -> None:
+    """Typed after the card expired, the text is a request of its own: ids sent beside it are not a card reply's, so
+    they neither rewrite the request nor reach the run. While the card is open the same message answers it by its ids;
+    a tapped reply answers it by its ids either way."""
+    before, after = 1767225600000, 1767398400000  # 2026-01-01, 2026-01-03 (the card expires 2026-01-02)
+    expired = _admitted(after, "the second handbook", _ids("u-own", "o2"))
+    assert expired.open_card_reply is False
+    assert expired.card_answers == ()
+    assert expired.query == "the second handbook"
+    still_open = _admitted(before, "the second handbook", _ids("u-own", "o2"))
+    assert still_open.card_answers == ({"questionUuid": "u-own", "optionIds": ["o2"]},)
+    assert still_open.query != "the second handbook"
+    tapped = _admitted(after, TEXT, _ids("u-own", "o2"))
+    assert tapped.card_answers == ({"questionUuid": "u-own", "optionIds": ["o2"]},)
 
 
 def test_a_reply_to_a_card_of_records_is_read_as_the_server_checked_it() -> None:

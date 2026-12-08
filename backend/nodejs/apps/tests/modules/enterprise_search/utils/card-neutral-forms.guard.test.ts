@@ -170,9 +170,13 @@ describe('stored and rendered card forms hold no record text', () => {
       fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
         e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith('.ts') ? [path.join(dir, e.name)] : [],
       )
-    const keepers = files(SRC).filter((f) => !f.endsWith('card-options-access.ts')).flatMap((f) => {
+    // The two helpers that keep ids are checked through their callers.
+    const helpers = ['card-options-access.ts', path.join('run-admission-store', 'history-turns.ts')]
+    const keepers = files(SRC).filter((f) => !helpers.some((h) => f.endsWith(h))).flatMap((f) => {
       const text = fs.readFileSync(f, 'utf8')
-      return /\b(checkedCardAnswers|checkedHistoryCardAnswers|keptCardReply)\(/.test(text) ? [[path.relative(SRC, f), text] as const] : []
+      return /\b(checkedCardAnswers|checkedHistoryCardAnswers|withCheckedCardAnswers|keptCardReply)\(/.test(text)
+        ? [[path.relative(SRC, f), text] as const]
+        : []
     })
     expect(keepers.map(([f]) => f).sort()).to.deep.equal([
       'libs/repositories/agent-harness/run-admission-store/mongo.ts',
