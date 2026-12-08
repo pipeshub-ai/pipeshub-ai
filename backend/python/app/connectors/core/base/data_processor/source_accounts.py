@@ -471,31 +471,40 @@ class SourceAccounts:
                 note(self._reused, email, sid)
         for email, sid in new_deleted.items():
             note(deleted, email, sid)
+        accounts_by_address: dict[str, set[str]] = {}
         for account, email in listed:
+            accounts_by_address.setdefault(email, set()).add(account)
+        for email, accounts in accounts_by_address.items():
             bucket = _bucket(email)
             linked, reused = self._linked.setdefault(bucket, {}), self._reused.setdefault(bucket, {})
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
             if old is not None:
                 changed.add(bucket)
-            # Each address is compared with the accounts it was linked to: the one this connector remembers, the one
-            # its stored link names (another writer may have rewritten it already), and a deleted account the source
-            # still lists with it. The listed id being linked to some other address says nothing about this one.
-            before = {linked.get(email), by_address.get(email), None if email in reused else old}
-            if before - {None, account} and not fenced:
-                raise _NeedsFence
-            # shortcut: two live accounts listed with one address (Jira Data Center and Salesforce allow it) read as
-            # a change of hands on every run, so the address keeps only the last-linked account's grants and they are
-            # removed and written again each run; keying PipesHub users by source id would tell them apart.
-            if before - {None, account}:
-                removed = await self.processor.remove_user_access_to_connector(self.connector_id, email)
-                reused[email] = account
-                changed.add(bucket)
-                self.logger.info(
-                    "An address of connector %s belongs to a new account now; removed %d grant(s) of the previous one",
-                    self.connector_id, removed,
-                )
-            # else, nothing remembered: shortcut: a change of hands made before this state existed, with the link
-            # already naming the new account, is caught only where ``deleted_users`` lists the old account.
+            if len(accounts) > 1:
+                # Several live accounts listed with one address (Jira Data Center and Salesforce allow it): none of them
+                # replaced another, so nothing is removed, even when the address's earlier account is gone: its grants by
+                # address cannot be told from the live accounts'. The address stays noted with the same one every run.
+                # shortcut: only accounts listed in one call are seen together; a listing paged across calls can still
+                # split them and read the later page as a change of hands. Keep the run's accounts if that shows up.
+                account = linked.get(email) if linked.get(email) in accounts else min(accounts)
+            else:
+                (account,) = accounts
+                # The address is compared with the accounts it was linked to: the one this connector remembers, the one
+                # its stored link names (another writer may have rewritten it already), and a deleted account the source
+                # still lists with it. The listed id being linked to some other address says nothing about this one.
+                before = {linked.get(email), by_address.get(email), None if email in reused else old}
+                if before - {None, account} and not fenced:
+                    raise _NeedsFence
+                if before - {None, account}:
+                    removed = await self.processor.remove_user_access_to_connector(self.connector_id, email)
+                    reused[email] = account
+                    changed.add(bucket)
+                    self.logger.info(
+                        "An address of connector %s belongs to a new account now; removed %d grant(s) of the previous one",
+                        self.connector_id, removed,
+                    )
+                # else, nothing remembered: shortcut: a change of hands made before this state existed, with the link
+                # already naming the new account, is caught only where ``deleted_users`` lists the old account.
             if linked.get(email) != account:
                 linked[email] = account
                 changed.add(bucket)

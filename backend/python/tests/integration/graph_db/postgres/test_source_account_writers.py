@@ -227,3 +227,16 @@ async def test_an_address_change_moves_the_directory_link(setup: Setup) -> None:
     await setup.write()
     await scenario.an_address_change_moves_the_directory_link(setup.w.p, setup.processor.config_service, setup.w.org, APP, setup.emails,
                                                               setup.users, "uid-cal")
+
+
+async def test_two_live_accounts_of_one_address_keep_their_grants(setup: Setup) -> None:
+    """Users whose addresses differ only in case, with two live accounts listed for that address: no run removes their grants."""
+    setup.users["dup-twin"] = "u-dup-twin"
+    await setup.w.nodes("users", {"_key": "u-dup-twin", "userId": "uid-dup-twin", "email": setup.emails["dup"].upper(), "isActive": True})
+    await setup.w.edge("belongsTo", ("users", "u-dup-twin"), ("organizations", setup.w.org), entityType="ORGANIZATION")
+
+    async def allowed(user_key: str, node_id: str) -> bool:
+        return bool(await setup.w.allowed(user_key, node_id))
+
+    await scenario.two_live_accounts_of_one_address_keep_their_grants(
+        setup.processor, setup.w.p, APP, setup.w.org, setup.emails, setup.users, allowed)

@@ -143,6 +143,40 @@ async def test_an_address_taken_after_the_old_account_was_withdrawn_loses_its_gr
 
 
 @pytest.mark.asyncio
+async def test_two_live_accounts_listed_with_one_address_are_no_change_of_hands(world) -> None:
+    """A source may list two live accounts with one address (here in different case). Run after run, in either order,
+    nothing is removed, the address is not marked re-used, grants naming either account still pass, and once the first
+    run is saved nothing is saved again."""
+    directory, accounts, config = world
+    pair = [_user("dave@x.com", "acc-dave-new"), _user("DAVE@x.com", "acc-dave-twin")]
+    await _admit(directory, accounts, pair)
+    saved = _saved(config)
+    config.set_config = AsyncMock(side_effect=AssertionError("nothing changed, nothing saved"))
+
+    for _ in range(3):
+        await _admit(directory, accounts, pair)
+        await _admit(directory, accounts, list(reversed(pair)))
+
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    assert saved == {"reused": {}, "linked": {"dave@x.com": "acc-dave-new"}}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-dave-new") and accounts.admits("Dave@x.com", "acc-dave-twin")
+    assert accounts.admits("dave@x.com", None)
+
+
+@pytest.mark.asyncio
+async def test_a_new_account_listed_alone_after_two_live_ones_still_takes_the_address_over(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a"), _user("dave@x.com", "acc-b")])
+    directory.calls.clear()
+
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-c")])
+
+    assert directory.calls == [("remove", "dave@x.com"), ("link", ["acc-c"])]
+    assert _saved(config)["reused"] == {"dave@x.com": "acc-c"}
+
+
+@pytest.mark.asyncio
 async def test_a_restored_account_keeps_its_grants(world) -> None:
     directory, accounts, config = world
     await _admit(directory, accounts, [_user("ana@x.com", "ana-oid")])
