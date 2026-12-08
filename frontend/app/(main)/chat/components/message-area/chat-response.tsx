@@ -1862,6 +1862,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"
