@@ -147,7 +147,12 @@ from app.services.vector_db.membership import (
     sync_vector_membership,
     vector_point_payload,
 )
-from app.services.vector_db.models import SparseVector, VectorChunkPayload, VectorPoint
+from app.services.vector_db.models import (
+    SparseVector,
+    VectorChunkPayload,
+    VectorPoint,
+    VectorWriteNotCompleted,
+)
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionGuard,
@@ -3401,9 +3406,15 @@ class VectorStore(Transformer):
             for doc, dense, sparse in zip(documents, dense_embeddings, sparse_embeddings)
         ]
         with stage("vector.upsert", detail=f"{len(points)} points"):
-            await self.vector_db_service.upsert_points(
-                collection_name=collection_name, points=points
-            )
+            try:
+                await self.vector_db_service.upsert_points(
+                    collection_name=collection_name, points=points
+                )
+            except VectorWriteNotCompleted:
+                # The store may still apply the write: it is as unconfirmed as a cancelled one.
+                if batch_precision and fence is not None:
+                    await self._note_unconfirmed_batch(guard, collection_name, batch_precision, fence, documents)
+                raise
         if batch_precision and fence is not None:
             await self._confirm_batch(guard, collection_name, batch_precision, fence, documents)
         _note_points(points)
@@ -3807,14 +3818,25 @@ class VectorStore(Transformer):
                 raise
             raise settled from exc
         except asyncio.CancelledError:
-            if extras:
-                try:
-                    await run_despite_cancellation(guard.note_debt(collection_name, org, precision, fence, extras[0]))
-                except BaseException:
-                    self.logger.error(
-                        "Could not record the points of a cancelled batch in '%s' as debt", collection_name, exc_info=True,
-                    )
+            await self._note_unconfirmed_batch(guard, collection_name, precision, fence, documents, cancelled=True)
             raise
+
+    async def _note_unconfirmed_batch(
+        self, guard: PrecisionGuard, collection_name: str, precision: str, fence: Fence, documents: list[Document],
+        *, cancelled: bool = False,
+    ) -> None:
+        """Leave a debt entry for the points of a batch whose write may still land (it was cancelled, or the store
+        stopped waiting for it): the entry is settled later by reading the pin and the epoch again. Never raises."""
+        record_ids = sorted({d.metadata.get("virtualRecordId") for d in documents if d.metadata.get("virtualRecordId")})
+        if not record_ids:
+            return
+        try:
+            note = guard.note_debt(collection_name, _bound_org(), precision, fence, {"virtualRecordId": record_ids})
+            await (run_despite_cancellation(note) if cancelled else note)
+        except (BaseException if cancelled else Exception):
+            self.logger.error(
+                "Could not record the points of an unconfirmed batch in '%s' as debt", collection_name, exc_info=True,
+            )
 
     async def _check_for_leaks(self, collection_name: str, org_id: str | None, virtual_record_id: str) -> None:
         """End of a record: no point of the record may carry the other precision's tag.
