@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.modules.pipeline import followers
 from app.modules.pipeline.followers import (
     OWED_GIVE_UP_MS,
     OWED_RETRY_CAP_MS,
