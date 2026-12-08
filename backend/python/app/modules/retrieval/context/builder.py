@@ -6,7 +6,8 @@ through ``KnowledgeContextBuilder.build``, so they cannot drift apart:
     hits -> units -> rank, keep the best -> neighbours -> FK tables -> graph context
 
 With an ``EvidencePlan`` (an org in a Private mode) the rank step is ``select_evidence``: rerank and cut to the
-evidence budget, on the units of the records retrieval admitted, and no neighbours are added past that budget.
+evidence budget, on the units of the records retrieval admitted, and no neighbours are added past that budget. The
+enriched units are cut to that budget once more, so FK tables and graph headers cannot take the evidence past it.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.modules.retrieval.context.evidence import select_evidence
+from app.modules.retrieval.context.evidence import fit_to_budget, select_evidence
 from app.modules.retrieval.context.neighbours import expand_neighbours
 from app.modules.retrieval.context.ranking import rank_units
 from app.utils.chat_helpers import (
@@ -129,4 +130,10 @@ class KnowledgeContextBuilder:
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
         )
+        if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
+            # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
+            selection.units = ranked
+            ranked = fit_to_budget(selection, records, evidence.evidence_tokens)
+            kept = {unit.get("virtual_record_id") for unit in ranked}
+            records = {vrid: record for vrid, record in records.items() if vrid in kept}
         return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records, selection=selection)

@@ -38,7 +38,7 @@ from app.modules.retrieval.context.units import unit_children
 from app.utils.chat_helpers import CitationRefMapper, is_base64_image
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.modules.reranker.interface import IReranker
     from app.modules.retrieval.context.units import Unit
@@ -229,17 +229,47 @@ def _within_budget(units: list[Unit], records: dict[str, Any], budget: int) -> l
 
 
 def _trimmed_to(unit: Unit, records: dict[str, Any], room: int) -> Unit | None:
+    """``unit`` shortened to fit ``room``, its shape and citation metadata kept: a text's tail is cut; a table or
+    group keeps the rows that fit, else its summary (or, with none, its first child's text) is cut. None when
+    nothing useful fits."""
+
+    def longest(size: int, make: Callable[[int], Unit]) -> int:
+        low, high = 0, size
+        while low < high:
+            middle = (low + high + 1) // 2
+            if evidence_tokens_of([make(middle)], records) <= room:
+                low = middle
+            else:
+                high = middle - 1
+        return low
+
     content = unit.get("content")
-    if not isinstance(content, str) or not content:
+    if isinstance(content, str):
+        length = longest(len(content), lambda n: {**unit, "content": content[:n]})
+        return {**unit, "content": content[:length]} if length else None
+    if not (isinstance(content, tuple) and len(content) == 2 and isinstance(content[0], str)):
         return None
-    low, high = 0, len(content)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if evidence_tokens_of([{**unit, "content": content[:middle]}], records) <= room:
-            low = middle
-        else:
-            high = middle - 1
-    return {**unit, "content": content[:low]} if low else None
+    summary, children = content[0], [child for child in content[1] or () if isinstance(child, dict)]
+    rows = longest(len(children), lambda n: {**unit, "content": (summary, children[:n])})
+    if rows:
+        return {**unit, "content": (summary, children[:rows])}
+    if summary:
+        length = longest(len(summary), lambda n: {**unit, "content": (summary[:n], [])})
+        return {**unit, "content": (summary[:length], [])} if length else None
+    first = children[0] if children else {}
+    text = first.get("content")
+    if not isinstance(text, str) or not text:
+        return None
+    length = longest(len(text), lambda n: {**unit, "content": ("", [{**first, "content": text[:n]}])})
+    return {**unit, "content": ("", [{**first, "content": text[:length]}])} if length else None
+
+
+def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int) -> list[Unit]:
+    """Cut ``selection``'s units again to ``budget``, after enrichment added related tables and record headers,
+    and keep its counts true to what is returned."""
+    selection.units = _within_budget(selection.units, records, budget)
+    selection.counts["kept"] = len(selection.units)
+    return selection.units
 
 
 async def select_evidence(
