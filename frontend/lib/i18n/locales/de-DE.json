@@ -287,7 +287,7 @@
       },
       "aiMode": {
         "title": "KI-Modus",
-        "description": "KI-Modus auswählen"
+        "description": "Festlegen, wo KI-Aufrufe laufen"
       }
     },
     "systemConfig": "Systemkonfiguration",
@@ -369,8 +369,8 @@
       "completedDescription": "Die Einrichtung ist abgeschlossen. Weitere Informationen finden Sie in der <docs>Dokumentation</docs>."
     },
     "stepAiMode": {
-      "title": "KI-Modus auswählen",
-      "intro": "Standard sind Cloud-Modelle, sofern diese Bereitstellung keinen privaten Modus vorgibt. Wenn Sie einen privaten Modus wählen, wird er gespeichert, Ihre Modellzuweisungen werden auf als lokal markierte Modelle verlegt und diese Modelle werden geprüft. Modellaufrufe werden durch den Modus noch nicht eingeschränkt. Sie können das später unter Einstellungen → KI-Modelle ändern."
+      "title": "Wo sollen KI-Aufrufe laufen?",
+      "intro": "Cloud-Modelle bleiben in Gebrauch, sofern diese Bereitstellung keinen privaten Modus vorgibt und Sie nicht zu einem wechseln. Sie können das später unter Einstellungen → KI-Modelle ändern."
     }
   },
   "nav": {
@@ -3224,7 +3224,7 @@
         "advanced": "Erweitert",
         "use": "Diesen Modus verwenden",
         "propagation": "Gilt innerhalb von 30 Sekunden für neue Anfragen.",
-        "privateGuarantee": "Die Auswahl speichert den Modus, verlegt Modellzuweisungen auf als lokal markierte Modelle und prüft diese. Modellaufrufe werden durch den Modus noch nicht eingeschränkt.",
+        "privateGuarantee": "Jeder KI-Aufruf bleibt bei Modellen, die Sie als lokal markieren.",
         "modes": {
           "cloud": {
             "name": "Cloud-Modelle",
@@ -3264,7 +3264,8 @@
           "EMBEDDING_NOT_LOCAL": "Ändern Sie zuerst das Embedding-Modell in den Embedding-Einstellungen; dadurch wird neu indexiert.",
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen."
+          "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
+          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
         },
         "liveness": {
           "live": "Sofort",
@@ -3345,9 +3346,10 @@
           "loading": "Änderungen werden ermittelt…",
           "roles": "Auf lokale Modelle verschobene Rollen",
           "defaults": "Auf lokale Modelle verschobene Standards",
-          "blocked": "Nicht als lokal markierte Modelle (der Modus verhindert ihre Nutzung noch nicht)",
+          "blocked": "Modelle, die in diesem Modus nicht verwendet werden",
           "policy": "Einstellungen, die sich mit dem Modus ändern",
-          "unresolved": "Rollen ohne lokales Modell (bleiben unverändert)",
+          "unresolved": "Rollen ohne lokales Modell (stattdessen wird das Standardmodell verwendet)",
+          "unresolvedDefaults": "Modelle ohne lokalen Ersatz (Aufrufe, die sie brauchen, werden in diesem Modus abgelehnt)",
           "noChanges": "Sonst ändert sich nichts.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Anwenden",
@@ -3402,7 +3404,7 @@
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
-        "hint": "Private KI-Modi verlegen Modellzuweisungen auf als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
+        "hint": "Private KI-Modi verwenden nur als lokal markierte Modelle. Der Endpunkt muss eine Loopback-, private oder interne Adresse sein.",
         "notPrivate": "Dieser Endpunkt hat eine öffentliche Adresse, daher kann das Modell nicht als lokal markiert werden. Verwenden Sie einen Loopback-, privaten oder internen Hostnamen.",
         "chip": "Lokal",
         "removed": "Der Endpunkt dieses Modells hat keine lokale Adresse, daher ist es nicht mehr als lokal markiert."
