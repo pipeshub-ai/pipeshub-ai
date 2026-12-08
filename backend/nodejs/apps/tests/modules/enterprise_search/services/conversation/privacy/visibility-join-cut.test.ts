@@ -239,9 +239,10 @@ describe('reader check: an answer from after a "from now on" add built on rows f
     const w = world([c.q0, reply, quoting])
     const { rows } = await readerView(reader(BOB), session, [reply, quoting], { deps: w.deps, member: true })
     const shown = rows as Array<Record<string, { messageId?: unknown; authorUserId?: unknown; excerpt?: unknown }>>
+    // A row the reader may not have at all leaves no quote behind: the reply reads as a reply to nothing.
     for (const row of shown) {
-      expect(row.replyTo).to.not.have.property('messageId')
-      expect(row.replyTo).to.not.have.property('authorUserId')
+      expect(row.replyTo ?? {}).to.not.have.property('messageId')
+      expect(row.replyTo ?? {}).to.not.have.property('authorUserId')
       expect(row.replyTo?.excerpt ?? '').to.equal('')
     }
   })

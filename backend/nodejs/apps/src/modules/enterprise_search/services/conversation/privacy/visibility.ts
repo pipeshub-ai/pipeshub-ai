@@ -6799,6 +6799,8 @@ function withoutLabels<M extends object>(
           verdict: 'hidden',
           reason: 'sources',
           validUntil: ctx.now + UNCHECKED_TTL_MS,
+          // A row that is not the reader's at all stays so: a reply to it must not learn of it.
+          ...(verdicts.get(id)?.absent === true && { absent: true as const }),
         });
     } else if (another && before !== undefined) {
       hidden = before;
@@ -6812,6 +6814,7 @@ function withoutLabels<M extends object>(
           verdict: before,
           reason: 'parent',
           validUntil: ctx.now + UNCHECKED_TTL_MS,
+          ...(verdicts.get(id)?.absent === true && { absent: true as const }),
         });
     }
     // Why someone else's run failed is theirs alone, however its row would read.
