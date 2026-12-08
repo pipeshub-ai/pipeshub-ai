@@ -120,13 +120,25 @@ def _note_fresh_reuse(prefix: _Prefix, cache_n: int) -> bool:
 
 
 def _prefix_digest(template: dict[str, Any]) -> str:
-    """A stable digest of any request JSON: the canonical one, else (an integer no double holds, such as a tool
-    schema's int64 bound) Python's sorted JSON, which keeps every value exactly."""
+    """The canonical digest of a request's shared prefix. An integer no double holds exactly (a tool schema's int64
+    bound) is digested as a tagged string, so such a prefix still has an exact, stable digest; every other prefix's
+    digest is unchanged."""
     try:
         return canonical_digest(template)
     except CanonicalJsonError:
-        text = json.dumps(template, sort_keys=True, separators=(",", ":"))
-        return "sha256-json:" + hashlib.sha256(text.encode()).hexdigest()
+        return canonical_digest(_exact_ints(template))
+
+
+def _exact_ints(value: Any) -> Any:  # noqa: ANN401 - any JSON value
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and float(value) != value:
+        return {"\u0000int": str(value)}
+    if isinstance(value, dict):
+        return {k: _exact_ints(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_exact_ints(v) for v in value]
+    return value
 
 
 def suspect_endpoints() -> frozenset[str]:
