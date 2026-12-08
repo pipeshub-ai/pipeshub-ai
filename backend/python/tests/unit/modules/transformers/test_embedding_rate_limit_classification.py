@@ -9,9 +9,18 @@ from typing import Any
 import pytest
 
 from app.utils.aimodels import is_local_cpu_embedding_provider, rate_limit_of
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
 from tests.support.vectorstore_world import make_vectorstore
 
 PRIVATE = "http://10.0.0.5:4000/v1"
+
+
+@pytest.fixture(autouse=True)
+def _embed_rate_state(isolated_embed_rate_state: None) -> None:  # noqa: F811 - a fixture argument
+    """The install secret, its bound flag, the registry and the refreshers are put back after each test."""
+
 
 
 def _configuration(rate_limit: dict[str, Any] | None) -> dict[str, Any]:

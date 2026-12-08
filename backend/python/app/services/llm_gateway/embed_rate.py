@@ -413,6 +413,7 @@ def attach(inner: Embeddings, provider: str, config: Mapping[str, Any], model_na
 # -- applying the configured limits -----------------------------------------------------------------------------------------
 
 _REFRESHERS: dict[BucketKey, Callable[[], Awaitable[None]]] = {}
+_GENERATIONS: dict[tuple[int, BucketKey], int] = {}  # per registry and key: how many times limits were applied (see ``apply_embedding_limits``)
 _REFRESHERS_LOCK = threading.Lock()
 
 
@@ -451,6 +452,8 @@ def apply_embedding_limits(
     if key is None:
         return None
     reads = {"started": 0, "applied": 0}  # a read applies only if no read that began after it has been applied
+    with _REFRESHERS_LOCK:
+        generation = _GENERATIONS[(id(registry), key)] = _GENERATIONS.get((id(registry), key), 0) + 1
 
     async def refresh() -> None:
         reads["started"] += 1
@@ -469,6 +472,8 @@ def apply_embedding_limits(
             METRICS["embed_rate_limits_refresh_failed_total"] += 1
             logger.warning("embed_rate.limits_refresh_skipped", extra={"cause": "configuration_not_an_object"})
             return
+        if _GENERATIONS.get((id(registry), key)) != generation:
+            return  # a later application of this key's limits replaced this one: a read that began before it must not put its limit back
         if mine < reads["applied"]:
             return  # a read that began later has already been applied: this older answer must not put its limit back
         reads["applied"] = mine

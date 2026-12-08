@@ -19,6 +19,9 @@ from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import fleet_breaker
 from app.services.llm_gateway import rate_bucket as rb
 from app.services.llm_gateway import rate_bucket_ops as ops
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
 from tests.support.rate_bucket_fakes import FakeEngine, FakeStore
 from tests.unit.services.llm_gateway.embed_rate_support import (
     RecordingBucket,
@@ -57,13 +60,10 @@ def _429(retry_after: str | None = "5") -> openai.RateLimitError:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_process_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every process-wide value these tests change is put back afterwards (xdist workers share one process)."""
-    monkeypatch.setattr(rb, "_debit_gate", None)
-    monkeypatch.setattr(fleet_breaker, "_install_secret_bound", False)
-    monkeypatch.setattr(fleet_breaker, "_install_secret", fleet_breaker._install_secret)
-    monkeypatch.setattr(rb, "_home", rb._home)  # ``set_home_loop`` writes it
-    monkeypatch.setattr(rb, "_REGISTRY", rb.LimitsRegistry())  # what ``limits_registry()`` returns
+def _isolated_process_state(isolated_embed_rate_state: None, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811 - a fixture argument
+    """Every process-wide value these tests change (limits registry, refreshers, install secret, debit gate, home loop) is put back
+    afterwards: xdist workers share one process."""
+    monkeypatch.setattr(fleet_breaker, "_install_secret_bound", False)  # these tests start with no secret bound
 
 
 async def _settle_tasks() -> None:
