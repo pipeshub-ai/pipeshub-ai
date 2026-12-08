@@ -33,6 +33,7 @@ import type {
   UploadedFile,
 } from './types';
 import type { MessagePair } from './components/message-area/message-pairs';
+import type { RoomToolbar } from './components/message-area/message-actions';
 import type { CitationMaps } from './components/message-area/response-tabs/citations/types';
 import type { ComposerInputHandle, ComposerInputProps } from './components/composer/composer-input.types';
 import { ComposerField as TextareaComposerField } from './components/composer/composer-field';
@@ -565,7 +566,7 @@ export interface ChatResponseParts {
   citationCount: number;
   /** The question card owns the row (live or stored). */
   askCardOwnsRow: boolean;
-  renderTabContent(opts?: { padding?: string }): ReactNode;
+  renderTabContent(opts?: { flush?: boolean }): ReactNode;
   renderActions(opts?: { compact?: boolean }): ReactNode;
   filtersAndAttachments: ReactNode;
   previewDialog: ReactNode;
@@ -598,6 +599,10 @@ export interface ChatResponseExtension {
   ownSelectionBar?: boolean;
   /** Replaces the time line under the question. */
   questionMeta?: ReactNode;
+  /** Beside the question's own Copy and Edit. */
+  questionActions?: ReactNode;
+  /** Beside the answer's confidence level, after a dot; alone in its place when the answer has none. */
+  confidenceNote?: ReactNode;
   /** Above the tabs. */
   beforeTabs?: ReactNode;
   /** In the answer tab, after the answer. */
@@ -606,6 +611,8 @@ export interface ChatResponseExtension {
   afterContent?(activeTab: ResponseTab): ReactNode;
   /** After the answer's own actions, before its model details. */
   leadingActions?: ReactNode;
+  /** A group chat's answer row: Sources first, Reply and Share among the actions, the rest behind ⋯. */
+  roomToolbar?: RoomToolbar;
   /** The live question card is read-only, waiting for this person. */
   askCardReadOnlyFor?: { name: string | null };
   /** The live question card can be filled in but not sent yet; the text says why. */
