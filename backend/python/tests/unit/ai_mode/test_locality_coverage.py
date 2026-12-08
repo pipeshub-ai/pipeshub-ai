@@ -129,7 +129,9 @@ async def test_a_health_check_of_a_cloud_model_is_refused_before_it_runs() -> No
         assert body["message"] == body["error"] and body["code"] == "AI_MODE_MODEL_NOT_LOCAL"
     assert config.reads
 
-async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch() -> None:
+
+@pytest.mark.parametrize("model_type", ["llm", "embedding"])
+async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch(model_type: str) -> None:
     """A service that built its model before the switch (search's process-wide model) only meets the request hook."""
     from app.services.llm_gateway.wire import find_http_clients
     from app.utils.aimodels import get_embedding_model, get_generator_model
@@ -137,9 +139,9 @@ async def test_a_kept_client_built_in_cloud_mode_sends_nothing_after_the_switch(
     config = ModeConfig("cloud")
     runtime.remember_config_service(config)
     sent: list[httpx.Request] = []
-    models = [get_generator_model("openAI", CLOUD_MM), get_embedding_model("openAI", CLOUD_EMBEDDING)]
-    clients = [c for m in models for c in find_http_clients(m) if isinstance(c, httpx.AsyncClient)]
-    assert clients
+    model = get_generator_model("openAI", CLOUD_MM) if model_type == "llm" else get_embedding_model("openAI", CLOUD_EMBEDDING)
+    clients = [c for c in find_http_clients(model) if isinstance(c, httpx.AsyncClient)]
+    assert clients, f"no async client found for the {model_type} model"
     originals = [c._transport for c in clients]
     try:
         for client in clients:
