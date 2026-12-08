@@ -18,7 +18,11 @@ import pytest
 from app.modules.parsers import parse_pool
 from app.modules.parsers.parse_pool import DedicatedPool, ParseWorkerError
 from app.services.resource_governor.kinds import ParseKind, lane_charge_bytes
-from tests.support.presentation_worker_jobs import hold_until, inflate_refused_deck, run_out_of_memory
+from tests.support.presentation_worker_jobs import (
+    hold_until,
+    inflate_refused_deck,
+    run_out_of_memory,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
