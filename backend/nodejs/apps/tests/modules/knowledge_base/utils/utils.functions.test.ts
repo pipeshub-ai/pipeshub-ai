@@ -543,7 +543,7 @@ describe('knowledge_base/utils - functional tests', () => {
           .put('/api/v1/document/internal/flat-doc/buffer')
           .times(2)
           .reply((_uri, body) => {
-            written.push(String(body))
+            written.push(typeof body === 'string' ? body : JSON.stringify(body))
             return [200, 'stored']
           })
 

@@ -142,7 +142,7 @@ describe('updateRecord: a new file storage refuses', () => {
         .put(`${DOC}/buffer`)
         .times(2)
         .reply((_uri, body) => {
-          written.push(String(body))
+          written.push(typeof body === 'string' ? body : JSON.stringify(body))
           return [200, 'stored']
         })
       return written

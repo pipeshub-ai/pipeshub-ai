@@ -1433,7 +1433,7 @@ export const updateRecord =
             appConfig.storage,
             storageToken,
           );
-          restorePreviousFile = stored?.restorePrevious;
+          restorePreviousFile = stored.restorePrevious;
 
           logger.debug('File uploaded to storage successfully', {
             storageDocumentId,
