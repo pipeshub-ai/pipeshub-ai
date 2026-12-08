@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -55,6 +56,8 @@ RESPONSES_REFUSED: Final = (
 # A lease outlives its call by this much before it is taken back; without a call timeout, this long in total.
 LEASE_GRACE_S: Final = 30.0
 LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
+# A call without a time limit renews its lease on every answer chunk; a server silent this long ends it first.
+STREAM_IDLE_S: Final = LEASE_TTL_WITHOUT_TIMEOUT_S - LEASE_GRACE_S
 WARM_TIMEOUT_S: Final = 120.0
 _TIMINGS_MARK: Final = b'"timings"'
 # The OpenAI SDK numbers each send of one call; 0 is the first. Its retries run in the caller's task, so they see the
@@ -227,12 +230,14 @@ def _timings_from(chunk: bytes) -> dict[str, Any] | None:
 
 class _CallStream(httpx.AsyncByteStream):
     """The answer's bytes, passed through unchanged. Ends the call at its deadline, releases the slot when the body
-    is done or abandoned, and reads the server's timings on the way."""
+    is done or abandoned, and reads the server's timings on the way. With ``renew`` (a call without a deadline), the
+    slot's lease is renewed while bytes keep coming, so it is never taken back from an open answer."""
 
-    def __init__(self, inner: Any, done: Any, deadline: float | None) -> None:  # noqa: ANN401 - httpx streams
+    def __init__(self, inner: Any, done: Any, deadline: float | None, renew: Any = None) -> None:  # noqa: ANN401
         self._inner = inner
         self._done = done
         self._deadline = deadline
+        self._renew = renew
         self._tail = b""
         self._buffered: list[bytes] = []
         self._size = 0
@@ -256,6 +261,9 @@ class _CallStream(httpx.AsyncByteStream):
             remaining = None if self._deadline is None else self._deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 raise _timed_out()
+            if self._renew is not None:
+                self._renew()
+                remaining = STREAM_IDLE_S if remaining is None else min(remaining, STREAM_IDLE_S)
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
@@ -400,7 +408,10 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             # A transport that answered with the whole body already read: nothing more will come through a stream.
             done(_timings_in_body(response.content))
             return response
-        response.stream = _CallStream(response.stream, done, deadline)
+        renew = None
+        if lease_pool is not None and lease is not None and deadline is None:
+            renew = functools.partial(lease_pool.renew, lease, LEASE_TTL_WITHOUT_TIMEOUT_S)
+        response.stream = _CallStream(response.stream, done, deadline, renew)
         return response
 
     def _observe(

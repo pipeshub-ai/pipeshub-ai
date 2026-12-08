@@ -312,3 +312,30 @@ async def test_a_service_that_may_not_store_the_answer_probes_once_and_uses_it(
     assert all(b is not None and b.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS for b in budgets[1:])
     assert ENDPOINT_CAPS_KEY not in config.values
     assert [r.getMessage() for r in caplog.records].count("ai_mode.endpoint_caps_unstored") == 1
+
+
+async def test_an_older_stored_answer_does_not_drop_a_newer_unstored_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probe A's write waits; probe B's newer answer is not stored. A's write then succeeds: B's answer must stay."""
+    from app.ai_mode import caps as caps_module
+
+    monkeypatch.setattr(caps_module, "_unstored", {})
+    config = ModeConfig()
+    entered, finish = asyncio.Event(), asyncio.Event()
+    outcomes = iter([True, False])
+
+    async def set_config(key: str, value: object, **_: object) -> bool:
+        stored = next(outcomes)
+        if stored:
+            entered.set()
+            await finish.wait()
+        return stored
+
+    monkeypatch.setattr(config, "set_config", set_config)
+    older = EndpointCaps("llama_cpp", 4096, 2, None, None, 1.0)
+    newer = EndpointCaps("llama_cpp", 8192, 4, None, None, 2.0)
+    first = asyncio.create_task(CapsStore(config).put("http://llm:8080/v1", older))
+    await entered.wait()
+    assert await CapsStore(config).put("http://llm:8080/v1", newer) is False
+    finish.set()
+    assert await first is True
+    assert caps_module._unstored == {"http://llm:8080": newer}

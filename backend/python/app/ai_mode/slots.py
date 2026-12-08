@@ -178,6 +178,12 @@ class SlotLease:
             self._waiters.remove(waiter)
             heapq.heapify(self._waiters)
 
+    def renew(self, lease: Lease, ttl_s: float) -> None:
+        """Hold ``lease`` for ``ttl_s`` more from now, if it was not taken back."""
+        for slot in self._slots:
+            if slot.holder == lease.generation:
+                slot.expires_at = self._now() + ttl_s
+
     def release(self, lease: Lease) -> None:
         self._release_generation(lease.generation)
 
