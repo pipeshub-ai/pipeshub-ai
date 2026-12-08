@@ -26,6 +26,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import combinations
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
@@ -3194,18 +3195,23 @@ def _without_group_boxes(items: list[Any], bbox_of: Callable[[Any], tuple[float,
     """``items`` without the group boxes, in their order: the model also boxes a whole group of stacked or
     side-by-side tables; keep the tables, not the group.
 
-    A part of a box lies inside it, and the box does not lie inside the part: heron has no NMS, so it reports one
-    table several times, and each copy lies inside the others. Copies are not parts, so a cluster of copies is never
-    dropped whole; a part is always smaller than its group, so the smallest box of a cluster always stays."""
+    A box is a group when two boxes inside it are its parts (it does not lie inside them), or lie apart (neither lies
+    inside the other): one table can fill over 90% of its group, so the group lies inside it too, and only the other
+    table, apart from it, shows the box is a group. heron has no NMS, so it reports one table several times, and each
+    copy lies inside the others. Copies are neither parts nor apart, so a cluster of copies is never dropped whole."""
     boxes = [bbox_of(it) for it in items]
 
-    def part_of(o: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
-        return _overlap_ratio(o, b) >= _GROUP_PART_INSIDE and _overlap_ratio(b, o) < _GROUP_PART_INSIDE
+    def inside(o: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+        return _overlap_ratio(o, b) >= _GROUP_PART_INSIDE
 
-    return [
-        it for i, it in enumerate(items)
-        if sum(1 for j, o in enumerate(boxes) if j != i and part_of(o, boxes[i])) < 2
-    ]
+    def is_group(i: int) -> bool:
+        b = boxes[i]
+        within = [o for j, o in enumerate(boxes) if j != i and inside(o, b)]
+        if sum(1 for o in within if not inside(b, o)) >= 2:
+            return True
+        return any(not inside(o, p) and not inside(p, o) for o, p in combinations(within, 2))
+
+    return [it for i, it in enumerate(items) if not is_group(i)]
 
 
 def _prefer_model_tables(

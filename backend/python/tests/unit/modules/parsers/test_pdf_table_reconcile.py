@@ -1154,3 +1154,13 @@ def test_a_group_box_is_dropped_and_its_tables_and_copies_stay() -> None:
     assert ola._without_group_boxes([group, a, b], lambda x: x) == [a, b]
     assert ola._without_group_boxes([group, (60.0, 100.0, 501.0, 401.0), a, b], lambda x: x) == [a, b]
     assert ola._without_group_boxes([a, copy], lambda x: x) == [a, copy]  # deduplicated later, by score
+
+
+def test_a_group_box_is_dropped_when_one_of_its_tables_fills_most_of_it() -> None:
+    """The upper table covers 91.7% of the group, so the group lies 0.9 inside it too; the lower table, apart from the
+    upper one, still makes the box a group of two tables."""
+    group = (60.0, 100.0, 500.0, 700.0)
+    upper, lower = (60.0, 100.0, 500.0, 650.0), (60.0, 665.0, 500.0, 700.0)
+    assert ola._without_group_boxes([group, upper, lower], lambda x: x) == [upper, lower]
+    upper_copy = (61.0, 100.0, 500.0, 651.0)
+    assert ola._without_group_boxes([group, upper, upper_copy, lower], lambda x: x) == [upper, upper_copy, lower]
