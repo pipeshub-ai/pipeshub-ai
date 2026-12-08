@@ -1478,8 +1478,8 @@ async def _page_rows_read(org: str, statements: list[tuple[object, str, tuple]],
                 for t, sql, args in statements:
                     if t is not tx:
                         continue
-                    if "set_config(" in sql:      # the prologue, a profile or its restore
-                        await con.fetch(sql, *args)
+                    if "set_config(" in sql:      # the prologue, a profile or its restore; a savepoint's profile comes with its SAVEPOINT, in one string
+                        await (con.fetch(sql, *args) if args else con.execute(sql))
                     elif (site := re.search(r"pipeshub:(\S+)", sql[:80])) and site.group(1) in sites:
                         plan = json.loads(await con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args))
                         assert "JIT" not in plan[0], sql[:80]      # a sort the profile leaves (of the window) is not compiled

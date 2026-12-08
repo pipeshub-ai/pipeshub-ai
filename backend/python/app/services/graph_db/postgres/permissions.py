@@ -309,7 +309,7 @@ class PermissionsMixin(PgBase):
                 return await walk(ids, vrids, acc)
             # on the check's connection, in a savepoint: kg's settings end with its read. The samples run after the call, in units of their own,
             # off the caller's wait, so they keep the class limits.
-            return await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn), org, ids, vrids, acc, walk, self._db, sample_run=unit)
+            return await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn, profiled=True), org, ids, vrids, acc, walk, self._db, sample_run=unit)
         # through _q, the provider's one way to the database, as every other read: a store that cannot answer fails the check (check_access raises).
         # The check's deadline (``timeout``) bounds that unit; a caller's transaction keeps its own limit.
         return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms)
