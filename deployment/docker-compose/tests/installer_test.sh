@@ -3057,8 +3057,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   # A re-run of a bundled install whose .env names the other pinned model: that file reaches the download and Compose.
   : >"$work/up.log"
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\nLOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf\n" >"$work/.env"
-  out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
+  out="$(cd "$work" && umask 077 && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
   check "the download is given the saved model file" "$(cat "$work/model.log" 2>/dev/null)" "model gemma-4-26B_q4_0-it.gguf "
+  check "and downloads it readable by the server's own user, whatever the caller's umask" "$(cat "$work/model.log" 2>/dev/null)" "umask 0022"
   check "Compose is started with that model file" "$(cat "$work/up.log" 2>/dev/null)" "model=gemma-4-26B_q4_0-it.gguf"
 )
 

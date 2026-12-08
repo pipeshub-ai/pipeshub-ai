@@ -198,6 +198,26 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "the server runs with that group" "$(cat "$dir/.env" 2>/dev/null)" "MODEL_SERVER_GID=$(id -g)"
 )
 
+# A full run, with stand-ins for the download, Docker (it records each call) and the health check.
+(
+  dir="$(copy run)"; bin="$TMP_ROOT/run-bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\nmkdir -p "$1" && echo weights >"$1/$2"\n' >"$dir/../docker-compose/scripts/local-ai-model.sh"
+  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\n' "$dir" >"$bin/docker"
+  printf '#!/bin/sh\nexit 0\n' >"$bin/curl"
+  chmod +x "$dir/../docker-compose/scripts/local-ai-model.sh" "$bin/docker" "$bin/curl"
+  # The caller's umask is the strictest: the server's own user (10001) must still read the model.
+  umask 077
+  run() { : >"$dir/docker.log"; PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode "$1" --bind 10.0.0.5 >/dev/null 2>&1; }
+  run cpu && pass "a full --mode cpu run exits 0" || fail "a full --mode cpu run exits 0"
+  perms="$(stat -c %a "$dir/models" "$dir/models/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null \
+    || stat -f %Lp "$dir/models" "$dir/models/gemma-4-E4B_q4_0-it.gguf")"
+  [[ "$perms" == $'755\n644' ]] && pass "the model and its directory are readable by the server's user" \
+    || fail "the model and its directory are readable by the server's user (got ${perms//$'\n'/ })"
+  check ".env stays 0600" "$(stat -c %a "$dir/.env" 2>/dev/null || stat -f %Lp "$dir/.env")" "600"
+  want=640; [[ "$(id -u)" == 0 ]] && want=600
+  check "the key stays private" "$(stat -c %a "$dir/secrets/api-key" 2>/dev/null || stat -f %Lp "$dir/secrets/api-key")" "$want"
+)
+
 # The two installers share the private-address rule and the key-group rule word for word.
 (
   extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }

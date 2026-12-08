@@ -1058,8 +1058,9 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   if $FLAG_PRINT_ENV_ONLY; then
     info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh '' ${LOCAL_LLM_MODEL_FILE}"
   else
-    "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
-      "$LOCAL_LLM_MODEL_FILE" || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
+    # The server runs as its own user (10001): the weights must be readable by it, whatever this shell's umask.
+    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
+      "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
 }

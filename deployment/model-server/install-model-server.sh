@@ -118,11 +118,11 @@ which you are not in, or which cannot be checked. Re-run with sudo (the key then
 0600), or set MODEL_SERVER_GID to a group only you are in."
 fi
 
-umask 077
-mkdir -p "${here}/secrets"
+# Only the key and .env are kept from other accounts: the model is downloaded readable by the server's user (10001).
+(umask 077 && mkdir -p "${here}/secrets")
 if [[ ! -s "$KEY_FILE" ]]; then
   key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  printf '%s\n' "$key" > "$KEY_FILE"
+  (umask 077 && printf '%s\n' "$key" > "$KEY_FILE")
   unset key
 fi
 if [[ "$(id -u)" == 0 ]]; then
@@ -133,7 +133,7 @@ else
   chmod 640 "$KEY_FILE"
 fi
 
-cat > "$ENV_FILE" <<EOF
+(umask 077 && cat > "$ENV_FILE") <<EOF
 # Written by install-model-server.sh --mode ${mode}. Edit and run docker compose up -d to change a value.
 COMPOSE_PROFILES=${profile}
 AI_MODE=${mode}
@@ -155,7 +155,7 @@ url="http://${host}:${port}/v1"
 
 if ! $print_only; then
   case "$models_dir" in /*) abs_models="$models_dir" ;; *) abs_models="${here}/${models_dir#./}" ;; esac
-  "$DOWNLOAD" "$abs_models" "$model" || die "the model could not be downloaded or checked; see above"
+  (umask 022 && "$DOWNLOAD" "$abs_models" "$model") || die "the model could not be downloaded or checked; see above"
   (cd "$here" && docker compose up -d) || die "docker compose up failed"
   echo "model-server: waiting for the server to load the model"
   for _ in $(seq 1 120); do
