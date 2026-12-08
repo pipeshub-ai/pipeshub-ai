@@ -1,4 +1,9 @@
-"""``PARSE_LANES`` off (or unset) leaves the memory gates exactly as they were (PX-2e, T86).
+"""``PARSE_LANES`` off (or unset) leaves the memory gates exactly as they were, with one stated exception.
+
+The exception (by design, also in the default mode; docs/parse-memory-estimate.md): a record whose body is a spool file (a download at
+or above ``INDEXING_SPOOL_THRESHOLD_BYTES``) reserves the measured shaped figure of its reader instead of ``size x 4``.
+Every record below the spool threshold, and every record when no governor runs, reserves exactly as before. The
+trace below is unchanged: it calls the helpers without a ``shape``, which is the old path.
 
 ``fixtures/policy_off_trace.json`` was recorded by ``policy_off_trace`` from the sources before the
 per-kind charges existed: the working-set and cap functions over an environment grid,
@@ -40,17 +45,32 @@ EDITED = {
     },
     "memory_budget.py": {
         "kind_reservation_cost",  # new; record_memory_cost itself is unchanged
-        "MemoryBudget._enqueue", "MemoryBudget.reserve", "MemoryBudget.__init__", "MemoryBudget:Expr",  # __init__: the set of ahead waiters (empty unless ahead is passed)
+        # Shape-aware reservation of a spooled record: the one stated exception to "off changes nothing". It is
+        # reached only with a `shape` argument, which the indexing consumers pass for every record; a record below the spool
+        # threshold gets the flat figure back from shaped_cost (test_shaped_reservation.py::test_below_the_spool_threshold_...).
+        # stats() lists the estimates only while something is reserved, so an idle budget reports what it did.
+        "shaped_cost", "_assumed_bytes", "MemoryBudget.track", "MemoryBudget.untrack", "MemoryBudget.try_reserve", "MemoryBudget.stats", "assign:_MAX_TRACKED_SHOWN",
+        "MemoryBudget._enqueue", "MemoryBudget.reserve", "MemoryBudget.__init__", "MemoryBudget:Expr",
+        # Exclusivity of a shaped reservation above half the budget: `exclusive` defaults to False and only shaped_cost
+        # sets it, so an unshaped reservation fits and releases as before (the consumer trace below).
+        "MemoryBudget._fits", "MemoryBudget._take", "MemoryBudget.release",  # __init__: the set of ahead waiters (empty unless ahead is passed)
         # PARSE_ADMISSION=classes: one keyword (ahead, default False); without it the queue order is unchanged (test_memory_ahead_off_is_unchanged)
     },
     "consumer_concurrency.py": {
         "reserve_record_memory", "acquire_parsing_slot",  # optional kind; no kind or no excess = the old path
         "record_parse_kind",
+        # Shape-aware reservation (intended in every mode): every new name is reached through reserve_record_memory's
+        # `shape` argument. The consumers always pass one, and shaped_cost answers the flat figure for a record below the spool
+        # threshold or not spooled; without a shape reserve_record_memory runs the old path
+        # (test_shaped_reservation.py::test_without_a_shape_nothing_changes, ::test_below_the_spool_threshold_...).
+        "class MemoryAdmission", "MemoryAdmission.exclusive", "MemoryAdmission:Expr",  # a shaped reservation's exclusivity
+        "record_shape", "_refusal_memory", "_reservation_info", "_bind_reservation", "_bind_reservation_info", "_resize_reservation",
         "wait_out_held_service",  # new; waits out a held service's pause before the parse permit and reserves nothing (test_docling_hold_recheck)
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
+        "RequeueWithoutAttempt.queued_reason",  # the reason shown while queued; read by no gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
-        "RequeueWithoutAttempt.queued_reason",  # the text a handed-back record shows while queued; default None; reserves nothing (test_queued_reason_pins)
+        "RequeueWithoutAttempt.queued_reason",  # the reason a handed-back record shows while queued; reserves nothing
         "ParseAdmissionTimeout.__init__",  # sets that text on the instance after the unchanged super().__init__; the wait and its accounting are as before (test_queued_reason_pins)
         "class ProgressRequeue", "ProgressRequeue.__init__", "ProgressRequeue.counts_toward_backstop",  # new exception, raised after the handler has unwound and its memory is released
         "class LeaseLost", "LeaseLost.give_up_label", "LeaseLost.pauses_consumer", "LeaseLost:Expr",  # new exception, raised after the handler is cancelled; reserves nothing
@@ -113,6 +133,9 @@ EDITED = {
         # The code sandbox yield signal: without one (every governor but indexing's) none of it runs.
         "ResourceGovernor._read_yield", "ResourceGovernor._after_yield_read", "ResourceGovernor._yield_stats",
         "ResourceGovernor.close",
+        # The lowest working set sampled, read only by a shape-aware refusal (reserve_record_memory's `shape`): no limit or admission changes.
+        # run() also tells shape_scan that a governor is running, so a spooled record's density is only counted where it is read.
+        "ResourceGovernor._note_idle", "ResourceGovernor.refusal_memory", "ResourceGovernor.run",
         # Read-only admission explain.
         "ResourceGovernor.admission_explain", "ResourceGovernor.slot_wait", "ResourceGovernor.report_memory_incident",
         "if:TYPE_CHECKING",  # Iterator, for slot_wait; YieldSignal, for the yield signal

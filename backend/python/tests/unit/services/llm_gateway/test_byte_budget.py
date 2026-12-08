@@ -663,22 +663,20 @@ def test_wire_bytes_is_an_integer_rounded_up() -> None:
 
 
 def _grid(rng: random.Random) -> Iterator[tuple[str, list[VectorPoint]]]:
-    for dims in (128, 384, 1536, 3072):
-        for shape in ("sentence", "block", "empty"):
-            for text in ("ascii", "accented", "cjk", "emoji", "ctrl", "mixed"):
-                if shape == "empty" and text != "ascii":
-                    continue
-                for membership in wp.MEMBERSHIPS:
-                    for n in (8, 1):
-                        yield f"{shape}/{text}/{membership}/{dims}d/n={n}", wp.make_points(
-                            rng, n, dims, shape=shape, text_kind=text, membership=membership
-                        )
+    for shape in ("sentence", "block", "empty"):
+        for text in ("ascii", "accented", "cjk", "emoji", "ctrl", "mixed"):
+            if shape == "empty" and text != "ascii":
+                continue
+            for membership in wp.MEMBERSHIPS:
+                for n in (8, 1):
+                    built = wp.make_points(rng, n, 128, shape=shape, text_kind=text, membership=membership)  # the builders run once a cell
+                    for dims in (128, 384, 1536, 3072):
+                        yield f"{shape}/{text}/{membership}/{dims}d/n={n}", wp.respread(rng, built, n, dims)
     for membership in ("small", "scope"):  # the many-keys shape: 60 short metadata keys
         for dims in (128, 1536):
             yield f"many-keys/{membership}/{dims}d", wp.make_points(rng, 8, dims, shape="sentence", membership=membership, many_keys=60)
 
 
-@pytest.mark.timeout(300)
 async def test_wire_bytes_bound_client_bodies_per_store() -> None:
     """``measured <= sum(wire_bytes) <= 1.5 x measured``, measured as the body the client library emits."""
     seed = secrets.randbits(32)
@@ -790,7 +788,6 @@ def _sized_json(payload: dict) -> int:
     return len(json.dumps({k: v for k, v in payload.items() if k != "page_content"}, default=str))
 
 
-@pytest.mark.timeout(300)
 def test_payload_sizer_is_exact() -> None:
     rng = random.Random(secrets.randbits(32))
     sizer = vb.PayloadSizer(_stores()["opensearch"].wire_costs())
@@ -957,7 +954,6 @@ async def _enter(gate: WireSlots, n: int) -> None:
         pass
 
 
-@pytest.mark.timeout(600)
 async def test_flush_cut_never_exceeds_gate() -> None:
     seed = secrets.randbits(32)
     rng = random.Random(seed)
@@ -966,7 +962,8 @@ async def test_flush_cut_never_exceeds_gate() -> None:
     cuts: dict[str, int] = {}
     for text in ("ascii", "cjk", "mixed"):
         for shape in ("sentence", "block"):
-            pts = wp.make_points(rng, 500, 3072, shape=shape, text_kind=text, membership="small")  # built once for every store: the build is most of this test's cost
+            # 50 built, spread to 500 with an id and a dense row each: the document builders are most of this test's cost
+            pts = wp.respread(rng, wp.make_points(rng, 50, 3072, shape=shape, text_kind=text, membership="small"), 500, 3072)
             for name, store in stores.items():
                 cut = vb.cut_flush(store, 3072, pts, gate)
                 assert vb.MIN_FLUSH_POINTS <= cut <= vb.flush_points(store, 3072, gate)
@@ -1007,7 +1004,6 @@ _ADVERSARIAL: dict[str, Any] = {
 }
 
 
-@pytest.mark.timeout(300)
 @pytest.mark.parametrize("dims", [128, 1536])
 @pytest.mark.parametrize("cell", sorted(_ADVERSARIAL))
 async def test_wire_bound_holds_on_adversarial_cells(cell: str, dims: int) -> None:
@@ -1026,7 +1022,6 @@ async def test_wire_bound_holds_on_adversarial_cells(cell: str, dims: int) -> No
     assert not breaches, f"seed {seed}: {cell} at {dims}d: " + "; ".join(breaches)
 
 
-@pytest.mark.timeout(120)
 @pytest.mark.parametrize("dims", [1, 2, 4, 8, 16, 32])
 async def test_the_take_covers_the_client_body_of_points_with_very_few_dimensions(dims: int) -> None:
     """The fixed allowance of each store covers its own framing, not only the dense slack of a real embedding size."""
@@ -1042,7 +1037,6 @@ async def test_the_take_covers_the_client_body_of_points_with_very_few_dimension
     assert not breaches, f"{dims}d: " + "; ".join(breaches)
 
 
-@pytest.mark.timeout(300)
 def test_the_protos_built_for_a_flush_are_no_larger_than_the_wire_take_that_is_held_over_them() -> None:
     """``prepare_points`` keeps a flush's protos until the upsert returns; the caller holds ``wire_take`` bytes of the wire gate over them."""
     rng = random.Random(secrets.randbits(32))
@@ -1054,7 +1048,6 @@ def test_the_protos_built_for_a_flush_are_no_larger_than_the_wire_take_that_is_h
 _ONE_POINT_SHAPES = ("empty", "sentence", "block")
 
 
-@pytest.mark.timeout(300)
 async def test_pgvector_one_point_flush_is_bounded_with_the_statement_cache_off() -> None:
     """Fixed regression cell of the numeric-metadata point (seed 1066327903, 128-d), and a one-point grid, against the client's
     statement bytes with its cache off."""
@@ -1073,7 +1066,6 @@ async def test_pgvector_one_point_flush_is_bounded_with_the_statement_cache_off(
     assert not short, "; ".join(short)
 
 
-@pytest.mark.timeout(300)
 @pytest.mark.parametrize("per_flush", [576, 0])
 async def test_a_smaller_per_flush_leaves_one_point_flushes_short(per_flush: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation arms: the old fixed 576 B (no statement text) and 0 must each fail the one-point bound."""

@@ -287,7 +287,7 @@
       },
       "aiMode": {
         "title": "AI mode",
-        "description": "Choose the AI mode"
+        "description": "Choose where AI calls run"
       }
     },
     "systemConfig": "System configuration",
@@ -369,8 +369,8 @@
       "completedDescription": "You're all set now. If you want to know more check out <docs>documentation</docs>."
     },
     "stepAiMode": {
-      "title": "Choose an AI mode",
-      "intro": "The default is Cloud models unless this deployment sets a private mode. Choosing a private mode saves it, moves your model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode. You can change this later in Settings → AI Models."
+      "title": "Where should AI calls run?",
+      "intro": "Cloud models stay in use unless this deployment sets a private mode or you switch to one. You can change this later in Settings → AI Models."
     }
   },
   "nav": {
@@ -856,6 +856,7 @@
       "fileTypeNotSupported": "File type not supported",
       "notStarted": "Not started",
       "queued": "Queued",
+      "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -2483,7 +2484,11 @@
         "deleteError": "Failed to delete group",
         "deleteSuccess": "Group deleted",
         "managePermissions": "Manage permissions",
-        "deleteSystemTooltip": "Only custom groups can be deleted"
+        "deleteSystemTooltip": "Only custom groups can be deleted",
+        "deleteConfirmTitle": "Delete group?",
+        "deleteConfirmMessage": "\"{{name}}\" will be deleted and its members will lose the permissions it gives them. This can't be undone.",
+        "deleteConfirmButton": "Delete group",
+        "deleting": "Deleting…"
       },
       "create": {
         "accessComingSoon": "Access permissions coming soon",
@@ -3107,6 +3112,14 @@
       },
       "fetchingModels": "Loading models…",
       "savedLeaveBlank": "Saved — leave blank to keep",
+      "rateLimitTitle": "Provider rate limit",
+      "rateLimitHelp": "Enter the limits your provider shows for this key. PipesHub paces indexing to stay under them and counts searches against them, but never delays a search. Leave both empty for no limit.",
+      "rateLimitRpmLabel": "Requests per minute (RPM)",
+      "rateLimitTpmLabel": "Tokens per minute (TPM)",
+      "rateLimitPlaceholder": "No limit",
+      "rateLimitInvalid": "Enter a whole number from 1 to {{max}}, or leave it empty for no limit.",
+      "rateLimitLowRpm": "Below {{floor}} requests per minute, indexing will be very slow.",
+      "rateLimitLowTpm": "Below {{floor}} tokens per minute, large chunks are slow, and a text that needs more than 60 seconds of this rate is refused. At this limit the largest chunk that stays within it is about {{chunk}} tokens. You can still save.",
       "modelPickerEmpty": "No models match your search.",
       "modelPickerDefault": "Default",
       "modelPickerFriendlyName": "Friendly name for {{model}}",
@@ -3219,7 +3232,7 @@
         "advanced": "Advanced",
         "use": "Use this mode",
         "propagation": "Applies to new requests within 30 seconds.",
-        "privateGuarantee": "Choosing it saves the mode, moves model assignments to models marked local and health-checks them. Model calls are not yet restricted by the mode.",
+        "privateGuarantee": "Every AI call stays on models you mark as local.",
         "modes": {
           "cloud": {
             "name": "Cloud models",
@@ -3259,7 +3272,8 @@
           "EMBEDDING_NOT_LOCAL": "Change the embedding model in Embedding settings first; this re-indexes.",
           "CAPS_TOO_LOW": "The local model servers are too small for this mode.",
           "SETTINGS_LOCKED": "AI model settings for this workspace are managed elsewhere and are read-only here.",
-          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses."
+          "PRIVATE_ENDPOINTS_BLOCKED": "The model endpoint policy blocks private network addresses.",
+          "BELOW_DEPLOYMENT_FLOOR": "This deployment is set to a Private mode, so this mode can't be chosen."
         },
         "liveness": {
           "live": "Live",
@@ -3340,9 +3354,10 @@
           "loading": "Working out what changes…",
           "roles": "Roles moved to local models",
           "defaults": "Defaults moved to local models",
-          "blocked": "Models not marked local (the mode does not yet stop their use)",
+          "blocked": "Models that won't be used in this mode",
           "policy": "Settings that change with the mode",
-          "unresolved": "Roles with no local model (left as they are)",
+          "unresolved": "Roles with no local model (the default model is used instead)",
+          "unresolvedDefaults": "Models with no local replacement (calls that need them are refused in this mode)",
           "noChanges": "Nothing else changes.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Apply",
@@ -3397,7 +3412,7 @@
       },
       "locality": {
         "label": "Runs on this network (local)",
-        "hint": "Private AI modes move model assignments to models marked local. The endpoint must be a loopback, private or internal address.",
+        "hint": "Private AI modes use only models marked local. The endpoint must be a loopback, private or internal address.",
         "notPrivate": "This endpoint has a public address, so the model can't be marked local. Use a loopback, private or internal host name.",
         "chip": "Local",
         "removed": "This model's endpoint is not on a local address, so it is no longer marked local."
@@ -6707,8 +6722,6 @@
       "keyPlaceholder": "Paste the license key file here",
       "upload": "Upload file",
       "install": "Install key",
-      "getTrial": "Get a trial key",
-      "requestExtension": "Request a 14-day extension",
       "toasts": {
         "installed": "License key installed",
         "alreadyInstalled": "This license key is already installed"
@@ -6716,13 +6729,86 @@
       "errors": {
         "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
         "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
+        "wrongInstall": "This key was issued for a different installation. A key works only on the installation that got it.",
         "expired": "This key has already ended. Get a new key and install it.",
         "malformed": "This isn't a license key file. Paste the whole file, including the opening and closing braces.",
         "generic": "The license key couldn't be installed. Try again.",
         "fileRead": "Couldn't read that file. Try again, or paste the key instead."
       },
       "startsOn": "This key starts on {{date}}.",
-      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source."
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
+      "procurement": {
+        "trialTitle": "Free 14-day trial",
+        "trialDescription": "Try every feature, including permission sync, for up to 100 users. No card needed. We email you a code to confirm your address.",
+        "startTrial": "Start 14-day trial",
+        "emailLabel": "Work email",
+        "sendCode": "Send code",
+        "codeSent": "We sent a 6-digit code to {{email}}. It works for 10 minutes.",
+        "codeLabel": "6-digit code",
+        "verify": "Verify and install",
+        "cancel": "Cancel",
+        "trialInstalled": "Trial key installed",
+        "buyTitle": "Buy a license",
+        "buyDescription": "Billed monthly or yearly by card, through Stripe. We email you a code to confirm your address first. The key is installed here when you come back from paying, and renewed automatically while the subscription runs.",
+        "buy": "Buy",
+        "seatsLabel": "Number of users",
+        "billingEmailLabel": "Email for the receipt and the key",
+        "continueToPayment": "Continue to payment",
+        "claiming": "Installing the key you bought…",
+        "pending": "Waiting for payment. The key will also arrive by email, and you can paste it below when it does.",
+        "checkAgain": "Check again",
+        "purchaseInstalled": "License key installed. Thank you for your purchase.",
+        "cancelled": "Payment cancelled. Nothing was charged.",
+        "planLabel": "Billing",
+        "planAnnual": "Yearly",
+        "planMonthly": "Monthly",
+        "continue": "Continue",
+        "devTitle": "Free development key",
+        "devDescription": "For development and testing: up to 10 users for a year, not for production use. We email you a code to confirm your address. Get it again from the same address to renew it for another year.",
+        "getDevKey": "Get a free development key",
+        "devInstalled": "Development key installed",
+        "processing": "Your bank payment is being processed. We'll email your key when it clears; select Check again then.",
+        "checkoutClosed": "This payment didn't go through, or its link expired. Nothing was charged. Start the purchase again.",
+        "refunded": "This purchase was refunded, so it has no key.",
+        "subscriptionTitle": "Subscription",
+        "subscriptionDescription": "This installation fetches a fresh key every day while the subscription runs.",
+        "subscriptionSeats": "{{seats}} users, billed {{plan}}",
+        "renewsOn": "Renews on {{date}}",
+        "cancelledEndsOn": "Cancelled, ends on {{date}}",
+        "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
+        "revoked": "This subscription was revoked. The key here keeps working until it ends, then for a 14-day grace period.",
+        "changeSeats": "Change seats",
+        "seatsChanged": "Seats changed. The new key is installed.",
+        "manageSubscription": "Manage subscription",
+        "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
+        "errors": {
+          "domain_used": "Your company has already had a trial. Buy a license, or contact PipesHub if you need more time.",
+          "email_used": "This email address has already had a trial.",
+          "install_used": "This installation has already had a trial.",
+          "install_licensed": "This installation already has a license key, so it can't start a trial.",
+          "wrong_code": "That code isn't right. Check the email and try again.",
+          "too_many_tries": "Too many wrong codes. Send a new one.",
+          "unreachable": "PipesHub's billing service couldn't be reached from this server. Get a key from PipesHub instead and paste it below.",
+          "no_address": "Set FRONTEND_PUBLIC_URL to the web address your users open, then restart, before buying.",
+          "no_checkout": "No purchase was started from this installation. If you paid, the key will arrive by email; paste it below.",
+          "disposable_email": "Keys aren't sent to throwaway email addresses. Use your work email.",
+          "code_expired": "This code has expired. Send a new one.",
+          "not_found": "That code request wasn't found. Send a new code.",
+          "already_licensed": "This installation or email already has a paid license.",
+          "development_used": "A development key already belongs to this email on another installation, or to another email on this one.",
+          "email_not_verified": "Confirm your email again. The check lasts an hour.",
+          "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
+          "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
+          "subscription_not_active": "The subscription isn't active. Settle it in Manage subscription first.",
+          "license_expired": "The key here has ended. It is replaced at the next daily refresh, or open Manage subscription.",
+          "license_revoked": "This subscription was revoked.",
+          "rate_limited": "Too many requests. Wait a minute and try again.",
+          "too_many_checkouts": "Too many purchases were started from this installation. Try again in an hour.",
+          "no_subscription": "No purchased key is installed here.",
+          "generic": "Something went wrong. Try again."
+        }
+      }
     }
   },
   "filePreview": {
@@ -6787,6 +6873,7 @@
     "identityLoadError": "Could not load service accounts.",
     "identityRetry": "Try again",
     "identityNone": "No service accounts yet. Create one in Workspace → Service accounts.",
+    "identityAdminOnly": "Only an administrator can change the identity this agent searches as. Ask one to change it.",
     "nameRequired": "Enter a name to continue.",
     "saveAsServiceAgentFirst": "Save the agent as a service agent first, then configure toolset credentials.",
     "hidePalette": "Hide palette",

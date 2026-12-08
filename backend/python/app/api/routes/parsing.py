@@ -63,6 +63,7 @@ from app.services.paid_cache.orphan import (
     guard_from_request,
     orphan_check_enabled,
 )
+from app.services.parsing.drain import until_drain_deadline
 from app.services.parsing.interface import (
     DOCLING_UNAVAILABLE_REASON,
     ParseError,
@@ -354,10 +355,12 @@ async def parse_file(
         return _saturated_response(max_concurrent)
     try:
         await _offer_stored_rows(stored_rows, record_name or file.filename or "a file")
-        response = await _parse_file(
-            request, file, claims, record_name, mime_type, extension, org_id,
-            provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
-            OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+        response = await until_drain_deadline(
+            _parse_file(
+                request, file, claims, record_name, mime_type, extension, org_id,
+                provider, skip_table_enrichment, file_path, refresh_paid_outputs, record_budget_s, refresh_token,
+                OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
+            )
         )
     finally:
         end_previous_rows()

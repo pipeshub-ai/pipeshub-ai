@@ -1827,7 +1827,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
           markReconcilePending: sinon.stub().resolves(),
           clearReconcilePending: sinon.stub().resolves(),
         }
-        const handler = toggleConnectorInstance(mockAppConfig, scheduler as any)
+        // The settings are read with a service token minted from scopedJwtSecret.
+        const handler = toggleConnectorInstance({ ...mockAppConfig, scopedJwtSecret: 'test' }, scheduler as any)
         req.params = { connectorId: 'conn-1' }
         req.body = { type: 'sync' }
         sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([{ type: 'admin' }]) } as any)

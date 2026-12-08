@@ -96,6 +96,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.parsing.wait_reason import clearing_fields
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.telemetry.modules.record_storage_metrics import (
     record_artifact_write,
@@ -1234,6 +1235,8 @@ class SinkOrchestrator(Transformer):
         ))
         if current_attempt() is not None:
             status.update(cleared_fields())
+        # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
+        status.update(clearing_fields())
         if ctx.settings.get(ENRICHMENT_FOLLOWS):
             if await is_classify_on_first_use_enabled(self.config_service):
                 # Decided here, once, so the status and the dispatch agree.

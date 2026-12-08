@@ -7,6 +7,7 @@ stamps from the point-precision constants: a field the indexer adds is in these 
 
 from __future__ import annotations
 
+import itertools
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -55,7 +56,7 @@ def sparse_vector(rng: random.Random, nnz: int) -> SparseVector | None:
 
 
 def dense_row(rng: random.Random, dims: int) -> np.ndarray:
-    v = np.asarray([rng.gauss(0, 1) for _ in range(dims)], dtype=np.float64)
+    v = np.random.default_rng(rng.getrandbits(64)).standard_normal(dims)  # numpy: a Python draw per element took most of a 3072-d build
     return (v / np.linalg.norm(v)).astype(np.float32)
 
 
@@ -138,6 +139,16 @@ def make_points(
                 )
             )
     return points[:n]
+
+
+def respread(rng: random.Random, points: list[VectorPoint], n: int, dims: int) -> list[VectorPoint]:
+    """``n`` points cycling through the payloads and sparse vectors of ``points``, each with an id and a ``dims`` dense row of its
+    own: a wider batch, or another dimension, without running the document builders again. The payloads are shared, so a test
+    that measures memory builds its points with ``make_points``."""
+    return [
+        VectorPoint(id=uid(rng), dense_vector=dense_row(rng, dims), sparse_vector=p.sparse_vector, payload=p.payload)
+        for p in itertools.islice(itertools.cycle(points), n)
+    ]
 
 
 def guard_metadata_types(points: list[VectorPoint]) -> Iterator[str]:

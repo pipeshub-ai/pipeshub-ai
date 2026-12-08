@@ -160,16 +160,15 @@ PARSE_WORKER_KILLED_RETRYING = (
     "The process reading this file was stopped because the server was short of memory, "
     "which is not a problem with the file. PipesHub will retry it automatically."
 )
-
-
-# Shown on a record handed back to the queue while it waits for a parsing slot.
 WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
 
 
 def _queued_reason_of(exc: BaseException | None) -> str | None:
-    """The first non-empty ``queued_reason`` that *exc* or an exception it was raised from (``__cause__``) carries.
+    """The ``queued_reason`` of ``exc`` or of an exception it was explicitly raised from, nearest first.
 
-    ``__context__`` is not followed: a failure raised while a hand-back was being handled is not that hand-back.
+    Looked up by attribute, never by type: the hand-back class lives in a module that imports this one. Only the
+    explicit ``__cause__`` chain is followed, so an exception that merely happened to be handled at the time
+    (``__context__``) does not lend its reason to a failure that has nothing to do with it.
     """
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
@@ -184,12 +183,12 @@ def _queued_reason_of(exc: BaseException | None) -> str | None:
 def retry_reason(exc: BaseException | None) -> str:
     """The reason to store on a record that failed this time and is queued to run again.
 
-    A hand-back that names its own reason (``queued_reason``, such as waiting for a parsing slot) shows it. A parse
-    worker killed under memory pressure says so: the next delivery usually succeeds once the other work has eased,
-    and nobody needs to split the file yet. Any other failure is the generic text.
+    A hand-back that says what the record waits for (``queued_reason``) is stored as it says it. A parse worker
+    killed under memory pressure says so: the next delivery usually succeeds once the other work has eased, and
+    nobody needs to split the file yet. Any other failure is the generic text.
     """
     queued = _queued_reason_of(exc)
-    if queued:
+    if queued is not None:
         return queued
     if is_retrying_death(exc):
         return PARSE_WORKER_KILLED_RETRYING

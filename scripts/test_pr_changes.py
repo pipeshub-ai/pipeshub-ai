@@ -160,6 +160,10 @@ class TestDecisions(unittest.TestCase):
         checks = runs("frontend/app/(main)/knowledge-base/sort-fields.json")
         self.assertTrue({"frontend", "python_unit"} <= checks)
 
+    def test_the_reason_markers_the_writer_inventory_reads_run_the_python_unit_tests(self) -> None:
+        for path in ("frontend/lib/utils/wait-reason.ts", "frontend/lib/utils/rate-limit-pause.ts"):
+            self.assertTrue({"frontend", "python_unit"} <= runs(path), path)
+
     def test_a_workflow_change_runs_its_own_checks_and_the_actions_scan(self) -> None:
         checks = runs(".github/workflows/unit-test.yml")
         self.assertTrue({"node_unit", "python_unit", "redis_cluster", "codeql_actions"} <= checks)
