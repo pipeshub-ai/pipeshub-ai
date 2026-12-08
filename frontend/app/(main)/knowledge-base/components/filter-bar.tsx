@@ -209,7 +209,11 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     return availableFilters.connectors.map((opt) => ({
       value: opt.id,
       label: opt.label,
-      customIcon: <ConnectorIcon type={opt.connectorType || 'generic'} size={16} />,
+      customIcon: (
+        <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
+          <ConnectorIcon type={opt.connectorType || 'generic'} size={16} />
+        </span>
+      ),
     }));
   }, [availableFilters]);
 
