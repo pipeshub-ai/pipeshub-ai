@@ -2752,6 +2752,9 @@ EOF
     && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
   out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
   check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+  # A variable that expanded to nothing (--ai-mode "$MODE") is refused, not taken as no --ai-mode.
+  out="$(cd "$work" && bash ./install.sh --ai-mode "" --yes --print-env-only 2>&1)" \
+    && fail "an empty --ai-mode is refused" || check "an empty --ai-mode is refused" "$out" "--ai-mode requires a mode"
   # An app image without the ai-mode capability (from before the Private AI modes, such as a cached one under
   # --no-pull) would not hold model calls to local models: a Private mode is refused on it before it is written.
   # Cloud needs nothing of the image.
@@ -2826,6 +2829,24 @@ EOF
   fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
   check "with a warning that the model may be swapped out" "$out" "sets no memory limit on the local model"
+)
+
+# APP_MEMSWAP_LIMIT=0 is Docker's "not set": it stays valid whatever APP_MEMORY_LIMIT is. A positive swap limit below
+# the memory limit is still refused, before launch.
+(
+  work="$TMP_ROOT/app-memswap"; mkdir -p "$work"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nAPP_MEMORY_LIMIT=10G\n'
+  printf "${base}APP_MEMSWAP_LIMIT=0\n" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
+    && pass "APP_MEMSWAP_LIMIT=0 with APP_MEMORY_LIMIT=10G is accepted" \
+    || fail "APP_MEMSWAP_LIMIT=0 with APP_MEMORY_LIMIT=10G is accepted: $(tail -2 <<<"$out")"
+  printf "${base}APP_MEMSWAP_LIMIT=4G\n" >"$work/.env"
+  out="$(cd "$work" && bash ./install.sh --yes --print-env-only </dev/null 2>&1)" \
+    && fail "APP_MEMSWAP_LIMIT below APP_MEMORY_LIMIT is refused" \
+    || check "APP_MEMSWAP_LIMIT below APP_MEMORY_LIMIT is refused" "$out" "APP_MEMSWAP_LIMIT (4G) must be >= APP_MEMORY_LIMIT (10G)"
 )
 
 # _parse_mem_mb reads a size as Compose does (go-units RAMInBytes): whole MiB, 0 for no limit, at least 1 for any
@@ -2968,6 +2989,19 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   env_text="$(cat "$work/.env")"
   check "--model-url points the app at the remote server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
   check "--model-key-file's key is what the app sends" "$env_text" "LOCAL_LLM_API_KEY=${secret}"
+  # The key validated is the key saved: the file is read once. A head that fails any second read of it stands in for a
+  # file moved while the installer waits.
+  real_head="$(command -v head)"; mkdir -p "$work/once"
+  printf '#!/bin/sh
+for a; do case "$a" in */model.key) [ -e "%s/once/read" ] && exit 1; : >"%s/once/read" ;; esac; done
+exec "%s" "$@"
+' \
+    "$work" "$work" "$real_head" >"$work/once/head"; chmod +x "$work/once/head"
+  printf "$base_env" >"$work/.env"
+  (cd "$work" && PATH="$work/once:$PATH" bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 \
+    --model-key-file model.key --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "the validated key is saved without reading the file again" \
+    "$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1)" "LOCAL_LLM_API_KEY=${secret}"
   check "the floor is still cpu" "$env_text" "PIPESHUB_AI_MODE=cpu"
   [[ ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | tail -1 | cut -d= -f2-)," != *",local-ai,"* ]] \
     && pass "a remote model server starts no local one" || fail "a remote model server starts no local one"
@@ -3196,6 +3230,14 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cloud --yes --print-env-only </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "--print-env-only removes no server" || fail "--print-env-only removes no server"
+  # --reconfigure rewrites .env before the mode is applied: what leaves the bundled server is read from the profiles
+  # the install started with, before anything is written.
+  : >"$work/rm.log"
+  printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --reconfigure --ai-mode cloud --yes </dev/null >/dev/null 2>&1)
+  check "--reconfigure --ai-mode cloud on a bundled install removes its server" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile local-ai rm -f -s local-llm"
+  : >"$work/rm.log"
   # A launch that never ran the bundled server (here a cloud install) has none to remove.
   printf "${base_env}PIPESHUB_AI_MODE=\nPIPESHUB_LOCAL_LLM_URL=\n" | sed 's/,local-ai//' >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
