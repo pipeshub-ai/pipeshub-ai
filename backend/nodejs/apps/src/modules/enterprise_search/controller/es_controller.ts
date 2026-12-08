@@ -798,7 +798,12 @@ const readerOfRequest = (req: AuthenticatedUserRequest): Reader => ({
 /** The chat a guarded request reads, as the reader check needs it: who owns it and who it is shared with (`readSessionOf`). */
 const readerSessionOf = (
   req: AuthenticatedUserRequest,
-  fallback: { _id: string; orgId: string; userId?: string },
+  fallback: {
+    _id: string;
+    orgId: string;
+    userId?: string;
+    sharedWith?: unknown;
+  },
 ): ReaderSession => {
   // A route with no conversation guard (a list) has no grant: the chat as the handler read it.
   const granted = readSessionOf(req);
@@ -823,7 +828,7 @@ const redactForViewer = async <M extends object>(
   ownerOf: (message: M) => string | undefined,
   chats: ReadonlyMap<
     string,
-    { userId?: string; initiator?: string }
+    { userId?: string; initiator?: string; sharedWith?: unknown }
   > = new Map(),
 ): Promise<M[]> => {
   const bySession = new Map<string, number[]>();
@@ -845,6 +850,8 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
+        // Who it is shared with and since when: a member added "from now on" reads its rows from then (the join cut).
+        ...(chat?.sharedWith !== undefined && { sharedWith: chat.sharedWith }),
       }),
       rows,
       {
@@ -4724,7 +4731,11 @@ export const listAllArchivesConversation =
             new Map(
               conversations.map((c) => [
                 c._id,
-                { userId: c.userId, initiator: c.initiator },
+                {
+                  userId: c.userId,
+                  initiator: c.initiator,
+                  sharedWith: (c as { sharedWith?: unknown }).sharedWith,
+                },
               ]),
             ),
           ),

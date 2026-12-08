@@ -4042,12 +4042,169 @@ const addsReader = (
   );
 };
 
+/** A parent that could not be read, or lies past what one read follows: it counts as from before the start. */
+const UNREAD_PARENT = '';
+
+/**
+ * Of `later` (answers from after the reader's view of the chat starts), those built, at any depth, on a row from before
+ * it (`from`): an earlier answer, a question or note, or a file whose writer is, that is not `clear` for them (their
+ * own, or shared with them since). A row from after the start passes on what it was built on; a question, note or copy
+ * from after it, nothing. What can't be read, or lies past `MAX_PARENT_DEPTH` or `MAX_JUDGED_ROWS`, counts as before.
+ * Every version is followed whichever way it was judged (its label, or a closure that folded its parents away).
+ */
+async function builtBeforeCut(
+  reader: Reader,
+  deps: VisibilityDeps,
+  session: ReaderSession,
+  from: number,
+  later: readonly ReaderRow[],
+  known: ReadonlyMap<string, ReaderRow>,
+  clear: (row: ReaderRow) => boolean,
+): Promise<Set<string>> {
+  const rows = new Map(known);
+  for (const row of later) {
+    const id = idOf(row._id);
+    if (id !== undefined && row.provenance !== undefined) rows.set(id, row);
+  }
+  const read = async (ids: readonly string[]): Promise<void> => {
+    const unread = [...new Set(ids)].filter((id) => !rows.has(id));
+    if (unread.length === 0) return;
+    const loaded = await deps
+      .labels(reader.orgId, unread)
+      .catch(() => new Map<string, ReaderRow>());
+    for (const [id, row] of loaded) rows.set(id, row);
+  };
+  await read(
+    later.flatMap((row) => {
+      const id = idOf(row._id);
+      return id !== undefined && row.provenance === undefined ? [id] : [];
+    }),
+  );
+  const chats = [
+    ...new Set(
+      [
+        idOf(session._id),
+        idOf(session.parentId),
+        idOf(session.agentRoomId),
+        ...later.map((row) => idOf(row.sessionId)),
+      ].filter((id): id is string => id !== undefined),
+    ),
+  ];
+  // By `id@ver`: whether it is (or is built on) a row from before the start, once settled; else what it was given.
+  const before = new Map<string, boolean>();
+  const parentsOf = new Map<string, string[]>();
+  const keyOf = (id: string, ver: string): string => `${id}@${ver}`;
+  let frontier = later.flatMap((row) => {
+    const id = idOf(row._id);
+    return id === undefined
+      ? []
+      : [{ id, ver: versionOf(rows.get(id) ?? row), own: true }];
+  });
+  const seen = new Set<string>();
+  for (let depth = 0; frontier.length > 0; depth += 1) {
+    await read(frontier.map((node) => node.id));
+    const next: Array<{ id: string; ver: string; own: boolean }> = [];
+    const runs = new Map<string, string[]>();
+    for (const node of frontier) {
+      const key = keyOf(node.id, node.ver);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = rows.get(node.id);
+      if (!row) {
+        before.set(key, true);
+        continue;
+      }
+      if (!node.own) {
+        if (clear(row)) {
+          before.set(key, false);
+          continue;
+        }
+        const at = timeOf(row.createdAt);
+        if (at === undefined || at < from) {
+          before.set(key, true);
+          continue;
+        }
+        if (!isLabelledType(row)) {
+          before.set(key, false);
+          continue;
+        }
+      }
+      const deep =
+        depth + 1 < MAX_PARENT_DEPTH && seen.size + next.length < MAX_JUDGED_ROWS;
+      const given: string[] = [];
+      for (const parent of listOf<LabelParent>(
+        versionAt(row, node.ver, node.own).label?.parents,
+      )) {
+        const runId = isPlain(parent) ? writingRunOf(parent) : undefined;
+        if (!deep || !isPlain(parent) || typeof parent.id !== 'string') {
+          given.push(UNREAD_PARENT);
+        } else if (parent.id !== '') {
+          const ver = typeof parent.ver === 'string' ? parent.ver : '';
+          given.push(keyOf(parent.id, ver));
+          next.push({ id: parent.id, ver, own: false });
+        } else if (runId === undefined) {
+          given.push(UNREAD_PARENT);
+        } else {
+          // A file the run read: what the run that wrote it was given, settled below once its writers are read.
+          given.push(`run:${runId}`);
+          runs.set(runId, []);
+        }
+      }
+      parentsOf.set(key, given);
+    }
+    if (runs.size > 0) {
+      const writers = await deps
+        .runs(reader.orgId, chats, [...runs.keys()])
+        .catch((): readonly ReaderRow[] => []);
+      for (const writer of writers) {
+        const id = idOf(writer._id);
+        const runId = runOf(writer);
+        const list = runId === undefined ? undefined : runs.get(runId);
+        if (id === undefined || !list) continue;
+        if (!rows.has(id)) rows.set(id, writer);
+        const ver = versionOf(writer);
+        list.push(keyOf(id, ver));
+        next.push({ id, ver, own: false });
+      }
+      for (const [runId, list] of runs)
+        parentsOf.set(`run:${runId}`, list.length > 0 ? list : [UNREAD_PARENT]);
+    }
+    frontier = next;
+  }
+  const settle = (key: string, path: Set<string>): boolean => {
+    if (key === UNREAD_PARENT) return true;
+    const settled = before.get(key);
+    if (settled !== undefined) return settled;
+    // Labels name only earlier versions; a loop read back is no row from before the start.
+    if (path.has(key)) return false;
+    const given = parentsOf.get(key);
+    if (given === undefined) return true;
+    path.add(key);
+    const is = given.some((parent) => settle(parent, path));
+    path.delete(key);
+    before.set(key, is);
+    return is;
+  };
+  const out = new Set<string>();
+  for (const row of later) {
+    const id = idOf(row._id);
+    if (
+      id !== undefined &&
+      settle(keyOf(id, versionOf(rows.get(id) ?? row)), new Set())
+    )
+      out.add(id);
+  }
+  return out;
+}
+
 /**
  * The rows from before the reader's view of the chat starts (`VisibilityDeps.joinCut`): not theirs at all (`absent`).
  * Never a row the reader wrote or asked, nor the line that added them, nor an answer shared with them since that start
  * (`sharedSince`), or one the cut keeps, with its turn's question; a share with everyone made before they came is for
- * the people who were there. A row of the turn of an absent row goes with it. The one that stands for every member
- * is not cut. A cut that can't be read hides every row but the reader's own.
+ * the people who were there. A row of the turn of an absent row goes with it; so does one that says not when it was
+ * written. The one that stands for every member is cut where the newest member's view starts. A cut that can't be read
+ * hides every row but the reader's own. An answer from after the start built on a row from before it (`builtBeforeCut`) is there, its question theirs,
+ * but hidden as built on something they can't see, with its cards, unless it was shared with them.
  */
 async function markBeforeJoin(
   reader: Reader,
@@ -4057,13 +4214,9 @@ async function markBeforeJoin(
   stored: ReadonlyMap<string, ReaderRow>,
   out: Map<string, RowVerdict>,
   ownerId: string | undefined,
+  known: ReadonlyMap<string, ReaderRow> = stored,
 ): Promise<void> {
-  if (
-    reader.everyMember === true ||
-    session === undefined ||
-    deps.joinCut === undefined ||
-    rows.length === 0
-  )
+  if (session === undefined || deps.joinCut === undefined || rows.length === 0)
     return;
   const cut = await deps
     .joinCut(reader, session)
@@ -4091,8 +4244,7 @@ async function markBeforeJoin(
       keep.has(id) ||
       own(row) ||
       addsReader(row, reader.userId) ||
-      createdAt === undefined ||
-      createdAt >= cut.from
+      (createdAt !== undefined && createdAt >= cut.from)
     )
       continue;
     absent.add(id);
@@ -4117,6 +4269,50 @@ async function markBeforeJoin(
       absent: true,
       validUntil,
     });
+  const later = rows.filter((row) => {
+    const id = idOf(row._id);
+    return (
+      id !== undefined &&
+      isLabelledType(row) &&
+      !absent.has(id) &&
+      !keep.has(id) &&
+      !own(row) &&
+      out.get(id)?.verdict === 'visible'
+    );
+  });
+  if (later.length === 0) return;
+  const built = await builtBeforeCut(
+    reader,
+    deps,
+    session,
+    cut.from,
+    later.map((row) => stored.get(idOf(row._id) ?? '') ?? row),
+    known,
+    (row) =>
+      own(row) ||
+      keep.has(idOf(row._id) ?? '') ||
+      sharedSince(row, reader, cut.from),
+  );
+  if (built.size === 0) return;
+  const hidden: RowVerdict = { verdict: 'hidden', reason: 'parent', validUntil };
+  const turns = turnsOf(rows);
+  const runs = new Set<string>();
+  const turnsHidden = new Set<number>();
+  rows.forEach((row, i) => {
+    if (!built.has(idOf(row._id) ?? '')) return;
+    out.set(idOf(row._id) as string, hidden);
+    const runId = runOf(row);
+    if (runId !== undefined) runs.add(runId);
+    turnsHidden.add(turns[i] ?? 0);
+  });
+  // A card goes with its run's answer, or with its turn's when it names no run.
+  rows.forEach((row, i) => {
+    const id = idOf(row._id);
+    if (id === undefined || row.messageType !== 'tool_call' || own(row)) return;
+    const runId = runOf(row);
+    if (runId !== undefined ? runs.has(runId) : turnsHidden.has(turns[i] ?? 0))
+      out.set(id, hidden);
+  });
 }
 
 async function judgeRows(
@@ -4447,6 +4643,7 @@ async function judgeRows(
     storedRows,
     out,
     rowsOwnerId,
+    judge.rows,
   );
   return {
     verdicts: out,
@@ -6604,6 +6801,10 @@ const quotedRowOf = (row: Plain): string | undefined => {
   return idOf(reply.messageId);
 };
 
+/** The row a reply names, whether or not it quotes any of its words. */
+const namedRowOf = (row: Plain): string | undefined =>
+  isPlain(row.replyTo) ? idOf(row.replyTo.messageId) : undefined;
+
 /** An answer a reply quotes, as the reader is judged against it: their verdict now, and the version it is for. */
 interface QuotedAnswer {
   verdict: RowVerdict | undefined;
@@ -6653,11 +6854,11 @@ async function replyVerdicts(
       }),
     ),
   ];
-  // Every row a reply quotes words of, of any kind: one that is not the reader's at all is quoted to them by no word.
+  // Every row a reply names, of any kind: one that is not the reader's at all is quoted to them by no word, nor named.
   const quoted = [
     ...new Set(
       rows.flatMap((row) => {
-        const target = quotedRowOf(row);
+        const target = namedRowOf(row);
         return target === undefined ? [] : [target];
       }),
     ),
@@ -6785,11 +6986,19 @@ const withCheckedReply = <M>(
       .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
   )
     return withheld();
-  // A row that is not the reader's at all: none of its words, nor the agent behind it. The reply stays, its own words.
-  const quotedRow = quotedRowOf(r);
-  if (quotedRow !== undefined && replies.get(quotedRow)?.absent === true) {
-    const { agentKey: _agent, ...unnamed } = given;
-    return withheld(false, unnamed);
+  // A row that is not the reader's at all: none of its words, nor the agent behind it, nor its id or author, which
+  // would let them ask about it. The reply stays, its own words.
+  const namedRow = namedRowOf(r);
+  if (namedRow !== undefined && replies.get(namedRow)?.absent === true) {
+    const {
+      agentKey: _agent,
+      messageId: _id,
+      authorUserId: _author,
+      ...unnamed
+    } = given;
+    return quotedRowOf(r) === undefined
+      ? ({ ...r, replyTo: unnamed } as unknown as M)
+      : withheld(false, unnamed);
   }
   const target = replyTargetOf(r);
   if (target === undefined)
