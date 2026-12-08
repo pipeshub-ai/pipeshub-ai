@@ -207,7 +207,6 @@ describe('es_controller non-streaming chat routes', () => {
         expect(call.body.query).to.equal('What changed in the release?')
         if (flow.create) {
           expect(call.body.previousConversations).to.deep.equal([])
-          expect(call.body).to.have.property('recordIds')
         } else {
           // The earlier turn is history; the new question is only `query`.
           expect(unsealed(call.body.previousConversations)).to.deep.equal([
@@ -219,7 +218,6 @@ describe('es_controller non-streaming chat routes', () => {
             expect(row._ref).to.be.a('string').and.not.equal('')
             expect(row._ver).to.be.a('string').and.not.equal('')
           }
-          expect(call.body).not.to.have.property('recordIds')
         }
       })
 

@@ -15,7 +15,6 @@ const chatPath = (kind: Kind): RegExp => (kind === 'chat' ? /\/api\/v1\/chat$/ :
 const legacyPayload = (kind: Kind, conversationId: string) => ({
   query: 'Roadmap?',
   previousConversations: [],
-  recordIds: [],
   filters: {},
   attachments: [],
   modelKey: null,

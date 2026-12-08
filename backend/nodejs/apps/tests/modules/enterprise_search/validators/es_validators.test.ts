@@ -108,26 +108,32 @@ describe('enterprise_search/validators/es_validators', () => {
       expect(result.success).to.be.true
     })
 
-    it('should accept optional recordIds', () => {
+    it('accepts record ids, which are UUIDs', () => {
       const data = {
         body: {
           query: 'test',
-          recordIds: ['507f1f77bcf86cd799439011'],
+          recordIds: ['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'],
         },
       }
       const result = enterpriseSearchCreateSchema.safeParse(data)
       expect(result.success).to.be.true
+      expect(result.data?.body.recordIds).to.deep.equal(['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'])
     })
 
-    it('should reject invalid recordId format', () => {
-      const data = {
-        body: {
-          query: 'test',
-          recordIds: ['invalid-id'],
-        },
+    it('rejects a recordId that is not a record id', () => {
+      for (const id of ['invalid-id', '507f1f77bcf86cd799439011']) {
+        const result = enterpriseSearchCreateSchema.safeParse({ body: { query: 'test', recordIds: [id] } })
+        expect(result.success, id).to.be.false
       }
-      const result = enterpriseSearchCreateSchema.safeParse(data)
-      expect(result.success).to.be.false
+    })
+
+    it('keeps recordIds on a follow-up message', () => {
+      const result = addMessageParamsSchema.safeParse({
+        params: { conversationId: '507f1f77bcf86cd799439011' },
+        body: { query: 'test', recordIds: ['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'] },
+      })
+      expect(result.success).to.be.true
+      expect(result.data?.body.recordIds).to.deep.equal(['9c65ca7d-feef-4612-910c-d8acf2e9fcc6'])
     })
 
     it('should accept attachments and optional chatMode', () => {

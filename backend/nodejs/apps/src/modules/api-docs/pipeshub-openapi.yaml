@@ -14047,12 +14047,13 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Limit the AI's knowledge scope to specific records/documents.
-            When provided, only these records will be searched for context.
-          example: ["507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012"]
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
+          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -14519,11 +14520,12 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Optional record ids to include as context for this turn. Each id
-            must be a 24-character MongoDB ObjectId.
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -14954,6 +14956,16 @@ components:
             The follow-up question or message content. Held to the same
             100,000-character limit as the first message of a conversation.
           example: "Can you elaborate on the revenue trends?"
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -15215,6 +15227,16 @@ components:
             User follow-up prompt to append to the existing agent conversation.
             Saved as a new `user_query` message before the upstream AI stream
             starts.
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'

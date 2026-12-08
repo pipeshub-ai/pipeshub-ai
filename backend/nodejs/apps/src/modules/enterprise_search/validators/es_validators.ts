@@ -3,6 +3,7 @@ import { sessionRepositorySchema } from '../../agent-harness/domain/repository';
 import { runGatesSchema } from '../../agent-harness/domain/run-gates';
 import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
+  MAX_FILTER_IDS,
   NAMED_ENTITY_KINDS,
   REQUEST_FILTER_KEYS,
   requestFiltersSchema,
@@ -287,9 +288,17 @@ const chatQuerySchema = z
   })
   .refine((query) => query.trim().length > 0, { message: 'Query is required' });
 
+/** Records the turn is limited to; the same scope as `filters.records` (see buildAiChatRequest). */
+const recordIdsSchema = z
+  .array(
+    z.string().check(guidCheck('Each id in recordIds must be a record id (a UUID)')),
+  )
+  .max(MAX_FILTER_IDS, { message: `At most ${MAX_FILTER_IDS} ids may be selected in one request` })
+  .optional();
+
 const enterpriseSearchCreateBodySchema = z.object({
   query: chatQuerySchema,
-  recordIds: z.array(objectId('record ID')).optional(),
+  recordIds: recordIdsSchema,
   filters: filtersSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
@@ -640,6 +649,7 @@ export const getAgentConversationByIdSchema = z.object({
 
 const addMessageBodySchema = z.object({
   query: chatQuerySchema,
+  recordIds: recordIdsSchema,
   filters: filtersSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
