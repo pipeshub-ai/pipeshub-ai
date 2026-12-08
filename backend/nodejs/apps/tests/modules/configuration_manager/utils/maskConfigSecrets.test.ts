@@ -215,7 +215,7 @@ describe('maskConfigSecrets', () => {
     })
 
     it('is kept by the merge when the update leaves it out', () => {
-      expect(mergeAiModelCredentials({ model: 'e2' }, { model: 'e', rateLimit: limit }).rateLimit).to.deep.equal(limit)
+      expect(mergeAiModelCredentials<Record<string, unknown>>({ model: 'e2' }, { model: 'e', rateLimit: limit }).rateLimit).to.deep.equal(limit)
     })
 
     it('is cleared by null, and replaced as a whole by an object (a sub-key left out is gone)', () => {

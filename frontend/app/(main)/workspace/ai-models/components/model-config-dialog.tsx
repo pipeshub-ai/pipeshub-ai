@@ -791,9 +791,11 @@ export function ModelConfigDialog({
   }, [provider?.iconPath]);
 
   const perModelMode = mode === 'add' && picked.length > 1;
+  /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
+  const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
   const formValid = useMemo(
     () =>
-      (!(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft)) &&
+      rateLimitDraftOk &&
       (fields.length === 0
         ? true
         : allRequiredFieldsValid(
@@ -1017,7 +1019,7 @@ export function ModelConfigDialog({
   };
 
   const runBatch = async (modelType: string, models: PickedModel[], defaultModel?: string) => {
-    if (!provider || !capability) return;
+    if (!provider || !capability || !rateLimitDraftOk) return;
     const prepared = normalizePickedIds(provider.providerId, models);
     for (const item of prepared) {
       const ready = await ensureLocalEmbeddingModelReady(provider, { ...values, model: item.id });
@@ -1126,7 +1128,7 @@ export function ModelConfigDialog({
         ) : null}
         <BatchProgressList
           rows={batch.rows}
-          disabled={batch.running}
+          disabled={batch.running || !rateLimitDraftOk}
           onRetry={retryPicked}
           onRemove={(modelId) => {
             applyPicked(picked.filter((item) => item.id !== modelId));

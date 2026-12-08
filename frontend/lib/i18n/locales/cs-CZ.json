@@ -3429,7 +3429,7 @@
       "fetchingModels": "Načítání modelů…",
       "savedLeaveBlank": "Uloženo — ponechte prázdné, chcete-li zachovat",
       "rateLimitTitle": "Limit rychlosti poskytovatele",
-      "rateLimitHelp": "Zadejte limity, které poskytovatel zobrazuje pro tento klíč. PipesHub zůstává pod nimi a nechává prostor pro vyhledávání. Pro žádný limit nechte obě pole prázdná.",
+      "rateLimitHelp": "Zadejte limity, které poskytovatel zobrazuje pro tento klíč. PipesHub tempo indexování řídí tak, aby zůstalo pod nimi, a vyhledávání do nich započítává, ale nikdy je nezpožďuje. Pro žádný limit nechte obě pole prázdná.",
       "rateLimitRpmLabel": "Požadavků za minutu (RPM)",
       "rateLimitTpmLabel": "Tokenů za minutu (TPM)",
       "rateLimitPlaceholder": "Bez limitu",

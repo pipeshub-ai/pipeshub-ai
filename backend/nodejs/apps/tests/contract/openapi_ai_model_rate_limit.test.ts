@@ -19,6 +19,8 @@ describe('openapi: AIModelRateLimit', () => {
     expect(limit.type).to.equal('object')
     expect(limit.additionalProperties).to.equal(false)
     expect(limit['x-pipeshub-stability']).to.equal('beta')
+    // OpenAPI 3.0 keeps the referenced schema's own constraints, so a null needs the schema itself to allow it.
+    expect(limit.nullable, 'null is accepted through the reference').to.equal(true)
   })
 
   it('has exactly the two per-minute keys, whole numbers from 1 to the validator maximum, nullable', () => {

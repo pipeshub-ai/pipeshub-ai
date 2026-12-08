@@ -3167,7 +3167,7 @@
       "fetchingModels": "Cargando modelos…",
       "savedLeaveBlank": "Guardado — déjelo en blanco para conservar",
       "rateLimitTitle": "Límite de tasa del proveedor",
-      "rateLimitHelp": "Introduzca los límites que su proveedor muestra para esta clave. PipesHub se mantiene por debajo y deja margen para la búsqueda. Deje ambos vacíos para no tener límite.",
+      "rateLimitHelp": "Introduzca los límites que su proveedor muestra para esta clave. PipesHub regula la indexación para mantenerse por debajo y cuenta las búsquedas dentro de ellos, pero nunca retrasa una búsqueda. Deje ambos vacíos para no tener límite.",
       "rateLimitRpmLabel": "Solicitudes por minuto (RPM)",
       "rateLimitTpmLabel": "Tokens por minuto (TPM)",
       "rateLimitPlaceholder": "Sin límite",

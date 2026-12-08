@@ -25059,13 +25059,15 @@ components:
     # AI Model Provider Management Schemas
     AIModelRateLimit:
       type: object
+      nullable: true
       additionalProperties: false
       x-pipeshub-stability: beta
       description: |
         **Beta.** The rate limit your provider gives this model on this credential, as the provider's
-        dashboard shows it. PipesHub paces embedding requests across all of its processes to stay under
-        it and keeps headroom for search; you do not need to enter a lower number. If other applications
-        use the same key, enter the part of the limit PipesHub may use.
+        dashboard shows it. PipesHub paces indexing requests across all of its processes to stay under
+        it; you do not need to enter a lower number. Search requests are counted against the limit but
+        are not delayed, so a burst of searches can briefly exceed it. If other applications use the same
+        key, enter the part of the limit PipesHub may use.
 
         Embedding models only: a non-null value on another model type is rejected with 400. Ignored by
         the built-in local embedding providers.

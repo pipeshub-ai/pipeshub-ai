@@ -33,12 +33,18 @@ const seed = (): AIModelsConfig => ({
   modelRoles: {},
 })
 
-const memoryStore = (initial: AIModelsConfig) => {
+const memoryStore = (initial: AIModelsConfig, afterFirstRead?: (document: AIModelsConfig) => AIModelsConfig) => {
   let stored: string = `encrypted:${JSON.stringify(initial)}`
+  let reads = 0
   return {
     snapshot: (): AIModelsConfig => JSON.parse(stored.replace(/^encrypted:/, '')) as AIModelsConfig,
     async get<T>(): Promise<T | null> {
-      return stored as T | null
+      const answer = stored
+      // Another request saves after this one has read, before it writes.
+      if (++reads === 1 && afterFirstRead) {
+        stored = `encrypted:${JSON.stringify(afterFirstRead(JSON.parse(answer.replace(/^encrypted:/, '')) as AIModelsConfig))}`
+      }
+      return answer as T | null
     },
     async compareAndSet<T>(_key: string, expected: T | null, next: T): Promise<boolean> {
       if ((stored as T | null) !== expected) return false
@@ -104,6 +110,20 @@ describe('AI model rateLimit: the health check on update', () => {
     expect(res.statusCode).to.equal(200)
     expect(checks()).to.deep.equal([])
     expect(limitOf(store, 'emb-1')).to.deep.equal({ requestsPerMinute: 600 })
+  })
+
+  it('refuses a rateLimit-only save when another request changed the active embedding model after it was read', async () => {
+    const store = memoryStore(seed(), (document) => ({
+      ...document,
+      embedding: (document.embedding ?? []).map((m) => ({ ...m, isDefault: m.modelKey === 'emb-2' })),
+    }))
+    const { res } = await update(store, 'emb-1', { model: 'text-embedding-3-small', rateLimit: { requestsPerMinute: 600 } }, true)
+    expect(res.statusCode).to.equal(409)
+    expect(checks()).to.deep.equal([]) // no probe was run, and none could have approved a re-activation
+    const after = store.snapshot().embedding ?? []
+    expect(after.find((m) => m.modelKey === 'emb-2')?.isDefault).to.equal(true) // the other request's choice stands
+    expect(after.find((m) => m.modelKey === 'emb-1')?.isDefault).to.equal(false)
+    expect(limitOf(store, 'emb-1')).to.deep.equal(limit)
   })
 
   it('does the same for a model that is not the active one, and for clearing the limit', async () => {

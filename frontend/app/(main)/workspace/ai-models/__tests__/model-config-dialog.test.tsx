@@ -908,6 +908,25 @@ describe('ModelConfigDialog rate limit inputs', () => {
     });
   });
 
+  it('does not retry a failed model while the rate limit inputs hold something that is not a number', async () => {
+    api.batchAddModels.mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onEvent({ event: 'progress', data: { model: 'emb-a', status: 'healthy' } });
+      options.onEvent({ event: 'progress', data: { model: 'emb-b', status: 'failed', message: 'not deployed' } });
+      options.onEvent({ event: 'done', data: { connectionId: '7b7c4f62-2f5c-4c55-9a55-1f3f7c1d2f10', saved: 1, aborted: false } });
+    });
+    renderDialog(vi.fn(), vi.fn(), { provider: REMOTE_EMBEDDING_PROVIDER, capability: 'embedding' });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    addModelIds(['emb-a', 'emb-b']);
+    type(rpm(), '3000');
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await screen.findByText(/not deployed/);
+    type(rpm(), 'abc');
+    const retry = screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(api.batchAddModels).toHaveBeenCalledTimes(1); // the half-typed limit was not sent as "no limit"
+  });
+
   it('sends rateLimit when adding one model, and leaves it out when untouched', async () => {
     renderDialog(vi.fn(), vi.fn(), { provider: REMOTE_EMBEDDING_PROVIDER, capability: 'embedding' });
     fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
@@ -941,8 +960,8 @@ describe('ModelConfigDialog rate limit inputs', () => {
       type(tpm(), '8000');
       const warning = screen.getByTestId('ai-model-rate-limit-warning').textContent ?? '';
       expect(warning).toContain('Below 10,000 tokens per minute');
-      // 0.85 x 8000 x 9 / 60 = 1020
-      expect(warning).toContain('about 1,020 tokens');
+      // 60 seconds of 85% of 8000 tokens per minute = 6800
+      expect(warning).toContain('about 6,800 tokens');
       expect(warning).toContain('60 seconds');
       expect((await update()).rateLimit).toEqual({ requestsPerMinute: null, tokensPerMinute: 8000 });
     });

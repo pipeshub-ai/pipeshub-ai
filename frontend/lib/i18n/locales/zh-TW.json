@@ -3264,7 +3264,7 @@
       "fetchingModels": "正在載入模型…",
       "savedLeaveBlank": "已儲存 — 留空則保持不變",
       "rateLimitTitle": "供應商速率限制",
-      "rateLimitHelp": "輸入供應商為此金鑰顯示的限制。PipesHub 會保持在限制之下，並為搜尋留出餘量。兩項都留空表示不限制。",
+      "rateLimitHelp": "輸入供應商為此金鑰顯示的限制。PipesHub 會控制索引速度以保持在限制之下，並把搜尋計入限制，但絕不延遲搜尋。兩項都留空表示不限制。",
       "rateLimitRpmLabel": "每分鐘請求數（RPM）",
       "rateLimitTpmLabel": "每分鐘權杖數（TPM）",
       "rateLimitPlaceholder": "無限制",

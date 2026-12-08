@@ -21,6 +21,7 @@ from app.utils.aimodels import (
     embedding_config_hash,
     rate_limit_of,
 )
+from tests.support.log_capture import assert_not_logged_mock
 
 pytestmark = pytest.mark.unit
 
@@ -105,12 +106,11 @@ def test_rate_limit_of_a_bad_value_is_no_limit_with_one_warning(key, bad) -> Non
 
 
 def test_rate_limit_of_a_warning_names_the_key_never_the_value() -> None:
-    answer, warnings = _read({"requestsPerMinute": "sentinel-9f3a", "burst-7c1e": "sentinel-2b8d"})
+    with patch.object(aimodels, "logger") as logger:
+        answer = rate_limit_of({"model": "m", "rateLimit": {"requestsPerMinute": "SENTINEL-9F3A", "burst-7C1E": "SENTINEL-2B8D"}})
     assert answer is None
-    text = " ".join(str(call) for call in warnings)
-    assert "requestsPerMinute" in text
-    assert "sentinel-9f3a" not in text
-    assert "sentinel-2b8d" not in text
+    assert "requestsPerMinute" in str(logger.warning.call_args_list)  # the warning says which key
+    assert_not_logged_mock(logger, "SENTINEL-9F3A", "SENTINEL-2B8D")  # and carries neither value, in any case
 
 
 @pytest.mark.parametrize("bad", ["fast", 3000, True, [1, 2]])

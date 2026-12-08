@@ -3113,7 +3113,7 @@
       "fetchingModels": "Loading models…",
       "savedLeaveBlank": "Saved — leave blank to keep",
       "rateLimitTitle": "Provider rate limit",
-      "rateLimitHelp": "Enter the limits your provider shows for this key. PipesHub stays under them and leaves room for search. Leave both empty for no limit.",
+      "rateLimitHelp": "Enter the limits your provider shows for this key. PipesHub paces indexing to stay under them and counts searches against them, but never delays a search. Leave both empty for no limit.",
       "rateLimitRpmLabel": "Requests per minute (RPM)",
       "rateLimitTpmLabel": "Tokens per minute (TPM)",
       "rateLimitPlaceholder": "No limit",

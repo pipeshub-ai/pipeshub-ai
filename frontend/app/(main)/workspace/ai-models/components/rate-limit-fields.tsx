@@ -10,9 +10,8 @@ export const RATE_LIMIT_MAX = 1_000_000_000;
 /** Below these a limit is allowed but makes every large chunk slow. */
 export const LOW_REQUESTS_PER_MINUTE = 60;
 export const LOW_TOKENS_PER_MINUTE = 10_000;
-/** PipesHub aims at this share of the limit, and one request takes at most this many seconds of it. */
+/** PipesHub aims at this share of the limit; a request that needs more than 60 seconds of that share is refused. */
 const TARGET_SHARE = 0.85;
-const REQUEST_SECONDS_OF_RATE = 9;
 
 /** What the two inputs hold: text, so a half-typed number is not rewritten under the cursor. */
 export interface RateLimitDraft {
@@ -63,9 +62,9 @@ export function rateLimitPayload(
   return requestsPerMinute === null && tokensPerMinute === null ? null : { requestsPerMinute, tokensPerMinute };
 }
 
-/** The largest chunk, in tokens, that one request may carry at this TPM (9 seconds of the 85% target). */
+/** The largest request, in tokens, that is not refused at this TPM: 60 seconds of the 85% target. */
 export function largestChunkTokens(tokensPerMinute: number): number {
-  return Math.floor((tokensPerMinute * TARGET_SHARE * REQUEST_SECONDS_OF_RATE) / 60);
+  return Math.floor(tokensPerMinute * TARGET_SHARE);
 }
 
 interface RateLimitFieldsProps {

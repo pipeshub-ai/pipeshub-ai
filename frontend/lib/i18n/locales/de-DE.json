@@ -3113,7 +3113,7 @@
       "fetchingModels": "Modelle werden geladen…",
       "savedLeaveBlank": "Gespeichert — leer lassen, um den Wert zu behalten",
       "rateLimitTitle": "Ratenlimit des Anbieters",
-      "rateLimitHelp": "Geben Sie die Limits ein, die Ihr Anbieter für diesen Schlüssel anzeigt. PipesHub bleibt darunter und lässt Platz für die Suche. Beide Felder leer lassen für kein Limit.",
+      "rateLimitHelp": "Geben Sie die Limits ein, die Ihr Anbieter für diesen Schlüssel anzeigt. PipesHub taktet die Indexierung so, dass sie darunter bleibt, und rechnet Suchen darauf an, verzögert eine Suche aber nie. Beide Felder leer lassen für kein Limit.",
       "rateLimitRpmLabel": "Anfragen pro Minute (RPM)",
       "rateLimitTpmLabel": "Token pro Minute (TPM)",
       "rateLimitPlaceholder": "Kein Limit",

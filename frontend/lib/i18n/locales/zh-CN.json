@@ -3264,7 +3264,7 @@
       "fetchingModels": "正在加载模型…",
       "savedLeaveBlank": "已保存 — 留空则保持不变",
       "rateLimitTitle": "提供商速率限制",
-      "rateLimitHelp": "输入提供商为此密钥显示的限制。PipesHub 会保持在限制之下，并为搜索留出余量。两项都留空表示不限制。",
+      "rateLimitHelp": "输入提供商为此密钥显示的限制。PipesHub 会控制索引速度以保持在限制之下，并把搜索计入限制，但绝不延迟搜索。两项都留空表示不限制。",
       "rateLimitRpmLabel": "每分钟请求数（RPM）",
       "rateLimitTpmLabel": "每分钟令牌数（TPM）",
       "rateLimitPlaceholder": "无限制",
