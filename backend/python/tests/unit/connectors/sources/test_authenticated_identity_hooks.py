@@ -1633,6 +1633,7 @@ class TestConfluenceCloudUserListing:
             _account_statuses_known=True, _inactive_account_ids=inactive or set(),
         )
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
+        conn._read_site_listing = partial(ConfluenceConnector._read_site_listing, conn)
         conn._note_problem = MagicMock()
         conn._save_app_users = AsyncMock()
         conn._withdraw_users_gone_from_source = AsyncMock()

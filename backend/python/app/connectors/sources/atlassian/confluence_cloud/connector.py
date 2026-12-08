@@ -42,6 +42,12 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.failure_notices import (
+    ReconnectRequiredError,
+    notify_reconnect,
+    renew_access_token,
+    switched_off_after_rejection,
+)
 from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
@@ -176,6 +182,7 @@ from app.services.notification.types import (
 from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
+from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import is_retryable_status
 from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
@@ -216,6 +223,24 @@ FOLDER_EXPAND_PARAMS = (
 
 # Graph page size when looking for records the source no longer has
 RECORD_SCAN_PAGE_SIZE = 500
+
+# A whole-site listing (users, groups, spaces) returns only what the account may see, so Confluence
+# refuses the listing itself only when the sign-in is rejected (401), the account has lost its
+# Confluence access (403), or no Confluence answers at the site (404). What the admin is told for each.
+SITE_LISTING_REFUSALS = {
+    HttpStatusCode.UNAUTHORIZED.value: (
+        "Confluence rejected this connector's sign-in (HTTP 401). It may have been revoked or expired, or its app "
+        "or account may have been removed. Reconnect it, or replace its token, in the connector's settings."
+    ),
+    HttpStatusCode.FORBIDDEN.value: (
+        "The connector's account can no longer use Confluence on this site (HTTP 403). Give it Confluence access, "
+        "or reconnect the connector with an account that has it."
+    ),
+    HttpStatusCode.NOT_FOUND.value: (
+        "No Confluence was found on this site (HTTP 404): the site, its Confluence, or the connector's access to it "
+        "may have been removed. Check the site and reconnect the connector."
+    ),
+}
 
 # Largest page the v2 space content listings return
 V2_CONTENT_LIST_LIMIT = 250
@@ -923,6 +948,26 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return []
         return sorted(set(AtlassianScope.get_confluence_read_access()) - granted)
 
+    async def _read_site_listing(
+        self, listing: str, call: Callable[[ConfluenceDataSource], Awaitable[HTTPResponse | None]]
+    ) -> HTTPResponse | None:
+        """One page of a whole-site listing (``listing``: "user list", "group list", "space list").
+
+        Raises ReconnectRequiredError when Confluence refuses the listing itself, before the caller
+        reads, saves or removes anything. Any other answer is the caller's to handle.
+        """
+        response = await call(await self._get_fresh_datasource())
+        renewed = response is not None and response.status == HttpStatusCode.UNAUTHORIZED.value and (
+            await renew_access_token(self) is None
+        )
+        if renewed:
+            response = await call(await self._get_fresh_datasource())
+        why = SITE_LISTING_REFUSALS.get(response.status) if response is not None else None
+        if why is None:
+            return response
+        self.logger.error(f"Confluence refused the {listing} (HTTP {response.status}): the sync stops and nothing is removed")
+        raise ReconnectRequiredError(f"Confluence refused the {listing}. {why} Syncing stopped and nothing was removed.")
+
     async def run_sync(self) -> None:
         """
         Run full synchronization of Confluence Cloud data.
@@ -1015,8 +1060,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self._quota_hit_in_run = True
         except Exception as e:
             self.logger.error(f"❌ Error during Confluence sync: {e}", exc_info=True)
+            if isinstance(e, ReconnectRequiredError):
+                # One notice: the reconnect one replaces the list of steps it stopped.
+                self._sync_problems = []
+                self._skipped_items = defaultdict(int)
+                self._sync_read_incomplete = True
+                if not await switched_off_after_rejection(self, e):
+                    await notify_reconnect(self, str(e))
             # init already sent its own notice for a multi-site OAuth app.
-            if not isinstance(e, ConnectorInitError):
+            elif not isinstance(e, ConnectorInitError):
                 self._note_problem(f"The sync stopped: {str(e)[:200]}")
             raise
         finally:
@@ -1307,11 +1359,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Paginate through all users
             while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.search_users(
-                    cql="type=user",
-                    start=start,
-                    limit=batch_size
+                response = await self._read_site_listing(
+                    "user list", lambda ds, start=start: ds.search_users(cql="type=user", start=start, limit=batch_size)
                 )
 
                 # Check response
@@ -1733,11 +1782,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Paginate through all spaces using cursor
             while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_spaces(
-                    limit=batch_size,
-                    cursor=cursor,
-                    keys=included_space_keys  # None for NOT_IN (fetch all then filter), list for IN
+                # keys: None for NOT_IN (fetch all then filter), a list for IN
+                response = await self._read_site_listing(
+                    "space list", lambda ds, cursor=cursor: ds.get_spaces(limit=batch_size, cursor=cursor, keys=included_space_keys)
                 )
 
                 # Check response

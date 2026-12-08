@@ -144,10 +144,8 @@ class ConfluenceCloudPermissionsMixin:
 
             # Paginate through all groups
             while True:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.get_groups(
-                    start=start,
-                    limit=batch_size
+                response = await self._read_site_listing(
+                    "group list", lambda ds, start=start: ds.get_groups(start=start, limit=batch_size)
                 )
 
                 # Check response

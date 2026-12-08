@@ -46,6 +46,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
@@ -3518,3 +3519,105 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         assert not [r for r, _ in db.permission_updates if r.external_record_id in ("c1", "c2")]
         assert db.records["c1"].inherit_permissions is False
+
+
+class TestRefusedSiteListing:
+    """A refused user, group or space list means the sign-in or the site's Confluence access is gone: the run
+    fails with a reconnect notice and removes nothing. A refusal of one space's content is that space's alone."""
+
+    STORED_USER = AppUser(
+        app_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, source_user_id="acc-ana",
+        org_id="org-1", email="ana@acme.com", full_name="Ana",
+    )
+    LATER_STEPS = ("_sync_spaces_content", "_remove_spaces_out_of_scope",
+                   "_sync_permission_changes_from_audit_log", "_sweep_placeholder_records")
+
+    @pytest.fixture(autouse=True)
+    def _site(self, api: AtlassianApiStub, db: CloudRecordsDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        db.app_users.append(self.STORED_USER)
+        api.on("GET", f"{V1}/search/user", {"results": []})
+        api.on("GET", f"{V1}/group", {"results": [], "size": 0})
+        api.on("GET", f"{V2}/spaces", {"results": [], "_links": {"base": WIKI}})
+        self.renew = AsyncMock(return_value="the refresh token was also rejected")
+        monkeypatch.setattr("app.connectors.sources.atlassian.confluence_cloud.connector.renew_access_token", self.renew, raising=False)
+
+    async def _run(self, db, checkpoints) -> tuple[ConfluenceConnector, dict[str, AsyncMock]]:
+        connector, _ = await ready_connector(db, checkpoints)
+        later = {step: AsyncMock() for step in self.LATER_STEPS}
+        for step, mock in later.items():
+            setattr(connector, step, mock)
+        await connector.run_sync()
+        return connector, later
+
+    async def _refused(self, db, checkpoints, caplog, listing: str) -> ReconnectRequiredError:
+        with caplog.at_level(logging.INFO), pytest.raises(ReconnectRequiredError) as err:
+            await self._run(db, checkpoints)
+        assert f"Confluence refused the {listing}" in str(err.value)
+        assert "nothing was removed" in str(err.value)
+        assert db.withdrawn_users == [] and db.deleted == [] and db.deleted_groups == []
+        if listing == "user list":
+            assert "User sync complete" not in caplog.text, "a refused list is not a complete user sync"
+        return err.value
+
+    async def test_a_rejected_sign_in_on_the_user_list_fails_the_run(self, api, db, checkpoints, caplog) -> None:
+        api.on("GET", f"{V1}/search/user", json_response({"message": "Unauthorized"}, status=401))
+
+        await self._refused(db, checkpoints, caplog, "user list")
+
+        self.renew.assert_awaited_once()
+        assert not api.calls("GET", f"{V2}/spaces"), "no later step runs"
+
+    async def test_a_renewed_sign_in_reads_the_user_list_again(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V1}/search/user", [json_response({"message": "Unauthorized"}, status=401), {"results": []}])
+        self.renew.return_value = None
+
+        connector, later = await self._run(db, checkpoints)
+
+        assert len(api.calls("GET", f"{V1}/search/user")) == 2
+        later["_sync_spaces_content"].assert_awaited_once()
+        await drain_notifications(connector)
+        assert connector._notification_service.sent == []
+
+    @pytest.mark.parametrize("path", [f"{V1}/search/user", f"{V1}/group"])
+    async def test_a_refused_user_or_group_list_fails_the_run(self, api, db, checkpoints, caplog, path) -> None:
+        api.on("GET", path, json_response({"message": "Forbidden"}, status=403))
+        listing = "user list" if path.endswith("/user") else "group list"
+
+        await self._refused(db, checkpoints, caplog, listing)
+
+        self.renew.assert_not_awaited()
+
+    async def test_a_missing_space_list_fails_the_run_with_one_reconnect_notice(
+        self, api, db, checkpoints, caplog
+    ) -> None:
+        api.on("GET", f"{V2}/spaces", json_response({"message": "Not Found"}, status=404))
+        connector, _ = await make_connector(db, checkpoints)
+        assert await connector.init() is True
+        for step in self.LATER_STEPS:
+            setattr(connector, step, AsyncMock())
+
+        with pytest.raises(ReconnectRequiredError, match="space list.*HTTP 404"):
+            await connector.run_sync()
+        await drain_notifications(connector)
+
+        (note,) = connector._notification_service.sent
+        assert "needs to be reconnected" in note["title"]
+        assert "nothing was removed" in note["message"]
+        connector._remove_spaces_out_of_scope.assert_not_awaited()
+        assert db.withdrawn_users == [] and db.deleted == []
+        assert connector.full_sync_coverage().complete is False, "a full sync unlinks nothing it did not see"
+
+    async def test_a_refused_space_content_read_leaves_the_run_going(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces", {"results": [{"id": "77", "key": "ENG", "name": "Eng"}], "_links": {"base": WIKI}})
+        search.by_cursor[None] = json_response({"message": "Forbidden"}, status=403)
+        connector, _ = await ready_connector(db, checkpoints)
+        for step in self.LATER_STEPS[1:]:
+            setattr(connector, step, AsyncMock())
+
+        await connector.run_sync()  # not raised: one space's refusal is that space's alone
+        await drain_notifications(connector)
+
+        assert "Space ENG: couldn't read the page list (HTTP 403)" in connector._sync_problems
+        (note,) = connector._notification_service.sent
+        assert "finished with problems" in note["title"]
+        assert db.deleted == []
