@@ -21,7 +21,7 @@ from app.services.graph_db.postgres.kg.writers import KgWriter
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import new_org, statements
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -284,3 +284,24 @@ async def test_the_listing_columns_follow_the_hub_node_type_the_hidden_children_
     assert await listing_columns(p, org) == {
         "app1": (False, False, False), "hide": (False, True, False), "show": (False, False, False),
         "bymime": (True, False, False), "bytype": (True, False, False), "file": (False, False, False), "other": (False, False, True)}
+
+
+async def test_seeks_reads_and_turns_off_the_settings_in_one_statement_and_puts_back_what_the_unit_had(pg_db, monkeypatch) -> None:
+    """A ``seeks`` block costs two statements around its body (read and turn off, put back), not three. The settings it puts back are those the unit had
+    before it turned them off: a unit with sequential scans off and JIT on keeps them so."""
+    names = ("enable_sort", "enable_incremental_sort", "enable_bitmapscan", "enable_seqscan", "jit")
+    now = "SELECT " + ", ".join(f"current_setting('{n}')" for n in names)
+
+    async def go(tx) -> tuple:
+        await tx.execute("SELECT set_config('enable_seqscan', 'off', true), set_config('jit', 'on', true)")
+        before = tuple(await tx.fetchrow(now))
+        with statements(monkeypatch) as seen:
+            async with reader.seeks(tx):
+                inside = tuple(await tx.fetchrow(now))
+        return before, inside, tuple(await tx.fetchrow(now)), dict(seen)
+    with ctx(new_org()):
+        before, inside, after, seen = await pg_db.run(go)
+    assert before == ("on", "on", "on", "off", "on"), before
+    assert inside == ("off",) * 5, inside
+    assert after == before, after
+    assert seen == {"kg.seek_on": 1, "?": 1, "kg.seek_set": 1}, seen

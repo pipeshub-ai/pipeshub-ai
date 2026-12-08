@@ -6,6 +6,7 @@ import { CreatePatRequest, UpdatePatKnowledgeLimitBody } from '../types/oauth.ty
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types'
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { knowledgeLimitSize } from '../types/knowledge_limit';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import {
   clientTags,
   domainFromEmail,
@@ -25,7 +26,8 @@ export class PatController {
    * Create a new personal access token for the calling user.
    *
    * Deliberately not admin-gated — any authenticated org member can mint
-   * their own PAT, unlike OAuth-app scope selection.
+   * their own PAT. The scopes it may carry depend on the caller's role
+   * (see `PatService.getAllowedScopes`).
    */
   async createToken(
     req: AuthenticatedUserRequest,
@@ -151,18 +153,25 @@ export class PatController {
   }
 
   /**
-   * List the scopes a new personal access token can be granted — the
-   * org's configured MCP scope set, with human-readable labels for the
+   * List the scopes the caller may grant a new personal access token (see
+   * `PatService.getAllowedScopes`), with human-readable labels for the
    * picker UI.
    */
   async listScopes(
-    _req: AuthenticatedUserRequest,
+    req: AuthenticatedUserRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> {
     try {
-      const mcpScopes = await this.patService.getDefaultScopes()
-      const scopes = this.scopeValidatorService.getScopeDefinitions(mcpScopes)
+      const isAdmin = await isUserOrgAdmin(
+        String(req.user?.userId ?? ''),
+        String(currentOrgContext().orgId),
+      );
+      // offline_access is accepted but not offered: a PAT never gets a refresh token.
+      const allowed = (await this.patService.getAllowedScopes(isAdmin)).filter(
+        (s) => s !== 'offline_access',
+      );
+      const scopes = this.scopeValidatorService.getScopeDefinitions(allowed);
 
       res.json({ scopes })
     } catch (error) {

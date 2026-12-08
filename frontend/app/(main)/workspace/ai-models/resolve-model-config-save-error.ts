@@ -2,6 +2,8 @@
 
 import type { TFunction } from 'i18next';
 import { ErrorType, getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
+import { apiErrorBody } from '@/lib/api/caught-api-error';
+import { aiModeCodeOf } from './ai-mode-types';
 
 export function extractErrorCode(value: unknown, depth = 0): string | undefined {
   if (depth > 6 || value == null || typeof value !== 'object') return undefined;
@@ -52,4 +54,10 @@ export function resolveConnectionSecretError(err: unknown, t: TFunction, fallbac
     });
   }
   return getUserFacingErrorMessage(err, t(fallbackKey));
+}
+
+/** The save declared the model local, but its endpoint is a public address. */
+export function isLocalityRefusal(err: unknown): boolean {
+  const code = isProcessedError(err) ? err.code : undefined;
+  return code === 'LOCALITY_NOT_PRIVATE' || aiModeCodeOf(apiErrorBody(err)) === 'LOCALITY_NOT_PRIVATE';
 }

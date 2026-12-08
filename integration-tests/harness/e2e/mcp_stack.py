@@ -151,19 +151,27 @@ class McpAdmin:
         return _listed(lambda: self.manifest(server), f"the manifest of {server.name}", attempts)
 
     def approves_tools(self, server: Server) -> bool:
-        """Whether this build has an admin approve a server's MCP tools (an edition's ``mcp_tool_admission``). A build
-        without one has no manifest route: the path falls through to the web app, which answers a page, not JSON
-        (app/harness/mcp_hub/tool_admission.py: a connected server's discovered tools are usable at once)."""
+        """Whether this build has an admin approve a server's MCP tools (an edition's ``mcp_tool_admission``), as the
+        build says in ``mcpToolApproval`` of /my-mcp-servers (a server from before the field has no approval). The
+        capability is the gate, not the manifest route's answer: a build without approval has no such route, which
+        answered the web app's page and, since #7471, answers a JSON 404 (app/harness/mcp_hub/tool_admission.py: a
+        connected server's discovered tools are usable at once). On a build that approves, the manifest GET is
+        raised on, a 404 included."""
+        mine = self.api.request("GET", "/api/v1/mcp-servers/my-mcp-servers?includeTools=false")
+        if mine.status != 200 or not isinstance(mine.body, dict):
+            raise StackError(f"the MCP servers listing -> {mine.status}: {str(mine.body)[:400]}")
+        if mine.body.get("mcpToolApproval") is not True:
+            return False
         answer = self.manifest(server)
         for _ in range(3):
-            # A cold STDIO runner can outlast one listing (502/504), on a build that approves as on one that does not.
+            # A cold STDIO runner can outlast one listing (502/504).
             if answer.status not in (502, 504):
                 break
             time.sleep(5)
             answer = self.manifest(server)
         if answer.status != 200:
             raise StackError(f"the manifest of {server.name} -> {answer.status}: {str(answer.body)[:400]}")
-        return isinstance(answer.body, dict)
+        return True
 
     def usable(self, server: Server, names: list[str]) -> Json | None:
         """Makes ``names`` usable by a run as this build does it, and records each one's exported name: an admin's

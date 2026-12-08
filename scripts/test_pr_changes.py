@@ -78,6 +78,11 @@ class TestDecisions(unittest.TestCase):
         self.assertIn("node_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
 
+    def test_the_key_value_access_map_test_runs_the_python_unit_job_that_runs_it(self) -> None:
+        checks = runs("backend/db/tests/test_kv_access_map.py")
+        self.assertIn("python_unit", checks)
+        self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
         self.assertTrue(PYTHON_CHECKS <= checks)
@@ -154,6 +159,10 @@ class TestDecisions(unittest.TestCase):
         # that changes only it must not skip the check that rejects a bad value.
         checks = runs("frontend/app/(main)/knowledge-base/sort-fields.json")
         self.assertTrue({"frontend", "python_unit"} <= checks)
+
+    def test_the_reason_markers_the_writer_inventory_reads_run_the_python_unit_tests(self) -> None:
+        for path in ("frontend/lib/utils/wait-reason.ts", "frontend/lib/utils/rate-limit-pause.ts"):
+            self.assertTrue({"frontend", "python_unit"} <= runs(path), path)
 
     def test_a_workflow_change_runs_its_own_checks_and_the_actions_scan(self) -> None:
         checks = runs(".github/workflows/unit-test.yml")
@@ -358,7 +367,9 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertNotIn("integration_helpers", runs("backend/python/tests/unit/x.py"))
 
     def test_a_connectors_own_code_runs_its_shard_and_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-1", "connectors-4", "core"})
+        # The demo connector reads Zendesk's status tables, so its suite runs too.
+        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "connectors-6", "core", "demo"})
         self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})
         self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "connectors-5", "core"})
 
@@ -377,7 +388,7 @@ class TestIntegrationShards(unittest.TestCase):
                 self.assertEqual(shards(path), ALL_SHARDS)
 
     def test_a_connectors_tests_run_its_shard(self) -> None:
-        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2", "connectors-6"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
         self.assertEqual(shards("integration-tests/connectors/demo/test_demo.py"), {"demo"})
         self.assertEqual(shards("integration-tests/connectors/cifs/test_x.py"), {"core"})
@@ -402,7 +413,7 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_markdown_the_code_or_tests_read_is_not_docs(self) -> None:
         self.assertEqual(shards("integration-tests/parsers/fixtures/research.md"), {"core"})
-        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-2"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-2", "connectors-6"})
         self.assertEqual(shards("backend/python/app/agents/skills/x/SKILL.md"), ALL_SHARDS)
         self.assertEqual(shards("docs/indexing-service.md", "changelog/1.0.0.md"), set())
         self.assertEqual(shards("integration-tests/README.md"), set())
@@ -447,7 +458,7 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_shards_come_out_in_the_workflows_order(self) -> None:
         listed = list(pc.integration_shards(["frontend/app/page.tsx", "integration-tests/connectors/zendesk/test_x.py"]))
-        self.assertEqual(listed, ["connectors-2", "core"])
+        self.assertEqual(listed, ["connectors-2", "connectors-6", "core"])
 
 
 def _imports(path: Path, package: str) -> set[str]:
@@ -518,14 +529,14 @@ class TestExtraConnectorRoots(unittest.TestCase):
     def test_without_the_file_nothing_changes(self) -> None:
         plain = self._load(None)
         self.assertEqual(plain.CONNECTOR_ROOTS, pc.CONNECTOR_ROOTS[:3])
-        self.assertEqual(plain.CONNECTOR_CORE, ("backend/python/app/connectors/core",))
+        self.assertEqual(plain.CONNECTOR_CORE, ("backend/python/app/connectors/core", "backend/python/app/ee/permission_sync"))
         extra = "backend/python/app/more/sources/s3/x.py"
         self.assertEqual(plain._integration_shards_for(extra), plain._integration_shards_for("backend/python/app/x.py"))
 
     def test_a_folder_under_an_extra_root_follows_its_connectors_rule(self) -> None:
         more = self._load("# downstream\nroot backend/python/app/more/sources/\n\ncore backend/python/app/more/core  # framework\n")
         self.assertEqual(more.CONNECTOR_ROOTS[3:], ("backend/python/app/more/sources",))
-        self.assertEqual(more.CONNECTOR_CORE[1:], ("backend/python/app/more/core",))
+        self.assertEqual(more.CONNECTOR_CORE[2:], ("backend/python/app/more/core",))
         for name in ("s3", "jira"):
             with self.subTest(name=name):
                 self.assertEqual(
@@ -554,10 +565,18 @@ class TestExtraConnectorRoots(unittest.TestCase):
                 self._load(nested)
             self.assertIn("overlap", str(stopped.exception))
 
+    def test_a_downstream_listing_of_ee_takes_the_place_of_the_built_in_permission_readers(self) -> None:
+        for listed, kind in (("core backend/python/app/ee\n", "core"), ("root backend/python/app/ee\n", "root")):
+            with self.subTest(file=listed):
+                more = self._load(listed)
+                self.assertNotIn("backend/python/app/ee/permission_sync", more.CONNECTOR_CORE)
+                folders = more.CONNECTOR_CORE if kind == "core" else more.CONNECTOR_ROOTS
+                self.assertIn("backend/python/app/ee", folders)
+
     def test_listed_paths_are_normalised(self) -> None:
         more = self._load("root ./tools/connectors/\ncore tools//framework\n")
         self.assertEqual(more.CONNECTOR_ROOTS[3:], ("tools/connectors",))
-        self.assertEqual(more.CONNECTOR_CORE[1:], ("tools/framework",))
+        self.assertEqual(more.CONNECTOR_CORE[2:], ("tools/framework",))
 
     def test_a_path_that_leaves_the_repository_or_names_no_folder_stops_the_script(self) -> None:
         for bad in ("root /tools/connectors\n", "root ../connectors\n", "core tools/../framework\n", "root ./\n", "core .\n"):

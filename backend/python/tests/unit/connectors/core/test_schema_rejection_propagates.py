@@ -263,7 +263,7 @@ def test_a_rejection_passing_several_handlers_is_logged_and_counted_once() -> No
 # ---- _reset_indexing_status_to_queued -----------------------------------------------------------------------
 
 
-async def test_the_status_reset_writes_only_the_status() -> None:
+async def test_the_status_reset_writes_only_the_status_and_the_queue_clock() -> None:
     tx = AsyncMock()
     tx.get_record_by_key = AsyncMock(return_value={"_key": "r1", "indexingStatus": "NOT_STARTED", "legacyKey": 1})
     proc = _processor(tx)
@@ -271,7 +271,11 @@ async def test_the_status_reset_writes_only_the_status() -> None:
     await proc._reset_indexing_status_to_queued("r1", tx)
 
     tx.batch_upsert_nodes.assert_not_awaited()
-    tx.batch_update_nodes.assert_awaited_once_with([{"_key": "r1", "indexingStatus": "QUEUED"}], "records")
+    [(rows, collection), _] = tx.batch_update_nodes.await_args
+    assert collection == "records" and len(rows) == 1
+    # the status and the clock the stranded sweep ages the waiting record from, and nothing of the stored document
+    assert set(rows[0]) == {"_key", "indexingStatus", "queuedAtTimestamp"} and rows[0]["indexingStatus"] == "QUEUED"
+    assert isinstance(rows[0]["queuedAtTimestamp"], int)
 
 
 async def test_the_status_reset_lets_a_schema_rejection_through_but_swallows_other_errors() -> None:

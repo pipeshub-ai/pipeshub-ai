@@ -11,6 +11,7 @@ task's status, and startup-resumed syncs become visible.
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import inspect
 import json
@@ -885,10 +886,14 @@ async def _finish_full_sync_memberships(
     return True
 
 
-def _full_sync_coverage(connector: "BaseConnector") -> FullSyncCoverage:
+def _full_sync_coverage(connector: "BaseConnector", seen: FullSyncSeen | None = None) -> FullSyncCoverage:
     coverage = getattr(connector, "full_sync_coverage", None)
     coverage = coverage() if callable(coverage) else None
-    return coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+    coverage = coverage if isinstance(coverage, FullSyncCoverage) else FullSyncCoverage()
+    if seen is not None and seen.has_gap and coverage.complete:
+        # Stored nodes the sync meant to keep went unnoted: the unlink would take their links.
+        return dataclasses.replace(coverage, complete=False)
+    return coverage
 
 
 def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
@@ -912,7 +917,7 @@ async def _unlink_what_full_sync_missed(
     going to see. Returns False when another full sync is owed: the removal
     failed, or the sync skipped part of the source (one retry, not a chain of them).
     """
-    coverage = _full_sync_coverage(connector)
+    coverage = _full_sync_coverage(connector, seen)
     if not coverage.lists_everything:
         logger.debug("Full sync: the source lists only part of itself; nothing is unlinked")
         if not coverage.complete:
@@ -983,7 +988,7 @@ async def _lift_access_limit(
     the limit set while the connector was unlicensed goes, and its type's permission model comes back. Not after one
     that kept stored grants for a user it could not read (``kept_unread_access``). A failure is
     logged: the limit stays, and the next sync owes another full sync (``apply_licence_gate``)."""
-    coverage = _full_sync_coverage(connector)
+    coverage = _full_sync_coverage(connector, seen)
     if not coverage.complete:
         return
     if not _reads_whole_source(coverage):

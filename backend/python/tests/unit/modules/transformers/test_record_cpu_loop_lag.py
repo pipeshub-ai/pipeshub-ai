@@ -107,3 +107,95 @@ async def test_the_loop_waits_less_than_with_a_thread_per_record(monkeypatch) ->
             monkeypatch.setattr(vectorstore, "_RECORD_CPU", per_record)
             spread.append(await _index_burst(_store()))
     assert min(two) < min(spread), f"the loop stalled {two}s, {spread}s with a thread per record"
+
+
+# BM25 sparse vectors are pure-Python work too, one call per embedding batch: a burst of batches ran in up to 32
+# default-executor threads, all holding the GIL against the loop. They now run on two threads of their own, beside
+# chunking's two rather than behind them.
+
+
+class _CountingBm25:
+    """A fastembed BM25 stand-in that records the threads and concurrency of ``embed`` and holds each call until
+    ``release`` is set."""
+
+    def __init__(self) -> None:
+        self.guard = threading.Lock()
+        self.release = threading.Event()
+        self.active = self.most = self.entered = 0
+        self.threads: set[str] = set()
+
+    def embed(self, texts: list[str]) -> list[MagicMock]:
+        with self.guard:
+            self.active += 1
+            self.entered += 1
+            self.most = max(self.most, self.active)
+            self.threads.add(threading.current_thread().name)
+        try:
+            assert self.release.wait(10), "never released"
+            return [MagicMock(indices=[len(t)], values=[1.0]) for t in texts]
+        finally:
+            with self.guard:
+                self.active -= 1
+
+
+def _sparse_store(model: _CountingBm25) -> MagicMock:
+    from app.services.vector_db.sparse_embeddings import SparseEmbedder
+
+    vs = _make_vectorstore(supports_sparse=True)
+    embedder = SparseEmbedder()
+    embedder._model = model
+    vs._sparse_embedder = embedder
+    return vs
+
+
+@pytest.mark.asyncio
+async def test_sparse_batches_run_on_their_own_two_threads() -> None:
+    model = _CountingBm25()
+    model.release.set()
+    vs = _sparse_store(model)
+
+    results = await asyncio.gather(*[vs._compute_sparse_embeddings(["ab", "abc"]) for _ in range(4)])
+
+    assert [[v.indices for v in r] for r in results] == [[[2], [3]]] * 4
+    assert model.threads and all(name.startswith("sparse-cpu") for name in model.threads), model.threads
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_sparse_batches_runs_at_most_two_at_a_time() -> None:
+    from tests.support.eventually import until
+
+    model = _CountingBm25()
+    vs = _sparse_store(model)
+    burst = asyncio.gather(*[vs._compute_sparse_embeddings([f"text {n}"]) for n in range(8)])
+    # Every batch is either in embed (held) or queued on the sparse executor: then nothing more can start. (Before it
+    # existed, every batch went to the loop's default executor, so all eight entered.)
+    pool = getattr(vectorstore, "_SPARSE_CPU", None)
+    queued = pool._work_queue.qsize if pool is not None else lambda: 0
+    try:
+        assert await until(lambda: model.entered == 8 or (model.entered == 2 and queued() == 6))
+    finally:
+        model.release.set()
+    results = await burst
+
+    assert len(results) == 8 and model.entered == 8
+    assert model.most <= 2, f"{model.most} sparse batches held the GIL at once"
+
+
+@pytest.mark.asyncio
+async def test_sparse_batches_do_not_wait_behind_chunking() -> None:
+    """Guard: with both record threads busy chunking, a batch of a record already embedding still gets its vectors."""
+    from tests.support.eventually import until
+
+    model = _CountingBm25()
+    model.release.set()
+    vs = _sparse_store(model)
+    chunking = threading.Event()
+    loop = asyncio.get_running_loop()
+    held = [loop.run_in_executor(vectorstore._RECORD_CPU, chunking.wait, 20) for _ in range(2)]  # past until()'s 10 s
+    try:
+        sparse = asyncio.ensure_future(vs._compute_sparse_embeddings(["text"]))
+        assert await until(sparse.done), "the sparse batch queued behind chunking"
+        assert [v.indices for v in sparse.result()] == [[4]]
+    finally:
+        chunking.set()
+        await asyncio.gather(*held)

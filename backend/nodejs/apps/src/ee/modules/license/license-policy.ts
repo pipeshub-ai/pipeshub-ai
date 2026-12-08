@@ -9,9 +9,9 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The grace period of a license that does not name its own `graceDays`; 0 is honored as no grace. */
-export const DEFAULT_GRACE_DAYS = 3;
+export const DEFAULT_GRACE_DAYS = 14;
 /** The most `graceDays` a file may name; a file with more is refused as malformed. */
-export const MAX_GRACE_DAYS = 5;
+export const MAX_GRACE_DAYS = 30;
 
 /** Admins are warned this long before the license ends. */
 export const EXPIRY_WARNING_DAYS = 7;
@@ -24,6 +24,8 @@ export const ISSUED_AT_LEEWAY_MS = DAY_MS;
 export const CLOCK_ROLLBACK_TOLERANCE_MS = 60 * 60 * 1000;
 
 export const MAX_LICENSE_SEATS = 100_000;
+/** The most seats a `development` license may hold. */
+export const DEVELOPMENT_SEATS = 10;
 /** The `seats` value of a license with no seat cap. */
 export const UNLIMITED_SEATS = 'unlimited' as const;
 /** A real license file is well under 1 KB. */
@@ -31,3 +33,53 @@ export const MAX_LICENSE_BYTES = 16 * 1024;
 
 export const graceEndFor = (endDate: Date, graceDays: number): Date =>
   new Date(endDate.getTime() + graceDays * DAY_MS);
+
+/** The paid feature that copies who can see what from a connector's source. */
+export const PERMISSION_SYNC_FEATURE = 'permissionSync';
+
+/** The paid feature that offers SAML single sign-on. */
+export const SSO_FEATURE = 'sso';
+
+/** Every paid feature this version knows. */
+export const PAID_FEATURES: readonly string[] = [
+  PERMISSION_SYNC_FEATURE,
+  SSO_FEATURE,
+];
+
+/**
+ * What each plan turns on. The product decides this, not the key: a feature
+ * added to a plan reaches every key of that plan that names no features of its
+ * own, with no key to reissue. Normal keys name none.
+ */
+export const PLAN_FEATURES: Readonly<Record<string, readonly string[]>> = {
+  trial: PAID_FEATURES,
+  pro: PAID_FEATURES,
+  development: PAID_FEATURES,
+};
+
+/**
+ * What a license turns on: its plan's features, or, for a key that names its own
+ * (a special deal), exactly those.
+ */
+export const grantedFeatures = (payload: {
+  type: string;
+  features?: readonly string[];
+}): string[] => [...(payload.features ?? PLAN_FEATURES[payload.type] ?? [])];
+
+/** Whether the license turns on `feature`. */
+export const licenseGrants = (
+  payload: { type: string; features?: readonly string[] },
+  feature: string,
+): boolean => grantedFeatures(payload).includes(feature);
+
+/**
+ * Whether an install with no license in force is held to the free edition.
+ * Off until the release that turns the license check on: until then such an
+ * install keeps every feature, as before licenses existed. Read in one place,
+ * `publishPermissionSync`.
+ */
+export const LICENSE_ENFORCED: boolean = false;
+
+/** Once enforcement is on, an install already using paid features keeps them this long from its first start on that version. */
+export const UPGRADE_GRACE_DAYS = 21;
+export const UPGRADE_GRACE_MS = UPGRADE_GRACE_DAYS * DAY_MS;
