@@ -602,14 +602,6 @@ async def test_the_configuring_user_reads_through_the_source_account_only_while_
     passes the gate on its own: after the account is withdrawn with its grants, the ORG grant still reaches the
     configuring user, who has no account of their own. Removing the link, as the Jira Cloud sync does once the account
     is ineligible, leaves them nothing."""
-    import logging
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.connectors.core.base.data_processor.data_source_entities_processor import (
-        DataSourceEntitiesProcessor,
-    )
-    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-
     await w.nodes("organizations", {"_key": w.org})
     await member(w, "admin", userId="u-admin", email="admin@x.com", isActive=True)
     await member(w, "sa", userId="u-sa", email="sa@x.com", isActive=False)
@@ -617,7 +609,7 @@ async def test_the_configuring_user_reads_through_the_source_account_only_while_
     await w.edge("permission", ("users", "sa"), ("records", "own"), type="USER", role="READER")
     await w.edge("permission", ("organizations", w.org), ("records", "public"), type="ORG", role="READER")
     processor = DataSourceEntitiesProcessor(logging.getLogger("t"), GraphDataStore(logging.getLogger("t"), w.p),
-                                            MagicMock(list_keys_in_directory=AsyncMock(return_value=[])))      # no one listed
+                                            InMemoryConfigService())      # empty: no one listed
     processor.org_id = w.org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     await processor.on_new_app_users([app_user("sa@x.com", "sa")])
