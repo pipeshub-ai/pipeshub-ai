@@ -157,6 +157,26 @@ class TestReadinessWhileDraining:
         assert result.status_code == 503
         assert json.loads(result.body) == {"status": "draining"}
 
+    async def test_a_stop_during_the_docling_call_answers_503_not_ready(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import httpx
+
+        from app.parsing_main import readiness
+        from app.services.parsing.shutdown_gate import get_shutdown_gate
+
+        gate = get_shutdown_gate()
+
+        async def docling_ok_while_the_stop_lands(*_a: Any, **_k: Any) -> httpx.Response:  # noqa: ANN401
+            gate.mark_draining()
+            return httpx.Response(200)
+
+        monkeypatch.setattr(httpx.AsyncClient, "get", docling_ok_while_the_stop_lands)
+        try:
+            result = await readiness()
+        finally:
+            gate.reset()
+        assert result.status_code == 503
+        assert json.loads(result.body) == {"status": "draining"}
+
     async def test_lifespan_installs_the_gate_before_the_container_starts(self) -> None:
         import ast
         from pathlib import Path
@@ -260,3 +280,19 @@ class TestInflightBoundMustLeaveRoomForTheAnswer:
         assert parsing_main._graceful_shutdown_seconds() == 70
         monkeypatch.delenv(INFLIGHT_ENV)
         assert parsing_main._graceful_shutdown_seconds() is None
+
+    def test_env_template_states_the_minimum_the_start_check_enforces(self) -> None:
+        """The documented floor is the one ``_graceful_shutdown_seconds`` checks, so a value set from the template starts."""
+        import re
+        from pathlib import Path
+
+        from app import parsing_main
+        from app.services.parsing.drain import (
+            CANCEL_CLEANUP_WAIT_S,
+            DEFAULT_DRAIN_ANSWER_SECONDS,
+        )
+
+        template = (Path(__file__).resolve().parents[3] / "env.template").read_text()
+        floor = int(CANCEL_CLEANUP_WAIT_S + parsing_main.DRAIN_BOUND_MARGIN_SECONDS)
+        assert re.search(rf"at least\s+#?\s*PARSING_DRAIN_ANSWER_SECONDS \+ {floor}\b", template), floor
+        assert f"({int(DEFAULT_DRAIN_ANSWER_SECONDS) + floor} with the default answer window)" in template

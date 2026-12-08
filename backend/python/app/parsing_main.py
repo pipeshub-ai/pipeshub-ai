@@ -505,6 +505,9 @@ async def readiness() -> JSONResponse:
         ready = response.status_code == 200
     except httpx.HTTPError:
         ready = False
+    # A stop signal can land while Docling is being asked; the probe must not report ready after it.
+    if get_shutdown_gate().draining:
+        return JSONResponse(status_code=503, content={"status": "draining"})
     return JSONResponse(
         status_code=200 if ready else 503,
         content={"status": "ready" if ready else "unavailable", "docling": "ok" if ready else "unavailable"},

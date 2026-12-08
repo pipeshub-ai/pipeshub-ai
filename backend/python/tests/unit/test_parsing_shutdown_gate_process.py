@@ -114,8 +114,10 @@ def _start(tmp_path: Path, extra_env: dict[str, str]) -> tuple[subprocess.Popen,
     (tmp_path / "drain_handoff_service.py").write_text(SERVICE)
     (tmp_path / "markers").mkdir(exist_ok=True)
     backend_python = str(Path(__file__).resolve().parents[2])
+    # PARSING_DRAIN_* set on the machine would change the stop the test times; only extra_env sets them.
     env = {
-        **os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), backend_python]),
+        **{k: v for k, v in os.environ.items() if not k.startswith("PARSING_DRAIN_")},
+        "PYTHONPATH": os.pathsep.join([str(tmp_path), backend_python]),
         "MARKER_DIR": str(tmp_path / "markers"), **extra_env,
     }
     proc = subprocess.Popen(

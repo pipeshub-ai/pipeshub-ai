@@ -48,6 +48,12 @@ SERVICE = textwrap.dedent(
 )
 
 
+def _child_env(**pinned: str) -> dict[str, str]:
+    """The test process's environment minus its PARSING_DRAIN_* settings, so a value set on the machine cannot stretch
+    the stop past the test's timeouts; the test pins what it needs."""
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("PARSING_DRAIN_")}, **pinned}
+
+
 def test_the_module_installs_no_signal_handler_of_its_own() -> None:
     tree = ast.parse(PARSING_MAIN.read_text())
     top_level_calls = [
@@ -71,7 +77,7 @@ def test_a_service_started_the_way_the_pod_starts_it_drains_on_sigterm(tmp_path:
     (tmp_path / "drain_service.py").write_text(SERVICE)
     proc = subprocess.Popen(
         [sys.executable, "-m", "drain_service", str(port), str(started), str(release)], cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(tmp_path)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=_child_env(PYTHONPATH=str(tmp_path)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
         deadline = time.monotonic() + 60
@@ -158,7 +164,7 @@ def test_a_parse_still_running_at_the_drain_deadline_is_answered_marked(tmp_path
     (tmp_path / "marked_service.py").write_text(MARKED_SERVICE)
     proc = subprocess.Popen(
         [sys.executable, "-m", "marked_service", str(port), str(started), "unused", str(handlers)], cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": f"{tmp_path}{os.pathsep}{BACKEND}", "PARSING_DRAIN_ANSWER_SECONDS": "1"},
+        env=_child_env(PYTHONPATH=f"{tmp_path}{os.pathsep}{BACKEND}", PARSING_DRAIN_ANSWER_SECONDS="1"),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
