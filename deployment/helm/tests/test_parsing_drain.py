@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from test_node_logging import CHART, SECRETS
+from test_parsing_probes import CHART, SECRETS
 
 
 def parsing_pod(*args: str) -> tuple[dict[str, Any], dict[str, Any]]:
