@@ -35,6 +35,7 @@ describe('openapi: AIModelRateLimit', () => {
     expect(configuration.additionalProperties).to.equal(false)
     const property = configuration.properties.rateLimit
     expect(property.nullable).to.equal(true)
+    expect(property.type, 'a nullable property declares its type').to.equal('object')
     expect(property.allOf).to.deep.equal([{ $ref: '#/components/schemas/AIModelRateLimit' }])
   })
 

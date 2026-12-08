@@ -24618,6 +24618,7 @@ components:
             means the platform default (`high`). `none` is accepted for
             compatibility and treated as `low`.
         rateLimit:
+          type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/AIModelRateLimit'
@@ -82840,6 +82841,7 @@ paths:
                         additionalProperties: true
                         properties:
                           rateLimit:
+                            type: object
                             nullable: true
                             allOf:
                               - $ref: '#/components/schemas/AIModelRateLimit'
