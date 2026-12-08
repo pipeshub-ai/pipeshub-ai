@@ -26,6 +26,8 @@ on:
       - 'backend/python/app/modules/reconciliation/**'
       - 'backend/python/tests/support/index_world.py'
       - 'backend/python/tests/support/rekey_property.py'
+      - 'backend/python/tests/support/wire_points.py'
+      - 'backend/python/tests/support/wire_serialisers.py'
       - 'backend/python/app/modules/pipeline/leases.py'
       - 'backend/python/tests/integration/vector_db/test_pgvector_*.py'
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
@@ -121,6 +123,8 @@ jobs:
             tests/integration/vector_db/test_pgvector_provider_core.py
             tests/integration/vector_db/test_pgvector_probe.py
             tests/integration/vector_db/test_pgvector_writes.py
+            tests/integration/vector_db/test_pgvector_bind_size.py
+            tests/integration/vector_db/test_pgvector_flush_wire.py
             tests/integration/vector_db/test_pgvector_rekey.py
             tests/integration/vector_db/test_pgvector_rekey_property.py
             tests/integration/vector_db/test_pgvector_pointed_blocks.py

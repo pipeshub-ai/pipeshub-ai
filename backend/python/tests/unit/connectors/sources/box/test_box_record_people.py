@@ -15,6 +15,7 @@ def box_connector() -> BoxConnector:
     processor = MagicMock()
     processor.org_id = "org-box"
     processor.get_record_by_external_id = AsyncMock(return_value=None)
+    processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     with patch("app.connectors.sources.box.connector.BoxApp"):
         connector = BoxConnector(
             logger=logging.getLogger("test.box.people"),

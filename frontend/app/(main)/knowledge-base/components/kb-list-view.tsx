@@ -31,6 +31,7 @@ import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { rowRevealDelay, rowRevealEndMs } from '../utils/row-reveal';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { isRateLimitPause } from '@/lib/utils/rate-limit-pause';
+import { isWaitReasonShown, isWaitReasonText } from '@/lib/utils/wait-reason';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import {
   canDeleteKbTableItem,
@@ -97,8 +98,13 @@ export function getKbItemStatusLabel(
   if (shouldHideIndexingStatusForHubRecord(item)) {
     return '';
   }
+  // The wait text says the record is waiting, so it is never shown for a record that is not (a stale one is not a promise).
+  const stale = (reason?: string | null): boolean =>
+    isWaitReasonText(reason) && !(isKnowledgeHubNode(item) && isWaitReasonShown(item.indexingStatus, reason));
   const appendReason = (base: string, reason?: string | null, showReason = true): string =>
-    withReason && showReason && reason?.trim() ? `${base} - ${indexingReasonFor(reason, t, reader).trim()}` : base;
+    withReason && showReason && reason?.trim() && !stale(reason)
+      ? `${base} - ${indexingReasonFor(reason, t, reader).trim()}`
+      : base;
 
   if (isKnowledgeHubNode(item)) {
     // No status from API — do not imply "Queued"
@@ -114,13 +120,14 @@ export function getKbItemStatusLabel(
         baseLabel = progress
           ? t('kb.indexingStatus.embeddingProgress', { count: progress.total, done: progress.done, total: progress.total })
           : t('kb.indexingStatus.inProgress');
-        showReason = false;
+        // Embedding progress is the better answer; the wait reason only fills in when there is none.
+        showReason = !progress && isWaitReasonShown(item.indexingStatus, item.reason);
         break;
       }
       case 'FAILED': baseLabel = t('kb.indexingStatus.failed'); break;
       case 'FILE_TYPE_NOT_SUPPORTED': baseLabel = t('kb.indexingStatus.fileTypeNotSupported'); break;
       case 'NOT_STARTED': baseLabel = t('kb.indexingStatus.notStarted'); break;
-      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason); break;
+      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason) || isWaitReasonShown(item.indexingStatus, item.reason); break;
       case 'AUTO_INDEX_OFF': baseLabel = t('kb.indexingStatus.manualIndexing'); break;
       case 'EMPTY':
         // The bare word "Empty" did not say why nothing was indexed.

@@ -2,7 +2,7 @@
 
 import type { TFunction } from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Callout, Flex, Switch, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Checkbox, Flex, Switch, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
@@ -17,7 +17,7 @@ import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret
 import { useBrand } from '@/lib/branding';
 import { aiModelFormOptions } from '@/config';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
-import { resolveModelConfigSaveError } from '../resolve-model-config-save-error';
+import { isLocalityRefusal, resolveModelConfigSaveError } from '../resolve-model-config-save-error';
 import type { AIModelProvider, AIModelProviderField, ConfiguredModel, PickedModel } from '../types';
 import { CAPABILITY_TO_MODEL_TYPE, IDENTITY_FORWARDING_FIELD_PREFIX } from '../types';
 import { AIModelsApi } from '../api';
@@ -320,6 +320,8 @@ export function ModelConfigDialog({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [local, setLocal] = useState(false);
+  const [localityError, setLocalityError] = useState<string | null>(null);
   const [picked, setPicked] = useState<PickedModel[]>([]);
   const perModelFieldNames = useMemo<ReadonlySet<string>>(
     () => new Set([...PER_MODEL_FIELD_NAMES, ...aiModelFormOptions.perModelConfigKeys]),
@@ -352,6 +354,8 @@ export function ModelConfigDialog({
 
   useEffect(() => {
     setRevealState('hidden');
+    setLocal(mode === 'edit' && editModel?.locality === 'local');
+    setLocalityError(null);
     if (!open || !provider || !capability) {
       setFields([]);
       setValues({});
@@ -553,6 +557,7 @@ export function ModelConfigDialog({
   const handleSave = async () => {
     if (!provider || !capability) return;
     setError(null);
+    setLocalityError(null);
     setSaving(true);
 
     try {
@@ -665,6 +670,7 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: shouldAutoDefault,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          ...(local ? { locality: 'local' as const } : {}),
         });
       } else if (editModel) {
         const ready = await ensureLocalEmbeddingModelReady(provider, values);
@@ -684,9 +690,14 @@ export function ModelConfigDialog({
           isReasoning: (topLevel.isReasoning as boolean) ?? false,
           isDefault: editModel.isDefault ?? false,
           contextLength: topLevel.contextLength ? Number(topLevel.contextLength) : null,
+          // Leaving `locality` out keeps the stored mark, so clearing the box sends null.
+          ...(local ? { locality: 'local' as const } : editModel.locality === 'local' ? { locality: null } : {}),
         });
         if (updated?.details?.forwardingCredentialsCleared) {
           toast.warning(t('workspace.aiModels.configForwardingCredentialsCleared'));
+        }
+        if (Array.isArray(updated?.warnings) && updated.warnings.some((w: { code?: unknown }) => w?.code === 'LOCALITY_REMOVED')) {
+          toast.warning(t('workspace.aiModels.locality.removed'));
         }
       }
 
@@ -699,7 +710,8 @@ export function ModelConfigDialog({
       onClose();
     } catch (err: unknown) {
       endCheck([resolveModelDisplayName(values, provider)]);
-      setError(resolveModelConfigSaveError(err, t));
+      if (isLocalityRefusal(err)) setLocalityError(t('workspace.aiModels.locality.notPrivate'));
+      else setError(resolveModelConfigSaveError(err, t));
     } finally {
       setSaving(false);
     }
@@ -1022,9 +1034,11 @@ export function ModelConfigDialog({
           provider.providerId === 'azureOpenAI' && defaultModel
             ? String(sanitizeAzureOpenAiCommaFreeValue(defaultModel) ?? '').trim() || undefined
             : defaultModel,
+        ...(local ? { locality: 'local' as const } : {}),
       },
       { merge: true },
     );
+    if (result.refusalCode === 'LOCALITY_NOT_PRIVATE') setLocalityError(t('workspace.aiModels.locality.notPrivate'));
     const savedIds = new Set(result.rows.filter((row) => row.status === 'healthy').map((row) => row.model));
     const savedNow = prepared.filter((item) => savedIds.has(item.id));
     endCheck(prepared.filter((item) => !savedIds.has(item.id)).map((item) => item.id), prepared.length);
@@ -1204,6 +1218,17 @@ export function ModelConfigDialog({
           ) : undefined
         }
         revealed={revealState === 'shown'}
+        localitySlot={
+          <LocalityField
+            checked={local}
+            disabled={saving || batch.running}
+            error={localityError}
+            onChange={(checked) => {
+              setLocal(checked);
+              setLocalityError(null);
+            }}
+          />
+        }
       />
       {downloadTarget && (
         <EmbeddingDownloadProgress
@@ -1256,6 +1281,7 @@ function ModelConfigFormBody({
   modelFieldSlot,
   rateLimitSlot,
   revealed,
+  localitySlot,
 }: {
   provider: AIModelProvider | null;
   capability: string | null;
@@ -1276,6 +1302,8 @@ function ModelConfigFormBody({
   /** The provider's rate limit inputs, for remote embedding providers. */
   rateLimitSlot?: React.ReactNode;
   revealed: boolean;
+  /** The "runs on this network" declaration, under the connection settings it is about. */
+  localitySlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const leaveBlankPlaceholder = t('workspace.aiModels.savedLeaveBlank');
@@ -1438,6 +1466,7 @@ function ModelConfigFormBody({
           )}
           {rateLimitSlot}
           {discoverySlot}
+          {localitySlot}
         </Flex>
       </Box>
 
@@ -1483,6 +1512,45 @@ function ModelConfigFormBody({
       ) : null}
 
       <ConfigSaveError error={error} />
+    </Flex>
+  );
+}
+
+/** Maps to `locality: "local"`. The server refuses it for a public endpoint (`LOCALITY_NOT_PRIVATE`). */
+function LocalityField({
+  checked,
+  disabled,
+  error,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  error: string | null;
+  onChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Flex direction="column" gap="1" data-testid="ai-model-locality">
+      <Text as="label" size="2" style={{ minHeight: 44, display: 'flex', alignItems: 'center' }}>
+        <Flex align="center" gap="2">
+          <Checkbox
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={(value) => onChange(value === true)}
+            aria-invalid={error ? true : undefined}
+            aria-describedby="ai-model-locality-hint"
+          />
+          {t('workspace.aiModels.locality.label')}
+        </Flex>
+      </Text>
+      <Text id="ai-model-locality-hint" size="1" style={{ color: 'var(--gray-11)' }}>
+        {t('workspace.aiModels.locality.hint')}
+      </Text>
+      {error ? (
+        <Text role="alert" size="1" style={{ color: 'var(--red-11)' }}>
+          {error}
+        </Text>
+      ) : null}
     </Flex>
   );
 }

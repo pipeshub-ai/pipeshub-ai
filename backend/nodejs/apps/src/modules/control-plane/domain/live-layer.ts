@@ -59,6 +59,8 @@ export interface LiveLayerInput {
   readonly repositoriesCap?: RepositoryPolicy | null;
   /** Sections an edition adds whose org value travels beside the layers (`PolicySectionRule.live`); absent: none. */
   readonly carried?: readonly string[];
+  /** What the org's AI mode allows now (`aiMode.*`); null or absent: no mode applies, and the layer carries no row. */
+  readonly aiMode?: PolicyLayer['aiMode'] | null;
 }
 
 type LiveWebsites = NonNullable<LiveLayer['websites']>;
@@ -128,6 +130,16 @@ export function liveLayerOf(input: LiveLayerInput): LiveLayer {
       },
     },
   ];
+  // The org's current AI mode: met into every pin on every attempt, so a run never widens past its org's mode.
+  if (input.aiMode !== undefined && input.aiMode !== null) {
+    layers.push({
+      layer: {
+        schemaVersion: 1,
+        scope: { kind: 'live' },
+        aiMode: input.aiMode,
+      },
+    });
+  }
   for (const scope of [...input.layers.keys()].sort()) {
     const agentKey = agentOf(scope, input.orgId);
     if (agentKey === undefined) continue;

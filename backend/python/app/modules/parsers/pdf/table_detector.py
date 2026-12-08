@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Optional
 import cv2
 import numpy as np
 
+from app.utils.error_class import log_failure
+
 if TYPE_CHECKING:
     from onnxruntime import InferenceSession
 
@@ -42,6 +44,10 @@ _GATE_PICTURE_LABELS = (1, 18)  # image, chart
 # above these. Lower sends more pages (slower, a little more recall).
 _GATE_MIN_SCORE = float(os.environ.get("PDF_TABLE_GATE_TABLE_SCORE", "0.2"))
 _GATE_PICTURE_MIN_SCORE = float(os.environ.get("PDF_TABLE_GATE_PICTURE_SCORE", "0.3"))
+# An image or chart smaller than this fraction of the page (an admonition icon,
+# a bullet glyph, a logo) doesn't send the page to heron on its own: on manuals
+# such icons sent a third of all pages to heron for no table and no figure.
+_GATE_PICTURE_MIN_AREA = float(os.environ.get("PDF_TABLE_GATE_PICTURE_AREA", "0.005"))
 _GATE_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _GATE_STD = np.array([0.229, 0.224, 0.225], np.float32)
 
@@ -93,7 +99,14 @@ def _session(name: str) -> Optional["InferenceSession"]:
         return _sessions[name]
 
 
-def _gate_passes(sess: "InferenceSession", img_rgb: np.ndarray) -> bool:
+def _gate(
+    sess: "InferenceSession", img_rgb: np.ndarray,
+) -> tuple[bool, list[tuple[tuple[float, float, float, float], float]]]:
+    """(whether the page goes to heron, the pictures too small to send it there).
+
+    On a page heron skips, the small pictures (admonition icons) stand in for the
+    boxes heron would have drawn round them: an icon region keeps the aligned-table
+    finder from reading the note beside it as a table."""
     h, w = img_rgb.shape[:2]
     x = cv2.resize(img_rgb, (_GATE_SIZE, _GATE_SIZE), interpolation=cv2.INTER_CUBIC)
     x = ((x.astype(np.float32) / 255.0 - _GATE_MEAN) / _GATE_STD).transpose(2, 0, 1)[None]
@@ -101,11 +114,16 @@ def _gate_passes(sess: "InferenceSession", img_rgb: np.ndarray) -> bool:
         "image": x,
         "scale_factor": np.array([[_GATE_SIZE / h, _GATE_SIZE / w]], np.float32),
     })[0]
-    return any(
-        (int(c) == _GATE_TABLE_LABEL and s >= _GATE_MIN_SCORE)
-        or (int(c) in _GATE_PICTURE_LABELS and s >= _GATE_PICTURE_MIN_SCORE)
-        for c, s, *_ in out
-    )
+    min_area = _GATE_PICTURE_MIN_AREA * w * h
+    small = []
+    for c, s, x0, y0, x1, y1 in out:
+        if int(c) == _GATE_TABLE_LABEL and s >= _GATE_MIN_SCORE:
+            return True, []
+        if int(c) in _GATE_PICTURE_LABELS and s >= _GATE_PICTURE_MIN_SCORE:
+            if (x1 - x0) * (y1 - y0) >= min_area:
+                return True, []
+            small.append(((float(x0) / w, float(y0) / h, float(x1) / w, float(y1) / h), float(s)))
+    return False, small
 
 
 def detect_layout_boxes(
@@ -115,31 +133,60 @@ def detect_layout_boxes(
     (x0, y0, x1, y1) with scores, or None when no model is available. Fractions,
     because a raster's nominal scale can disagree with pdfplumber's page size
     (e.g. pages with a non-default UserUnit)."""
+    return detect_layout_boxes_batch([img_rgb])[0]
+
+
+def detect_layout_boxes_batch(
+    imgs_rgb: list[np.ndarray],
+) -> list[Optional[dict[str, list[tuple[tuple[float, float, float, float], float]]]]]:
+    """``detect_layout_boxes`` of each image, with one heron call for all the pages
+    the gate passes: the same boxes as page by page, for less CPU per page."""
     heron = None if os.environ.get("PDF_TABLE_MODEL", "heron") == "off" else _session("heron")
     if heron is None:
-        return None
+        return [None] * len(imgs_rgb)
+    gate = _session("gate")
+    out: list[Optional[dict]] = []
+    todo: list[int] = []
+    for i, img in enumerate(imgs_rgb):
+        try:
+            go, small = (True, []) if gate is None else _gate(gate, img)
+        except Exception as e:
+            log_failure(logger, "table_model.page_failed", e, level=logging.WARNING, include_error_text=False)
+            out.append(None)
+            continue
+        # gate_only: the pictures are the gate's small boxes, not heron's.
+        out.append({"table": [], "picture": small, "caption": [], "gate_only": True})
+        if go:
+            todo.append(i)
+    if not todo:
+        return out
     try:
-        gate = _session("gate")
-        if gate is not None and not _gate_passes(gate, img_rgb):
-            return {"table": [], "picture": [], "caption": []}
-        h, w = img_rgb.shape[:2]
-        x = cv2.resize(img_rgb, (_HERON_SIZE, _HERON_SIZE), interpolation=cv2.INTER_CUBIC)
+        sizes = [imgs_rgb[i].shape[1::-1] for i in todo]  # (w, h)
         labels, boxes, scores = heron.run(None, {
-            "images": np.ascontiguousarray(x.transpose(2, 0, 1)[None]),
-            "orig_target_sizes": np.array([[w, h]], np.int64),
+            "images": np.ascontiguousarray(np.stack([
+                cv2.resize(imgs_rgb[i], (_HERON_SIZE, _HERON_SIZE), interpolation=cv2.INTER_CUBIC).transpose(2, 0, 1)
+                for i in todo
+            ])),
+            "orig_target_sizes": np.array(sizes, np.int64),
         })
     except Exception as e:
-        logger.warning("Table model failed on a page, using rule-based tables: %s", e)
-        return None
+        # Only the pages sent to heron fall back; the gate's results for the others stand.
+        log_failure(logger, "table_model.batch_failed", e, level=logging.WARNING, include_error_text=False, pages=len(todo))
+        for i in todo:
+            out[i] = None
+        return out
 
-    def pick(label: int, min_score: float) -> list[tuple[tuple[float, float, float, float], float]]:
+    def pick(k: int, label: int, min_score: float) -> list[tuple[tuple[float, float, float, float], float]]:
+        w, h = sizes[k]
         return [
             ((float(b[0]) / w, float(b[1]) / h, float(b[2]) / w, float(b[3]) / h), float(s))
-            for lab, b, s in zip(labels[0], boxes[0], scores[0])
+            for lab, b, s in zip(labels[k], boxes[k], scores[k])
             if int(lab) == label and s >= min_score
         ]
-    return {
-        "table": pick(_HERON_TABLE_LABEL, _TABLE_MIN_SCORE),
-        "picture": pick(_HERON_PICTURE_LABEL, _PICTURE_MIN_SCORE),
-        "caption": pick(_HERON_CAPTION_LABEL, _PICTURE_MIN_SCORE),
-    }
+    for k, i in enumerate(todo):
+        out[i] = {
+            "table": pick(k, _HERON_TABLE_LABEL, _TABLE_MIN_SCORE),
+            "picture": pick(k, _HERON_PICTURE_LABEL, _PICTURE_MIN_SCORE),
+            "caption": pick(k, _HERON_CAPTION_LABEL, _PICTURE_MIN_SCORE),
+        }
+    return out

@@ -19,6 +19,7 @@ from app.services.llm_gateway.rate_bucket_lua import RATE_BUCKET_LUA
 from tests.support.rate_bucket_clock import _random_args, clocked_script, normalise
 from tests.support.rate_bucket_sim import (
     START_US,
+    TARGET,
     SimBucket,
     rate_per_s,
     saturate,
@@ -57,7 +58,7 @@ async def test_lua_matches_reference(shard) -> None:
         members = [f"pod{i}" for i in range(8)]
         for i in range(10):
             now += rng.choice([1000, 50_000, 700_000, 5_000_000, 90_000_000, -3_600_000_000, 40_000_000_000])
-            args = _random_args(rng, 1, members)
+            args = _random_args(rng, 1, members, an_guess=int(float(state.fields.get("an", now))))
             state2, expect = ops.step(state, args, None, now)
             got = await _lua(redis, script, args, now)
             assert got == expect, (seed, i, args)
@@ -71,7 +72,8 @@ async def test_lua_matches_reference(shard) -> None:
             state, expect = ops.step(state, args, None, now)
             assert await _lua(redis, script, args, now) == expect, (seed, "burst", j)
         for j in rng.sample(range(40), 12):
-            args = ops.args_of("SETTLE", rpm=600, tpm=200_000, member="pod1", cost_r=-1, cost_t=-rng.randint(0, 900), ok=1, epoch=0)
+            args = ops.args_of("SETTLE", rpm=600, tpm=200_000, member="pod1", cost_r=-1, cost_t=-rng.randint(0, 900), ok=1, epoch=0,
+                            seq=rng.choice([-1, int(float(state.fields.get("an", now))), 3]))
             state, expect = ops.step(state, args, None, now + j)
             assert await _lua(redis, script, args, now + j) == expect, (seed, "settle", j)
         await _same_store(redis, state)
@@ -79,12 +81,13 @@ async def test_lua_matches_reference(shard) -> None:
 
 
 def test_production_script_has_no_clock_argument() -> None:
-    """production reads Redis TIME, takes nothing from ARGV past the sixteen arguments, and the template defines
-    now in one place only."""
-    assert "ARGV[17]" not in RATE_BUCKET_LUA
+    """production reads Redis TIME, takes nothing from ARGV past the seventeen arguments (the last is ``seq``), and the
+    template defines now in one place only."""
+    assert "ARGV[18]" not in RATE_BUCKET_LUA
+    assert "ARGV[17]" in RATE_BUCKET_LUA
     assert "redis.call('TIME')" in RATE_BUCKET_LUA
     assert RATE_BUCKET_LUA.count("local now") == 1
-    assert "ARGV[17]" in clocked_script()
+    assert "ARGV[18]" in clocked_script()
     assert clocked_script().count("local now") == 1
 
 
@@ -325,11 +328,15 @@ def test_negative_no_pn_reset() -> None:
     assert "streak_not_reset" in check_pause_escalation(m.step)
 
 
+TOKENS_PER_CALL = 100
+
+
 def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> tuple[float, float]:
     """Indexing and queries on one key for 180 s: the indexing share and the offered load, as fractions of the target."""
     kw = {"rpm": 600} if dim == "rpm" else {"tpm": 60_000}
     b = SimBucket(step_fn=step_fn, **kw)
-    rate = rate_per_s(kw.get("rpm") or kw["tpm"])
+    unit = 1 if dim == "rpm" else TOKENS_PER_CALL  # a token call is a hundred tokens: a hundredth of the steps for the same shares
+    rate = rate_per_s(kw.get("rpm") or kw["tpm"]) / unit
     rng = random.Random(seed)
     horizon = b.now + 300e6
     t, queries = b.now, []
@@ -340,11 +347,11 @@ def _query_share(step_fn, *, query_fraction: float, dim: str, seed: int = 5) -> 
     while b.now < horizon:
         while qi < len(queries) and queries[qi] <= b.now:
             saved, b.now = b.now, queries[qi]
-            b.call("DEBIT", kind="query", **{"cost_r" if dim == "rpm" else "cost_t": 1})
+            b.call("DEBIT", kind="query", **{"cost_r" if dim == "rpm" else "cost_t": unit})
             b.now = max(saved, b.now)
             qi += 1
             offered += 1
-        send, _ = b.admit_wait(**{"cost_r" if dim == "rpm" else "cost_t": 1})
+        send, _ = b.admit_wait(**{"cost_r" if dim == "rpm" else "cost_t": unit})
         sends.append(send)
     last = [s for s in sends if s >= horizon - 240e6]
     done_q = [q for q in queries if horizon - 240e6 <= q < horizon]
@@ -515,6 +522,60 @@ def test_negative_callers_limit() -> None:
         )
     )
     assert "over_limit_60s" in check_lowest_wins(m.step)
+
+
+def check_refund_at_reserved_rate(step_fn) -> list[str]:
+    bad: list[str] = []
+    unit_600, unit_60 = 60e6 / (600 * TARGET), 60e6 / (60 * TARGET)
+    # a reserves 10 tokens at 600 TPM; b then records 60 TPM and reserves 1 token behind it; a cancels
+    b = SimBucket(tpm=600, member="a", step_fn=step_fn)
+    t0 = b.now
+    assert b.call("ADMIT", cost_t=10).code == ops.OK
+    assert b.call("ADMIT", member="b", tpm=60, cost_t=1).code == ops.OK
+    held = float(b.state.fields["tt"])
+    b.call("SETTLE", cost_t=-10, ok=0)
+    if float(b.state.fields["tt"]) < held - 10 * unit_600 - 1:
+        bad.append("refund_erases_others_reservation")
+    if abs(float(b.state.fields["tt"]) - (t0 + 10 * unit_600 + unit_60 - 10 * unit_600)) > 2:
+        bad.append("refund_not_the_charged_time")
+    # one limit for everyone: a refund still returns its whole charge
+    b = SimBucket(tpm=600, step_fn=step_fn)
+    tt0 = b.now
+    b.call("ADMIT", cost_t=5)
+    b.call("ADMIT", cost_t=5)
+    b.call("SETTLE", cost_t=-5, ok=0)
+    if abs(float(b.state.fields["tt"]) - (tt0 + 5 * unit_600)) > 2:
+        bad.append("agreed_rate_refund_changed")
+    # a settler with no limit of its own on a dimension gives nothing back there
+    b = SimBucket(member="b", tpm=60, step_fn=step_fn)
+    b.call("ADMIT", cost_t=1)
+    held = float(b.state.fields["tt"])
+    b.call("SETTLE", member="c", tpm=0, cost_t=-1, ok=0)
+    if float(b.state.fields["tt"]) != held:
+        bad.append("unlimited_settler_refunds")
+    # a usage correction upward is charged at the enforced (lowest) rate
+    b = SimBucket(tpm=600, member="a", step_fn=step_fn)
+    b.call("ADMIT", member="b", tpm=60, cost_t=0)
+    before = float(b.state.fields["tt"])
+    b.call("SETTLE", cost_t=2, ok=1)
+    if abs(float(b.state.fields["tt"]) - (before + 2 * unit_60)) > 2:
+        bad.append("correction_not_at_lowest_rate")
+    return bad
+
+
+def test_refund_returns_no_more_than_its_charge() -> None:
+    """a refund is converted at no more than the settler's own limit, so a lower limit recorded after the reservation cannot
+    turn it into time other callers reserved; at one agreed limit a refund returns its whole charge; a correction upward is
+    charged at the lowest limit."""
+    assert check_refund_at_reserved_rate(ops.step) == []
+
+
+def test_negative_refund_at_current_rate() -> None:
+    """converting a refund at the lowest limit now (the old rule) hands back ten times the charge."""
+    m = mutant(("            c.tat[d] = max(now, c.tat[d] + delta * _settle_unit(c, d, delta))\n",
+                "            c.tat[d] = max(now, c.tat[d] + delta * c.unit[d])\n"))
+    bad = check_refund_at_reserved_rate(m.step)
+    assert "refund_erases_others_reservation" in bad and "unlimited_settler_refunds" in bad
 
 
 # --- over 60 s of the limit ----------------------------------------------------------------------------------------

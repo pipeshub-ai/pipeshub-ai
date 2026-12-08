@@ -454,6 +454,34 @@ def test_a_parked_waiter_rejoins_by_arrival_number() -> None:
     run_virtual(main)
 
 
+def test_a_caller_that_arrived_during_a_pause_passes_the_parked_one_by_one_admission_at_most() -> None:
+    """A parks on a pause and B, then C, arrive while it lasts. When the pause ends B's ADMIT is already in flight when A
+    rejoins, so B is admitted first; A is next, ahead of C, which arrived later. The inversion is one admission, not a queue."""
+
+    async def main() -> None:
+        store, order = FakeStore(), []
+        b = make_bucket(store, "p0", LIMITS)
+
+        async def release() -> None:
+            return None
+
+        store.responses = [rb.Reply(ops.PAUSED, (5_000_000, 0), False, 0, "", "")]
+
+        async def one(name: str, **kw) -> None:
+            await b.admit(rb.Cost(1, 100), **kw)
+            order.append(name)
+
+        tasks = [asyncio.create_task(one("A", allowance=rb.AdmitAllowance(release=release, reacquire=release)))]
+        await asyncio.sleep(1.0)
+        tasks.append(asyncio.create_task(one("B")))
+        await asyncio.sleep(0.001)
+        tasks.append(asyncio.create_task(one("C")))
+        await asyncio.wait(tasks, timeout=60)
+        assert order == ["B", "A", "C"], order
+
+    run_virtual(main)
+
+
 def test_a_failing_refresh_is_consumed_and_counted(caplog: pytest.LogCaptureFixture) -> None:
     """a limits refresher that raises keeps the last limits, leaves no unretrieved task exception behind, and logs one
     warning that names the event and the exception class only (not the message, which can carry provider text)."""
