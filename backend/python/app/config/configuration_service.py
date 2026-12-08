@@ -679,9 +679,9 @@ class ConfigurationService:
         except Exception as e:
             self.logger.warning("Error closing ConfigurationService: %s", str(e))
 
-    async def get_redis_config(self) -> RedisConfig:
-        """Get typed Redis connection configuration."""
-        raw = await self.get_config(config_node_constants.REDIS.value) or {}
+    async def get_redis_config(self, *, raise_on_error: bool = False) -> RedisConfig:
+        """Get typed Redis connection configuration. A failed read falls back to the environment unless ``raise_on_error``."""
+        raw = await self.get_config(config_node_constants.REDIS.value, raise_on_error=raise_on_error) or {}
         # A stored value of null (an install with no Redis writes its Redis entry from unset variables) reads as absent
         return RedisConfig(
             host=raw.get("host") or os.getenv(RedisEnv.HOST, RedisDefaults.HOST),

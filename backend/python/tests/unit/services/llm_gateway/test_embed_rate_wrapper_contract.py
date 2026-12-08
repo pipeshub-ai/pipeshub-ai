@@ -14,10 +14,19 @@ from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import fleet_breaker as fb
 from app.services.llm_gateway import rate_bucket as rb
 from app.services.llm_gateway import wire
+from tests.support.embed_rate_state import (
+    isolated_embed_rate_state,  # noqa: F401 - fixture
+)
 from tests.unit.services.llm_gateway.embed_rate_support import (
     RecordingBucket,
     World,
 )
+
+
+@pytest.fixture(autouse=True)
+def _embed_rate_state(isolated_embed_rate_state: None) -> None:  # noqa: F811 - a fixture argument
+    """The install secret, its bound flag, the registry and the refreshers are put back after each test."""
+
 
 
 class Spy(Embeddings):
