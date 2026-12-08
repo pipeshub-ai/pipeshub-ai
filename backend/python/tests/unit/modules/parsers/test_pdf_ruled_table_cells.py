@@ -1539,6 +1539,76 @@ def test_a_candidate_is_matched_by_its_exact_overlap_with_the_box_before_the_cel
         assert ola._extract_table_by_words(_FakePage([bad]), None, target) is None
 
 
+
+def _rows_ruled_on_two_of_three_columns(c: canvas.Canvas, footer: bool = False) -> None:
+    """Five rows; rules enclose the first two columns (x 60-300), the third column (x 320) is unruled."""
+    c.setLineWidth(0.5)
+    for y in (100, 120, 140, 160, 180, 200):
+        c.line(60, _top(y), 300, _top(y))
+    for x in (60, 180, 300):
+        c.line(x, _top(100), x, _top(200))
+    c.setFont("Helvetica", 8)
+    rows = (("Item", "Unit", "Price"), ("Bolt", "box", "4.10"), ("Nut", "bag", "2.75"),
+            ("Washer", "bag", "1.90"), ("Screw", "box", "3.30"))
+    for i, (a, b, p) in enumerate(rows):
+        y = 100 + 20 * i + 13
+        c.drawString(64, _top(y), a)
+        c.drawString(184, _top(y), b)
+        if not footer:
+            c.drawString(320, _top(y), p)
+    if footer:
+        c.drawString(64, _top(214), "Prices are per unit and exclude shipping costs.")
+
+
+def test_a_lattice_that_rules_part_of_the_columns_does_not_drop_the_others() -> None:
+    pdf, page, _ = make_page(lambda c: (_rows_ruled_on_two_of_three_columns(c), [])[1])
+    try:
+        words = page.extract_words()
+        box = (58.0, 98.0, 380.0, 202.0)  # the lattice is about 0.65 of the box
+        (region,) = ola._prefer_model_tables(page, PAGE_W, PAGE_H, [], words, [model_box(box)])
+        assert [row[-1] for row in norm(region.table_grid)] == ["Price", "4.10", "2.75", "1.90", "3.30"]
+        assert region.bbox[2] >= 340.0
+    finally:
+        pdf.close()
+
+
+def test_a_footer_below_a_lattice_stays_text_and_the_ruled_grid_is_kept() -> None:
+    pdf, page, _ = make_page(lambda c: (_rows_ruled_on_two_of_three_columns(c, footer=True), [])[1])
+    try:
+        words = page.extract_words()
+        box = (58.0, 98.0, 300.0 + 2.0, 220.0)
+        grid, own, _spans = ola._reextract_table(page, box, PAGE_W, PAGE_H)
+        assert own is not None and own[3] <= 202.0
+        assert norm(grid)[0] == ["Item", "Unit"] and not any("shipping" in c for r in norm(grid) for c in r)
+    finally:
+        pdf.close()
+
+
+def test_a_ruled_grid_in_the_fallback_ranking_is_scored_against_the_boxs_words() -> None:
+    from unittest.mock import MagicMock
+
+    words = [{"text": chr(97 + i), "x0": 10.0 * i, "x1": 10.0 * i + 5, "top": 10.0, "bottom": 20.0} for i in range(20)]
+    own = (0.0, 0.0, 118.0, 30.0)  # the ruled table holds the first 12 words: 0.6 of the box's
+    ruled_grid = [[w["text"]] for w in words[:12]]  # one column: never accepted with its own bbox
+    text_grid = [["".join(w["text"] for w in words[:9]), "".join(w["text"] for w in words[9:17])]]  # 0.85
+
+    def read(sub: object, settings: dict | None = None, target: object = None, info: dict | None = None) -> object:
+        if target is not None:
+            assert info is not None
+            info["bbox"] = own
+            return ruled_grid, None
+        if settings and settings.get("horizontal_strategy") == "lines":
+            return [text_grid[0], ["x", "y"]], None
+        return None, None
+
+    page = MagicMock()
+    page.within_bbox.return_value.extract_words.return_value = words
+    with patch.object(ola, "_snap_to_border", side_effect=lambda p, b: b), \
+            patch.object(ola, "_extract_table_and_spans", side_effect=read):
+        grid, bbox, _ = ola._reextract_table(page, (0.0, 0.0, 300.0, 30.0), PAGE_W, PAGE_H)
+    assert bbox is None
+    assert grid is not None and len(grid[0]) == 2  # 0.85 of the box's words beats 0.6
+
 def test_a_new_record_forgets_the_columns_of_the_record_before() -> None:
     cols = [(0.0, 60.0), (60.0, 110.0), (110.0, 300.0)]
     specs = [("Alpha", 2.0, 10.0), ("Available", 62.0, 10.0), ("Yes.", 112.0, 10.0),

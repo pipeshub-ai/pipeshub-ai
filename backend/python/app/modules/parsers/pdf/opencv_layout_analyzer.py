@@ -3871,6 +3871,7 @@ def _extract_table_and_spans(
     own = tuple(float(v) for v in largest.bbox)
     if info is not None:
         info["bbox"] = own
+        info["table"] = largest
     # The table is published with its own extent reaching up to the target's top (``_region_bbox``): its cells hold
     # every word of that extent, edge cells outside the target included, and nothing below or beside it.
     row_of: list[int] = []
@@ -4151,15 +4152,33 @@ def _reextract_table(
                 ref = bbox_words
         else:
             ref = bbox_words
-        coverage = _grid_char_coverage(clean, ref)
-        keeps_words = coverage >= _GRID_MIN_WORD_COVERAGE
-        if ruled and keeps_words and max(len(r) for r in clean) >= 2:
+        if (ruled and _grid_char_coverage(clean, ref) >= _GRID_MIN_WORD_COVERAGE and max(len(r) for r in clean) >= 2
+                and not _lattice_misses_columns(info.get("table"), target, ruled_sub)):
             return clean, info.get("bbox"), spans
+        # Every grid that enters the ranking is scored against the same words: the box's.
+        coverage = _grid_char_coverage(clean, bbox_words)
+        keeps_words = coverage >= _GRID_MIN_WORD_COVERAGE
         key = (keeps_words, float(len(clean[0])) if keeps_words else coverage)
         if key > best_key:
             best_key = key
             best, best_spans = clean, spans
     return best, None, best_spans
+
+
+def _lattice_misses_columns(
+    table: Optional["Table"], target: tuple[float, float, float, float], region: Optional["Page"],
+) -> bool:
+    """The ruled table rules only some of the box's columns: words beside it in the box sit on its rows' text lines
+    and align as a column (``table_reconcile.is_sub_area``, the evidence path's test). Words below or above it, a
+    footer or a caption, do not count."""
+    if table is None or region is None:
+        return False
+    from app.modules.parsers.pdf import table_reconcile
+
+    try:
+        return table_reconcile.is_sub_area(table, target, region.extract_words())
+    except Exception:
+        return False
 
 
 def _detect_borderless_tables(
