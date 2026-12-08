@@ -2251,6 +2251,7 @@
   "tests/integration/graph_db/postgres/test_kh_name_walk.py::test_every_match_of_a_search_the_name_read_gives_up_on_is_listed_across_pages_once[created_desc]": 3.1,
   "tests/integration/graph_db/postgres/test_kh_name_walk.py::test_every_match_of_a_search_the_name_read_gives_up_on_is_listed_across_pages_once[updated_asc]": 3.03,
   "tests/integration/graph_db/postgres/test_kh_name_walk.py::test_every_match_of_a_search_the_name_read_gives_up_on_is_listed_across_pages_once[updated_desc]": 3.22,
+  "tests/integration/graph_db/postgres/test_kh_page_statements.py::test_a_navigate_three_levels_below_a_connector_over_the_class_bound_marks_its_windows_once": 3.26,
   "tests/integration/graph_db/postgres/test_kh_page_statements.py::test_a_page_sets_the_window_settings_once_not_around_every_window": 0.62,
   "tests/integration/graph_db/postgres/test_kh_page_statements.py::test_an_admitted_window_hands_back_the_rows_the_classes_open_and_its_boundary_not_the_whole_window": 0.66,
   "tests/integration/graph_db/postgres/test_kh_page_statements.py::test_the_access_check_between_windows_reads_with_the_units_own_settings": 0.67,
