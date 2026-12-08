@@ -3492,7 +3492,7 @@ PY
 echo "== In-tree installer: prefetch_private_models (real function, stubbed Docker) =="
 (
   eval "$(extract_fn prefetch_private_models "$INNER_INSTALLER")"
-  info() { echo "INFO $*"; }; success() { echo "OK $*"; }; die() { echo "DIE $*"; exit 1; }
+  info() { echo "INFO $*"; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; die() { echo "DIE $*"; exit 1; }
   ENV_FILE="$TMP_ROOT/prefetch.env"; PROJECT_NAME=pf; COMPOSE_FILES=(-f x.yml)
   CALLS="$TMP_ROOT/prefetch.calls"
   ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
@@ -3521,7 +3521,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check "which runs the command it is given" "$(cat "$REPO_ROOT/deployment/docker-entrypoint.sh")" '--no-new-privs -- "$@"'
   check "the fetch runs the app image with the project's files, without dependencies" "$fetch_line" "compose -f x.yml -p pf --env-file $ENV_FILE run --rm --no-deps"
   check "the fetch runs the prefetch module" "$fetch_line" "cd /app/python && python -m app.ai_mode.prefetch"
-  check "the fetch is not held offline by a saved HF_HUB_OFFLINE" "$fetch_line" "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai"
+  check "the fetch is not held offline by a saved HF_HUB_OFFLINE" "$fetch_line" "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= -e PIPESHUB_PREFETCH_NEW_INSTALL="
   out="$(FLOOR=cpu; CHECK_RC=0; run)"
   check_exact "a re-run with the models in the volume downloads nothing" "$(grep -vc -- '--check' "$CALLS")" "0"
   check "and says they are there" "$out" "OK "
@@ -3530,6 +3530,21 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check "the stop names the command" "$out" "python -m app.ai_mode.prefetch"
   check "with the image's entrypoint" "$out" "--entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai sh -c"
   check "the stop names the air-gapped route (HF_HOME copied into the volume)" "$out" "pf_pipeshub_hf_cache"
+  # Exit 2: the rest is in the volume but the saved embedding model could not be looked up (its store is down).
+  out="$(FLOOR=cpu; CHECK_RC=2; run)"
+  check_exact "unread settings: nothing is fetched (a fetch could not read them either)" "$(grep -vc -- '--check' "$CALLS")" "0"
+  check "and the embedding model is reported unchecked, not certified" "$out" "WARN AI mode cpu: the pinned models are in the model volume, but the saved embedding model was not checked"
+  check_exact "and the install goes on" "$(grep -c -E '^(OK|DIE) ' <<<"$out")" "0"
+  out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=2; run)"
+  check "a fetch that could not read them says so too" "$out" "WARN AI mode cpu: the pinned models are in the model volume"
+  check_exact "and does not stop the install" "$(grep -c '^DIE ' <<<"$out")" "0"
+  # Settings that cannot be read count as none saved only where none can be: a new install.
+  out="$(FLOOR=cpu; CHECK_RC=0; _ai_mode_env_existed=false; run)"
+  check "a new install says so to the prefetch" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL=true pipeshub-ai"
+  for existed in true ""; do
+    out="$(FLOOR=cpu; CHECK_RC=0; _ai_mode_env_existed=$existed; run)"
+    check "an existing install ('$existed') does not" "$(cat "$CALLS")" "-e PIPESHUB_PREFETCH_NEW_INSTALL= pipeshub-ai"
+  done
   # Order: after the images are pulled or built, before every start of the stack; never in --print-env-only.
   n=0
   for up in $(grep -n 'compose_up_with_mongo_heal "up' "$INNER_INSTALLER" | grep -v '^[0-9]*: *compose_up_with_mongo_heal()' | cut -d: -f1); do

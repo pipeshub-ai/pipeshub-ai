@@ -4,8 +4,10 @@
     python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
 
 Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
-the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``). Settings
-that cannot be read within a few seconds (a fresh install, the store not started) count as none saved.
+the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``).
+Settings that cannot be read within a few seconds count as none saved only on a new install, whose store holds none
+yet (``PIPESHUB_PREFETCH_NEW_INSTALL=true``, set by the installer). Anywhere else the saved model is unknown: both
+cover the rest and exit 2, which certifies nothing about the embedder.
 
 A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
 (``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
@@ -72,6 +74,14 @@ _MODULE_FILES: Final = {
 }
 # A store that answers does so in milliseconds; one not started yet is given up on quickly.
 SETTINGS_READ_TIMEOUT_S: Final = 3.0
+# Set to true by the installer when it writes a new install's first .env: its settings store holds none yet.
+NEW_INSTALL_ENV: Final = "PIPESHUB_PREFETCH_NEW_INSTALL"
+# The exit status when every other model is there but the saved embedder could not be looked up.
+UNRESOLVED_EXIT: Final = 2
+
+
+class UnresolvedSettings(RuntimeError):
+    """The saved AI model settings cannot be read on an install that may have some: the embedder is unknown."""
 
 
 def private_mode() -> bool:
@@ -152,13 +162,16 @@ def _saved_settings() -> object:
 
 def embedder() -> str | None:
     """The model the app embeds with (``embedder_in_use``) when the bundled server runs it, else None. Settings that
-    cannot be read count as none saved: the app's fallback (``fallback_embedding_model``)."""
+    cannot be read count as none saved (the app's fallback, ``fallback_embedding_model``) only on a new install;
+    otherwise raises ``UnresolvedSettings``."""
     try:
         settings = _saved_settings()
-    except Exception:
+    except Exception as error:
+        if (os.getenv(NEW_INSTALL_ENV) or "").strip().lower() != "true":
+            raise UnresolvedSettings("the saved AI model settings cannot be read") from error
         settings = None
         print(  # noqa: T201 - CLI
-            "INFO the saved AI model settings cannot be read yet (a first install starts its store later): "
+            "INFO the saved AI model settings cannot be read yet (a new install starts its store later): "
             "the default embedding model is covered too",
             file=sys.stderr,
         )
@@ -213,17 +226,33 @@ def missing(embedding_model: str | None = None) -> list[str]:
     return gaps
 
 
+def _done(gaps: list[str], *, unresolved: bool) -> int:
+    if gaps:
+        return 1
+    if unresolved:
+        print(  # noqa: T201 - CLI
+            "the saved AI model settings cannot be read (is the stack's settings store running?), so the embedding "
+            "model they name was not checked; run this again with the stack up",
+            file=sys.stderr,
+        )
+        return UNRESOLVED_EXIT
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    unresolved = False
     try:
         used = embedder()
     except InvalidAiModeEnv as error:
         print(error, file=sys.stderr)  # noqa: T201 - CLI
         return 1
+    except UnresolvedSettings:
+        used, unresolved = None, True
     if argv[:1] == ["--check"]:
         gaps = missing(used)
         for repo in gaps:
             print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
-        return 1 if gaps else 0
+        return _done(gaps, unresolved=unresolved)
     from app.utils.env_utils import hf_hub_offline
 
     if hf_hub_offline():
@@ -237,7 +266,7 @@ def main(argv: list[str]) -> int:
     gaps = missing(used)
     for repo in gaps:
         print(f"still missing after the fetch: {repo}", file=sys.stderr)  # noqa: T201 - CLI
-    return 1 if gaps else 0
+    return _done(gaps, unresolved=unresolved)
 
 
 if __name__ == "__main__":

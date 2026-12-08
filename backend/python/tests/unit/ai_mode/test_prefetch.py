@@ -28,6 +28,7 @@ SAVED_BGE_M3 = {"embedding": [
 def saved_settings(monkeypatch) -> dict:
     """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
     box = {"settings": SAVED_BGE_M3}
+    monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
 
     def read() -> object:
         if isinstance(box["settings"], BaseException):
@@ -239,21 +240,49 @@ def test_a_failed_fetch_exits_1(monkeypatch, capsys) -> None:
         (SAVED_BGE_M3, PRIVATE_MODE_EMBEDDING_MODEL),
         ({}, DEFAULT_EMBEDDING_MODEL),
         ({"embedding": []}, DEFAULT_EMBEDDING_MODEL),
-        (TimeoutError("store not started"), DEFAULT_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "default", "isDefault": True}]}, DEFAULT_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "sentenceTransformers", "configuration": {"model": "org/st"}}]}, "org/st"),
         ({"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}, None),
         ({"embedding": [{"provider": "default", "configuration": {"model": " BAAI/bge-m3 "}}]}, PRIVATE_MODE_EMBEDDING_MODEL),
         ({"embedding": [{"provider": "huggingFace", "configuration": {"model": "org/a,org/b"}}]}, "org/a"),
     ],
-    ids=["saved-bge-m3", "none-saved", "empty", "unreadable", "entry-without-model", "sentence-transformers", "hosted",
+    ids=["saved-bge-m3", "none-saved", "empty", "entry-without-model", "sentence-transformers", "hosted",
          "padded-name", "legacy-comma-list"],
 )
 def test_the_embedder_covered_is_the_one_the_app_resolves(saved_settings, settings, used) -> None:
     """The prefetch follows the app's own rule: the saved entry, else the fallback the app embeds with when none is
-    saved, which is also what settings that cannot be read count as."""
+    saved."""
     saved_settings["settings"] = settings
     assert prefetch.embedder() == used
+
+
+def test_settings_that_cannot_be_read_count_as_none_saved_only_on_a_new_install(saved_settings, monkeypatch) -> None:
+    saved_settings["settings"] = TimeoutError("store not started")
+    with pytest.raises(prefetch.UnresolvedSettings):
+        prefetch.embedder()
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+
+
+def test_an_existing_install_whose_settings_cannot_be_read_is_not_certified(hub, saved_settings, capsys) -> None:
+    """Its saved embedder is unknown: the check covers the rest and exits 2, never 0, and a gap still exits 1."""
+    _fill(hub)
+    saved_settings["settings"] = TimeoutError("store stopped")
+    assert prefetch.main(["--check"]) == prefetch.UNRESOLVED_EXIT
+    err = capsys.readouterr().err
+    assert "was not checked" in err and DEFAULT_EMBEDDING_MODEL not in err
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "tokenizer.json").unlink()
+    assert prefetch.main(["--check"]) == 1
+
+
+def test_the_fetch_on_unreadable_settings_fetches_the_rest_and_certifies_nothing(saved_settings, monkeypatch) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("store stopped")
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
+        assert prefetch.main([]) == prefetch.UNRESOLVED_EXIT
+    fetch.assert_called_once_with(())
+    check.assert_called_once_with(None)
 
 
 def test_with_no_embedding_model_saved_the_check_needs_the_fallback_the_app_loads(hub, saved_settings, capsys) -> None:
@@ -269,6 +298,7 @@ def test_with_no_embedding_model_saved_the_check_needs_the_fallback_the_app_load
 def test_with_no_embedding_model_saved_the_fetch_downloads_the_fallback_too(saved_settings, monkeypatch) -> None:
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
     saved_settings["settings"] = TimeoutError("store not started")
     with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
         assert prefetch.main(["org/extra"]) == 0
@@ -288,6 +318,7 @@ def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monk
     import threading
 
     monkeypatch.undo()  # the real reader, with its store held forever
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
     release = threading.Event()
 
     class Hung:
@@ -315,6 +346,7 @@ def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, cap
     import sys
 
     monkeypatch.undo()  # the real reader
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
 
     class NotStarted:
         def __init__(self, logger) -> None:
