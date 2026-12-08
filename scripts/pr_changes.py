@@ -92,6 +92,9 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # A frontend file a Python unit test checks against the API
         # (test_knowledge_hub_sort_matches_spec.py): changed alone, it must still run.
         "frontend/app/(main)/knowledge-base/sort-fields.json",
+        # test_wait_reason_writers.py reads the markers the UI matches reasons on.
+        "frontend/lib/utils/wait-reason.ts",
+        "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
         # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.

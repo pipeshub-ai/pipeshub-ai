@@ -21,7 +21,7 @@ export const PatApi = {
   },
 
   /**
-   * Scopes available to a new personal access token (the org's MCP scope set).
+   * Scopes the caller may grant a new personal access token (depends on their role).
    * GET /api/v1/personal-access-tokens/scopes
    */
   async getScopes(): Promise<PatScopesApiResponse> {
