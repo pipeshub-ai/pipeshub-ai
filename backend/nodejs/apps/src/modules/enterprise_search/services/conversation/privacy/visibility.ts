@@ -4172,7 +4172,8 @@ async function builtBeforeCut(
         }
       }
       const deep =
-        depth + 1 < MAX_PARENT_DEPTH && seen.size + next.length < MAX_JUDGED_ROWS;
+        depth + 1 < MAX_PARENT_DEPTH &&
+        seen.size + next.length < MAX_JUDGED_ROWS;
       const given: string[] = [];
       for (const parent of listOf<LabelParent>(
         versionAt(row, node.ver, node.own).label?.parents,
@@ -4336,7 +4337,11 @@ async function markBeforeJoin(
       sharedSince(row, reader, cut.from),
   );
   if (built.size === 0) return;
-  const hidden: RowVerdict = { verdict: 'hidden', reason: 'parent', validUntil };
+  const hidden: RowVerdict = {
+    verdict: 'hidden',
+    reason: 'parent',
+    validUntil,
+  };
   const turns = turnsOf(rows);
   const runs = new Set<string>();
   const turnsHidden = new Set<number>();
