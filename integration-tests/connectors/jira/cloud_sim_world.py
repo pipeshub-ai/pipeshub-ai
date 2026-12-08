@@ -75,6 +75,11 @@ USER_GRAPH_TIMEOUT_SEC = 120
 # What ``enable`` returns when PipesHub refuses to turn the connector on (its connection test failed): no sync ran.
 REFUSED = "refused"
 
+
+def is_refusal(exc: Exception) -> bool:
+    """A 4xx answer is PipesHub refusing; a 5xx or a broken request is a failure, never a refusal."""
+    return str(exc).startswith("HTTP 4")
+
 SYNC_ACCOUNT = "svc-pipeshub-sync@simcorp.example.com"
 TOKEN = "sim-token"
 # The PipesHub test user creates every connector; the connector maps the source account it signs in as to the creator
@@ -289,8 +294,6 @@ def compare(wanted: dict[str, Want], records: list[dict[str, Any]], readable: di
                 continue  # the connector matches an inline image by file name and skips a second file of that name
             problems.append({"type": "MISSING", "kind": want.kind, "record": ext, "key": want.key})
             continue
-        if len(found) > 1:
-            problems.append({"type": "DUPLICATE", "record": ext, "records": len(found)})
         if str(found[0].get("externalGroupId")) != want.group:
             problems.append({"type": "PARENT", "record": ext, "is": found[0].get("externalGroupId"),
                              "should": want.group})
@@ -302,6 +305,8 @@ def compare(wanted: dict[str, Want], records: list[dict[str, Any]], readable: di
                 problems.append({"type": _reason(want, access.get(email), finds), "record": ext, "key": want.key,
                                  "user": email})
     for ext, found in by_ext.items():
+        if len(found) > 1 and (comments or not ext.startswith(COMMENT_PREFIX)):
+            problems.append({"type": "DUPLICATE", "record": ext, "records": len(found)})
         if ext not in wanted and (comments or not ext.startswith(COMMENT_PREFIX)):
             problems += [{"type": "STALE", "record": ext, "name": r.get("recordName")} for r in found]
     return problems
@@ -594,7 +599,7 @@ class JiraCloudWorld:
         try:
             trigger()
         except PipeshubClientError as exc:
-            if not refusable:
+            if not refusable or not is_refusal(exc):
                 raise
             logger.info("PipesHub refused to turn connector %s on: %s", self.connector_id, exc)
             return REFUSED

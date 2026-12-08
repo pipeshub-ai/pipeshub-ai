@@ -104,11 +104,11 @@ class TestJiraCloudSimAccess:
         readers = w.readers_now()
         tid = next(t for t, v in w.sim.expected()["ticket_index"].items() if v["key"] == issue)
         inside = [e for e in readers[tid]]
-        outside = [e for e in w.outsiders(project)] or [e for e in w.people if e not in inside and e not in (OUTSIDER_EMAIL,)]
         who = next(e for e in sorted(inside) if e in w.emails() and e != CREATOR_EMAIL)
         # the level admits no one of the project's readers but the sync account, then one holder is added
         w.mutate({"op": "security", "issue": issue, "level": level})
         await self._run(w, "after the issue was put under a level")
+        assert who not in w.readers_now()[tid], f"the level already admits {who}: the case proves nothing"
         steps: list[dict] = []
         if holder == "group":
             steps = [{"op": "group_create", "group": "level-holders", "members": [who]}]
@@ -125,10 +125,11 @@ class TestJiraCloudSimAccess:
             steps = [{"op": "issue", "issue": issue, holder: who}]
             add = {"op": "level_member", "project": project, "level": level, "holder": holder}
         w.mutate(*steps, add)
+        assert who in w.readers_now()[tid], f"adding a {holder} holder did not admit {who} in Jira"
         await self._run(w, f"after a {holder} holder joined the level")
         w.mutate({**add, "present": False})
+        assert who not in w.readers_now()[tid], f"removing the {holder} holder did not shut {who} out in Jira"
         await self._run(w, f"after the {holder} holder left the level")
-        assert outside is not None
 
     async def test_tc_jcsim_acl_003_group_membership(self, jira_cloud_world: JiraCloudWorld) -> None:
         w = jira_cloud_world
@@ -225,6 +226,10 @@ class TestJiraCloudSimAccess:
         try:
             await w.assert_matches_source("after the group was deleted")
         except AssertionError:
+            # The known gap alone: the deleted group's member still reads what the group gave. Anything else fails.
+            unexpected = [p for p in await w.differences()
+                          if not (str(p["type"]).startswith("LEAK") and p.get("user") == who)]
+            assert not unexpected, f"after the group was deleted, beyond the known gap: {unexpected[:10]}"
             pytest.xfail("a group Jira no longer lists keeps its stored members, so a scheme that still names it keeps "
                          "admitting them: jira_cloud/connector.py _sync_user_groups never removes a group")
         pytest.fail("a deleted group's members now lose access: drop the expected failure")

@@ -57,6 +57,7 @@ class TestJiraCloudSimDeletionPaths:
         w = jira_cloud_world
         assert succeeded(await w.start())
         _delete(w, 4)
+        w.sim.call("POST", "/_sim/calls/reset")  # only this run's reads count, not the first sync's
         await clean(w, "after issues were deleted at the source")
         assert w.sim.paths_called().get("GET /rest/api/3/auditing/record", 0) >= 1, "the audit log was never read"
 
@@ -77,7 +78,7 @@ class TestJiraCloudSimDeletionPaths:
         w = jira_cloud_world
         assert succeeded(await w.start())
         gone = _delete(w, 2)
-        outcome, _ = await run_case(w, fault(AUDIT_RX, 403, max_times=PERSISTENT), "audit log 403", gone=gone)
+        outcome, _ = await run_case(w, fault(AUDIT_RX, 403, max_times=PERSISTENT), "audit log 403", gone=gone, gone_kept=True)
         assert outcome is not None
 
     async def test_tc_jcsim_delx_004_free_plan_lists_ids(self, jira_cloud_world: JiraCloudWorld) -> None:
@@ -150,13 +151,15 @@ class TestJiraCloudSimDeletionPaths:
         w = jira_cloud_world
         assert succeeded(await w.start())
         project = w.big_project()
+        # A stored issue deleted before and one after the others, so one is on page one whichever way the log is ordered.
+        gone = _delete(w, 1)
         for key in make_issues(w, project, 505, "Made and deleted"):
             w.sim.rest("DELETE", f"/issue/{key}")
-        gone = _delete(w, 2)
+        gone |= _delete(w, 1)
         rule = {"502": lambda: fault(AUDIT_RX, 502, after_n=1, max_times=PERSISTENT),
                 "drop": lambda: drop(AUDIT_RX, after_n=1, max_times=PERSISTENT),
                 "malformed": lambda: malformed(AUDIT_RX, after_n=1, max_times=PERSISTENT)}[kind]()
-        await run_case(w, rule, f"audit log page two {kind}", gone=gone)
+        await run_case(w, rule, f"audit log page two {kind}", gone=gone, gone_kept=True)
 
     async def test_tc_jcsim_delx_009_children_of_a_deleted_parent(self, jira_cloud_world: JiraCloudWorld) -> None:
         w = jira_cloud_world
@@ -164,9 +167,20 @@ class TestJiraCloudSimDeletionPaths:
         index = w.sim.expected()["ticket_index"]
         parents = {str(t["parent_id"]): [i for i, c in index.items() if str(c["parent_id"]) == str(t["parent_id"])]
                    for t in index.values() if t["parent_id"] and str(t["parent_id"]) in index}
-        parent, children = next((p, c) for p, c in parents.items() if len(c) >= 1)
-        # Sub-tasks go with their parent (Jira refuses the delete without deleteSubtasks); an epic's stories stay.
-        w.sim.rest("DELETE", f"/issue/{index[parent]['key']}", deleteSubtasks="true")
-        assert parent not in w.sim.expected()["ticket_index"], "the parent was not deleted"
-        await clean(w, "after a parent was deleted (incremental)")
-        assert children, "the parent had no child"
+
+        def subtask(tid: str) -> bool:
+            return w.sim.rest("GET", f"/issue/{tid}", fields="issuetype")["fields"]["issuetype"]["subtask"]
+
+        def delete(tid: str) -> None:
+            # Its own sub-tasks go with it: Jira refuses the delete without deleteSubtasks.
+            w.sim.rest("DELETE", f"/issue/{index[tid]['key']}", deleteSubtasks="true")
+            assert tid not in w.sim.expected()["ticket_index"], f"{tid} was not deleted"
+
+        epic, stories = next((p, c) for p, c in parents.items() if c and not any(subtask(i) for i in c))
+        _parent, children = next((p, c) for p, c in parents.items() if len(c) >= 2 and p != epic and epic not in c)
+        delete(children[0])
+        assert set(children[1:]) <= set(w.sim.expected()["ticket_index"]), "a sibling went with the deleted child"
+        await clean(w, "after a child was deleted (incremental): its parent keeps its other children")
+        delete(epic)
+        assert set(stories) <= set(w.sim.expected()["ticket_index"]), "a story went with its deleted epic"
+        await clean(w, "after an epic was deleted (incremental): its stories stay")

@@ -108,9 +108,8 @@ async def run_case(w: JiraCloudWorld, rule: dict[str, Any] | list[dict[str, Any]
         fired = end_faults(w)
     else:
         log = w.sim.call("GET", "/_sim/faults/log") or []
-        fired = len(log)
-        w.sim.call("DELETE", "/_sim/faults")
-        w._fault_rules = []
+        w._fault_rules = []  # clear_faults still counts what the faults answered, so they are not read as unmodeled
+        fired = w.clear_faults()
         if isinstance(fires, str):
             assert any(re.search(fires, e["path"]) for e in log), f"{label}: no fault on {fires} fired"
     after = await w.holdings()
@@ -118,6 +117,10 @@ async def run_case(w: JiraCloudWorld, rule: dict[str, Any] | list[dict[str, Any]
     lost = {who: sorted(before[who] - after.get(who, set()) - excused) for who in before}
     lost = {who: v for who, v in lost.items() if v}
     assert not lost, f"{label}: a run lost records or access Jira still gives: {lost}"
+    # A record Jira deleted may stay until a run sees it gone, with the readers it had; it gains none.
+    new_readers = {who: sorted((after[who] - before.get(who, set())) & set(gone)) for who in after if who != "records"}
+    new_readers = {who: v for who, v in new_readers.items() if v}
+    assert not new_readers, f"{label}: a run gave new readers to records Jira deleted: {new_readers}"
     problems = await w.differences()
     bad = [p for p in problems if str(p["type"]).startswith(("LEAK", "DUPLICATE", "PARENT"))
            or (p["type"] == "STALE" and p["record"] not in gone)

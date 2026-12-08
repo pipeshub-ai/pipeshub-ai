@@ -125,25 +125,23 @@ class Campaign:
             # Access only: the connector failed closed. Allowed for the pairs of FAILS_CLOSED alone (``assert_outcomes`` names
             # the others); it may not open anything, and the next clean sync must give back what it took.
             self.closed_seen.add((endpoint, kind))
-            bad = [p for p in await w.differences() if str(p["type"]).startswith(("LEAK", "DUPLICATE"))
+            bad = [p for p in await w.differences() if str(p["type"]).startswith(("LEAK", "DUPLICATE", "PARENT"))
                    and p["record"] not in self.gone]
             assert not bad, f"{label}: a run that took access away gave access Jira does not give: {bad[:10]}"
             assert succeeded(await w.sync()), f"{label}: the next clean sync did not succeed"
             await w.assert_matches_source(f"{label}: after the refusal ended")
+            await self._assert_edit_read(label)
             self.unread = False
             return fired
         if succeeded(outcome):
             # SAFETY 2: a success shows no one what Jira does not show them.
             problems = await w.differences()
             undeleted = [p for p in problems if endpoint.startswith(AUDIT_LOG) and p["type"] == "STALE" and p["record"] in self.gone]
-            bad = [p for p in problems if not str(p["type"]).startswith(EXCUSED_WHEN_UNREAD)
-                   and p["type"] != "SIM_UNMODELED" and p not in undeleted]
+            bad = [p for p in problems if not str(p["type"]).startswith(EXCUSED_WHEN_UNREAD) and p not in undeleted]
             assert not bad, f"{label}: the run reported success but PipesHub differs from Jira: {bad[:10]}"
             denied = [p for p in problems if str(p["type"]).startswith(EXCUSED_WHEN_UNREAD)
                       and p["type"] not in w.known_gaps()]
-            tid = next(t for t, v in w.sim.expected()["ticket_index"].items() if v["key"] == self.edited)
-            record = await w.record_for(tid)
-            unread_edit = record is None or f"Edited {self.n}" not in str(record["recordName"])
+            unread_edit = not await self._edit_read()
             if denied or unread_edit or undeleted:
                 self.partial.add((endpoint, kind))  # a success with part of the change unread (OUTCOME, below)
                 self.unread = True
@@ -154,17 +152,27 @@ class Campaign:
         else:
             # SAFETY 3: what a run that did not succeed gave is what Jira itself gives: no one reads what Jira does not
             # show them, and nothing is stored twice.
-            bad = [p for p in await w.differences() if str(p["type"]).startswith(("LEAK", "DUPLICATE"))
+            bad = [p for p in await w.differences() if str(p["type"]).startswith(("LEAK", "DUPLICATE", "PARENT"))
                    and p["record"] not in self.gone]
             assert not bad, f"{label}: a run that did not succeed gave access Jira does not give: {bad[:10]}"
             self.unread = True
         return fired
+
+    async def _edit_read(self) -> bool:
+        """The record of the issue ``change`` edited carries its latest summary (record names are not compared)."""
+        tid = next(t for t, v in self.w.sim.expected()["ticket_index"].items() if v["key"] == self.edited)
+        record = await self.w.record_for(tid)
+        return record is not None and f"Edited {self.n}" in str(record["recordName"])
+
+    async def _assert_edit_read(self, label: str) -> None:
+        assert await self._edit_read(), f"{label}: the clean sync did not read the issue's latest edit"
 
     async def finish(self, label: str) -> None:
         """Jira answers again: the next clean sync reads every change and equals Jira (SAFETY 4)."""
         if self.unread:
             assert succeeded(await self.w.sync()), f"{label}: the next clean sync did not succeed"
             await self.w.assert_matches_source(f"{label}: after Jira answered again")
+            await self._assert_edit_read(label)
             self.unread = False
 
     def assert_outcomes(self, listed: set[tuple[str, str]], what: str) -> None:

@@ -25,14 +25,14 @@ from connectors.jira.cloud_sim_world import (  # noqa: F401 - fixtures of the ji
     succeeded,
 )
 
-from connectors.jira.cloud_sim_world import REFUSED
+from connectors.jira.cloud_sim_world import REFUSED, is_refusal
 
 
 async def _refused(w: JiraCloudWorld, **kw) -> bool:
     try:
         outcome = await w.start(**kw)
-    except PipeshubClientError:
-        return True
+    except PipeshubClientError as exc:
+        return is_refusal(exc)
     return outcome == REFUSED
 
 
