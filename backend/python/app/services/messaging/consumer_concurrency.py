@@ -1692,6 +1692,9 @@ class RequeueWithoutAttempt(Exception):
     # Whether the reason holds for the whole stage (a paused dependency), so a consumer that
     # can stop claiming does; False when only this message has to wait.
     pauses_consumer = True
+    # What a record handed back for this says it waits for, stored as its reason while it is queued
+    # (None: the generic retry text).
+    queued_reason: str | None = None
 
     def __init__(self, message: str = "", *, delay_s: float | None = None, log_level: int = logging.WARNING) -> None:
         super().__init__(message)

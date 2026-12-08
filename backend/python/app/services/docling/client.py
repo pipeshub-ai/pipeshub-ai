@@ -20,6 +20,7 @@ from app.services.messaging.backpressure import get_default_backpressure_coordin
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.utils.env_config import env_int
 from app.utils.error_class import classify_error, mark_error
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     import contextlib
@@ -64,6 +65,7 @@ class DoclingNotServing(DoclingUnavailableError, RequeueWithoutAttempt):
     pauses_consumer = False  # one record's wait; records that do not need Docling keep flowing
     give_up_label = "Docling stayed unavailable"
     HANDBACK_DELAY_S = 60.0
+    queued_reason = WAITING_FOR_PARSING_CAPACITY
 
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message, status_code=status_code)

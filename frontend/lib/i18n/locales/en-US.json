@@ -946,6 +946,7 @@
       "fileTypeNotSupported": "File type not supported",
       "notStarted": "Not started",
       "queued": "Queued",
+      "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",

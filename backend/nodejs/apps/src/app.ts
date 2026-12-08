@@ -18,6 +18,10 @@ import { useClientAssertionReplayStore } from './modules/oauth_provider/services
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import {
+  HEALTH_LIVE_PATH,
+  livenessHandler,
+} from './modules/tokens_manager/routes/health-live.route';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -862,6 +866,11 @@ export class Application {
         ),
       ),
     );
+
+    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
+    // never throttled and never waits on a store. Dependency state is on
+    // /api/v1/health.
+    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
 
     // Global rate limiter - applies to all routes
     this.app.use(

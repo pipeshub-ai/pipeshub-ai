@@ -1264,6 +1264,23 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- if has .cap $caps }}true{{ end -}}
 {{- end -}}
 
+{{/*
+The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
+/api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
+such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
+(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness and startup stay deep.
+*/}}
+{{- define "pipeshub-ai.appLivenessPath" -}}
+{{- $explicit := .Values.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/api/v1/health/live
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
 {{/* The agent harness switch, off for an image without it (the upstream chart had no harness). */}}
 {{- define "pipeshub-ai.agentHarnessEnabled" -}}
 {{- and .Values.agentHarness.enabled (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "agent-harness")) "true") -}}
