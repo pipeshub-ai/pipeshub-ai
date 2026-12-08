@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ from app.services.llm_gateway.rate_bucket import (
     Ticket,
 )
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
 
@@ -265,6 +267,7 @@ def test_a_refresh_that_could_not_be_posted_is_logged_as_a_classified_failure(
     monkeypatch.setattr(embed_admission, "_rate_module", broken)
     with caplog.at_level("WARNING", logger=embed_admission.logger.name):
         embed_admission.post_limits_refresh()
-    (record,) = [r for r in caplog.records if r.getMessage() == "embed_rate.limits_refresh_not_posted"]
-    assert record.outcome == "failure" and record.error_type == "RuntimeError" and record.error_class
-    assert "the adapter module is gone" not in str(record.__dict__)
+    fields = failure_line(
+        caplog.records, "embed_rate.limits_refresh_not_posted", "internal", logging.WARNING, "the adapter module is gone",
+    )
+    assert fields["error_type"] == "RuntimeError"

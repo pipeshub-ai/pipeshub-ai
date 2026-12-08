@@ -255,8 +255,14 @@ def test_no_reservation_contextvar_and_no_top_up_anywhere_in_app() -> None:
 # -- re-packing and the record path ----------------------------------------------------------------------------------
 
 
-async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_with_its_own_reservation() -> None:
+async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_with_its_own_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from langchain_core.documents import Document
+
+    from app.modules.transformers import vectorstore as vsmod
+
+    monkeypatch.setattr(vsmod, "_WRITE_LINGER_S", 0.0)  # no timer may flush between the parts: the one flush comes at the drain
 
     events: list[str] = []
     bucket = FakeBucket(events)

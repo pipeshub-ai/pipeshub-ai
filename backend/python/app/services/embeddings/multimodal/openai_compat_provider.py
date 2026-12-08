@@ -28,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from app.services.embeddings.multimodal._concurrent import gather_or_cancel
 from app.services.embeddings.multimodal._response import map_embedding_response
 from app.services.embeddings.multimodal.interface import (
     ImageEmbeddingResult,
@@ -129,8 +130,9 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)
             ]
-            results = await asyncio.gather(
-                *[process_batch(client, s, imgs) for s, imgs in batches]
+            # A batch raises a 429 (the key's pacing belongs to the record): the other batches must not go on sending.
+            results = await gather_or_cancel(
+                [process_batch(client, s, imgs) for s, imgs in batches]
             )
         flattened: list[ImageEmbeddingResult] = []
         for r in results:

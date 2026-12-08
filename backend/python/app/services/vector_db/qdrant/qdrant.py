@@ -5,7 +5,6 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 """
 
 import asyncio
-import contextlib
 import logging
 import os
 import threading
@@ -135,6 +134,7 @@ from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
 from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
+from app.utils.threaded import settle_through_cancellation
 
 if TYPE_CHECKING:
     from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
@@ -1344,14 +1344,9 @@ class QdrantService(IVectorDBService):
         source = list(points)
         loop = asyncio.get_running_loop()
         job = loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
-        try:
-            built = await asyncio.shield(job)
-        except asyncio.CancelledError:
-            # The thread cannot be stopped and keeps building: wait for it, so the wire bytes the caller holds over this
-            # call stay held until the memory is gone, then let the cancellation through.
-            with contextlib.suppress(BaseException):
-                await asyncio.shield(job)
-            raise
+        # The thread cannot be stopped and keeps building: on a cancellation it is waited for, so the wire bytes the caller holds
+        # over this call stay held until the memory is gone.
+        built = await settle_through_cancellation(job)
         return PreparedGrpcPoints(built, source)
 
     async def _dense_quantization(self, collection_name: str) -> Optional[DenseQuantization]:

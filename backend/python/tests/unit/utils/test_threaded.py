@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.utils.threaded import to_thread_settled, to_thread_timed_from_start
+from app.utils.threaded import (
+    settle_through_cancellation,
+    to_thread_settled,
+    to_thread_timed_from_start,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -92,6 +96,44 @@ async def test_a_cancelled_caller_is_handed_back_only_after_its_thread_ends() ->
         await caller
 
     assert finished.is_set()
+
+
+async def test_a_caller_cancelled_twice_is_still_handed_back_only_after_its_thread_ends() -> None:
+    started, go, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def sdk_call() -> None:
+        started.set()
+        go.wait(_WAIT)
+        finished.set()
+
+    caller = await _started(sdk_call, started)
+    caller.cancel()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    caller.cancel()  # a second cancellation while the caller already waits for the thread
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert not caller.done(), "the second cancellation ended the wait while the thread still runs"
+
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    assert finished.is_set()
+
+
+async def test_settle_through_cancellation_returns_the_result_and_raises_the_failure_of_work_left_alone() -> None:
+    async def answer() -> int:
+        await asyncio.sleep(0)
+        return 7
+
+    async def fails() -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError("the work failed")
+
+    assert await settle_through_cancellation(answer()) == 7
+    with pytest.raises(RuntimeError, match="the work failed"):
+        await settle_through_cancellation(fails())
 
 
 async def test_a_thread_failure_reaches_a_caller_that_was_not_cancelled(

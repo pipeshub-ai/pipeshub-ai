@@ -36,7 +36,8 @@ def _row(values: list[float]) -> np.ndarray:
 
 _BIG = (np.arange(8) * 0.37).astype(">f4")  # big endian: the product of an array is native, so it is cast after
 assert _BIG.dtype.str == ">f4"
-_STRIDED = np.arange(32, dtype=np.float32)[::4] * 1.1
+_STRIDED = (np.arange(32, dtype=np.float32) * 1.1)[::4]  # sliced after the product, which is contiguous: a native-endian strided view
+assert not _STRIDED.flags.c_contiguous and _STRIDED.dtype.isnative
 SHAPES = {
     "row": _row([0.1, -2.5, 3.75, 1e-30, 1e30, 0.0, 7.0, 8.0]),
     "row and sparse": _row([0.5] * 8),

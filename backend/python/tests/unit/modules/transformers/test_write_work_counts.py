@@ -69,7 +69,6 @@ class World:
         self.lose: set[str] = set()
         self.appear_after_reads = 0
         self.hidden: dict[str, int] = {}
-        self.store_delay = 0.0
         self.store_gate: asyncio.Event | None = None  # when set, every write stays in flight until the test opens it
         self.fail_on: set[int] = set()
         self.strong_error: BaseException | None = None
@@ -99,12 +98,13 @@ def make_store(world: World, *, local: bool = False) -> VectorStore:
             world.dtypes.add(str(getattr(p.dense_vector, "dtype", "list")))
         if world.store_gate is not None:
             await world.store_gate.wait()
-        await asyncio.sleep(world.store_delay)
+        await asyncio.sleep(0)  # a write is in flight for at least one turn of the loop
         if n in world.fail_on:
             raise ConnectionError("store down")
         for p in points:
             if p.id not in world.lose:
                 world.stored[p.id] = p
+        world.order.append(f"ack{n}")
 
     async def existing(collection_name: str, ids: list[str]) -> set[str]:
         world.id_reads.append(len(ids))
@@ -164,11 +164,11 @@ async def test_the_dense_vectors_are_float32_rows() -> None:
 
 async def test_no_id_is_read_before_every_flush_is_acknowledged() -> None:
     world = World()
-    world.store_delay = 0.01
     vs = make_store(world)
     await vs._write_and_verify(docs(1200), "rec-1", "c")
     first_read = world.order.index("read")
-    assert [o for o in world.order[:first_read] if o.startswith("upsert")] == [f"upsert{i}" for i in range(1, len(world.upserts) + 1)]
+    acks = [f"ack{i}" for i in range(1, len(world.upserts) + 1)]
+    assert len(acks) == 3 and [o for o in world.order[:first_read] if o.startswith("ack")] == acks, world.order
 
 
 async def test_precision_is_verified_and_confirmed_once_per_flush() -> None:
@@ -203,7 +203,7 @@ async def test_a_local_embedder_alternates_embed_and_write() -> None:
     vs = make_store(world, local=True)
     with patch.object(vsmod, "_LOCAL_CPU_DOCUMENT_BATCH_SIZE", 10), patch.object(vsmod, "_LOCAL_CPU_DOCUMENT_BATCH_CHARS", 10_000):
         await vs._write_and_verify(docs(30), "rec-1", "c")
-    writes = [o for o in world.order if o != "read"]
+    writes = [o for o in world.order if o != "read" and not o.startswith("ack")]
     assert writes == ["embed", "upsert1", "embed", "upsert2", "embed", "upsert3"]
 
 
@@ -216,7 +216,6 @@ async def test_a_batch_that_fails_after_three_were_pushed_writes_their_points_fi
         nonlocal calls
         calls += 1
         if calls == 4:
-            await asyncio.sleep(0.05)
             raise RuntimeError("provider error")
         return [[0.5] * DIM for _ in texts]
 
@@ -230,7 +229,6 @@ async def test_a_batch_that_fails_after_three_were_pushed_writes_their_points_fi
 async def test_a_flush_that_fails_fails_the_record_without_further_embedding() -> None:
     world = World()
     world.fail_on = {1}
-    world.store_delay = 0.02
     vs = make_store(world)
     with pytest.raises(VectorStoreError):
         await vs._write_and_verify(docs(3000), "rec-1", "c")
@@ -416,8 +414,36 @@ async def test_an_unowned_writer_reports_what_is_missing_and_never_writes_again(
     fence = fence_stub()
     d = docs(10)
     world.lose = {vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d[:2]}
-    await vs._write_and_verify(d, "rec-1", "c", fence=fence)  # no lease, no record: the summary and class-unit writers
+    missing = await vs._write_and_verify(d, "rec-1", "c", fence=fence)  # no lease, no record: the summary and class-unit writers
     assert world.upserts == [10]
+    assert missing == world.lose, "the caller is told which points are missing"
+
+
+async def test_a_degraded_read_is_logged_as_a_text_free_classified_failure(fast_deadline, caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    from tests.support.log_capture import failure_line
+
+    world = World()
+    world.strong_error = RuntimeError("not enough active replicas: the-replica-text")
+    vs = make_store(world)
+    vs.logger = logging.getLogger("test.vector_write.degraded")
+    with caplog.at_level(logging.WARNING, logger=vs.logger.name):
+        await vs._write_and_verify(docs(4), "rec-1", "c")
+    fields = failure_line(caplog.records, "vector_write.verify_degraded", "internal", logging.WARNING, "the-replica-text")
+    assert fields["error_type"] == "RuntimeError"
+
+
+async def test_a_write_that_does_not_verify_derives_no_point_ids_for_a_check() -> None:
+    derived = {}
+    for verify in (True, False):
+        world = World()
+        vs = make_store(world)
+        with patch.object(vsmod, "deterministic_point_id", wraps=vsmod.deterministic_point_id) as ids:
+            assert await vs._write_and_verify(docs(5), "rec-1", "c", fence=fence_stub(), verify=verify) == set()
+        derived[verify] = ids.call_count
+        assert world.upserts == [5] and (world.id_reads == []) is not verify
+    assert derived[False] == derived[True] - 5, f"the ids of the check are derived without a check: {derived}"
 
 
 async def test_a_newer_revision_is_not_overwritten_by_a_resend(fast_deadline) -> None:
