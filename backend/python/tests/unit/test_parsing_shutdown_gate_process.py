@@ -141,6 +141,8 @@ def _start(tmp_path: Path, extra_env: dict[str, str]) -> tuple[subprocess.Popen,
 def _run_signal_during_traffic(tmp_path: Path, delay: float) -> dict:
     proc, port = _start(tmp_path, {"PARSING_DRAIN_DELAY_SECONDS": str(delay)})
     result: dict = {"failures": [], "ok": 0, "ready_after_signal": [], "slow": None}
+    stop_client = threading.Event()
+    client_thread: threading.Thread | None = None
     try:
         assert _get(port, "/health/ready")[0] == 200
 
@@ -148,8 +150,6 @@ def _run_signal_during_traffic(tmp_path: Path, delay: float) -> dict:
         slow_thread = threading.Thread(target=lambda: slow.update(zip(("status", "body"), _get(port, "/slow", 30))))
         slow_thread.start()
         _wait_for((tmp_path / "markers" / "slow").exists, "the slow request to enter its handler")
-
-        stop_client = threading.Event()
 
         def client() -> None:
             while not stop_client.is_set():
@@ -163,7 +163,7 @@ def _run_signal_during_traffic(tmp_path: Path, delay: float) -> dict:
                     result["failures"].append(type(error).__name__)
                 time.sleep(0.01)
 
-        client_thread = threading.Thread(target=client)
+        client_thread = threading.Thread(target=client, daemon=True)
         client_thread.start()
         _wait_for(lambda: result["ok"] >= 10, "traffic to be flowing")
 
@@ -183,6 +183,9 @@ def _run_signal_during_traffic(tmp_path: Path, delay: float) -> dict:
         result["exited_after"] = time.monotonic() - signalled
         return result
     finally:
+        stop_client.set()  # a failed wait must not leave the traffic thread retrying
+        if client_thread is not None:
+            client_thread.join(timeout=30)
         if proc.poll() is None:
             proc.kill()
             proc.wait()

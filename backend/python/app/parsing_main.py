@@ -511,21 +511,27 @@ async def readiness() -> JSONResponse:
     )
 
 
+# Room kept inside the in-flight bound beyond the answer window and the wait for a cancelled parse to unwind: uvicorn
+# starts its bound a moment after the stop begins, and the event loop can lag at the answer deadline.
+DRAIN_BOUND_MARGIN_SECONDS = 5.0
+
+
 def _graceful_shutdown_seconds() -> int | None:
     """The in-flight bound given to uvicorn, in whole seconds; None (unset) waits without a bound.
 
     uvicorn cancels what is still running when the bound ends, and a parse can only be answered with the marked 503
-    (``until_drain_deadline``) if the answer window and the wait for the cancelled parse to unwind end first. A bound
+    (``until_drain_deadline``) if the answer window, the wait for the cancelled parse to unwind and a safety margin end first. A bound
     that leaves no room for that is refused at start, so the cut is never silent."""
     seconds = inflight_drain_seconds()
     if seconds is None:
         return None
     bound = max(1, int(seconds))
-    needed = drain_answer_seconds() + CANCEL_CLEANUP_WAIT_S
+    needed = drain_answer_seconds() + CANCEL_CLEANUP_WAIT_S + DRAIN_BOUND_MARGIN_SECONDS
     if needed > bound:
         raise ValueError(
             f"PARSING_DRAIN_INFLIGHT_SECONDS={bound} is shorter than PARSING_DRAIN_ANSWER_SECONDS plus "
-            f"{CANCEL_CLEANUP_WAIT_S:g} s ({needed:g} s): a parse still running would be cut before it could be answered. "
+            f"{CANCEL_CLEANUP_WAIT_S:g} s plus a {DRAIN_BOUND_MARGIN_SECONDS:g} s margin ({needed:g} s): a parse still running "
+            "could be cut before it could be answered. "
             "Raise the bound or lower the answer window."
         )
     return bound

@@ -72,7 +72,7 @@ def times(*args: str) -> tuple[int, int, int, int]:
 
 # The service's own constants: the join of cut parses after the answer (UNWIND_JOIN_SECONDS), the wait for a cut parse
 # to unwind inside the answer (CANCEL_CLEANUP_WAIT_S, 5 s) and Docling's stop, which follows the service's exit.
-UNWIND_JOIN, CANCEL_CLEANUP, DOCLING_STOP = 20, 5, 10
+UNWIND_JOIN, CANCEL_CLEANUP, DOCLING_STOP = 20, 10, 10  # CANCEL_CLEANUP: the cancel wait (5) plus the bound margin (5)
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")

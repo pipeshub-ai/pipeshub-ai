@@ -16,6 +16,7 @@ entry of the same name replaces the chart's value and is the one that is checked
 {{- $grace := int .Values.parsing.terminationGracePeriodSeconds }}
 {{- $unwindJoin := 20 }}
 {{- $doclingStop := 10 }}
+{{- /* CANCEL_CLEANUP_WAIT_S (5) plus DRAIN_BOUND_MARGIN_SECONDS (5) of the service, kept inside the in-flight bound. */ -}}
 {{- $cancelCleanup := 10 }}
 {{- $extra := dict }}
 {{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}

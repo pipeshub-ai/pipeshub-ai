@@ -210,7 +210,7 @@ async def test_a_second_signal_of_the_other_kind_drops_the_pending_stop(
 
 
 class TestInflightBoundReachesUvicorn:
-    @pytest.mark.parametrize(("env", "expected"), [("100", 100), ("6.5", 6), ("", None), ("abc", None), ("inf", None)])
+    @pytest.mark.parametrize(("env", "expected"), [("100", 100), ("16.5", 16), ("", None), ("abc", None), ("inf", None)])
     def test_run_passes_the_bound(self, monkeypatch: pytest.MonkeyPatch, env: str, expected: int | None) -> None:
         from unittest.mock import patch
 
@@ -239,7 +239,7 @@ async def test_a_second_ctrl_c_during_the_delay_forces_the_quit(
 
 
 class TestInflightBoundMustLeaveRoomForTheAnswer:
-    @pytest.mark.parametrize(("bound", "answer"), [("30", "60"), ("64", "60"), ("1", "")])
+    @pytest.mark.parametrize(("bound", "answer"), [("30", "60"), ("64", "60"), ("65", "60"), ("69", "60"), ("1", "")])
     def test_a_bound_that_ends_before_the_answer_window_is_refused_at_start(
         self, monkeypatch: pytest.MonkeyPatch, bound: str, answer: str
     ) -> None:
@@ -256,7 +256,7 @@ class TestInflightBoundMustLeaveRoomForTheAnswer:
         monkeypatch.setenv("PARSING_DRAIN_ANSWER_SECONDS", "60")
         monkeypatch.setenv(INFLIGHT_ENV, "100")
         assert parsing_main._graceful_shutdown_seconds() == 100
-        monkeypatch.setenv(INFLIGHT_ENV, "65")
-        assert parsing_main._graceful_shutdown_seconds() == 65
+        monkeypatch.setenv(INFLIGHT_ENV, "70")  # answer 60 + cancel wait 5 + margin 5
+        assert parsing_main._graceful_shutdown_seconds() == 70
         monkeypatch.delenv(INFLIGHT_ENV)
         assert parsing_main._graceful_shutdown_seconds() is None
