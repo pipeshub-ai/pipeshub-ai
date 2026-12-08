@@ -55,6 +55,10 @@ DURATIONS = Path(__file__).resolve().parent / "unit_shard_durations.json"
 
 # How far the longest shard may sit above the average before the guard fails.
 MAX_OVER_MEAN = 1.35
+# The same bound for a run's own timings, which are read at an estimated runner speed: that estimate was 0.76 for a shard whose
+# files had not changed speed much (connectors-ms read 40.0 min for 30.6 measured, the plan said 33.6), so the run's check keeps
+# a margin over the plan's.
+MAX_OVER_MEAN_RUN = 1.6
 
 # A unit-test job is cancelled after JOB_LIMIT_MINUTES. The shards of five green runs (2026-12-08) took about half their
 # measured test minutes as wall clock (WALL_PER_MEASURED: connectors-c 55 measured, 27 wall; modules 43, 22), and a slow
@@ -71,11 +75,8 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/test_*.py",
         "tests/unit/api",
     ),
-    # The Microsoft connectors' suites, and the connector core.
-    "connectors-ms": (
-        "tests/unit/connectors/sources/microsoft",
-        "tests/unit/connectors/core",
-    ),
+    # The Microsoft connectors' suites.
+    "connectors-ms": ("tests/unit/connectors/sources/microsoft",),
     # web, localKB and the smaller connector directories, and the graph modules' suites.
     "connectors-b": (
         "tests/unit/connectors/sources",
@@ -89,9 +90,10 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors",
         "tests/unit/connectors/sources/google",
     ),
-    # The record consumer's replay and sweep suites, and the deployment checks.
+    # The record consumer's replay and sweep suites, the connector core and the deployment checks.
     "messaging": (
         "tests/unit/services/messaging",
+        "tests/unit/connectors/core",
         "tests/unit/deployment",
     ),
     # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
@@ -122,11 +124,14 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules/indexing",
         "tests/unit/utils",
     ),
-    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. The resource governor's and
-    # telemetry's suites keep services, the largest shard, under the bound.
+    # The resource governor's suites, with the closed-loop simulators of its record-concurrency controller (one file, which
+    # --dist loadfile gives to a single worker: about 3 minutes alone, more under coverage). In modules they ran at the end of
+    # a shard that already took 19 minutes, and it reached its job limit.
+    "governor": ("tests/unit/services/resource_governor",),
+    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. Telemetry's suites keep services,
+    # the largest shard, under the bound.
     "modules": (
         "tests/unit/modules",
-        "tests/unit/services/resource_governor",
         "tests/unit/telemetry",
     ),
     # The agent harness: its service tests and its engines.
@@ -323,18 +328,22 @@ def median_durations(runs: list[dict[str, float]]) -> dict[str, float]:
     return {f: round(statistics.median(run[f] for run in runs if f in run), 3) for f in files}
 
 
-def balance_problems(totals: dict[str, float]) -> list[str]:
+def balance_problems(totals: dict[str, float], *, planned: bool = True) -> list[str]:
+    """What is wrong with *totals*. ``planned`` is the committed plan (the default of ``balance``): its largest shard must also
+    stay under MAX_SHARD_MINUTES. A run's own timings are read at an estimated runner speed, a few minutes of noise on a shard
+    planned just under the cap, so for them only the shards' balance against each other is checked."""
     mean = sum(totals.values()) / len(totals)
-    limit = mean * MAX_OVER_MEAN
+    over_mean = MAX_OVER_MEAN if planned else MAX_OVER_MEAN_RUN
+    limit = mean * over_mean
     too_long = [
         f"{shard} has {minutes:.1f} min of tests, over {MAX_SHARD_MINUTES:.1f}, the most a shard may plan to stay under "
         f"{LIMIT_SHARE:.0%} of its {JOB_LIMIT_MINUTES:.0f} min job limit: split it in SHARDS (and in unit-test.yml's matrix)"
         for shard, minutes in totals.items()
-        if minutes > MAX_SHARD_MINUTES
+        if planned and minutes > MAX_SHARD_MINUTES
     ]
     return too_long + [
         f"{shard} has {minutes:.1f} min of tests, over {limit:.1f} "
-        f"({MAX_OVER_MEAN} x the {mean:.1f} min average): move paths out of it in SHARDS"
+        f"({over_mean} x the {mean:.1f} min average): move paths out of it in SHARDS"
         for shard, minutes in totals.items()
         if minutes > limit
     ]
@@ -409,7 +418,9 @@ def main(argv: list[str] | None = None) -> int:
         totals = {shard: minutes / speeds[shard] for shard, minutes in measured.items()}
         for shard, minutes in sorted(totals.items(), key=lambda item: -item[1]):
             print(f"{shard:18} {minutes:6.1f} min  ({measured[shard]:.1f} measured, runner {speeds[shard]:.2f}x)")
-        problems = unmeasured_problems(durations) + balance_problems(totals)
+        problems = unmeasured_problems(durations) + balance_problems(
+            totals, planned=ns.durations.resolve() == DURATIONS.resolve()
+        )
         print("\n".join(problems) or "balanced")
         return 1 if problems else 0
     return 0

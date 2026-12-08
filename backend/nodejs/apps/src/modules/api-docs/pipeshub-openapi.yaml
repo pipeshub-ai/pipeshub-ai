@@ -2173,9 +2173,8 @@ components:
       description: |
         An AI mode: `cloud`, or a Private mode (`cpu`, `gpu_small`, `gpu_large`) for models that run on this
         machine or a private network. Choosing a Private mode saves the mode and its settings, and moves model
-        defaults and roles to models marked local after a health check. Model calls are not yet restricted by
-        the mode: a default or role left on a model that is not local is still called. Later versions may add
-        modes.
+        defaults and roles to models marked local after a health check. In a Private mode every model call stays
+        on local models: a call to a model that is not local is refused. Later versions may add modes.
       enum: [cloud, cpu, gpu_small, gpu_large]
     AiModeOverrides:
       type: object
@@ -2440,7 +2439,7 @@ components:
               to: { type: string }
         blocked:
           type: array
-          description: Models that are not local. They stay configured; the mode does not yet stop calls to them.
+          description: Models that are not local. They stay configured, and calls to them are refused in the mode.
           items:
             type: object
             additionalProperties: false
@@ -2488,9 +2487,7 @@ components:
                   More values may be added.
         unresolved:
           type: array
-          description: |
-            Defaults and roles left on a model that is not local. The mode does not yet stop calls to them: they
-            still go to that model.
+          description: Defaults and roles left on a model that is not local; calls to them are refused in the mode.
           items:
             type: object
             additionalProperties: false
@@ -3344,8 +3341,8 @@ components:
       required: [name, ask, when]
       description: "The `schedule_create` tool's arguments: exactly `contracts/harness/ext/pipeshub/api/schedule-create-arguments.schema.json` (lengths in code points, as sent), which the worker validates by before it asks the person, and which a test holds this component to; vectors in `contracts/harness/vectors/schedule-create-arguments.json`"
       properties:
-        name: { type: string, minLength: 1, maxLength: 120, pattern: '\S' }
-        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '\S', description: What each run is asked }
+        name: { type: string, minLength: 1, maxLength: 120, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]' }
+        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', description: What each run is asked }
         when:
           anyOf:
             - type: object
@@ -84975,8 +84972,8 @@ paths:
         deployment's settings, and what each mode's card shows. `cloud` sends model calls wherever the
         configured models are. Choosing a Private mode (`cpu`, `gpu_small`, `gpu_large`) saves the mode and
         its settings (lighter defaults for slower hardware), and moves model defaults and roles to models
-        marked local after a health check. Model calls are not yet restricted by the mode: a default or role
-        left on a model that is not local is still called.
+        marked local after a health check. In a Private mode every model call stays on local models: a call to
+        a model that is not local is refused.
 
         A mode change applies to new requests within 30 seconds (5 seconds on a key-value store without
         change notifications).
@@ -85121,7 +85118,7 @@ paths:
         not on a local model to that type's first local model (by `modelKey`), and each role the same way
         by its model type. The embedding model is never moved. A type with no local model, and a
         non-local default or role of `slm`, `ocr`, `reasoning` or `multiModal`, is listed in `unresolved`:
-        it stays where it is, and the mode does not yet stop calls to it. Every model that is not local is
+        it stays where it is, and calls to it are refused in that mode. Every model that is not local is
         listed in `blocked`.
         Choosing `cloud` re-points nothing.
 

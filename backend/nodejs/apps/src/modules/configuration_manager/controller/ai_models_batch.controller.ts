@@ -302,6 +302,7 @@ export function batchAddAIModels(
             isReasoning: model.isReasoning,
             isDefault,
             contextLength: model.contextLength,
+            ...(locality === 'local' ? { locality } : {}),
             ...(modelType === 'embedding'
               ? { becomesActive: model.model === embeddingActiveId }
               : {}),
@@ -468,6 +469,9 @@ export function rotateConnectionCredentials(
           isDefault: Boolean(sample.entry.isDefault),
           contextLength: sample.entry.contextLength,
           becomesActive: false,
+          ...(sample.entry.locality === 'local'
+            ? { locality: 'local' as const }
+            : {}),
         },
       );
       // The AI service refused before checking (its sign-in 503): relayed as that 503, not as a bad key.

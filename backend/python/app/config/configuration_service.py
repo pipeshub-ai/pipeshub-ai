@@ -425,6 +425,11 @@ class ConfigurationService:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
 
+    def cached_at(self, key: str) -> float | None:
+        """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
+        with self._cache_lock:
+            return self._cached_at.get(key) if key in self.cache else None
+
     def change_feed_seen_at(self) -> float | None:
         """When the change subscription last delivered a notification, heartbeats included (monotonic seconds);
         ``None`` when it never has: no subscription, a store that notifies no one (etcd publishes nothing of its own,
@@ -674,9 +679,9 @@ class ConfigurationService:
         except Exception as e:
             self.logger.warning("Error closing ConfigurationService: %s", str(e))
 
-    async def get_redis_config(self) -> RedisConfig:
-        """Get typed Redis connection configuration."""
-        raw = await self.get_config(config_node_constants.REDIS.value) or {}
+    async def get_redis_config(self, *, raise_on_error: bool = False) -> RedisConfig:
+        """Get typed Redis connection configuration. A failed read falls back to the environment unless ``raise_on_error``."""
+        raw = await self.get_config(config_node_constants.REDIS.value, raise_on_error=raise_on_error) or {}
         # A stored value of null (an install with no Redis writes its Redis entry from unset variables) reads as absent
         return RedisConfig(
             host=raw.get("host") or os.getenv(RedisEnv.HOST, RedisDefaults.HOST),

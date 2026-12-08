@@ -180,13 +180,13 @@ describe('license check: features, install and the permission sync answer', () =
     else process.env[PUBLIC_URL_ENV] = previousAddress;
   });
 
-  // A running clock that stands still unless a test moves it: tests reuse the same instants, and the real one would
-  // add the milliseconds a test takes to licence time.
+  // Outside 'the clock mark', time passes as each check's wall clock says (the real running clock would add the
+  // milliseconds a test takes to licence time); 'the clock mark' moves its own running clock.
   let restoreRunningClock: () => void;
 
   beforeEach(() => {
     store = new MemoryStore();
-    restoreRunningClock = useRunningClockForTesting(() => 0);
+    restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
   });
 
   afterEach(() => restoreRunningClock());
@@ -625,10 +625,16 @@ describe('license check: features, install and the permission sync answer', () =
       restoreRunning = useRunningClockForTesting(() => running);
     });
 
+    // The key is installed at NOW with the running clock at 0: this process has really run from then until `when`.
+    const runUntil = (when: Date) => {
+      running = when.getTime() - NOW.getTime();
+    };
+
     afterEach(() => restoreRunning());
 
     it('keeps a key that ended an hour ago ended when the clock is set back a month', async () => {
       await installLicense(store, signed(payload()), NOW);
+      runUntil(at(GRACE_END, HOUR_MS));
       expect(await publishAt(at(GRACE_END, HOUR_MS))).to.deep.include({
         allowed: false,
       });
@@ -669,6 +675,7 @@ describe('license check: features, install and the permission sync answer', () =
       // The mark ends up { at: T, clock: T - 48 h }: a check, then the clock set back two days before the next.
       const T = at(END, -DAY_MS);
       await installLicense(store, signed(payload()), NOW);
+      runUntil(T);
       await publishAt(T);
       await publishAt(at(T, -48 * HOUR_MS));
       // The wall clock moves 46 h forward again, and one second really passed: the key still has a day to run.
@@ -679,6 +686,7 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('never moves licence time back within a process, though the clock read ahead first', async () => {
       await installLicense(store, signed(payload()), NOW);
+      runUntil(at(END, -30 * 60 * 1000));
       await publishAt(at(END, -30 * 60 * 1000));
       expect((await licenseStatus(store, at(END, 30 * 60 * 1000))).status).to.equal(
         'grace',
@@ -692,6 +700,7 @@ describe('license check: features, install and the permission sync answer', () =
     it("keeps an ended key ended when another replica saves a mark from a clock set back within tolerance", async () => {
       await installLicense(store, signed(payload()), NOW);
       // This process saves a mark half an hour before grace ends, then measures two hours more: past grace.
+      runUntil(at(GRACE_END, -30 * 60 * 1000));
       await publishAt(at(GRACE_END, -30 * 60 * 1000));
       running += 2 * HOUR_MS;
       const setBack = at(GRACE_END, -10 * 60 * 1000);
@@ -718,6 +727,7 @@ describe('license check: features, install and the permission sync answer', () =
         },
       };
       const T = at(NOW, DAY_MS);
+      runUntil(T);
       await publishPermissionSync(slow, () => T);
       running += 60 * 1000;
       // The clock set back past the tolerance: only measured time counts, and all three minutes of it.
@@ -728,7 +738,8 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('follows the clock again once the mark is removed, after a clock read far ahead', async () => {
       await installLicense(store, signed(payload()), NOW);
-      // A clock read a year ahead is saved as the mark; the key looks ended.
+      // A process started while the clock read a year ahead saves that as the mark; the key looks ended.
+      restart();
       await publishAt(at(NOW, 365 * DAY_MS));
       expect((await licenseStatus(store, NOW)).status).to.equal('expired');
       // The operator removes the mark; the next check at the real clock saves a mark from it.
@@ -736,6 +747,96 @@ describe('license check: features, install and the permission sync answer', () =
       await publishAt(NOW);
       expect((await licenseStatus(store, NOW)).status).to.equal('active');
       expect(await publishAt(NOW)).to.deep.include({ allowed: true });
+    });
+
+    for (const [how, aheadMs] of [
+      ['45 days', 45 * DAY_MS],
+      ['five years', 5 * 365 * DAY_MS],
+    ] as const) {
+      it(`keeps a key running when the clock reads ${how} ahead for one check while running`, async () => {
+        await installLicense(store, signed(payload()), NOW);
+        const T = at(NOW, DAY_MS);
+        runUntil(T);
+        expect(await publishAt(T)).to.deep.include({ allowed: true });
+        running += 5 * 60 * 1000;
+        expect(await publishAt(at(T, aheadMs))).to.deep.include({
+          allowed: true,
+        });
+        // The clock is put right five minutes later: licence time moved on by what was measured, plus the tolerance.
+        running += 5 * 60 * 1000;
+        const fixed = at(T, 10 * 60 * 1000);
+        expect((await licenseStatus(store, fixed)).status).to.equal('active');
+        expect(await publishAt(fixed)).to.deep.include({ allowed: true });
+        expect((await licenseNow(store, fixed)).toISOString()).to.equal(
+          at(T, 10 * 60 * 1000 + HOUR_MS).toISOString(),
+        );
+      });
+    }
+
+    it('does not add the tolerance again at every check while the clock stays ahead', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      // A day of checks every five minutes with the clock 45 days ahead: one hour of slack in all, not one per check.
+      for (let check = 1; check <= 288; check += 1) {
+        running += 5 * 60 * 1000;
+        await publishAt(at(T, 45 * DAY_MS + check * 5 * 60 * 1000));
+      }
+      expect((await licenseNow(store, at(T, DAY_MS))).toISOString()).to.equal(
+        at(T, DAY_MS + HOUR_MS).toISOString(),
+      );
+      expect((await licenseStatus(store, at(T, DAY_MS))).status).to.equal(
+        'active',
+      );
+    });
+
+    it('follows a clock moved forward within the tolerance', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      running += 60 * 1000;
+      const corrected = at(T, 40 * 60 * 1000);
+      expect((await licenseNow(store, corrected)).toISOString()).to.equal(
+        corrected.toISOString(),
+      );
+    });
+
+    it("follows a later mark another replica saved, beyond this process's cap", async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      // Another replica, never suspended, has seen two days more than this one measured.
+      const theirs = at(T, 2 * DAY_MS).toISOString();
+      await store.write(CLOCK_KEY, { at: theirs, clock: theirs });
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS))).toISOString(),
+      ).to.equal(theirs);
+      // This process saves a mark from there and measures on from it, with no tolerance added on top.
+      await publishAt(at(T, 2 * DAY_MS));
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS + 60 * 1000))).toISOString(),
+      ).to.equal(at(T, 2 * DAY_MS + 60 * 1000).toISOString());
+      running += 60 * 1000;
+      expect(
+        (await licenseNow(store, at(T, 2 * DAY_MS + 3 * HOUR_MS))).toISOString(),
+      ).to.equal(at(T, 2 * DAY_MS + 2 * 60 * 1000).toISOString());
+    });
+
+    it('lags by the time a suspended VM stood still, as its running clock stops', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const T = at(NOW, DAY_MS);
+      runUntil(T);
+      await publishAt(T);
+      // Suspended for two days: the wall clock moved on, the running clock did not.
+      const resumed = at(T, 2 * DAY_MS);
+      expect((await licenseNow(store, resumed)).toISOString()).to.equal(
+        at(T, HOUR_MS).toISOString(),
+      );
     });
 
     it('keeps a later mark another replica saved between this check reading it and writing', async () => {
@@ -806,6 +907,7 @@ describe('license check: features, install and the permission sync answer', () =
         [PERMISSION_SYNC_LICENCE_KEY]: theirs,
       });
       // This pass decides "not allowed"; the other replica, holding a renewal this one has not read, wrote "allowed".
+      runUntil(at(GRACE_END, HOUR_MS));
       await publishPermissionSync(racing, () => at(GRACE_END, HOUR_MS));
       expect(raced.done).to.equal(true);
       expect(store.answer()).to.deep.equal(theirs);
@@ -813,6 +915,7 @@ describe('license check: features, install and the permission sync answer', () =
 
     it('does not let a restart with the clock set back bring an ended key back', async () => {
       await installLicense(store, signed(payload()), NOW);
+      runUntil(at(GRACE_END, HOUR_MS));
       await publishAt(at(GRACE_END, HOUR_MS));
       // Nothing survives a restart but the store; the running clock starts again.
       restart();

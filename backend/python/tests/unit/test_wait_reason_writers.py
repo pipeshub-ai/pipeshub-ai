@@ -37,6 +37,7 @@ _QUERY_VERB = re.compile(r"UPDATE|SET|MERGE|WITH|INSERT")
 # (file under app/, form, the value written) -> how many such writers the file has. At most; a file may lose one without a change
 # here. A value that changes at an existing writer is a new entry, so it has to be looked at.
 WRITERS: dict[tuple[str, str, str], int] = {
+    ('ai_mode/funnel.py', 'attribute', 'reason'): 1,  # ModelNotLocalError's refusal, worded by the settings check; never a record's
     ('api/middlewares/auth.py', 'attribute', 'reason'): 1,
     ('api/routes/agent.py', 'dict', "(MCPFailureReason.UNAUTHORIZED if entry['problem'] == 'not_connected' else MCPFailureReason.ERROR).value"): 1,
     ('api/routes/agent.py', 'dict', "failure.get('reason')"): 1,
@@ -348,6 +349,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'propagated_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'reason'): 5,

@@ -86,4 +86,6 @@ def get_decision_model(provider: str, config: dict, model_name: str | None = Non
     builder = _DECISION_BUILDERS.get(provider)
     if builder is None:
         raise ValueError(f"Unsupported decision model provider: {provider}")
-    return builder(configuration, model_name)
+    model = builder(configuration, model_name)
+    model.ai_mode_entry = ("decision", provider, config)
+    return model

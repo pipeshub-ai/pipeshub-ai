@@ -29,7 +29,10 @@ function preview(hash: string, to = 'k-local'): AiModePreview {
       defaults: [{ modelType: 'llm', from: 'k-cloud', to }],
       blocked: [{ modelType: 'llm', modelKey: 'k-cloud', name: 'Hosted model', reason: 'not local' }],
       policy: [{ key: 'webSearchDefault', from: true, to: false, liveness: 'live' }],
-      unresolved: [{ modelType: 'ocr', role: null, modelKey: 'k-cloud' }],
+      unresolved: [
+        { modelType: 'ocr', role: null, modelKey: 'k-cloud' },
+        { modelType: 'llm', role: 'summary', modelKey: 'k-cloud' },
+      ],
     },
   };
 }
@@ -83,8 +86,13 @@ describe('ModeDiffDialog', () => {
     expect(screen.getByText(M.dialog.blocked)).toBeTruthy();
     expect(screen.getByText(`${M.settings.webSearchDefault}: On → Off`)).toBeTruthy();
     expect(screen.getByText(M.liveness.live)).toBeTruthy();
-    expect(screen.getByText(M.dialog.unresolved)).toBeTruthy();
-    expect(screen.getByText('ocr: Hosted model')).toBeTruthy();
+    // A role falls back to the default chat model; a default with no local replacement is refused, said apart.
+    const roles = screen.getByText(M.dialog.unresolved).closest('div');
+    const defaults = screen.getByText(M.dialog.unresolvedDefaults).closest('div');
+    expect(roles?.textContent).toContain('summary: Hosted model');
+    expect(roles?.textContent).not.toContain('ocr: Hosted model');
+    expect(defaults?.textContent).toContain('ocr: Hosted model');
+    expect(defaults?.textContent).not.toContain('summary: Hosted model');
     expect(screen.queryByTestId('ai-mode-raw-id')).toBeNull();
     expect(screen.getAllByText(M.propagation).length).toBeGreaterThan(0);
   });
