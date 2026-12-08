@@ -7138,6 +7138,7 @@
     "identityLoadError": "Servisní účty se nepodařilo načíst.",
     "identityRetry": "Zkusit znovu",
     "identityNone": "Zatím žádné servisní účty. Vytvořte jeden v Pracovní prostor → Servisní účty.",
+    "identityAdminOnly": "Identitu, pod kterou tento agent vyhledává, může změnit pouze správce. Požádejte o to některého z nich.",
     "nameRequired": "Pro pokračování zadejte název.",
     "saveAsServiceAgentFirst": "Nejprve uložte agenta jako servisního agenta a poté nastavte přihlašovací údaje sad nástrojů.",
     "hidePalette": "Skrýt paletu",

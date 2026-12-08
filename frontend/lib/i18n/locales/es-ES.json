@@ -6944,6 +6944,7 @@
     "identityLoadError": "No se pudieron cargar las cuentas de servicio.",
     "identityRetry": "Reintentar",
     "identityNone": "Aún no hay cuentas de servicio. Crea una en Espacio de trabajo → Cuentas de servicio.",
+    "identityAdminOnly": "Solo un administrador puede cambiar la identidad con la que busca este agente. Pídeselo a uno.",
     "nameRequired": "El nombre es obligatorio",
     "saveAsServiceAgentFirst": "Guarde el agente como agente de servicio primero, luego configure las credenciales del conjunto de herramientas.",
     "hidePalette": "Ocultar paleta",
