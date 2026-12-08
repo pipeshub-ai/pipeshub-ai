@@ -3069,6 +3069,17 @@ describe('enterprise_search/validators/es_validators', () => {
       }
     })
 
+    it('leaves sharing and the service-account flag out of a description-only update', () => {
+      const result = updateAgentSchema.safeParse({
+        params: { agentKey: 'my-agent' },
+        body: { description: 'New description' },
+      })
+      expect(result.success).to.be.true
+      if (result.success) {
+        expect(result.data.body).to.not.have.any.keys('shareWithOrg', 'isServiceAccount')
+      }
+    })
+
     it('should accept models with valid reasoning model', () => {
       const result = updateAgentSchema.safeParse({
         params: { agentKey: 'my-agent' },

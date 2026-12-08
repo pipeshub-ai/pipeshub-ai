@@ -20687,12 +20687,10 @@ components:
             maxLength: 100
         shareWithOrg:
           type: boolean
-          default: false
-          description: Share agent with the organization
+          description: Share agent with the organization. Left unchanged when omitted.
         isServiceAccount:
           type: boolean
-          default: false
-          description: Mark agent as a service account
+          description: Mark agent as a service account. Left unchanged when omitted.
         serviceAccountUserId:
           type: string
           nullable: true
