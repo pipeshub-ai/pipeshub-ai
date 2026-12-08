@@ -8,7 +8,11 @@ import {
   upgradeGraceNotice,
   type UpgradeGraceNotice,
 } from './license-notice';
-import { licenseStatus, type LicenseStore } from './license.service';
+import {
+  licenseNow,
+  licenseStatus,
+  type LicenseStore,
+} from './license.service';
 
 /** Days before the upgrade grace ends at which the install's admins are mailed, once each. */
 export const GRACE_REMINDER_DAYS = [14, 7, 3, 1] as const;
@@ -110,8 +114,9 @@ const toldNoMail = new Set<string>();
  */
 export async function sendGraceReminder(
   deps: GraceReminderDeps,
-  now: Date = new Date(),
+  clock: Date = new Date(),
 ): Promise<number | null> {
+  const now = await licenseNow(deps.store, clock);
   const view = await licenseStatus(deps.store, now);
   const grace = upgradeGraceNotice(view, now);
   if (grace === null || keyTakesOver(view, grace)) return null;

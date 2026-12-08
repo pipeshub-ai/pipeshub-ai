@@ -65,6 +65,8 @@ import { SSO_FEATURE } from './license-policy';
 import {
   featureLicensed,
   installLicense,
+  licenseNow,
+  updateLicenseKey,
   licenseStatus,
   publishPermissionSync,
   type LicenseStatusView,
@@ -80,18 +82,28 @@ export const LICENSE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 /** Values are encrypted like every other `/services` key, so the Python store can read them. */
 export function encryptedLicenseStore(
-  kv: Pick<KeyValueStoreService, 'get' | 'set'>,
+  kv: Pick<KeyValueStoreService, 'get' | 'set' | 'compareAndSet'>,
   encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
-): LicenseStore {
+): Required<LicenseStore> {
+  const decoded = (stored: string | null): unknown =>
+    stored === null || stored === ''
+      ? null
+      : (JSON.parse(encryption.decrypt(stored)) as unknown);
+  const encoded = (value: unknown): string =>
+    encryption.encrypt(JSON.stringify(value));
   return {
-    async read(key) {
-      const stored = await kv.get<string>(key);
-      return stored === null || stored === ''
-        ? null
-        : (JSON.parse(encryption.decrypt(stored)) as unknown);
+    read: async (key) => decoded(await kv.get<string>(key)),
+    write: (key, value) => kv.set(key, encoded(value)),
+    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+    async update(key, next) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const stored = await kv.get<string>(key);
+        const value = next(decoded(stored));
+        if (value === undefined) return;
+        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+      }
+      throw new Error(`${key} kept changing while it was being updated`);
     },
-    write: (key, value) =>
-      kv.set(key, encryption.encrypt(JSON.stringify(value))),
   };
 }
 
@@ -111,9 +123,10 @@ export const setLicenseStore = (replacement: LicenseStore | null): void => {
   store = replacement;
 };
 /** Opens the configured store on first use, so a store that cannot open fails one check, not start-up. */
-const defaultStore: LicenseStore = {
+export const defaultStore: LicenseStore = {
   read: (key) => configuredStore().read(key),
   write: (key, value) => configuredStore().write(key, value),
+  update: (key, next) => updateLicenseKey(configuredStore(), key, next),
 };
 
 const logger = Logger.getInstance({ service: 'License' });
@@ -369,13 +382,13 @@ export function createLicenseRouter(
     requireScopes(OAuthScopeNames.ORG_ADMIN),
     userAdminCheck,
   ];
-  // No sign-in: the procurement site asks the install, server to server, whether its upgrade grace runs.
+  // No sign-in: anyone who can reach the install may ask whether its upgrade grace runs, and until when.
   // Only the end of the grace (null when licensed, not started or ended); nothing about the licence or the org.
   router.get(
     '/grace',
     async (_req: Request, res: Response, next: NextFunction) => {
       try {
-        const now = new Date();
+        const now = await licenseNow(licenseStore);
         res.json({
           graceEndsAt: upgradeGraceEndsAt(
             await licenseStatus(licenseStore, now),
@@ -467,7 +480,7 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
   try {
     const answer = await publishPermissionSync(licenseStore);
     if (!warnedAtStart) {
-      const now = new Date();
+      const now = await licenseNow(licenseStore);
       for (const { message, fields } of startupWarnings(
         await licenseStatus(licenseStore, now),
         now,

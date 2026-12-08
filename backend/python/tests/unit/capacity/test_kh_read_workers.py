@@ -48,3 +48,14 @@ def test_the_budget_overrides_size_the_container() -> None:
     assert kh_read_workers(env, _facts(16, 64)) == 0
     env = {"DATA_STORE": "postgres", "PIPESHUB_MEMORY_BUDGET": "8Gi"}
     assert kh_read_workers(env, _facts(16, 64)) == 0
+
+
+@pytest.mark.parametrize(("raw", "want"), [("3", "3"), ("0", "0"), ("abc", "0")])
+def test_the_cli_prints_the_count_process_monitor_starts(
+    raw: str, want: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app.capacity.__main__ import main
+
+    monkeypatch.setenv("KH_READ_WORKERS", raw)
+    assert main(["kh-read-workers"]) == 0
+    assert capsys.readouterr().out == f"{want}\n"
