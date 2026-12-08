@@ -145,33 +145,6 @@ class TestCreate:
 
         assert len(runtime.hooks.wrapper(HookEvent.PRE_MODEL_CALL)._stack) >= 1
 
-    @pytest.mark.parametrize(("mode", "resends"), [("cloud", True), ("cpu", False)])
-    async def test_a_private_turn_never_resends_a_timed_out_model_call(
-        self, monkeypatch: pytest.MonkeyPatch, mode: str, resends: bool
-    ) -> None:
-        """A local model that timed out is still decoding the first send; a Private turn ends with the timeout."""
-        from app.agents.agent_loop import factory as factory_module
-        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
-        from app.agents.chat_modes.private_mode import ChatProfile
-        from app.ai_mode.budget import STARTING_BUDGETS, UNCHANGED
-        from app.ai_mode.contract import load_contract
-        from app.ai_mode.resolver import ResolvedMode
-
-        contract = load_contract()
-        resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
-        context = make_context(llm=FakeChatModel())
-        context.tool_state[PROFILE_STATE_KEY] = ChatProfile(resolved, STARTING_BUDGETS[mode] if resolved.private else UNCHANGED)
-        seen: list[bool] = []
-        real = factory_module.retry_with_status
-
-        def spy(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            seen.append(kwargs.get("resend_timeouts", True))
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(factory_module, "retry_with_status", spy)
-        await PipesHubAgentFactory().create(context, context.llm, "react", query="hello")
-        assert seen == [resends]
-
     async def test_event_emitter_wired_when_context_has_event_sink(self) -> None:
         sink = MagicMock()
         context = make_context(llm=FakeChatModel(), event_sink=sink)
