@@ -176,5 +176,6 @@ async def scan_spool(path: str, reader: str, *, timeout: float = SCAN_TIMEOUT_SE
         result = ScanResult(None, "error")
     if result.reason not in (None, "unsupported") and result.reason not in _reported:
         _reported.add(result.reason)
-        _logger.warning("shape_scan.unavailable", extra={"reason": result.reason, "reader": reader})
+        # ``cause``, not ``reason``: a ``reason`` key is what the wait-reason inventory reads as a record's reason.
+        _logger.warning("shape_scan.unavailable", extra={"cause": result.reason, "reader": reader})
     return result

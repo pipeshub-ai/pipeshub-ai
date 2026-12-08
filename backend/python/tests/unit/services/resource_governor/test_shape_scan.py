@@ -103,6 +103,7 @@ async def test_the_async_scan_runs_in_a_thread_and_never_raises(
         assert await settle(scan_spool(path, "csv")) == ScanResult(None, "error")
     said = [r for r in caplog.records if r.getMessage() == "shape_scan.unavailable"]
     assert len(said) == 1, "a reason is reported once per process"
+    assert getattr(said[0], "cause", None) == "error"
     assert_not_logged(said, str(path), "disk")
 
 
