@@ -24,6 +24,7 @@ import weakref
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.sync.run_context import get_run_sync_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -88,8 +89,17 @@ def _legacy_reused(value: dict) -> dict[str, str]:
     return reused if isinstance(reused, dict) else dict.fromkeys(reused, "")   # no holder kept: fails closed
 
 
-def _lower(values: dict | None) -> dict[str, str]:
+def _lower(values: dict | None) -> dict:
     return {e.lower(): sid for e, sid in (values or {}).items()}
+
+
+def _holder_set(value: str | list[str]) -> set[str]:
+    return set(value) if isinstance(value, list) else {value}
+
+
+def _holder_value(accounts: set[str]) -> str | list[str]:
+    """What ``reused`` keeps for an address: its one account, or the sorted list of the live accounts listed with it."""
+    return next(iter(accounts)) if len(accounts) == 1 else sorted(accounts)
 
 
 _SAVE_ATTEMPTS = 5
@@ -182,9 +192,11 @@ def _account_id(source_user_id: str | None) -> str | None:
 
 class SourceAccounts:
     """Per address, in ``BUCKETS`` config values by address hash: ``linked``, the source id this connector last linked
-    the address to (it stays after the account is withdrawn); ``reused``, for an address another account held before,
-    the source id that holds it now; and ``deleted``, a deleted account the source still lists with the address,
-    kept until a listing shows that address. A run reads and writes only the buckets of the addresses it lists.
+    the address to (it stays after the account is withdrawn); ``shared``, for an address the source lists several live
+    accounts with, those accounts; ``reused``, for an address another account held before, the source id that holds it
+    now (the sorted ids, where several live accounts hold it); and ``deleted``, a deleted account the source still lists
+    with the address, kept until a listing shows that address. A run reads and writes only the buckets of the addresses
+    it lists.
 
     The value at the base key (the marker) says whether the stored links were noted once (``seeded``), whether the
     source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none) and a
@@ -210,7 +222,11 @@ class SourceAccounts:
         self._read: set[int] = set()          # buckets loaded since the marker last changed
         self._epoch = 0                       # bumped when the marker changes: a load begun before marks nothing read
         self._linked: dict[int, dict[str, str]] = {}
-        self._reused: dict[int, dict[str, str]] = {}
+        self._reused: dict[int, dict[str, str | list[str]]] = {}
+        self._shared: dict[int, dict[str, list[str]]] = {}   # the live accounts last listed together with an address
+        # The accounts listed with each address in the sync run under way (``get_run_sync_id``), so a listing paged
+        # over several calls is judged as one: an address whose accounts fall on different pages is no change of hands.
+        self._run: tuple[str | None, dict[str, set[str]]] = (None, {})
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -255,6 +271,7 @@ class SourceAccounts:
             stored = _mapping(raw or {}, self.connector_id)
             self._stored[bucket] = raw     # exactly as read: a stored {} is present, and a compare-and-set expecting None (absent) never matches it
             self._linked[bucket], self._reused[bucket] = _lower(stored.get("linked")), _lower(stored.get("reused"))
+            self._shared[bucket] = _lower(stored.get("shared"))
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -313,6 +330,8 @@ class SourceAccounts:
             value = {"linked": dict(self._linked.get(bucket, {})), "reused": dict(self._reused.get(bucket, {}))}
             if deleted.get(bucket):
                 value["deleted"] = dict(deleted[bucket])
+            if self._shared.get(bucket):
+                value["shared"] = dict(self._shared[bucket])
             if not await self.config_service.compare_and_set_config(
                 source_accounts_key(self.connector_id, bucket), self._stored.get(bucket), value,
             ):
@@ -388,6 +407,19 @@ class SourceAccounts:
                     await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, seeded=False)
                 return
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
+
+    def _seen_this_run(self, listed: list[tuple[str, str]]) -> dict[str, set[str]]:
+        """The accounts listed with each address so far in this sync run, these included. Outside a run, these only."""
+        run = get_run_sync_id()
+        if run is None:
+            seen: dict[str, set[str]] = {}
+        else:
+            if self._run[0] != run:
+                self._run = (run, {})    # the previous run's accounts go: one run's listing is held at a time
+            seen = self._run[1]
+        for account, email in listed:
+            seen.setdefault(email, set()).add(account)
+        return seen
 
     @property
     def lock(self) -> asyncio.Lock:
@@ -471,42 +503,55 @@ class SourceAccounts:
                 note(self._reused, email, sid)
         for email, sid in new_deleted.items():
             note(deleted, email, sid)
-        accounts_by_address: dict[str, set[str]] = {}
-        for account, email in listed:
-            accounts_by_address.setdefault(email, set()).add(account)
-        for email, accounts in accounts_by_address.items():
+        stored_links: dict[str, set[str]] = {}   # addresses that differ only in case are one address here
+        for link in links:
+            if getattr(link, "email", None) and (sid := _account_id(link.source_user_id)):
+                stored_links.setdefault(link.email.lower(), set()).add(sid)
+        seen = self._seen_this_run(listed)
+        for email in dict.fromkeys(email for _, email in listed):
             bucket = _bucket(email)
             linked, reused = self._linked.setdefault(bucket, {}), self._reused.setdefault(bucket, {})
+            shared = self._shared.setdefault(bucket, {})
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
             if old is not None:
                 changed.add(bucket)
-            if len(accounts) > 1:
-                # Several live accounts listed with one address (Jira Data Center and Salesforce allow it): none of them
-                # replaced another, so nothing is removed, even when the address's earlier account is gone: its grants by
-                # address cannot be told from the live accounts'. The address stays noted with the same one every run.
-                # shortcut: only accounts listed in one call are seen together; a listing paged across calls can still
-                # split them and read the later page as a change of hands. Keep the run's accounts if that shows up.
-                account = linked.get(email) if linked.get(email) in accounts else min(accounts)
+            live = seen[email]
+            # The accounts that held the address: the ones this connector last listed with it (several where the source
+            # lists several live accounts with one address, as Jira Data Center and Salesforce allow). While one of them is
+            # still listed in this run, the address has not changed hands, whatever else is listed with it.
+            holders = set(shared.get(email) or ()) or ({linked[email]} if email in linked else set())
+            # Also compared: the accounts its stored links name (another writer may have rewritten one already) and a
+            # deleted account the source still lists with it. A listed id linked to some other address says nothing here.
+            others = stored_links.get(email, set()) | ({old} if old is not None and email not in reused else set())
+            # Nothing remembered: shortcut: a change of hands made before this state existed, with the link already
+            # naming the new account, is caught only where ``deleted_users`` lists the old account.
+            moved = bool(holders and not holders & live) or bool(others - live - holders)
+            if moved and not fenced:
+                raise _NeedsFence
+            if moved:
+                removed = await self.processor.remove_user_access_to_connector(self.connector_id, email)
+                reused[email] = _holder_value(live)
+                changed.add(bucket)
+                self.logger.info(
+                    "An address of connector %s belongs to a new account now; removed %d grant(s) of the previous one",
+                    self.connector_id, removed,
+                )
+                holders = set(live)
             else:
-                (account,) = accounts
-                # The address is compared with the accounts it was linked to: the one this connector remembers, the one
-                # its stored link names (another writer may have rewritten it already), and a deleted account the source
-                # still lists with it. The listed id being linked to some other address says nothing about this one.
-                before = {linked.get(email), by_address.get(email), None if email in reused else old}
-                if before - {None, account} and not fenced:
-                    raise _NeedsFence
-                if before - {None, account}:
-                    removed = await self.processor.remove_user_access_to_connector(self.connector_id, email)
-                    reused[email] = account
+                holders |= live
+                if email in reused and (merged := _holder_value(_holder_set(reused[email]) | live)) != reused[email]:
+                    reused[email] = merged       # every live account with a re-used address may be named by its grants
                     changed.add(bucket)
-                    self.logger.info(
-                        "An address of connector %s belongs to a new account now; removed %d grant(s) of the previous one",
-                        self.connector_id, removed,
-                    )
-                # else, nothing remembered: shortcut: a change of hands made before this state existed, with the link
-                # already naming the new account, is caught only where ``deleted_users`` lists the old account.
+            account = linked.get(email) if linked.get(email) in holders else min(live)
             if linked.get(email) != account:
                 linked[email] = account
+                changed.add(bucket)
+            together = sorted(holders) if len(holders) > 1 else None
+            if shared.get(email) != together:
+                if together:
+                    shared[email] = together
+                else:
+                    shared.pop(email, None)
                 changed.add(bucket)
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
@@ -545,7 +590,7 @@ class SourceAccounts:
         """For a loaded state: whether a grant naming ``email`` and ``source_id`` reaches the account holding the
         address. Only a re-used address is checked; there the grant must name the current account by id."""
         holder = self._holder(email.lower())
-        return holder is None or (source_id is not None and source_id == holder)
+        return holder is None or (source_id is not None and source_id in _holder_set(holder))
 
     def admits(self, email: str, source_id: str | None) -> bool:
         """For a loaded state: ``holds``, and an address with unreconciled deleted-account evidence takes only a grant
@@ -562,7 +607,7 @@ class SourceAccounts:
         # The linked account may be the deleted one itself (not listed again yet): refused until a listing shows it.
         return source_id is not None and source_id == linked and source_id != deleted[email]
 
-    def _holder(self, email: str) -> str | None:
+    def _holder(self, email: str) -> str | list[str] | None:
         part = self._reused.get(_bucket(email), {})
         return part[email] if email in part else self._legacy.get(email)
 

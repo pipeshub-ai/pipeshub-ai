@@ -318,25 +318,10 @@ async def two_live_accounts_of_one_address_keep_their_grants(processor: Any, pro
     """dup and dup-twin are two PipesHub users whose addresses differ only in case, and the source lists two live accounts with that
     address. Listed together, run after run, they are no change of hands: nothing is removed, and every grant stays exactly where it
     was. A new account listed alone with the address afterwards is one, and takes the address's grants away."""
-    from unittest.mock import AsyncMock
-
-    remove = processor.remove_user_access_to_connector
-    removed: list[str] = []
-
-    async def spy(connector: str, email: str) -> int:
-        removed.append(email.lower())
-        return await remove(connector, email)
-
-    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    removed = _spy_removals(processor)
     pair = [account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})]
     await processor.on_new_app_users(pair)
-    records: dict[str, FileRecord] = {}
-    for name in ("by-address", "by-id"):
-        records[name] = FileRecord(
-            id=str(uuid.uuid4()), org_id=org_id, record_name=name, record_type=RecordType.FILE, external_record_id=f"{name}-{uuid.uuid4().hex[:8]}",
-            version=0, origin=OriginTypes.CONNECTOR.value, connector_name=APP, connector_id=connector_id, is_file=True, extension="pdf",
-            mime_type="application/pdf", inherit_permissions=False, rewrite_permissions=True,
-        )
+    records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id")}
     await processor.on_new_records([
         (records["by-address"], [grant(emails["dup"], None)]),
         (records["by-id"], [grant(emails["dup"].upper(), "s-d2")]),
@@ -356,3 +341,98 @@ async def two_live_accounts_of_one_address_keep_their_grants(processor: Any, pro
     await processor.on_new_app_users([account(connector_id, emails, "s-d3", "dup")])
     assert removed == [emails["dup"].lower()], "a new account listed alone with the address takes it over"
     assert (await readers(records, people, allowed))["by-address"] == set(), "the earlier accounts' address grant is gone"
+
+
+def _spy_removals(processor: Any) -> list[str]:  # noqa: ANN401
+    """The addresses ``remove_user_access_to_connector`` is called for, in order; the call still runs."""
+    from unittest.mock import AsyncMock
+
+    remove, removed = processor.remove_user_access_to_connector, []
+
+    async def spy(connector: str, email: str) -> int:
+        removed.append(email.lower())
+        return await remove(connector, email)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    return removed
+
+
+def _record(connector_id: str, org_id: str, name: str) -> FileRecord:
+    return FileRecord(
+        id=str(uuid.uuid4()), org_id=org_id, record_name=name, record_type=RecordType.FILE, external_record_id=f"{name}-{uuid.uuid4().hex[:8]}",
+        version=0, origin=OriginTypes.CONNECTOR.value, connector_name=APP, connector_id=connector_id, is_file=True, extension="pdf",
+        mime_type="application/pdf", inherit_permissions=False, rewrite_permissions=True,
+    )
+
+
+async def _holders(provider: Any, records: dict[str, FileRecord]) -> dict[str, set[str]]:  # noqa: ANN401
+    """Who holds a grant on each record (``collection/key``)."""
+    return {name: {e.get("_from") or f"{e.get('from_collection')}/{e.get('from_id')}"
+                   for e in await provider.get_edges_to_node(f"{CollectionNames.RECORDS.value}/{r.id}", CollectionNames.PERMISSION.value,
+                                                             raise_on_error=True)}
+            for name, r in records.items()}
+
+
+async def an_old_account_gone_with_two_live_accounts_listed(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
+                                                           emails: dict[str, str], users: dict[str, str],
+                                                           allowed: Callable[[str, str], Awaitable[bool]]) -> None:
+    """dup's account is gone and two live accounts are listed with dup's address (one in other case): a change of hands. The old
+    account's grants reach nobody, grants naming either live account are written, one naming only the address is refused, and later
+    listings remove nothing more and change no grant."""
+    removed = _spy_removals(processor)
+    await processor.on_new_app_users([account(connector_id, emails, "s-d1")])
+    records = {name: _record(connector_id, org_id, name) for name in ("old-by-address", "old-by-id", "by-b", "by-c", "new-by-address")}
+    await processor.on_new_records([(records["old-by-address"], [grant(emails["dup"], None)]),
+                                    (records["old-by-id"], [grant(emails["dup"], "s-d1")])])
+    people = {p: users[p] for p in ("dup", "dup-twin")}
+    assert (await readers({"old": records["old-by-address"]}, people, allowed))["old"], "the old account's address grant is read"
+
+    pair = [account(connector_id, emails, "s-b", "dup"), account(connector_id, emails, "s-c", "dup").model_copy(update={"email": emails["dup"].upper()})]
+    await processor.on_new_app_users(pair)
+    assert removed == [emails["dup"].lower()], "the old account's address changed hands"
+    await processor.on_new_records([(records["by-b"], [grant(emails["dup"], "s-b")]),
+                                    (records["by-c"], [grant(emails["dup"].upper(), "s-c")]),
+                                    (records["new-by-address"], [grant(emails["dup"], None)])])
+    read = await readers(records, people, allowed)
+    assert read["old-by-address"] == set() and read["old-by-id"] == set(), f"the old account's grants reach nobody: {read}"
+    held = await _holders(provider, records)
+    assert held["by-b"] and held["by-c"], f"grants naming a live account are written: {held}"
+    assert held["new-by-address"] == set(), "a grant naming only a re-used address is refused"
+
+    for listing in (pair, list(reversed(pair))):
+        await processor.on_new_app_users(listing)
+    assert removed == [emails["dup"].lower()], "the live accounts listed again are no change of hands"
+    assert await _holders(provider, records) == held and await readers(records, people, allowed) == read
+
+
+async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
+                                                                   emails: dict[str, str], users: dict[str, str],
+                                                                   allowed: Callable[[str, str], Awaitable[bool]]) -> None:
+    """A connector that lists its users a page per call, with dup's two live accounts (one in other case) on different pages, in
+    either order, run after run: nothing is removed and every grant stays where it was."""
+    from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+
+    removed = _spy_removals(processor)
+    first, second = account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})
+
+    async def run(pages: tuple) -> None:
+        token = set_run_sync_id(str(uuid.uuid4()))
+        try:
+            for page in pages:
+                await processor.on_new_app_users([page, account(connector_id, emails, "s-ana")])
+        finally:
+            reset_run_sync_id(token)
+
+    await run((first, second))
+    records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id")}
+    await processor.on_new_records([(records["by-address"], [grant(emails["dup"], None)]),
+                                    (records["by-id"], [grant(emails["dup"].upper(), "s-d2")])])
+    people = {p: users[p] for p in ("dup", "dup-twin")}
+    read, held = await readers(records, people, allowed), await _holders(provider, records)
+    assert read["by-address"], "the address's user reads its grant"
+    assert held["by-id"], "the grant naming a live account is written"
+
+    for pages in ((second, first), (first, second), (second, first)):
+        await run(pages)
+    assert removed == [], "accounts of one address on different pages of one run are no change of hands"
+    assert await _holders(provider, records) == held and await readers(records, people, allowed) == read

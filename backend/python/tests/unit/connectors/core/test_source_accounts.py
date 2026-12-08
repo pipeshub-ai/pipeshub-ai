@@ -23,6 +23,7 @@ from app.connectors.core.base.data_processor.source_accounts import (
     grant_fence,
     source_accounts_key,
 )
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.settle import settle
@@ -113,7 +114,7 @@ def _saved(config: _Config) -> dict:
     merged: dict[str, dict] = {"linked": {}, "reused": {}}
     for bucket in range(BUCKETS):
         for part, values in (config.saved.get(source_accounts_key(CONNECTOR, bucket)) or {}).items():
-            merged[part].update(values)
+            merged.setdefault(part, {}).update(values)
     return merged
 
 
@@ -158,7 +159,8 @@ async def test_two_live_accounts_listed_with_one_address_are_no_change_of_hands(
         await _admit(directory, accounts, list(reversed(pair)))
 
     assert [c for c in directory.calls if c[0] == "remove"] == []
-    assert saved == {"reused": {}, "linked": {"dave@x.com": "acc-dave-new"}}
+    assert saved == {"reused": {}, "linked": {"dave@x.com": "acc-dave-new"},
+                     "shared": {"dave@x.com": ["acc-dave-new", "acc-dave-twin"]}}
     await accounts.ensure_loaded()
     assert accounts.admits("dave@x.com", "acc-dave-new") and accounts.admits("Dave@x.com", "acc-dave-twin")
     assert accounts.admits("dave@x.com", None)
@@ -174,6 +176,55 @@ async def test_a_new_account_listed_alone_after_two_live_ones_still_takes_the_ad
 
     assert directory.calls == [("remove", "dave@x.com"), ("link", ["acc-c"])]
     assert _saved(config)["reused"] == {"dave@x.com": "acc-c"}
+
+
+@pytest.mark.asyncio
+async def test_an_old_account_gone_with_two_live_accounts_listed_is_a_change_of_hands_once(world) -> None:
+    """The address's account is gone and two live accounts are listed with it: its grants go once, and grants naming
+    either live account are taken while one naming only the address is not."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    pair = [_user("dave@x.com", "acc-b"), _user("DAVE@x.com", "acc-c")]
+
+    for _ in range(3):
+        await _admit(directory, accounts, pair)
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    assert _saved(config)["reused"] == {"dave@x.com": ["acc-b", "acc-c"]}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-b") and accounts.admits("dave@x.com", "acc-c")
+    assert not accounts.admits("dave@x.com", "acc-old") and not accounts.admits("dave@x.com", None)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_address_split_over_the_pages_of_one_run_is_no_change_of_hands(world) -> None:
+    """A connector that lists users a page per call: the run is judged as one listing, in either page order."""
+    directory, accounts, _ = world
+    for run, pages in (("r1", ("acc-b", "acc-c")), ("r2", ("acc-c", "acc-b")), ("r3", ("acc-b", "acc-c"))):
+        token = set_run_sync_id(run)
+        try:
+            for sid in pages:
+                await _admit(directory, accounts, [_user("dave@x.com", sid), _user(f"{sid}@x.com", sid)])
+        finally:
+            reset_run_sync_id(token)
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_old_account_gone_with_its_successors_on_two_pages_is_a_change_of_hands_once(world) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    token = set_run_sync_id("r1")
+    try:
+        await _admit(directory, accounts, [_user("dave@x.com", "acc-b")])
+        await _admit(directory, accounts, [_user("dave@x.com", "acc-c")])
+    finally:
+        reset_run_sync_id(token)
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+    assert _saved(config)["reused"] == {"dave@x.com": ["acc-b", "acc-c"]}
 
 
 @pytest.mark.asyncio
