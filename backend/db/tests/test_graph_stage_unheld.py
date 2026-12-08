@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from .conftest import run_migrate
-from .test_graph import as_role
+from .test_graph import NODE, as_role
 from .test_integration import connect
 
 ORG = "a" * 24
@@ -64,6 +64,20 @@ def test_the_unheld_read_probes_the_records_per_stage_state_and_answers_as_the_o
         assert not re.search(r"Merge (Anti )?Join|Hash (Right )?Anti Join|Sort Key: .*(contentRev|r\.doc)", plans), plans      # no join over every record
         assert "temp read" not in plans and "temp written" not in plans and "Disk:" not in plans, plans
         assert "JIT:" not in plans, plans      # the stage states are counted exactly, so the probes' cost stays below the JIT threshold
+
+
+def test_a_record_held_state_does_not_hide_that_the_answer_reached_its_bound(rdb):
+    """One virtual record with 100,001 stage states, the first of them held: the old body tested every state and answered its bound of 100,000,
+    which tells the caller the answer may be partial. A cap before the record tests would answer 99,999 and the caller would take it as whole."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'stageStates', 's' || i, jsonb_build_object('virtualRecordId', 'v1', 'rev', lpad(i::text, 6, '0'), "
+                  "'updatedAtMs', 1) FROM generate_series(0, 100000) i", (ORG,))
+        c.execute(NODE, (ORG, "records", "r1", json.dumps({"virtualRecordId": "v1", "contentRev": "000000"})))
+        c.execute("ANALYZE graph.nodes")
+        assert len(c.execute(_old_body(), {"org": ORG, "ids": ["v1"]}).fetchall()) == 100000
+        as_role(c, "pipeshub_indexing", ORG)
+        assert c.execute("SELECT count(*) FROM graph.stage_states_unheld(%s::text[])", (["v1"],)).fetchone()[0] == 100000
 
 
 def test_a_development_downgrade_restores_the_previous_body_and_an_upgrade_brings_the_new_one_back(rdb):
