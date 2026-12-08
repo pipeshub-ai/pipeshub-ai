@@ -3328,17 +3328,17 @@ STUB
   out="$(bash "$helper" "$models" 2>&1)" && pass "readable verified weights are used as they are" \
     || fail "readable verified weights are used as they are: $out"
   [[ ! -s "$work/bin/curl.log" ]] && pass "and nothing is downloaded" || fail "and nothing is downloaded"
-  # A download goes to a file of this run's own and is renamed into place once verified: two runs never write the same
-  # file, and nothing half-written is left at the model's name or beside it.
-  for run in 1 2; do (umask 022 && bash "$helper" "$work/dl$run" >/dev/null 2>&1) || fail "download run $run exits 0"; done
-  tmp1="$(sed -n 1p "$work/bin/curl.log")"; tmp2="$(sed -n 2p "$work/bin/curl.log")"
-  [[ -n "$tmp1" && "${tmp1##*/}" != "${tmp2##*/}" ]] && pass "each run downloads to a file of its own" \
-    || fail "each run downloads to a file of its own (got ${tmp1##*/} and ${tmp2##*/})"
+  # A download goes to <model>.partial and is renamed into place once verified, so nothing half-written has the
+  # model's name; two runs on one model take turns (model_server_test covers that lock).
+  (umask 022 && bash "$helper" "$work/dl1" >/dev/null 2>&1) || fail "the download exits 0"
+  check_exact "the download goes to the model's .partial" "$(sed -n 1p "$work/bin/curl.log")" \
+    "$work/dl1/gemma-4-E4B_q4_0-it.gguf.partial"
   check_exact "the verified download is in place, readable by the server" \
     "$(stat -c %a "$work/dl1/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null || stat -f %Lp "$work/dl1/gemma-4-E4B_q4_0-it.gguf")" "644"
   check_exact "and nothing is left beside it" "$(ls "$work/dl1")" "gemma-4-E4B_q4_0-it.gguf"
+  # A failed download keeps its .partial for the next run to resume, never at the model's name, and frees the lock.
   out="$(CURL_FAIL=1 bash "$helper" "$work/dl3" 2>&1)" && fail "a failed download fails" || pass "a failed download fails"
-  check_exact "and leaves nothing behind" "$(ls -A "$work/dl3" 2>/dev/null)" ""
+  check_exact "and leaves only the .partial to resume" "$(ls -A "$work/dl3" 2>/dev/null)" "gemma-4-E4B_q4_0-it.gguf.partial"
   # An unpinned model cannot be staged by hand either: the message names the files it can use.
   out="$(bash "$helper" "$work/x" some-other.gguf 2>&1)"
   check "an unpinned model is refused, naming the pinned ones" "$out" \
