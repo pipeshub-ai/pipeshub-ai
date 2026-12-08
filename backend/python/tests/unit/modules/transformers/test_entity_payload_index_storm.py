@@ -14,7 +14,7 @@ FIELDS = 12
 def _store(present: frozenset[str] | None, delay: float = 0.005) -> EntityVectorStore:
     store = object.__new__(EntityVectorStore)
     store.logger = logging.getLogger("entity-index-storm")
-    store._index_ensures, store._drops = {}, 0
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
     svc = AsyncMock()
     state = {"present": set(present or ())}
 
@@ -192,3 +192,58 @@ async def test_an_outage_during_the_ensure_reaches_the_caller_so_initialization_
     store.vector_db_service.create_index = AsyncMock()
     await store._ensure_payload_indexes("entities")
     assert store.vector_db_service.create_index.await_count == FIELDS
+
+
+async def test_an_init_retry_places_the_indexes_a_new_collection_still_lacks() -> None:
+    # The first ensure of a new collection leaves an index missing; the next init sees an existing collection and
+    # ensures without placement, yet the index left must still get the new collection's placement.
+    store = _store(frozenset())
+    real_create = store.vector_db_service.create_index.side_effect
+    calls = [0]
+
+    async def fail_second(**kwargs: object) -> None:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise RuntimeError("refused")
+        await real_create(**kwargs)
+
+    store.vector_db_service.create_index.side_effect = fail_second
+    store.vector_db_service.transient_search_error = lambda e: None
+    await store._ensure_payload_indexes("entities", placement={"on_disk": True})
+    assert "entities" in store._pending_placement
+    store.vector_db_service.create_index.reset_mock()
+
+    await store._ensure_payload_indexes("entities")
+
+    retried = store.vector_db_service.create_index.await_args_list
+    assert len(retried) == 1 and retried[0].kwargs["field_schema"].get("on_disk") is True
+    assert "entities" not in store._pending_placement, "kept only until every index exists"
+
+
+async def test_a_drop_ends_the_pending_placement() -> None:
+    store = _store(frozenset())
+    store._pending_placement["entities"] = (store._drops, {"on_disk": True})
+    store._drops += 1  # dropped: the collection now under the name is not the new one
+    await store._ensure_payload_indexes("entities")
+    assert all("on_disk" not in c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list)
+
+
+async def test_a_configured_tier_wins_over_the_disk_default_on_create(monkeypatch) -> None:
+    from app.services.vector_db.models import VectorCollectionInfo
+
+    monkeypatch.setenv("VECTOR_MEMORY_PAYLOAD_INDEXES", "pinned")
+    store = _store(frozenset())
+    store._embedding_size = 2
+    store._capabilities = type("Caps", (), {"supports_sparse_vectors": False})()
+    store.config_service = AsyncMock()
+    store._dense_embeddings = None
+    store._guard = lambda: AsyncMock()
+    store.vector_db_service.create_collection = AsyncMock()
+    store.vector_db_service.get_collection_info = AsyncMock(return_value=VectorCollectionInfo(name="entities", exists=True))
+    monkeypatch.setattr(
+        "app.modules.transformers.entity_vectorstore.CollectionPinStore",
+        lambda *a, **k: type("P", (), {"now": lambda self: 0.0})(),
+    )
+    await store._create_collection("entities")
+    schemas = [c.kwargs["field_schema"] for c in store.vector_db_service.create_index.await_args_list]
+    assert schemas and all(s.get("memory") == "pinned" and "on_disk" not in s for s in schemas)

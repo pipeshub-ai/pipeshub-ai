@@ -639,9 +639,9 @@ class CollectionRegistry:
     def _managed_indexes(self) -> tuple[tuple[str, dict], ...]:
         return PAYLOAD_KEYWORD_INDEXES + ((*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ())
 
-    async def _present_indexes(self, name: str, indexes: dict[str, dict]) -> frozenset[str]:
-        """The fields the store says are already indexed; empty when it cannot tell. Raises when the store is out of
-        reach: every create after it would wait out the same timeout."""
+    async def _present_indexes(self, name: str, indexes: dict[str, dict]) -> frozenset[str] | None:
+        """The fields the store says are already indexed; empty when the provider cannot tell, None when the read
+        failed. Raises when the store is out of reach: every create after it would wait out the same timeout."""
         try:
             present = await self._vector_db_service.existing_payload_indexes(name, indexes)
         except Exception as e:
@@ -651,7 +651,7 @@ class CollectionRegistry:
                 self._logger, "vector.payload_index_read_failed", e,
                 level=logging.WARNING, include_error_text=False, collection=name,
             )
-            return frozenset()
+            return None
         # A provider that cannot tell answers None (a mocked one, a mock); either way every field is created.
         return frozenset(present) if isinstance(present, (set, frozenset)) else frozenset()
 
@@ -716,7 +716,7 @@ class CollectionRegistry:
         # failure) is about a collection that is gone, so it records neither and the next ensure checks again.
         generation = self._indexed.generation(name)
         try:
-            done = set(await self._present_indexes(name, indexes))
+            present = await self._present_indexes(name, indexes)
         except Exception as e:
             log_failure(
                 self._logger, "vector.payload_index_failed", e,
@@ -725,6 +725,14 @@ class CollectionRegistry:
             if self._indexed.generation(name) == generation:
                 self._index_failed(name, fence=bool(wanted & _FENCE_FIELDS))
             return
+        if present is None and run.memory is None and not run.on_disk:
+            # An existing collection whose indexes could not be read: re-sending one that exists with other placement
+            # moves it (Qdrant applies an on_disk-only change), so nothing is sent; the backoff tries again. A new
+            # collection's creates carry its placement, so they are safe to send.
+            if self._indexed.generation(name) == generation:
+                self._index_failed(name, fence=bool(wanted & _FENCE_FIELDS))
+            return
+        done = set(present or ())
         failed = False
         for field_name, schema in indexes.items():
             if field_name in done:
