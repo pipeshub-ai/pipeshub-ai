@@ -943,6 +943,7 @@
       "fileTypeNotSupported": "지원되지 않는 파일 형식",
       "notStarted": "시작 전",
       "queued": "대기열에 있음",
+      "waitingForParsingCapacity": "파싱 용량을 기다리는 중입니다. 인덱싱은 자동으로 계속됩니다.",
       "manualIndexing": "수동 인덱싱",
       "empty": "비어 있음",
       "paused": "일시 중지됨",
