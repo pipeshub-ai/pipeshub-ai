@@ -57,7 +57,9 @@ RECORD_GROUP_LEVEL_SITES = [
     ("app/connectors/sources/gitlab/projects.py", 3),
     # The mailbox group is written twice: once per user, and again when a departed user loses the grant.
     ("app/connectors/sources/google/gmail/team/connector.py", 2),
-    ("app/connectors/sources/microsoft/outlook/connector.py", 3),
+    # Plus the mail folders, which declare it only when no folder permission lets in anyone beyond the mailbox's
+    # audience (``permission_model=None if own_readers else ...``).
+    ("app/connectors/sources/microsoft/outlook/connector.py", 2),
     ("app/connectors/sources/notion/connector.py", 2),
     ("app/connectors/sources/slack/team/connector.py", 2),
     ("app/connectors/sources/slack/individual/connector.py", 2),
