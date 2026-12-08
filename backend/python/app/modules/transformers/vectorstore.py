@@ -2273,7 +2273,8 @@ class VectorStore(Transformer):
         """Whether the stored record is no longer the revision this run indexed (a newer run took the record meanwhile, for instance after
         this one lost its lease): its virtual record or its content checksum differs. The sweep deletes by what this run's revision
         holds, so it must not run against another one."""
-        doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value)
+        # A failed read raises (an outage is not a deletion): every caller treats an error as "cannot tell".
+        doc = await self.graph_provider.get_document(record.id, CollectionNames.RECORDS.value, raise_on_error=True)
         if doc is None:
             return True  # deleted: the orphan cleanup releases its points, not the sweep
         if not isinstance(doc, dict):
@@ -3570,6 +3571,7 @@ class VectorStore(Transformer):
                 admitted = await embed_admission.begin_attempt(
                     limiter, texts, dims=batch.dimension, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
+                slept_s += admitted.paused_s  # the provider's pause this admission waited out is spent from the call's allowance
             attempt_ok = False
             try:
                 vectors = await self._embed_once(
@@ -3609,12 +3611,14 @@ class VectorStore(Transformer):
                     break
                 # The gateway's full-jitter wait, already capped to the call's sleep allowance: no fixed floor.
                 delay = decision.delay_s
-                slept_s += delay
             if admitted is not None and admitted.pause_written and last_error is not None:
-                # The fleet pause is written; the next attempt's admission waits it out. Its length still counts into
-                # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not. When the
-                # pause could not be written the local delay stays, so the retry cannot reach the provider early.
+                # The fleet pause is written; the next attempt's admission waits it out, and the time it really waits there is
+                # charged to slept_s when it is admitted (above), so repeated throttles end in a hand-back; the time spent queued
+                # behind other batches is not. When the pause could not be written the local delay stays, so the retry cannot
+                # reach the provider early.
                 delay = 0.0
+            if decision is not None:
+                slept_s += delay
             # The innermost cause, not the text: the OpenAI SDK reports every transport failure as
             # "Connection error." with the httpx error that says which one as __cause__, and a
             # provider's text is its response body, which can echo the chunks.
@@ -3969,7 +3973,13 @@ class VectorStore(Transformer):
         record: "Record | None" = None,
         verify: bool = True,
     ) -> None:
-        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there."""
+        """Write ``documents`` and, once every flush is acknowledged, require every point they name to be there.
+
+        Only the documents with text to embed are written and expected: a batch drops the others, so expecting them would wait for
+        points that are never written (see ``_embeddable_documents``)."""
+        documents = _embeddable_documents(documents)
+        if not documents:
+            return
         if fence is None:
             presence = _RecordPresence(self.graph_provider, record_id, max_age_s=_RECORD_PRESENCE_MAX_AGE_S)
             if not await self._still_present(presence, record_id):
@@ -3990,6 +4000,26 @@ class VectorStore(Transformer):
             self.logger.warning("vector_write.verify_degraded", extra={"error_class": type(e).__name__})
         return await self._existing_ids(collection_name, ids)
 
+    async def _poll_until_stored(self, collection_name: str, ids: list[str]) -> set[str]:
+        """The ids still missing once the verify deadline passes, or an empty set once ONE strong read of all of ``ids`` found every
+        one (a replica may still be catching up, so later reads only ask for what is missing). Success is never pieced together from
+        several reads: a point another path deleted after an earlier read saw it would otherwise count as stored."""
+        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
+        missing = set(ids) - await self._read_ids_strong(collection_name, ids)
+        whole = True  # the last read asked for every id
+        delay = 0.1
+        while missing or not whole:
+            if not missing:
+                missing, whole = set(ids) - await self._read_ids_strong(collection_name, ids), True
+                continue
+            if time.monotonic() >= deadline:
+                return missing
+            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            delay = min(1.0, delay * 2)
+            missing -= await self._read_ids_strong(collection_name, list(missing))
+            whole = False
+        return set()
+
     async def _verify_complete(
         self,
         wanted: dict[str, Document],
@@ -4009,13 +4039,7 @@ class VectorStore(Transformer):
         if not wanted:
             return
         ids = list(wanted)
-        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
-        missing = set(ids) - await self._read_ids_strong(collection_name, ids)
-        delay = 0.1
-        while missing and time.monotonic() < deadline:
-            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
-            delay = min(1.0, delay * 2)
-            missing -= await self._read_ids_strong(collection_name, list(missing))
+        missing = await self._poll_until_stored(collection_name, ids)
         if not missing:
             return
         presence = _RecordPresence(self.graph_provider, record_id, max_age_s=0.0)
@@ -4037,13 +4061,7 @@ class VectorStore(Transformer):
         resend = [wanted[i] for i in ids if i in missing]
         await self._process_document_chunks(resend, record_id, collection_name, fence)
         VECTOR_WRITE_RESENT_POINTS.inc(value=float(len(resend)))
-        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
-        still = set(missing) - await self._read_ids_strong(collection_name, list(missing))
-        delay = 0.1
-        while still and time.monotonic() < deadline:
-            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
-            delay = min(1.0, delay * 2)
-            still -= await self._read_ids_strong(collection_name, list(still))
+        still = await self._poll_until_stored(collection_name, ids)
         if not still:
             return
         if not await presence.check():

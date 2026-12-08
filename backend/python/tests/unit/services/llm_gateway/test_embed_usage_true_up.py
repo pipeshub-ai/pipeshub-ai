@@ -99,3 +99,36 @@ async def test_a_response_without_usage_keeps_its_share_of_the_charge() -> None:
     await Attempt(adapter, ticket, None, ticket.charged).settle(ok=True)
     settled = adapter.bucket.actual[0]
     assert settled is not None and settled.input_tokens >= 1_000, f"settled {settled}: the unreported request was refunded"
+
+
+def _sequence_client(responses: list[tuple[int, dict | None]], sync: bool) -> httpx.AsyncClient | httpx.Client:
+    answers = iter(responses)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status, usage = next(answers)
+        return httpx.Response(status, json={"data": [], "usage": usage} if usage is not None else {"data": []})
+
+    client = (httpx.Client if sync else httpx.AsyncClient)(transport=httpx.MockTransport(handler))
+    wire.install_wire_hook(client)
+    return client
+
+
+@pytest.mark.parametrize("sync", [False, True])
+async def test_a_failed_send_keeps_its_share_when_a_later_send_reports_usage(sync: bool) -> None:
+    """A retry inside one admitted attempt: the first send gets a 503, the second reports 300 tokens. The failed send's share of
+    the 1,000-token charge (half) stays charged. Mutation: only a 200 is tallied, and the settle charges 300."""
+    ticket = Ticket(BucketKey("k"), 1, Cost(2, 1_000), 0.0)
+    client = _sequence_client([(503, None), (200, {"prompt_tokens": 300})], sync)
+    with embed_rate.admission_scope(ticket):
+        if sync:
+            with client:  # type: ignore[union-attr]
+                client.post("http://provider.test/v1/embeddings", json={})  # type: ignore[union-attr]
+                client.post("http://provider.test/v1/embeddings", json={})  # type: ignore[union-attr]
+        else:
+            async with client:  # type: ignore[union-attr]
+                await client.post("http://provider.test/v1/embeddings", json={})  # type: ignore[union-attr]
+                await client.post("http://provider.test/v1/embeddings", json={})  # type: ignore[union-attr]
+    assert (ticket.wire_requests, ticket.wire_tokens, ticket.wire_unreported) == (2, 300, 1)
+    adapter = _Adapter()
+    await Attempt(adapter, ticket, None, ticket.charged).settle(ok=True)
+    assert adapter.bucket.actual == [Cost(requests=2, input_tokens=800)]

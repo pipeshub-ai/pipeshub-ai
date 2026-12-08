@@ -409,6 +409,26 @@ def attach(inner: Embeddings, provider: str, config: Mapping[str, Any], model_na
 
 _REFRESHERS: dict[BucketKey, Callable[[], Awaitable[None]]] = {}
 _REFRESHERS_LOCK = threading.Lock()
+#: Per key: [reads begun, the latest read applied]. One order for every writer of a key's limits, the foreground apply and every
+#: refresher it ever registered, so a refresher replaced while its read was in flight cannot put back the limit it read.
+_ORDER: dict[BucketKey, list[int]] = {}
+
+
+def _begin_read(key: BucketKey) -> int:
+    with _REFRESHERS_LOCK:
+        order = _ORDER.setdefault(key, [0, 0])
+        order[0] += 1
+        return order[0]
+
+
+def _may_apply(key: BucketKey, read: int) -> bool:
+    """Whether the read numbered ``read`` may write the key's limits: no read that began after it has written them."""
+    with _REFRESHERS_LOCK:
+        order = _ORDER.setdefault(key, [0, 0])
+        if read < order[1]:
+            return False
+        order[1] = read
+        return True
 
 
 def _convert(limits: ConfiguredLimits | None) -> RateLimits | None:
@@ -442,14 +462,14 @@ def apply_embedding_limits(
     client. Local CPU providers have no key (None). Every process that applies limits also re-reads them every
     ``EMBEDDING_RATE_LIMITS_REREAD_S`` (60 s) once an event loop is available."""
     registry = registry or limits_registry()
-    key = _write(entry, registry, model_name)
+    key = _key_of_entry(entry, model_name)
     if key is None:
         return None
-    reads = {"started": 0, "applied": 0}  # a read applies only if no read that began after it has been applied
+    if _may_apply(key, _begin_read(key)):  # the caller's entry is the newest answer: refreshes that began before it are dropped
+        _write(entry, registry, model_name)
 
     async def refresh() -> None:
-        reads["started"] += 1
-        mine = reads["started"]
+        mine = _begin_read(key)
         try:
             fresh = await reader()
         except Exception as e:  # an unreadable store is not "no limit": the registry stays as it is
@@ -464,9 +484,8 @@ def apply_embedding_limits(
             METRICS["embed_rate_limits_refresh_failed_total"] += 1
             logger.warning("embed_rate.limits_refresh_skipped", extra={"cause": "configuration_not_an_object"})
             return
-        if mine < reads["applied"]:
-            return  # a read that began later has already been applied: this older answer must not put its limit back
-        reads["applied"] = mine
+        if not _may_apply(key, mine):
+            return  # a read that began later (by this refresher, a newer one or the foreground) was applied: this one must not undo it
         _write(fresh, registry, model_name)  # an entry that raises here is counted by ``refresh_all_limits`` for this key only
 
     with _REFRESHERS_LOCK:

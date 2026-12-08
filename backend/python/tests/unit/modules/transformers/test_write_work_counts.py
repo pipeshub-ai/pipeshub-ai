@@ -259,7 +259,9 @@ def fast_deadline(monkeypatch) -> None:
     monkeypatch.setattr(vsmod, "_WRITE_VERIFY_DEADLINE_S", 0.4)
 
 
-async def test_ids_that_appear_during_the_poll_are_not_written_again(fast_deadline) -> None:
+async def test_ids_that_appear_during_the_poll_are_not_written_again() -> None:
+    # The default deadline (seconds) is far above the three reads' 0.3 s of backoff, so a slow scheduler cannot expire it here;
+    # what ends the poll is the ids appearing, not the clock.
     world = World()
     vs = make_store(world)
     d = docs(300)
@@ -271,6 +273,71 @@ async def test_ids_that_appear_during_the_poll_are_not_written_again(fast_deadli
         await vs._write_and_verify(d, "rec-1", "c", fence=fence_stub(), record=MagicMock())
     assert sum(world.upserts) == 300, "no re-send"
     assert len(world.id_reads) >= 3
+
+
+async def test_a_document_with_only_invisible_text_is_neither_written_nor_expected(fast_deadline) -> None:
+    # A batch drops it (a provider would skip it); a completion check that still expected its point would re-send it under the
+    # lease, drop it again, and fail the record.
+    world = World()
+    vs = make_store(world)
+    blank = Document(page_content="\u200b", metadata={"blockId": "summary", "virtualRecordId": "vr-1", "orgId": "org-1"})
+    vs._run_superseded = AsyncMock(return_value=False)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        await vs._write_and_verify([*docs(3), blank], "rec-1", "c", fence=fence_stub(), record=MagicMock())
+    assert world.upserts == [3]
+    assert require.await_count == 0, "nothing is missing, so nothing is sent again"
+
+
+async def test_a_point_deleted_after_an_earlier_read_saw_it_is_not_counted_as_stored(fast_deadline) -> None:
+    # The first read sees every point but one still hidden by replica lag; right after it, another path deletes a point that read
+    # saw. Success needs one read of the whole set, so the deleted point is found missing and sent again.
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(20)
+    ids = [vsmod.deterministic_point_id(x.metadata, x.page_content, fence) for x in d]
+    world.hidden = {ids[1]: 1}
+    real_existing = vs.vector_db_service.existing_point_ids.side_effect
+
+    async def existing(collection_name: str, asked: list[str]) -> set[str]:
+        found = await real_existing(collection_name, asked)
+        if len(world.id_reads) == 1:
+            world.stored.pop(ids[0])  # deleted after the first read saw it
+        return found
+
+    vs.vector_db_service.existing_point_ids.side_effect = existing
+    vs._run_superseded = AsyncMock(return_value=False)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()):
+        await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [20, 1], "the deleted point is sent again"
+    assert set(world.stored) == set(ids)
+
+
+async def test_a_failed_revision_read_is_not_taken_for_a_deletion(fast_deadline) -> None:
+    # The presence read answers, the revision read right after it fails: like the real provider, the fake answers None on a
+    # failure unless asked to raise. Read as "deleted", the missing point would be left unwritten and the record completed.
+    world = World()
+    vs = make_store(world)
+    fence = fence_stub()
+    d = docs(10)
+    world.lose = {vsmod.deterministic_point_id(d[0].metadata, d[0].page_content, fence)}
+    after_write: list[bool] = []
+
+    async def get_document(key: str, collection: str, *a: object, raise_on_error: bool = False) -> dict | None:
+        if not world.upserts:
+            return {"_key": key}
+        after_write.append(raise_on_error)
+        if len(after_write) == 1:
+            return {"_key": key}  # the presence check
+        if raise_on_error:
+            raise ConnectionError("graph unreachable")
+        return None
+
+    vs.graph_provider.get_document = AsyncMock(side_effect=get_document)
+    with Apply(), patch.object(vsmod, "_require_lease", AsyncMock()) as require:
+        with pytest.raises(ConnectionError):
+            await vs._write_and_verify(d, "rec-1", "c", fence=fence, record=MagicMock())
+    assert world.upserts == [10] and require.await_count == 0
 
 
 async def test_exactly_the_missing_documents_are_sent_again_under_the_lease(fast_deadline) -> None:

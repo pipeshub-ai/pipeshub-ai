@@ -188,11 +188,7 @@ class PointWriter:
             for r in flush.reservations:
                 r.release()  # idempotent: a flush that ended has released its own
         self._flushes.clear()
-        for chunk in self._chunks:
-            if chunk.reservation is not None:
-                chunk.reservation.release()
-        self._chunks.clear()
-        self._buffered = 0
+        self._drop_buffered()
         self._in_flight = 0
 
     @property
@@ -243,7 +239,10 @@ class PointWriter:
             if self._passthrough:
                 await self._flush_buffer()
                 return
-            self._schedule(everything=False)
+            # A reservation that already waits got its pressure call before these points were here, and shrinking this batch's
+            # reservation may not have been enough for it (no grant, so no second call): the partial buffer goes now. With nobody
+            # waiting, only full batches go and the rest waits for the linger.
+            self._schedule(everything=self._budget.waiting > 0)
             self._arm_linger()
         finally:
             if owned is not None:
@@ -340,6 +339,16 @@ class PointWriter:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def _drop_buffered(self) -> None:
+        """Give back the bytes of every buffered point. Once the record has failed (or the writer closes) they are never written, and
+        a batch of the same record may be waiting for exactly those bytes: holding them until the writer closes would leave the
+        record waiting on itself."""
+        for chunk in self._chunks:
+            if chunk.reservation is not None:
+                chunk.reservation.release()
+        self._chunks.clear()
+        self._buffered = 0
+
     # ------------------------------------------------------------------ linger and pressure
 
     def _arm_linger(self) -> None:
@@ -404,6 +413,7 @@ class PointWriter:
             if self._failure is None:
                 # Without its traceback: the frames of the failed call hold the built messages, and the failure stays until the writer goes.
                 self._failure, self._failure_index = exc.with_traceback(None), flush.index
+                self._drop_buffered()  # nothing more is written for this record: its buffered tail's bytes go back now
             logger.warning(
                 "vector_write.flush_failed",
                 extra={

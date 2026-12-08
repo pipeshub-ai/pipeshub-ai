@@ -37,3 +37,16 @@ def test_a_bucket_with_no_limit_confirms_nothing() -> None:
         assert await b.throttled(None, 3.0) is False
 
     run_virtual(main)
+
+
+def test_a_pause_write_that_leaves_no_pause_running_is_not_confirmed() -> None:
+    """A late 429 with a stale ticket and no Retry-After is applied but changes nothing: the reply's remaining pause is 0, so the
+    caller keeps its own delay. Mutation: an applied write counts as a confirmed pause."""
+
+    async def main() -> None:
+        store = FakeStore()
+        b = make_bucket(store, "p0", LIMITS)
+        store.responses = [rb.Reply(ops.OK, (0, 7), False, 0, "", "")]
+        assert await b.throttled(None, None) is False
+
+    run_virtual(main)

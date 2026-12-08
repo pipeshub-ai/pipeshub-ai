@@ -183,3 +183,19 @@ class TestOpenAICompatMultimodalProvider:
             results = await provider.embed_images(images)
 
         assert sorted(r.index for r in results) == list(range(20))
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_input_request_is_raised_not_answered_by_a_burst_of_fallback_requests() -> None:
+    import httpx
+
+    provider = OpenAICompatMultimodalProvider(base_url="http://embedding.test/v1", api_key="k", model_name="m")
+    request = httpx.Request("POST", "http://embedding.test/v1/embeddings")
+    throttled = httpx.HTTPStatusError("429", request=request, response=httpx.Response(429, request=request))
+    client = _client(_response({}, raises=throttled))
+
+    with patch("app.services.embeddings.multimodal.openai_compat_provider.guarded_async_client", return_value=client):
+        with pytest.raises(httpx.HTTPStatusError):
+            await provider.embed_images(["aW1hZ2U=", "aW1hZ2U="])
+
+    client.post.assert_awaited_once()  # no one-image `messages` requests behind the 429

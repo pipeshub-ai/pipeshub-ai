@@ -127,6 +127,40 @@ async def test_a_small_record_does_not_wait_for_the_linger(gates) -> None:
     assert store.sizes == [30]
 
 
+async def test_a_partial_buffer_goes_when_a_reservation_already_waits_and_there_is_no_linger(gates) -> None:
+    # The waiter's pressure call came while the writer held nothing. The batch then shrinks its reservation to what its points
+    # hold, which is still too little for the waiter (no grant, so no second call): the buffered points must go anyway.
+    _, wire = gates
+    store = FakeStore()
+    pts = points(40)
+    budget = ByteBudget(2 * charge(pts))
+    batch = await budget.reserve(2 * charge(pts))
+    async with PointWriter(store, "col", dims=DIMS, budget=budget, wire=wire, linger_s=0.0) as w:
+        waiter = asyncio.create_task(budget.reserve(charge(pts) + 1))
+        assert await until(lambda: budget.waiting == 1)
+        await w.push(pts, [None] * len(pts), batch, KEY)
+        flushed = await until(lambda: store.sizes == [40], timeout=2.0)
+        await w.drain()
+        (await settle(waiter)).release()
+    assert flushed, "the partial buffer stayed while a reservation waited for its bytes"
+    assert budget.held == 0
+
+
+async def test_a_failed_record_gives_back_the_bytes_of_its_buffered_tail(gates) -> None:
+    # A full batch is in flight and fails while a partial tail waits in the buffer. The tail is never written now, and a batch of the
+    # same record that waits for bytes may be waiting for exactly the tail's: they go back when the failure is recorded, not when
+    # the writer closes.
+    budget, _ = gates
+    store = FakeStore(delay=0.05, fail_on={1})
+    async with writer(store, gates, batch_points=50) as w:
+        await push(w, budget, points(50))
+        await push(w, budget, points(20, 50))  # the tail: buffered until the linger
+        assert await until(lambda: w.failed)
+        assert await until(lambda: budget.held == 0, timeout=2.0), f"{budget.held} bytes still held by a failed record's tail"
+        with pytest.raises(VectorStoreError):
+            await w.drain()
+
+
 async def test_the_linger_flushes_a_partial_buffer(gates) -> None:
     store = FakeStore()
     async with writer(store, gates, linger_s=0.05) as w:
