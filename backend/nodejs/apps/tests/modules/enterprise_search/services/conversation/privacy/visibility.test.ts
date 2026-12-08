@@ -104,7 +104,7 @@ const answer = (
   requestedBy = DANA,
 ): ReaderRow & Record<string, unknown> => {
   const labelVer = (over.labelVer as string | undefined) ?? nextId()
-  const parts = [{ type: 'text', content }]
+  const parts = (over.parts as unknown[] | undefined) ?? [{ type: 'text', content }]
   const row: ReaderRow & Record<string, unknown> = {
     _id: nextId(),
     sessionId: ROOM,
@@ -178,7 +178,8 @@ const world = (
       runsAsked.push({ sessionIds: [...sessionIds], runIds: [...runIds] })
       const wrote = (row: ReaderRow): boolean =>
         runIds.includes(row.runId as string) ||
-        (Array.isArray(row.labelHistory) && row.labelHistory.some((e) => runIds.includes((e as { runId?: string }).runId as string)))
+        (Array.isArray(row.labelHistory) && row.labelHistory.some((e) => runIds.includes((e as { runId?: string }).runId as string))) ||
+        (Array.isArray(row.parts) && row.parts.some((p) => runIds.includes((p as { runId?: string }).runId as string)))
       return [...store.values()].filter((row) => sessionIds.includes(String(row.sessionId)) && wrote(row))
     },
     canUseAgent: async (who, key) => (opts.agents?.[key] ?? []).includes(who.userId),
@@ -481,6 +482,42 @@ describe('the reader check: who may see an answer', () => {
       await verdictsFor(IVY, [later], w)
       expect(w.asked).to.have.length(1)
       expect(w.asked[0]?.ids).to.have.members([R, R2])
+    })
+
+    // With the collaborative-chats flag off no turn holds a lease, so no answer is stamped with its run: the run is
+    // named only by the answer's own steps. A shared chat's reader must still see an answer built on the file.
+    describe('an answer saved without a lease names its run only in its steps', () => {
+      const steps = (runId: string) => [{ type: 'text', content: 'Making it.', runId }, { type: 'tool_call', toolName: 'pdf', runId }]
+
+      it('the answer that wrote the file is found by its steps, and the later answer is shown', async () => {
+        const wrote = answer('Created five_jokes.pdf.', { parts: steps('run-wrote') }, { pub: true })
+        const later = answer('Added five more jokes.', { parts: steps('run-later') }, { parents: [fileParent('run-wrote')] }, CAROL)
+        const w = world([wrote, later])
+        expect((await verdictsFor(BOB, [later], w)).get(String(later._id))?.verdict).to.equal('visible')
+      })
+
+      it('it still hides the later answer from a reader the writing answer is hidden from', async () => {
+        const wrote = answer('R says.', { parts: steps('run-wrote') }, { direct: { records: [R] } })
+        const later = answer('Built on the file.', { parts: steps('run-later') }, { parents: [fileParent('run-wrote')] }, CAROL)
+        const w = world([wrote, later])
+        expect((await verdictsFor(BOB, [later], w)).get(String(later._id))).to.include({ verdict: 'hidden', reason: 'parent' })
+        expect((await verdictsFor(IVY, [later], w)).get(String(later._id))?.verdict).to.equal('visible')
+      })
+
+      it("a sub-agent's step is passed over for the answer's own run", async () => {
+        const wrote = answer('Delegated.', { parts: [{ type: 'sub_agent', runId: 'run-child' }, ...steps('run-root')] }, { pub: true })
+        const later = answer('Built on the file.', {}, { parents: [fileParent('run-root')] }, CAROL)
+        const w = world([wrote, later])
+        w.deps.runs = async () => [wrote]
+        expect((await verdictsFor(BOB, [later], w)).get(String(later._id))?.verdict).to.equal('visible')
+      })
+
+      it("a sub-agent's nested steps never name the answer as the writer", async () => {
+        const wrote = answer('Delegated.', { parts: [{ type: 'tool_call', runId: 'run-root', parts: [{ type: 'text', runId: 'run-child' }] }] }, { pub: true })
+        const later = answer('Built on the file.', {}, { parents: [fileParent('run-child')] }, CAROL)
+        const w = world([wrote, later])
+        expect((await verdictsFor(BOB, [later], w)).get(String(later._id))).to.include({ verdict: 'hidden', reason: 'parent' })
+      })
     })
 
     describe('a writer that cannot be found hides the answer from everyone but its asker, as before', () => {
