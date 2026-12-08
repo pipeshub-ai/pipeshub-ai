@@ -188,6 +188,8 @@ class FakeRecordsDb:
         self.permission_updates: list[tuple[Any, list[Any]]] = []
         self.reindexed: list[Any] = []
         self.fail_lookup_for: set[str] = set()
+        # Stored records the typed read cannot build: Neo4j and ArangoDB answer None for them, even with raise_on_error.
+        self.typed_unbuildable: set[str] = set()
         # Records whose write the processor quarantined (schema refused): not stored, not raised, not seen.
         self.quarantined: set[str] = set()
         self.fail_delete_for: set[str] = set()
@@ -377,9 +379,13 @@ class FakeRecordsDb:
             record.to_kafka_record()
         self.reindexed.extend(records)
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Optional[Record]:
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Optional[Record]:
         if external_record_id in self.fail_lookup_for:
             raise RuntimeError(f"database unavailable for {external_record_id}")
+        if external_record_id in self.typed_unbuildable:
+            return None
         return self.records.get(external_record_id)
 
 
@@ -431,6 +437,11 @@ class FakeConfigService:
     async def set_config(self, path: str, value: object, **_: object) -> bool:
         self.saved[path] = value
         return True
+
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.saved if k.startswith(directory)]

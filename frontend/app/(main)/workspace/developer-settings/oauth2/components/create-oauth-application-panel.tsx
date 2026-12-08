@@ -38,7 +38,7 @@ import type {
 } from '../types';
 import {
   isValidHttpUrl,
-  isValidOAuthRedirectUri,
+  redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
@@ -381,9 +381,7 @@ export function CreateOAuthApplicationPanel({
       ? undefined
       : cleanRedirectUris.length === 0
         ? t('workspace.oauth2.create.errorRedirectRequired')
-        : cleanRedirectUris.some((u) => !isValidOAuthRedirectUri(u))
-          ? t('workspace.oauth2.create.errorRedirectInvalid')
-          : undefined,
+        : redirectUriProblemMessage(cleanRedirectUris, t),
     serviceAccount:
       grantTypes.has('client_credentials') && !serviceAccountId
         ? t('workspace.oauth2.create.errorServiceAccountRequired')

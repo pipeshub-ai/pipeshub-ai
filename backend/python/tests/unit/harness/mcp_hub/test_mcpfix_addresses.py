@@ -14,6 +14,7 @@ import pytest
 
 from app.agents.mcp.client import MCPClientManager
 from app.agents.mcp.errors import MCPUrlBlockedError
+from app.agents.mcp.failure import refused_address
 from app.agents.mcp.service import instance_config_from_dict
 from app.agents.mcp.url_guard import assert_mcp_url_allowed
 from app.harness.mcp_hub.ssrf import address_rule
@@ -84,6 +85,17 @@ async def test_f2_3_a_shared_deployment_refuses_private_addresses(monkeypatch: p
         _ = await allowed(url)
     # Carrier-grade NAT (Tailscale) stays allowed, as before.
     assert await allowed("http://100.64.3.4/mcp") is not None
+
+
+@pytest.mark.usefixtures("hub")
+async def test_f2_3_a_private_address_the_shared_deployment_refuses_is_a_refused_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The route answers a refused address with its own sentence (403), not the policy one.
+    monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
+    with pytest.raises(MCPUrlBlockedError) as exc:
+        _ = await allowed("http://10.0.0.7/mcp")
+    assert refused_address(exc.value)
 
 
 @pytest.mark.usefixtures("hub")

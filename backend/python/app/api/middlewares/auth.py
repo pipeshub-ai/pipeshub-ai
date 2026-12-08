@@ -79,6 +79,14 @@ DEFAULT_SESSION_CHECK_TTL_SECONDS = 30.0
 
 #: Scopes no token may hold any more; mirrors ``RetiredTokenScopes`` in the Node API.
 RETIRED_TOKEN_SCOPES = frozenset({"config:write"})
+#: Client id prefix of a personal access token; mirrors ``PAT_APP_CLIENT_ID_PREFIX`` in the Node API.
+PAT_CLIENT_ID_PREFIX = "pat-system:"
+#: Scopes a personal access token keeps only while its owner is an org admin; mirrors ``AdminOnlyScopes``
+#: in the Node API.
+ADMIN_ONLY_TOKEN_SCOPES = frozenset({
+    "org:write", "org:admin", "user:invite", "user:delete", "usergroup:write", "team:write",
+    "crawl:write", "crawl:delete", "data_explorer:read",
+})
 
 
 def session_check_ttl_seconds() -> float:
@@ -445,6 +453,12 @@ async def resolve_request_role(request: Request, payload: dict[str, Any]) -> str
                 payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
             else:
                 payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(caller.knowledge_limit)
+        # A personal access token outlives its owner's demotion; Node drops its admin-only scopes once the owner is
+        # no longer an admin, and so do we. Other tokens are left alone, as in Node. Node refuses a token left with
+        # none, so ``_refuse_unconfirmed`` above has already answered that one.
+        client_id = payload.get("client_id")
+        if caller.role != "admin" and isinstance(client_id, str) and client_id.startswith(PAT_CLIENT_ID_PREFIX):
+            payload["oauthScopes"] = [s for s in payload.get("oauthScopes", []) if s not in ADMIN_ONLY_TOKEN_SCOPES]
         return caller.role
 
     caller = await _session_checks.get(

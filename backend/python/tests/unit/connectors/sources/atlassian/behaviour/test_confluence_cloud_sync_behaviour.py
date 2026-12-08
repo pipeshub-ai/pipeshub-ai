@@ -2999,6 +2999,69 @@ class TestFoldersAboveInScopePages:
 
         assert db.records["500"].id in db.kept_records
 
+    async def _folder_with_a_page_under_it(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders = [{**v1_page("500"), "type": "folder", "title": "Specs"}]
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_folders("ENG")
+        assert db.records["500"].access_rule == AccessRule.STRICT
+        db.records["10"] = db.records["500"].model_copy(update={
+            "id": "page-10", "external_record_id": "10", "parent_external_record_id": "500",
+            "record_type": RecordType.CONFLUENCE_PAGE,
+        })
+        # Restricted since: a restriction does not move the folder's last modified time.
+        api.on("GET", f"{V1}/content/500/restriction", read_restricted_to("acc-ana"))
+        db.full_sync = True
+        return connector
+
+    async def test_a_full_sync_reads_again_the_access_of_a_folder_the_filters_leave_out(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        listed = search.__call__
+
+        def filtered(request: httpx.Request) -> httpx.Response:
+            cql = AtlassianApiStub.query(request).get("cql", "")
+            if cql.startswith("type=folder") and "lastModified >" in cql:
+                return json_response(search_page([]))  # the modified filter leaves the folder out
+            return listed(request)
+
+        api.on("GET", f"{V1}/content/search", filtered)
+        connector.sync_filters = type(connector.sync_filters).from_dict({
+            "modified": {"operator": "is_after", "type": "datetime", "value": {
+                "start": epoch_ms(datetime(2024, 6, 1, tzinfo=timezone.utc)),
+            }},
+        })
+
+        await connector._sync_folders("ENG")
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED, "page 10 inherits the folder's access"
+        assert [p.email for p in db.record_permissions["500"]] == ["ana@acme.com"]
+        assert db.records["500"].is_placeholder is False
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_folder_the_full_sync_just_wrote_is_not_read_twice(self, api, db, checkpoints, search) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        reads = len(api.calls("GET", f"{V1}/content/500/restriction"))
+
+        await connector._remove_folders_gone(ENG, await connector._sync_folders("ENG"))
+
+        assert db.records["500"].access_rule == AccessRule.RESTRICTED
+        assert len(api.calls("GET", f"{V1}/content/500/restriction")) == reads + 1
+
+    async def test_a_folder_whose_access_cannot_be_read_again_keeps_the_full_sync_owed(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._folder_with_a_page_under_it(api, db, checkpoints, search)
+        api.on("GET", f"{V1}/content/500/restriction", json_response({"message": "busy"}, status=503))
+
+        await connector._remove_folders_gone(ENG)
+
+        assert db.records["500"].access_rule == AccessRule.STRICT, "kept as stored"
+        assert db.records["500"].id in db.kept_records
+        assert connector.full_sync_coverage().complete is False, "the licence limit does not lift on stale access"
+
 
 def test_a_restriction_listing_that_links_onward_is_always_checked_again() -> None:
     first_page = {"results": [{"accountId": "acc-ana"}], "size": 1, "_links": {"next": "/rest/api/content/10/restriction?start=1"}}

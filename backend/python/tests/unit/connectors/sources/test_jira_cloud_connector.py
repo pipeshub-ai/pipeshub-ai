@@ -110,6 +110,9 @@ def _make_mock_deps():
     ])
     dep.get_all_app_users = AsyncMock(return_value=[])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
     dep.get_record_by_issue_key = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.delete_records_and_relations = AsyncMock()

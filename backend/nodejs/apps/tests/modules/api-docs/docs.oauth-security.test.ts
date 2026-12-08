@@ -21,4 +21,18 @@ describe('published spec security', () => {
     }
     expect(repeated).to.deep.equal([])
   })
+
+  // scopes.config.ts never grants config:write to a token, and auth.middleware.ts drops it from
+  // an OAuth principal, so an operation offering it to OAuth would send integrators for a token
+  // that is always refused.
+  it('offers no operation to OAuth with config:write, which tokens cannot hold', () => {
+    const offered: string[] = []
+    for (const [path, ops] of Object.entries<any>(spec.paths)) {
+      for (const [method, op] of Object.entries<any>(ops)) {
+        const scopes = (op?.security ?? []).flatMap((req: any) => req.oauth2 ?? [])
+        if (scopes.includes('config:write')) offered.push(`${method.toUpperCase()} ${path}`)
+      }
+    }
+    expect(offered).to.deep.equal([])
+  })
 })

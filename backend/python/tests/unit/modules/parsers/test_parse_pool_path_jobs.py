@@ -23,6 +23,7 @@ from app.modules.parsers.pdf.layout_pages import parse_pdf_layout, parse_pdf_lay
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from tests.support.log_capture import assert_not_logged
 from tests.support.pdf_samples import text_pdf
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
 
@@ -155,7 +156,10 @@ async def test_a_docling_job_on_a_file_system_that_cannot_link_reads_the_file_an
         first = await docling_processor._job_input("a.docx", handle)
         second = await docling_processor._job_input("a.docx", handle)
     assert first == second == b"PK\x03\x04 docx bytes"
-    assert len([r for r in caplog.records if "cannot hard-link" in r.getMessage()]) == 1
+    # Once for two calls: no log_capture helper counts lines, so the count stays; the helper checks what the line holds.
+    said = [r for r in caplog.records if "cannot hard-link" in r.getMessage()]
+    assert len(said) == 1
+    assert_not_logged(said, handle.path, os.path.basename(handle.path))
     handle.release()
 
 

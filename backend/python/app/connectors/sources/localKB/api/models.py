@@ -367,6 +367,7 @@ class FolderInfo(BaseModel):
 
 class SkippedFileInfo(BaseModel):
     filePath: str = Field("", description="Path of the skipped file")
+    recordKey: Optional[str] = Field(None, description="Record key of the skipped file; one upload can hold two files with the same path")
     name: str = Field("", description="Name of the skipped file")
     reason: str = Field("DUPLICATE_NAME", description="Why the file was skipped")
 
@@ -378,6 +379,7 @@ class UploadRecordsinKBResponse(BaseModel):
     foldersCreated: int = Field(None, description="Total created folders")
     createdFolders: List[FolderInfo] = Field(None, description="Created folders info")
     failedFiles : List[str] = Field(None, description="Failed files")
+    failedRecordKeys: list[str] = Field(default_factory=list, description="Record keys of the files that got no record and were not skipped")
     skippedFiles: List[SkippedFileInfo] = Field(default_factory=list, description="Files skipped because a record with the same name already exists")
     kbId : str = Field(None, description="Knowledge base id")
     parentFolderId : Optional[str] = Field(None, description="Parent folder Id")
@@ -395,6 +397,7 @@ class UploadRecordsinFolderResponse(BaseModel):
     foldersCreated: int = Field(None, description="Total created folders")
     createdFolders: List[FolderInfo] = Field(None, description="Created folders info")
     failedFiles : List[str] = Field(None, description="Failed files")
+    failedRecordKeys: list[str] = Field(default_factory=list, description="Record keys of the files that got no record and were not skipped")
     skippedFiles: List[SkippedFileInfo] = Field(default_factory=list, description="Files skipped because a record with the same name already exists")
     kbId : str = Field(None, description="Knowledge base id")
     parentFolderId : Optional[str] = Field(None, description="Parent folder Id")

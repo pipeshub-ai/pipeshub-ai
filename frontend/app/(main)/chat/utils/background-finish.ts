@@ -39,22 +39,35 @@ export function notifyAnswerFinishedInBackground(slotId: string, wasStopped: boo
   const { slots, activeSlotId, markConversationUnread } = useChatStore.getState();
   const slot = slots[slotId];
   // A hidden compare branch is not a chat of its own: nothing to open or mark unread.
-  if (!slot?.convId || isSlotInView(slotId, activeSlotId) || turnOfBranchSlot(slotId)) return;
+  if (!slot?.convId || turnOfBranchSlot(slotId)) return;
+
+  const inView = isSlotInView(slotId, activeSlotId);
+  const title = titleOf(slot.convId);
+  const href = buildChatHref({
+    agentId: slot.threadAgentId,
+    projectId: slot.projectId,
+    conversationId: slot.convId,
+    messageId: answerId,
+  });
+  // An extension may also tell a person who left the tab, not only the chat (a desktop notice).
+  // Its failure must not cost the person the unread mark or the toast below.
+  try {
+    const told: unknown = chatExtension.stream.onAnswerReady?.({ conversationId: slot.convId, answerId, href, inView, ...(title ? { title } : {}) });
+    // An async hook fails by rejecting, not throwing: it gets the same warning, never an unhandled rejection.
+    if (told instanceof Promise) told.catch((error: unknown) => console.warn('onAnswerReady failed', error));
+  } catch (error) {
+    console.warn('onAnswerReady failed', error);
+  }
+  if (inView) return;
 
   markConversationUnread(slot.convId);
 
-  const title = titleOf(slot.convId);
   toast.info(i18n.t('chat.answerReady.title'), {
     ...(title ? { description: title } : {}),
     duration: TOAST_DURATION_MS,
     action: {
       label: i18n.t('chat.answerReady.open'),
-      href: buildChatHref({
-        agentId: slot.threadAgentId,
-        projectId: slot.projectId,
-        conversationId: slot.convId,
-        messageId: answerId,
-      }),
+      href,
     },
   });
 }

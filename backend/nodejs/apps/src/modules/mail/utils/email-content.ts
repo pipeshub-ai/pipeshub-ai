@@ -12,6 +12,7 @@ import {
   isSandboxCapacityAlertData,
   joinRequestDecision,
   joinRequestNotify,
+  licenseGraceReminder,
   loginWithOTPRequest,
   orgEmailVerification,
   resetEmail,
@@ -61,12 +62,9 @@ export function getEmailContent(
       return resetEmail(templateData);
 
     case EmailTemplateType.EmailChangeNotice:
-      // The notice names the person and the new address; a caller that
-      // omits either would render a blank where a reader expects a fact.
+      // A notice without the new address would not say what is changing.
       if (!isEmailChangeNoticeData(templateData)) {
-        throw new BadRequestError(
-          'emailChangeNotice requires name, orgName and newEmail',
-        );
+        throw new BadRequestError('emailChangeNotice requires newEmail');
       }
       return emailChangeNotice(templateData);
 
@@ -98,6 +96,8 @@ export function getEmailContent(
     case EmailTemplateType.ConnectorAccountConnect as string:
       return connectorAccountConnect(templateData);
 
+    case EmailTemplateType.LicenseGraceReminder as string:
+      return licenseGraceReminder(templateData);
     // `as string`: the type is a plain string here, as for every case above.
     case EmailTemplateType.SupportRequest as string:
       return supportRequest(templateData);

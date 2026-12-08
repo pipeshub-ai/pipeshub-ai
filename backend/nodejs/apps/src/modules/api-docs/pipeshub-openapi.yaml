@@ -138,8 +138,8 @@ tags:
       **Session only**
       - Every `/personal-access-tokens/*` route requires the user's interactive
         session JWT. OAuth access tokens and personal access tokens (`phpat_...`)
-        are rejected with `403`. `scopes` is capped at the instance's `MCP_SCOPES`,
-        not at the caller's own token, so a narrowly scoped token could otherwise
+        are rejected with `403`. `scopes` is capped by the caller's role, not by
+        the caller's own token, so a narrowly scoped token could otherwise
         mint itself a full-scope, non-expiring PAT.
 
       **How it's issued**
@@ -154,9 +154,12 @@ tags:
 
       **Expiry and scopes**
       - `expiryDays`: `7`, `30` (default), `90`, or `365`.
-      - Scopes default to the org's full configured `MCP_SCOPES` set if none
-        are requested; `GET /personal-access-tokens/scopes` lists what's
-        available.
+      - A PAT may carry any scope an OAuth app registered by the same user
+        may carry (admin-only scopes for org admins only), except a scope from
+        the stock `MCP_SCOPES` list that the instance's `MCP_SCOPES` leaves out.
+      - Scopes default to the instance's `MCP_SCOPES` set (cut to what the
+        caller may hold) if none are requested; `GET
+        /personal-access-tokens/scopes` lists what's available.
 
       **What a token can see**
       - `knowledgeLimit` on create limits the token to the sources, record
@@ -395,7 +398,7 @@ tags:
   - name: SMTP Configuration
     description: Configure SMTP email server for sending notifications and invitations.
   - name: Authentication Configuration
-    description: Configure the Google and Microsoft sign-in providers.
+    description: Configure the Google, Microsoft and SAML single sign-on providers.
   - name: Platform Settings
     description: Platform-wide settings including file upload limits, feature flags, and custom system prompts.
   - name: Control Plane
@@ -1003,6 +1006,121 @@ components:
             mcp:write: Add, configure and authenticate MCP servers
             mcp:delete: Remove MCP servers and their credentials
   schemas:
+    LicenseView:
+      type: object
+      nullable: true
+      description: A licence as shown to an admin. Null where no licence fills the place.
+      additionalProperties: false
+      required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
+      properties:
+        licenseId: { type: string }
+        licensee: { type: string }
+        type: { type: string, enum: [trial, pro, development] }
+        seats:
+          oneOf:
+            - type: integer
+            - type: string
+              enum: [unlimited]
+        features:
+          type: array
+          items: { type: string }
+          description: What the licence turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
+        url: { type: string, nullable: true }
+        notForProduction:
+          type: boolean
+          description: A development licence; every page says the installation is not for production use.
+        startDate: { type: string, format: date-time }
+        endDate: { type: string, format: date-time }
+        graceEndsAt: { type: string, format: date-time }
+    LicenseInstallResult:
+      type: object
+      required: [installed, alreadyInstalled, status]
+      properties:
+        installed:
+          type: boolean
+        alreadyInstalled:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/LicenseStatus'
+    LicenseSubscription:
+      type: object
+      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, licenseExpiresAt]
+      additionalProperties: false
+      description: The purchased subscription as the billing service has it. The key itself is never answered.
+      properties:
+        status:
+          type: string
+          description: "Stripe's subscription status: `active`, `past_due` (a renewal declined, Stripe retrying), `canceled`, …"
+        plan:
+          type: string
+          example: enterprise_annual
+        seats:
+          type: integer
+        currentPeriodEnd:
+          type: string
+          format: date-time
+          nullable: true
+          description: When Stripe next charges; with `cancelAtPeriodEnd`, when the subscription ends.
+        cancelAtPeriodEnd:
+          type: boolean
+        licenseExpiresAt:
+          type: string
+          format: date-time
+          description: The newest key's end date. Keys last 30 days and are refreshed daily.
+    LicenseStatus:
+      type: object
+      additionalProperties: false
+      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace, seatLimit]
+      properties:
+        status:
+          type: string
+          enum: [none, pending, active, expiring, grace, expired]
+        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
+        license:
+          $ref: '#/components/schemas/LicenseView'
+        upcoming:
+          $ref: '#/components/schemas/LicenseView'
+        permissionSync:
+          type: object
+          nullable: true
+          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          additionalProperties: false
+          required: [allowed, until, status]
+          properties:
+            allowed: { type: boolean }
+            until: { type: string, format: date-time, nullable: true }
+            status: { type: string }
+        ignored:
+          type: integer
+          description: Installed files that do not count here (signature, trusted key, installation or web address).
+        upgradeGrace:
+          type: object
+          nullable: true
+          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          additionalProperties: false
+          required: [endsAt, affected]
+          properties:
+            endsAt: { type: string, format: date-time, nullable: true }
+            affected: { type: boolean, nullable: true }
+        seatLimit:
+          type: object
+          nullable: true
+          description: |
+            Null when nothing limits seats: no licence in force, or unlimited seats. Seats are held by every
+            account that is not removed, invited ones included; service accounts hold none. Once the count goes
+            above the seats, admins are warned for 14 days; after that new users are refused (those already here
+            keep working) until the count is back within the licence, which clears `overSince`.
+          additionalProperties: false
+          required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
+          properties:
+            seats: { type: integer, description: The seats of the licence in force. }
+            used: { type: integer, description: Accounts holding a seat now. }
+            over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
+            overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused, 14 days after `overSince`.' }
+            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
+            refusing: { type: boolean, description: New users are refused now. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -2050,6 +2168,400 @@ components:
         message:
           type: string
           nullable: true
+    AiModeName:
+      type: string
+      description: |
+        An AI mode: `cloud`, or a Private mode (`cpu`, `gpu_small`, `gpu_large`) for models that run on this
+        machine or a private network. Choosing a Private mode saves the mode and its settings, and moves model
+        defaults and roles to models marked local after a health check. In a Private mode every model call stays
+        on local models: a call to a model that is not local is refused. Later versions may add modes.
+      enum: [cloud, cpu, gpu_small, gpu_large]
+    AiModeOverrides:
+      type: object
+      description: |
+        Stored settings that change one part of a mode's defaults, as stored. A request sets them through
+        `AiModeCloudOverrides` or `AiModePrivateOverrides`; a key or value a later release stored is returned
+        as is.
+      additionalProperties:
+        oneOf:
+          - type: boolean
+          - type: integer
+          - type: string
+    AiModeCloudOverrides:
+      type: object
+      additionalProperties: false
+      description: The settings `cloud` can override. Any other key, type or value is refused with 400.
+      properties:
+        indexing.classify: { type: boolean }
+        indexing.imageDescription: { type: boolean }
+        indexing.knowledge: { type: boolean }
+        indexing.ner: { type: boolean }
+        indexing.relations: { type: boolean }
+        indexing.tableLlm: { type: boolean }
+    AiModePrivateOverrides:
+      type: object
+      additionalProperties: false
+      description: The settings a Private mode can override. Any other key, type or value is refused with 400.
+      properties:
+        webSearch: { type: boolean }
+        agentChatMode: { type: string, enum: [agent, quick] }
+        rerankTopN: { type: integer, minimum: 0, maximum: 200 }
+        keepMax: { type: integer, minimum: 1, maximum: 30 }
+        promptProfile: { type: string, enum: [standard, compact_plus, compact] }
+        reasoning: { type: string, enum: ['off', low, 'on'] }
+        indexing.classify: { type: boolean }
+        indexing.imageDescription: { type: boolean }
+        indexing.knowledge: { type: boolean }
+        indexing.ner: { type: boolean }
+        indexing.relations: { type: boolean }
+        indexing.tableLlm: { type: boolean }
+    AiModeSetting:
+      type: object
+      readOnly: true
+      additionalProperties: false
+      description: |
+        The AI mode stored with the AI model settings. Written only by `PUT /configurationManager/ai-mode`;
+        every other write of the AI model settings keeps it, and a body that sets it is refused.
+      required: [mode, overrides, contractVersion]
+      properties:
+        mode:
+          $ref: '#/components/schemas/AiModeName'
+        overrides:
+          $ref: '#/components/schemas/AiModeOverrides'
+        contractVersion:
+          type: integer
+        appliedPreset:
+          type: object
+          additionalProperties: false
+          description: The preview the last change confirmed, when, and by whom.
+          properties:
+            diffHash:
+              type: string
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: User id of the admin who applied it
+    StoredAiModeSetting:
+      type: object
+      readOnly: true
+      description: |
+        The AI mode stored with the AI model settings, returned as stored (`AiModeSetting` is what this
+        version writes). A later release may store a mode name, a setting or a field this version does not
+        know; it is passed through unchanged. Written only by `PUT /configurationManager/ai-mode`; every other
+        write of the AI model settings keeps it, and a body that sets it is refused.
+      properties:
+        mode:
+          type: string
+          description: Usually an `AiModeName`; a mode a later release stored is passed through.
+        overrides:
+          $ref: '#/components/schemas/AiModeOverrides'
+        contractVersion:
+          type: integer
+        appliedPreset:
+          type: object
+          description: The preview the last change confirmed, when, and by whom.
+          properties:
+            diffHash:
+              type: string
+            at:
+              type: string
+              format: date-time
+            by:
+              type: string
+              description: User id of the admin who applied it
+    AiModeCard:
+      type: object
+      additionalProperties: false
+      required: [state, reasons]
+      properties:
+        state:
+          type: string
+          description: |
+            `current` (in effect), `available`, `blocked` (see `reasons`), `locked` (the mode cannot be
+            changed for this organization), `hidden` (not offered on this deployment), or `unknown`
+            (not checked yet). More states may be added; treat an unknown one as unavailable.
+          enum: [hidden, unknown, locked, blocked, available, current]
+        reasons:
+          type: array
+          description: |
+            Codes for why a card is blocked or locked, or advice on an available one. `NO_LOCAL_LLM`: no
+            language model is marked local. `EMBEDDING_NOT_LOCAL`: the embedding model is not local (change it
+            in the embedding settings first; that re-indexes). `PRIVATE_ENDPOINTS_BLOCKED`: this deployment
+            refuses model endpoints on private addresses. `BELOW_DEPLOYMENT_FLOOR`: the deployment runs a
+            Private mode. `SETTINGS_LOCKED`: the mode cannot be changed for this organization.
+            `LLM_HEALTH_UNKNOWN` (advice): calls still go to a model that is not local; choosing the mode
+            moves them to a local language model, which the change checks first. More codes may be added.
+          items:
+            type: string
+    AiModeState:
+      type: object
+      additionalProperties: false
+      required: [stored, effective, deploymentFloor, privateModesAvailable, contractVersion, cards, custom, docDigest]
+      properties:
+        stored:
+          description: The stored mode, or null when none is stored (or one this version cannot read).
+          type: object
+          nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/AiModeSetting'
+            # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+            - { type: object, nullable: true, enum: [null] }
+        effective:
+          type: object
+          additionalProperties: false
+          required: [mode, source, degraded, clampedFrom]
+          properties:
+            mode:
+              $ref: '#/components/schemas/AiModeName'
+            source:
+              type: string
+              description: |
+                `stored`, `env` (the deployment's `PIPESHUB_AI_MODE`, which also wins over a stored `cloud`),
+                `default` (`cloud`), or `unknown`: a mode is stored that this version cannot read (a later
+                release's). It is never read as cloud: `mode` is then the strictest Private mode, `degraded` is
+                true, no card is `current`, and a change over it names the stored mode in its preview (a
+                `policy` row with key `mode`). More values may be added.
+              enum: [stored, env, default, unknown]
+            degraded:
+              type: boolean
+              description: True while the effective mode is not the stored one as stored (see `unknown`).
+            clampedFrom:
+              type: string
+              nullable: true
+              oneOf:
+                - $ref: '#/components/schemas/AiModeName'
+                - { type: string, nullable: true, enum: [null] }
+        deploymentFloor:
+          description: |
+            The Private mode this deployment runs instead of cloud (`PIPESHUB_AI_MODE`), or null. It replaces a
+            stored or default `cloud` mode, and `cloud` cannot be chosen; a stored Private mode, whichever it is, is
+            kept.
+          type: string
+          nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/AiModeName'
+            - { type: string, nullable: true, enum: [null] }
+        privateModesAvailable:
+          type: boolean
+          description: Whether this deployment offers the Private modes (`PIPESHUB_PRIVATE_AI_MODES`, off by default).
+        contractVersion:
+          type: integer
+          description: The version of the modes this server applies; send it back on a preview and a change.
+        cards:
+          type: object
+          description: One card per mode, keyed by mode.
+          additionalProperties:
+            $ref: '#/components/schemas/AiModeCard'
+        custom:
+          type: boolean
+          description: True when overrides are stored, or a Private mode still has a default or role on a model that is not local.
+        docDigest:
+          type: string
+          description: |
+            Opaque name of the stored AI model settings this answer was read from, the same name a preview
+            (`docDigest`) gives them: equal names mean the two reads saw the same settings.
+    AiModeRequest:
+      description: A mode and the settings it overrides; the settings a mode takes depend on the mode.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion]
+          properties:
+            mode: { type: string, enum: [cloud] }
+            overrides: { $ref: '#/components/schemas/AiModeCloudOverrides' }
+            contractVersion:
+              type: integer
+              description: '`contractVersion` from `GET /configurationManager/ai-mode`.'
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion]
+          properties:
+            mode: { type: string, enum: [cpu, gpu_small, gpu_large] }
+            overrides: { $ref: '#/components/schemas/AiModePrivateOverrides' }
+            contractVersion:
+              type: integer
+              description: '`contractVersion` from `GET /configurationManager/ai-mode`.'
+    AiModeUpdateRequest:
+      description: An `AiModeRequest` and the `diffHash` of the preview being applied (`confirmDiffHash`).
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion, confirmDiffHash]
+          properties:
+            mode: { type: string, enum: [cloud] }
+            overrides: { $ref: '#/components/schemas/AiModeCloudOverrides' }
+            contractVersion: { type: integer }
+            confirmDiffHash:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: The `diffHash` of the preview being applied, made with this same `mode` and `overrides`.
+        - type: object
+          additionalProperties: false
+          required: [mode, contractVersion, confirmDiffHash]
+          properties:
+            mode: { type: string, enum: [cpu, gpu_small, gpu_large] }
+            overrides: { $ref: '#/components/schemas/AiModePrivateOverrides' }
+            contractVersion: { type: integer }
+            confirmDiffHash:
+              type: string
+              minLength: 1
+              maxLength: 128
+              description: The `diffHash` of the preview being applied, made with this same `mode` and `overrides`.
+    AiModeDiff:
+      type: object
+      additionalProperties: false
+      required: [roles, defaults, blocked, policy, unresolved]
+      properties:
+        roles:
+          type: array
+          description: Roles moved to a local model.
+          items:
+            type: object
+            additionalProperties: false
+            required: [role, from, to]
+            properties:
+              role: { type: string }
+              from: { type: string, description: modelKey before }
+              to: { type: string, description: modelKey after }
+        defaults:
+          type: array
+          description: Model type defaults moved to a local model.
+          items:
+            type: object
+            additionalProperties: false
+            required: [modelType, from, to]
+            properties:
+              modelType: { $ref: '#/components/schemas/ModelType' }
+              from: { type: string }
+              to: { type: string }
+        blocked:
+          type: array
+          description: Models that are not local. They stay configured, and calls to them are refused in the mode.
+          items:
+            type: object
+            additionalProperties: false
+            required: [modelType, modelKey, name, reason]
+            properties:
+              modelType: { $ref: '#/components/schemas/ModelType' }
+              modelKey: { type: string }
+              name: { type: string }
+              reason:
+                type: string
+                description: '`not_local`. More codes may be added.'
+        policy:
+          type: array
+          description: |
+            Settings the mode changes, by dotted path, with how soon each takes effect. When the stored mode is
+            one this version cannot read, the first row is `{key: mode, from: <stored mode>, to: <new mode>}`.
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, from, to, liveness]
+            properties:
+              key: { type: string, example: retrieval.rerankTopN }
+              from:
+                description: The value before the change; null when the setting had none.
+                oneOf:
+                  - { type: boolean }
+                  - { type: number }
+                  - { type: string }
+                  - { type: array, items: { type: string } }
+                  # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+                  - { type: boolean, nullable: true, enum: [null] }
+              to:
+                description: The value after the change; null when the setting has none.
+                oneOf:
+                  - { type: boolean }
+                  - { type: number }
+                  - { type: string }
+                  - { type: array, items: { type: string } }
+                  # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+                  - { type: boolean, nullable: true, enum: [null] }
+              liveness:
+                type: string
+                description: |
+                  `live` (new requests), `live_per_record` (records indexed from now on), `restart`, or `reindex`.
+                  More values may be added.
+        unresolved:
+          type: array
+          description: Defaults and roles left on a model that is not local; calls to them are refused in the mode.
+          items:
+            type: object
+            additionalProperties: false
+            required: [modelType, role, modelKey, reason]
+            properties:
+              modelType: { $ref: '#/components/schemas/ModelType' }
+              role: { type: string, nullable: true, description: The role, or null for the type's default }
+              modelKey: { type: string }
+              reason:
+                type: string
+                description: '`not_local` or `no_local_model`. More codes may be added.'
+    AiModePreview:
+      type: object
+      additionalProperties: false
+      required: [diff, diffHash, docDigest]
+      properties:
+        diff:
+          $ref: '#/components/schemas/AiModeDiff'
+        diffHash:
+          type: string
+          description: Opaque. Pass it as `confirmDiffHash` to apply this change.
+        docDigest:
+          type: string
+          description: Opaque name of the stored AI model settings this diff was computed from.
+    AiModeJobEvent:
+      type: object
+      description: |
+        Server-Sent Event envelope for `PUT /configurationManager/ai-mode`. Lines starting with `:` are
+        keep-alive comments.
+
+        - `progress` — `{ step }`: `validating`, `health_check`, `saving`, `publishing`. More steps may be added.
+        - `done` — `{ changed, mode, docDigest }`. `changed: false` when nothing needed changing;
+          otherwise `docDigest` names the settings this job wrote. When the save's reply was lost, the job
+          reads the settings again, and answers `done` only when that read succeeds and shows the change
+          (this job's write, or its mode and confirmed `diffHash` under a later write): then also
+          `reconciled: true`, and `audited`, whether the change's audit entry could be recorded after
+          it. The stream closes after it.
+        - `error` — `{ code }`, and `modelKey` for `HEALTH_CHECK_FAILED`. Codes: `HEALTH_CHECK_FAILED`
+          (nothing saved), `AI_MODE_DIFF_CHANGED` (the settings changed during the job; nothing saved,
+          preview again), `AI_MODE_SAVE_FAILED`, or the conflict code of a save that kept losing to other
+          writers. `AI_MODE_PUBLISH_FAILED`: the change is saved, but the services could not be told to
+          reload their models; send the same request again, which tells them without changing anything.
+          `AI_MODE_SAVE_FAILED` does not prove that nothing changed: the save may have landed
+          while the read after it failed. Read the settings (`GET /configurationManager/ai-mode`) before
+          treating the change as not made. More codes may be added. When the AI service answers 503 before a model's check runs (it
+          could not confirm the caller), the job ends with `{ code: HTTP_SERVICE_UNAVAILABLE, status: 503,
+          message, retryAfter?, modelKey }`, the same 503, sentence and `Retry-After` value the other
+          health-check routes answer with: nothing is saved and the change can be retried as is.
+      properties:
+        event:
+          type: string
+          enum: [progress, done, error]
+        data:
+          type: object
+          additionalProperties: true
+          description: Decoded JSON payload. Shape depends on `event`.
+          properties:
+            step:
+              type: string
+              enum: [validating, health_check, saving, publishing]
+            changed:
+              type: boolean
+            mode:
+              $ref: '#/components/schemas/AiModeName'
+            docDigest:
+              type: string
+            reconciled:
+              type: boolean
+            audited:
+              type: boolean
+            code:
+              type: string
+            modelKey:
+              type: string
     AIModelBatchSSEEvent:
       type: object
       description: |
@@ -2829,8 +3341,8 @@ components:
       required: [name, ask, when]
       description: "The `schedule_create` tool's arguments: exactly `contracts/harness/ext/pipeshub/api/schedule-create-arguments.schema.json` (lengths in code points, as sent), which the worker validates by before it asks the person, and which a test holds this component to; vectors in `contracts/harness/vectors/schedule-create-arguments.json`"
       properties:
-        name: { type: string, minLength: 1, maxLength: 120, pattern: '\S' }
-        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '\S', description: What each run is asked }
+        name: { type: string, minLength: 1, maxLength: 120, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]' }
+        ask: { type: string, minLength: 1, maxLength: 10000, pattern: '[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', description: What each run is asked }
         when:
           anyOf:
             - type: object
@@ -4971,6 +5483,7 @@ components:
             - password
             - google
             - microsoft
+            - samlSso
             - github
           description: |
             Type of authentication method:
@@ -4978,12 +5491,17 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
+            - `samlSso`: SAML single sign-on, offered only while the install's licence key covers
+              SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
+              be a one-step sign-in
             - `github`: accepted and stored, but no sign-in flow implements it:
               `/userAccount/initAuth` never lists it and `/userAccount/authenticate` answers `400`
 
-            `samlSso`, `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a
-            policy is saved. A stored policy that still names one is read without it (`azureAd`
-            reads as `microsoft`), with `password` added to the first step.
+            `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
+            saved. A stored policy that still names one is read without it (`azureAd` reads as
+            `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
+            while the licence does not cover SSO and read without it until a key covers it; a
+            step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -5026,6 +5544,13 @@ components:
           description: List of authentication steps in order
           minItems: 1
           maxItems: 3
+        unavailableMethods:
+          type: array
+          items:
+            type: string
+          description: |
+            Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
+            install's licence key does not cover SSO. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -5159,8 +5684,9 @@ components:
         - `google`: `"google-id-token-string"`, or `{ credential: "google-id-token-string" }`
         - `microsoft`: `{ idToken: "..." }`; an `accessToken` may be sent alongside but is not read
 
-        SAML (`samlSso`), generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0
-        and are answered `400`. Azure AD accounts sign in with `microsoft`.
+        SAML (`samlSso`) is answered `400` here: it signs in through `/saml/signIn`. Generic OAuth
+        (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0 and are answered `400`.
+        Azure AD accounts sign in with `microsoft`.
 
         Any top-level field not listed here is refused with `400`.
       # The method-to-credentials pairing is only in the description: a top-level oneOf makes
@@ -6152,6 +6678,14 @@ components:
           properties:
             isAuthenticated:
               type: boolean
+            deauthReason:
+              type: string
+              nullable: true
+              description: |
+                Why the sign-in provider signed this credential out (for example
+                `refresh_token_invalid`), or null. Set only while `isAuthenticated` is false; the
+                server then needs a reconnect, and `toolsErrorCode` is `auth_expired`. A refused
+                refresh sets `toolsErrorCode` to `auth_expired` before the sign-out, too.
             tools:
               type: array
               items:
@@ -6413,6 +6947,40 @@ components:
               format: int64
               nullable: true
               description: When the next attempt is due, in epoch milliseconds.
+    ConnectorOAuthCallbackFailure:
+      type: object
+      description: The body of a failed connector sign-in (`400`, or `503` for `temporarily_unavailable`).
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        redirectUrl:
+          type: string
+          description: Where the web app would send the user next
+          example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
+        error:
+          type: string
+          description: |
+            The provider's own code when it was passed in `error`, otherwise one of `invalid_state`,
+            `instance_not_found`, `config_not_found`, `oauth_config_fetch_error`, `invalid_token`,
+            `user_sign_in_failed` (a user's own sign-in), `server_error`, or `temporarily_unavailable`
+            (`503`: the provider or PipesHub's own storage could not respond; try again). A `server_error` raised by
+            PipesHub itself may mark the connector as signed out (one the provider reports does not); every other
+            failure leaves its signed-in state as it was.
+            If only the final status write failed (`temporarily_unavailable`), the new tokens may already be
+            saved, so don't assume the old token is still in use.
+          example: access_denied
+        errorMessage:
+          type: string
+          description: Only when PipesHub itself failed (`server_error`, or `temporarily_unavailable` from its own storage) or for `user_sign_in_failed`. A readable reason for the failed sign-in.
+        message:
+          type: string
+          description: A readable reason to show the user (`errorMessage`, or a generic one).
+      required:
+        - success
+        - redirectUrl
+        - error
+        - message
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -6906,8 +7474,8 @@ components:
         client_secret:
           type: string
           description: |
-            Client secret, here or in the `Authorization: Basic` header. Introspection needs it for public and
-            confidential clients alike: missing or wrong - `401 invalid_client`.
+            Client secret, here or in the `Authorization: Basic` header. Required for a confidential client
+            (missing or wrong - `401 invalid_client`); a public client sends only `client_id`.
       required:
         - token
     OAuthIntrospectResponse:
@@ -7177,8 +7745,8 @@ components:
           type: array
           items:
             type: string
-          description: Client authentication methods the introspection endpoint accepts.
-          example: ["client_secret_basic", "client_secret_post"]
+          description: Client authentication methods the introspection endpoint accepts. `none` is a public client that sends only `client_id`.
+          example: ["none", "client_secret_basic", "client_secret_post"]
         subject_types_supported:
           type: array
           items:
@@ -7906,9 +8474,11 @@ components:
             type: string
           minItems: 1
           description: |
-            Scopes to grant, validated against the org's configured `MCP_SCOPES`
-            (not the full role-aware OAuth-app scope set). Defaults to every
-            scope in `MCP_SCOPES` if omitted.
+            Scopes to grant. Each must be one an OAuth app registered by the
+            caller may carry (admin-only scopes for org admins only), and not a
+            scope from the stock `MCP_SCOPES` list that the instance's
+            `MCP_SCOPES` leaves out. Defaults to the instance's `MCP_SCOPES`,
+            cut to those, if omitted.
           example: ["kb:read", "semantic:write"]
           maxItems: 100
         expiryDays:
@@ -8077,8 +8647,9 @@ components:
       description: |
         Response body for `GET /personal-access-tokens/scopes` (`listScopes`).
         Unlike `GET /oauth-clients/scopes`, this is a **flat array**, not
-        grouped by category, and reflects the org's configured `MCP_SCOPES`
-        rather than the full role-aware OAuth-app scope catalog.
+        grouped by category, and leaves out `offline_access` (a PAT gets no
+        refresh token) and any stock `MCP_SCOPES` scope the instance's
+        `MCP_SCOPES` leaves out. Like it, it depends on the caller's role.
       required:
         - scopes
       properties:
@@ -9871,6 +10442,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY: SharePoint document library
         - LINK: Web link / bookmark
         - PROJECT: Project entity (e.g. Jira project)
+        - RELEASE: A release (Jira version, GitHub or GitLab milestone)
+        - ITERATION: An iteration (Jira sprint, GitLab iteration, Linear cycle)
         - PULL_REQUEST: Source-control pull request
         - MEETING: Meeting record (e.g. Zoom)
         - PRODUCT: Product entity (CRM)
@@ -9902,6 +10475,8 @@ components:
         - SHAREPOINT_DOCUMENT_LIBRARY
         - LINK
         - PROJECT
+        - RELEASE
+        - ITERATION
         - PULL_REQUEST
         - MEETING
         - PRODUCT
@@ -23077,6 +23652,32 @@ components:
           type: number
           nullable: true
           description: Context length for the model, as stored (fractions are not refused on write)
+        locality:
+          type: string
+          enum: [local]
+          description: |
+            `local` declares that calls to this model stay on this machine or a private network. Whether a model
+            can be declared depends on its model type and provider, because the client that serves the type
+            decides where requests go:
+
+            - A provider whose client for this type sends requests to `configuration.endpoint` (a self-hosted
+              provider such as Ollama, LM Studio, LiteLLM proxy or an OpenAI-compatible server, or OpenAI, Azure
+              or Together with an endpoint you set) can be declared when that endpoint names a local host:
+              loopback, a private or CGNAT range, a single-label name, or a `.internal`, `.local`, `.lan`,
+              `.home.arpa` or `.localhost` name, never a cloud metadata address.
+            - A provider whose client for this type calls its own fixed service is never local, whatever
+              `endpoint` says: for example Anthropic, Bedrock, Groq, Mistral or Vertex AI, and Gemini for chat,
+              embedding and image generation (Gemini speech-to-text and text-to-speech are sent to
+              `configuration.endpoint`, so the rule above applies). An `ocr` model is never local.
+            - A model PipesHub runs itself counts as local without this mark, and its `configuration.endpoint`
+              is never read: Whisper speech-to-text, which runs in process, and the default, Hugging Face and
+              Sentence Transformers embedders while PipesHub's embedding server (`EMBEDDING_SERVER_URL`) is at
+              a local address.
+            - A Fireworks embedding endpoint counts only as a full `http://` or `https://` URL; any other value
+              is sent to the Fireworks service instead.
+
+            A declaration these rules do not allow is refused with 400 `LOCALITY_NOT_PRIVATE`. The endpoint is
+            judged from its text; no name is resolved.
         modelKey:
           type: string
           description: Unique identifier for this model configuration
@@ -23151,6 +23752,8 @@ components:
             of generating text. Backend code uses the default one; no route calls it yet.
           items:
             $ref: '#/components/schemas/AIModelProviderConfig'
+        aiMode:
+          $ref: '#/components/schemas/StoredAiModeSetting'
         modelRoles:
           type: object
           description: >-
@@ -23239,7 +23842,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -23261,7 +23864,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -24451,13 +25054,45 @@ components:
           description: Custom system prompt text used for Agent chat mode
 
     # AI Model Provider Management Schemas
+    AIModelRateLimit:
+      type: object
+      nullable: true
+      additionalProperties: false
+      x-pipeshub-stability: beta
+      description: |
+        **Beta.** The rate limit your provider gives this model on this credential, as the provider's
+        dashboard shows it. PipesHub paces indexing requests across all of its processes to stay under
+        it; you do not need to enter a lower number. Search requests are counted against the limit but
+        are not delayed, so a burst of searches can briefly exceed it. If other applications use the same
+        key, enter the part of the limit PipesHub may use.
+
+        Embedding models only: a non-null value on another model type is rejected with 400. Ignored by
+        the built-in local embedding providers.
+
+        The object is written as a whole: a key left out means no limit of that kind. A null or
+        absent key means no limit of that kind is known. With every key null, PipesHub behaves as if `rateLimit` were null.
+      properties:
+        requestsPerMinute:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+          description: Requests per minute (RPM). Null or absent means no request limit is set.
+          example: 3000
+        tokensPerMinute:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          nullable: true
+          description: Tokens per minute (TPM). Null or absent means no token limit is set.
+          example: 1000000
     AIModelProviderConfiguration:
       type: object
       description: |
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -24583,6 +25218,15 @@ components:
             choose one. Applies only when `isReasoning` is true. Empty or absent
             means the platform default (`high`). `none` is accepted for
             compatibility and treated as `low`.
+        rateLimit:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AIModelRateLimit'
+          description: |
+            Provider rate limit for this model (beta, embedding models only). Returned by GET. On
+            update, leave the key out to keep the stored value, or send `null` to clear it. A
+            non-null value on any other model type is rejected with 400.
         identityForwardingEnabled:
           type: boolean
           description: Forward the caller's identity to the gateway. Written through the connection identity-forwarding route.
@@ -24663,6 +25307,32 @@ components:
             fractions included; the health check then refuses a value outside 1,024 to
             20,000,000 with 400 (`Context length N is not a usable window`). `null` or leaving
             it out means unknown (the platform assumes 128,000).
+        locality:
+          type: string
+          enum: [local]
+          description: |
+            `local` declares that calls to this model stay on this machine or a private network. Whether a model
+            can be declared depends on its model type and provider, because the client that serves the type
+            decides where requests go:
+
+            - A provider whose client for this type sends requests to `configuration.endpoint` (a self-hosted
+              provider such as Ollama, LM Studio, LiteLLM proxy or an OpenAI-compatible server, or OpenAI, Azure
+              or Together with an endpoint you set) can be declared when that endpoint names a local host:
+              loopback, a private or CGNAT range, a single-label name, or a `.internal`, `.local`, `.lan`,
+              `.home.arpa` or `.localhost` name, never a cloud metadata address.
+            - A provider whose client for this type calls its own fixed service is never local, whatever
+              `endpoint` says: for example Anthropic, Bedrock, Groq, Mistral or Vertex AI, and Gemini for chat,
+              embedding and image generation (Gemini speech-to-text and text-to-speech are sent to
+              `configuration.endpoint`, so the rule above applies). An `ocr` model is never local.
+            - A model PipesHub runs itself counts as local without this mark, and its `configuration.endpoint`
+              is never read: Whisper speech-to-text, which runs in process, and the default, Hugging Face and
+              Sentence Transformers embedders while PipesHub's embedding server (`EMBEDDING_SERVER_URL`) is at
+              a local address.
+            - A Fireworks embedding endpoint counts only as a full `http://` or `https://` URL; any other value
+              is sent to the Fireworks service instead.
+
+            A declaration these rules do not allow is refused with 400 `LOCALITY_NOT_PRIVATE`. The endpoint is
+            judged from its text; no name is resolved.
     UpdateAIModelProviderRequest:
       type: object
       description: |
@@ -24715,6 +25385,16 @@ components:
             fractions included; the health check then refuses a value outside 1,024 to
             20,000,000 with 400 (`Context length N is not a usable window`). `null` or leaving
             it out means unknown (the platform assumes 128,000).
+        locality:
+          type: string
+          # OAS 3.0: nullable does not widen an enum, so null is listed.
+          enum: [local, null]
+          nullable: true
+          description: |
+            `local` declares the model local, under the rules for `locality` in `AddAIModelProviderRequest`
+            (they depend on the model type and provider; else 400 `LOCALITY_NOT_PRIVATE`); `null` removes the
+            mark. Left out, a stored mark is kept while the endpoint stays local; when this update moves the model to an endpoint that is not local, the mark
+            is removed and the response carries the warning `LOCALITY_REMOVED`.
     AIModelProviderAddedDetails:
       type: object
       additionalProperties: false
@@ -25121,6 +25801,21 @@ components:
           example: "LLM provider updated successfully"
         details:
           $ref: '#/components/schemas/UpdateAIModelProviderDetails'
+        warnings:
+          type: array
+          description: |
+            Present when the update changed something the request did not ask for: `LOCALITY_REMOVED` when
+            the model moved to an endpoint that is not local and lost its `locality` mark. A notice about a
+            save that succeeded, not an error; more codes and fields may be added.
+          items:
+            type: object
+            additionalProperties: true
+            required: [code, message]
+            properties:
+              code:
+                type: string
+              message:
+                type: string
     UpdateAIModelProviderErrorResponse:
       oneOf:
         - $ref: '#/components/schemas/AIModelProviderSimpleError'
@@ -29850,7 +30545,7 @@ components:
         unused): any the stored configuration lacks is filled in on read.
 
         Each entry's `configuration` is cut down to the public allowlist
-        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`,
+        (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
         and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
@@ -29899,6 +30594,8 @@ components:
           description: Decision models.
           items:
             $ref: '#/components/schemas/AIModelProviderConfig'
+        aiMode:
+          $ref: '#/components/schemas/StoredAiModeSetting'
         modelRoles:
           type: object
           description: >-
@@ -31135,6 +31832,77 @@ components:
                 maxUserBytes:
                   type: integer
   responses:
+    LicenseUnauthorized:
+      description: Unauthorized - Valid bearer token required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNotAdmin:
+      description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`). Nothing is sent to the billing service."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseBillingRateLimited:
+      description: >-
+        Too many requests: the billing service's rate limit (per address), with `reasonCode` `rate_limited` or
+        `too_many_checkouts` (ten open checkouts for this install), or this API's own limiter
+        (`RateLimitErrorResponse`). Retry after `Retry-After` seconds when it is sent.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying, when known.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/RateLimitErrorResponse'
+              - $ref: '#/components/schemas/ErrorResponse'
+    LicenseBillingUnreachable:
+      description: "`reasonCode` `unreachable`: the billing service could not be reached, failed, or answered something unusable (such as a code request with no usable `requestId`, a checkout link that is not its own redirect, or a portal link that is not https). A key can still be got from PipesHub and installed with `POST /license`. A checkout also answers 502, with no `reasonCode`, when another purchase was being saved at the same moment, and any route when the install's registration could not be saved; trying again works."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseCodeSent:
+      description: The code was emailed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [requestId, expiresAt]
+            additionalProperties: false
+            properties:
+              requestId:
+                type: string
+                minLength: 1
+                maxLength: 255
+                pattern: '^[\w.:-]+$'
+                description: Pass back with the code.
+              expiresAt:
+                type: string
+                format: date-time
+                description: When the code stops working (10 minutes).
+    LicenseCodeRefused:
+      description: "A malformed body; the code was refused (`reasonCode` `wrong_code`, `too_many_tries` or `code_expired`); or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNoCheckout:
+      description: "`reasonCode` `no_checkout`: this purchase was not started from this install (or was dropped when a sixth was started), and the billing service was not asked; or `not_found` from the billing service."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LicenseNoSubscription:
+      description: "`reasonCode` `no_subscription`: no purchased key is installed here, and the billing service was not asked; or `license_not_found` from the billing service."
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     DataExplorerForbidden:
       description: The caller is not an org admin, is a service, its token lacks `data_explorer:read`, or the token is limited to some connections.
       content:
@@ -31436,8 +32204,38 @@ components:
                     auth:
                       type: object
                       nullable: true
-                      description: The credential fields the calling user saved for a non-OAuth instance, returned as stored (an API token is not masked). Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
+                      description: The credential fields the calling user saved for a non-OAuth instance, with every secret field, and any field the toolset's schema does not declare, replaced by the mask `••••••••`; a field the schema declares as not secret (such as a site URL or an email) is returned as stored, unless its value is an object or it is an OAuth client-secret field, which are masked too; an empty value is returned empty. Null when the user saved none or the instance uses OAuth. Absent on registry-only entries.
                       additionalProperties: true
+  requestBodies:
+    LicenseEmailedCode:
+      description: The request from the matching start route and the code from the email.
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [requestId, code]
+            properties:
+              requestId:
+                type: string
+                minLength: 1
+                maxLength: 255
+                pattern: '^[\w.:-]+$'
+              code:
+                type: string
+                pattern: '^\d{6}$'
+    LicenseCheckoutId:
+      description: The checkout Stripe returned from (`checkout_id` on the return address).
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [checkoutId]
+            properties:
+              checkoutId:
+                type: string
+                pattern: '^chk_[A-Za-z0-9_-]{8,64}$'
 security:
   - bearerAuth: []
   - oauth2: []
@@ -31490,6 +32288,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /health/live:
+    get:
+      tags:
+        - Health
+      summary: Liveness of the Node.js API process
+      description: |
+        Answers `200` with `{"status":"alive"}` while the process is serving requests. It reads no
+        data store and calls no other service, so a slow or unavailable dependency cannot change the
+        answer; use `GET /health` for the state of the dependencies. Meant for a container
+        orchestrator's liveness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthLive
+      security: []
+      responses:
+        '200':
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - alive
   /csp-report:
     post:
       tags:
@@ -31536,6 +32362,72 @@ paths:
           description: The body is not JSON.
         '413':
           description: The body is larger than 16 KB.
+  /health/services/extra:
+    get:
+      tags:
+        - Health
+      summary: Added health checks that are not critical
+      description: |
+        Reports the health checks a build registers as not critical, for an admin on the
+        Services page. They are kept out of `GET /health/services`, which probes, installers
+        and the app's health gates read, so one of them never changes that answer. Each state
+        is read from memory; nothing is probed on request. `services` is empty when no such
+        check is registered. Guarded by `platformAdminCheck`: by default any admin of the
+        organization, and a build can narrow it in `config.ts`. Answered with
+        `Cache-Control: no-store`.
+      operationId: getExtraServicesHealth
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: State of each check that is not critical
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - services
+                properties:
+                  services:
+                    type: object
+                    description: Each check's name mapped to its state
+                    additionalProperties:
+                      type: string
+                      enum:
+                        - healthy
+                        - unhealthy
+                  details:
+                    type: object
+                    description: A short reason per check, present only when at least one check gives one
+                    additionalProperties:
+                      type: string
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not allowed past `platformAdminCheck`. By default that is any caller who is not an admin of this organization; a build can narrow it in `config.ts`.
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health/vector-db/memory:
     get:
       tags:
@@ -31599,6 +32491,26 @@ paths:
                     format: int64
                   nodes:
                     type: integer
+                  writeNeededBytes:
+                    type: integer
+                    format: int64
+                    nullable: true
+                    description: Memory needed while indexing - the search figure plus the vectors the largest segment merge reads.
+                  writeStatus:
+                    type: string
+                    nullable: true
+                    enum:
+                      - ok
+                      - insufficient
+                      - unknown
+                    description: The indexing verdict, separate from `status` - the same rules applied to `writeNeededBytes`, so a report can be `status` ok and `writeStatus` insufficient. Like `status`, it is never insufficient while the index itself is under 1 GiB, even when `writeNeededBytes` exceeds `availableBytes`, so ok there does not prove indexing fits.
+                  recommendation:
+                    type: string
+                    nullable: true
+                    enum:
+                      - cap_segments
+                      - null
+                    description: '`cap_segments` when indexing would fit with segments capped (QDRANT_MAX_SEGMENT_SIZE_KB) and does not without; null otherwise.'
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -34935,7 +35847,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/oauth-authorization-server:
     get:
@@ -34979,7 +35891,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/jwks.json:
     get:
@@ -35041,8 +35953,8 @@ paths:
         `scopes_supported` lists the scopes the MCP tools use, plus
         `offline_access` for refresh tokens, limited to the instance's
         `MCP_SCOPES`. MCP clients that request every listed scope therefore
-        ask only for what they need. `MCP_SCOPES` remains the
-        limit on the scopes any personal access token or OAuth token can hold.
+        ask only for what they need. `MCP_SCOPES` also limits service tokens,
+        dynamically registered clients and the device sign-in app.
 
         **Use Cases:**
 
@@ -36049,9 +36961,11 @@ paths:
         that org — the same signing, hashing, and revocation machinery as
         `/oauth2/token`, reused rather than duplicated.
 
-        `scopes` is validated against the org's configured `MCP_SCOPES`
-        env var, not the full role-aware OAuth-app scope catalog — a
-        non-admin can request any scope in that set.
+        `scopes` is validated against the caller's role, as for an OAuth app
+        the caller registers: a member may request any scope except the
+        admin-only ones, an org admin any scope. A scope from the stock
+        `MCP_SCOPES` list that the instance's `MCP_SCOPES` leaves out is
+        refused, so an operator can still narrow PATs that way.
 
         **Session only.** The bearer token must be the user's interactive
         session JWT. OAuth access tokens and personal access tokens
@@ -36083,9 +36997,11 @@ paths:
           description: |
             Invalid request: a `VALIDATION_ERROR` from the body validator (missing,
             empty or over-long `name`, `scopes` not a non-empty list, `expiryDays`
-            other than 7, 30, 90 or 365, a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that is not a UUID, or no id at all or more than 50 once duplicates are dropped), or a requested scope that isn't in
-            the org's configured `MCP_SCOPES` (refused by the service, code
-            `OAUTH_INVALID_SCOPE`).
+            other than 7, 30, 90 or 365, a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that is not a UUID, or no id at all or more than 50 once duplicates are dropped), or a requested scope the caller
+            may not grant a PAT (see above; refused by the service, code
+            `OAUTH_INVALID_SCOPE`). A request without `scopes` is refused the
+            same way ("No scopes this personal access token may carry") when
+            none of the `MCP_SCOPES` defaults is allowed for the caller's role.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -36121,11 +37037,13 @@ paths:
         - Personal Access Tokens
       summary: List scopes available for a new personal access token
       description: |
-        Returns the org's configured `MCP_SCOPES` as a flat array of scope
-        definitions, for populating the create-token scope picker. Unlike
-        `GET /oauth-clients/scopes`, this is **not** grouped by category and
-        **not** role-aware — every org member sees the same set, since PAT
-        scope selection isn't gated by admin status. The handler reads no query
+        Returns the scopes the caller may grant a new PAT as a flat array of
+        scope definitions, for populating the create-token scope picker: what
+        `GET /oauth-clients/scopes` offers the same caller (admin-only scopes
+        for org admins only), less `offline_access` (a PAT gets no refresh
+        token) and any stock `MCP_SCOPES` scope the instance's `MCP_SCOPES`
+        leaves out.
+        Unlike that route, it is **not** grouped by category. The handler reads no query
         parameters and ignores any that are sent.
       operationId: listPersonalAccessTokenScopes
       x-pipeshub-sdk: true
@@ -36590,8 +37508,9 @@ paths:
           `{ "credentials": { "credential": "google-id-token-string" } }`
         - `microsoft`: `{ "credentials": { "idToken": "..." } }` (only `idToken` is read)
 
-        SAML (`samlSso`), generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0;
-        this endpoint answers `400` for them. Azure AD accounts sign in with `microsoft`.
+        SAML (`samlSso`) signs in through `/saml/signIn`, so this endpoint answers `400` for it.
+        Generic OAuth (`oauth`) and Azure AD (`azureAd`) sign-in were removed in 1.0 and are also
+        answered `400`. Azure AD accounts sign in with `microsoft`.
 
         **Multi-Step Response:**
 
@@ -36647,7 +37566,8 @@ paths:
           description: |
             Bad request. Possible causes:
             - The body fails validation (`VALIDATION_ERROR`): `method` or `credentials` missing or empty, a credential field that is not a string, a malformed or over-long `email`, an unknown top-level field, or a body that is not a JSON object
-            - `method` is not one the session's current step allows, including a method removed in 1.0 (`samlSso`, `oauth`, `azureAd`)
+            - `method` is not one the session's current step allows, including a method removed in 1.0 (`oauth`, `azureAd`)
+            - `samlSso`, which completes through `/saml/signIn`
             - `github`, which has no sign-in flow
             - Wrong or missing password. A wrong password, an email with no account and a locked account all get the same message
             - Microsoft: no `idToken` (an `accessToken` alone is not read), or no client ID saved for it
@@ -36670,7 +37590,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The account cannot sign in (a disabled or service account).
+          description: |
+            The account cannot sign in. Possible causes:
+            - A disabled or service account
+            - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
+              more users than its licence covers for 14 days (`Your organization's licence has no free seats. Ask your
+              administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
               schema:
@@ -37476,9 +38401,15 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), a step left with no method is dropped, and when a
-          removed method was left out `password` is added to the first step
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
+          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          out, `password` is added to the first step. A step that `samlSso` leaves with no other
+          method offers `password` in its place instead; one with another method left gets no
+          `password`
         - `allowedMethods`: Array of methods allowed for that step
+
+        `unavailableMethods` names the methods held back (`samlSso` without a licence key that
+        covers SSO), so a settings page can leave them out.
 
         **Example Response:**
 
@@ -37553,8 +38484,8 @@ paths:
         - Organization Auth Config
       summary: Get what the 1.0 upgrade turned off for this workspace
       description: |
-        Lists the sign-in methods the 1.0 upgrade removed from this workspace's policy
-        (SAML SSO and generic OAuth), and the people who have signed in but never set a
+        Lists the sign-in methods the 1.0 upgrade's migration removed from this workspace's
+        policy (SAML SSO and generic OAuth, when it ran), and the people who have signed in but never set a
         password. Those people need email OTP, Google, Microsoft, or a password: they can use
         "Forgot password" (needs email set up), or the server operator can create a single-use
         set-password link with `node dist/scripts/set-password-link.js <email>`.
@@ -37581,7 +38512,10 @@ paths:
                     items:
                       type: string
                       enum: [samlSso, oauth]
-                    description: The sign-in methods the upgrade removed from the stored policy.
+                    description: |
+                      The sign-in methods the upgrade removed from the stored policy when it ran.
+                      Later releases no longer remove `samlSso`: SAML is offered again while the
+                      licence key covers SSO, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -37681,6 +38615,249 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /saml/signIn:
+    get:
+      tags:
+        - User Account
+      summary: Start SAML single sign-on
+      description: |
+        Starts SAML sign-in for the sign-in session `sessionToken` names (from
+        `/userAccount/initAuth`), and redirects the browser to the identity provider with an
+        AuthnRequest. Available while the install's licence key covers SSO; SAML must be allowed
+        at the step the session is on.
+
+        The client, PKCE challenge and session are kept on the server under the AuthnRequest's
+        ID, so the response that answers it is held to them whatever RelayState comes back.
+        Send `client` (`web` or `desktop`) and `code_challenge` (S256, 43 characters); a desktop
+        client also sends `state` (`phd.` and up to 124 URL-safe characters). Without a valid
+        `client` and `code_challenge` (and `state` for a desktop client), the browser is still
+        sent to the identity provider, but the callback then answers
+        `saml_error=sign_in_restart` and nothing is issued.
+      operationId: samlSignIn
+      security: []
+      parameters:
+        - name: sessionToken
+          in: query
+          required: true
+          schema: { type: string }
+        - name: client
+          in: query
+          schema: { type: string, enum: [web, desktop] }
+        - name: code_challenge
+          in: query
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        - name: state
+          in: query
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redirect to the identity provider
+        '400':
+          description: No `sessionToken`, or SAML is not allowed at the session's current step
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The sign-in session has ended or names no organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML is not in the organization's policy, or the install's licence key does not
+            cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The organization has no sign-in configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: The organization's SAML settings are incomplete
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/signIn/callback:
+    post:
+      tags:
+        - User Account
+      summary: SAML assertion consumer service
+      description: |
+        Where the identity provider posts the SAML response (`application/x-www-form-urlencoded`,
+        `SAMLResponse` and `RelayState`). Add this address to the identity provider as the ACS
+        URL. It is built from the public URL: `FRONTEND_PUBLIC_URL`, else the saved public
+        endpoint, else `http://localhost:<PORT>`. The SP entity ID and audience is
+        `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`. Register the
+        `acsUrl` and `spEntityId` that `GET /configurationManager/authConfig/sso` returns.
+
+        The assertion must be signed with the saved certificate, at most 5 minutes old, and is
+        accepted once. A response whose signed assertion (or signed Response) names a request
+        (`InResponseTo`) must answer one this server sent and not yet answered. One that names
+        none that way is an IdP-initiated sign-in, accepted only when the whole Response is
+        signed (`saml_error=response_unsigned` otherwise). The email is the attribute the admin
+        configured, and nothing else.
+
+        Always answers with a redirect. On success in a browser it is to
+        `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
+        in the `pipeshub_saml_handoff` cookie (HttpOnly, SameSite=Lax, Secure when the API is
+        served over https, path `/api/v1/saml/exchange`, 120 seconds), which only this browser
+        holds and `/saml/exchange` redeems. A desktop sign-in instead gets
+        `/auth/sign-in/samlSso/success?state=...&code=...`, whose code the app redeems at
+        `/saml/desktop/exchange` with its PKCE verifier. When a further sign-in step remains,
+        nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
+        with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
+        `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
+        `missing_org_context`, `account_changed`, `logout_unsupported`, `response_unsigned` or
+        `unknown`.
+      operationId: samlSignInCallback
+      security: []
+      requestBody:
+        description: The SAML response the identity provider posts
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [SAMLResponse]
+              properties:
+                SAMLResponse: { type: string }
+                RelayState: { type: string }
+      responses:
+        '302':
+          description: |
+            Redirect to the success page (setting the `pipeshub_saml_handoff` cookie, or with the
+            code in the address for a desktop sign-in), or to the login page with `saml_error`
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/exchange:
+    post:
+      tags:
+        - User Account
+      summary: Redeem a SAML sign-in code
+      description: |
+        Redeems the one-time code a SAML sign-in left in this browser's
+        `pipeshub_saml_handoff` cookie for its access and refresh tokens, and clears the cookie.
+        A code lasts 120 seconds and is redeemed once, in one step: of two concurrent redeems
+        only one gets the tokens. A sign-in started from the web app also needs
+        `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
+        redeems with the cookie alone. A failed redeem of the cookie spends the code.
+
+        Without the cookie, a `code` in the body is accepted only with the `codeVerifier` its
+        sign-in was started with; a body code without one is refused and spends nothing.
+      operationId: samlExchange
+      security: []
+      parameters:
+        - in: cookie
+          name: pipeshub_saml_handoff
+          required: false
+          description: The one-time code the sign-in callback set in this browser
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      requestBody:
+        description: The PKCE verifier of a sign-in started from the web app
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string, pattern: '^[0-9a-f]{64}$' }
+                codeVerifier: { type: string }
+      responses:
+        '200':
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '400':
+          description: The body fails validation (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |
+            No cookie or body code; the code is unknown, used or expired; a body code came
+            without its verifier; or the verifier does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /saml/desktop/exchange:
+    post:
+      tags:
+        - User Account
+      summary: Redeem a desktop SAML sign-in code
+      description: |
+        Redeems the one-time code a desktop sign-in handed to the app by deep link, with the
+        PKCE verifier the app started it with. It reads no cookie. The code lasts 120 seconds
+        and is redeemed once.
+      operationId: samlDesktopExchange
+      security: []
+      requestBody:
+        description: The one-time code and the PKCE verifier
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, codeVerifier]
+              properties:
+                code: { type: string, pattern: '^[0-9a-f]{64}$' }
+                codeVerifier: { type: string }
+      responses:
+        '200':
+          description: The tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+        '400':
+          description: The body fails validation (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: The code is unknown, used or expired, or the verifier does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            SAML single sign-on is not available: the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /orgAuthConfig/updateAuthMethod:
     post:
       tags:
@@ -37697,7 +38874,15 @@ paths:
         - No duplicate methods within the same step
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
-        - `samlSso` and `oauth` were removed in 1.0 and are refused; use `microsoft` in place of `azureAd`
+        - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
+        - `samlSso` is accepted only while the install's licence key covers SSO (`403`
+          otherwise), and only in a policy of one step
+        - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
+          that leaves it out (the settings page does not show it) puts it back in the same step.
+          This works only when both the saved policy and the new one have one step. Otherwise
+          the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
+          of more than one step that names `samlSso` can be changed only after a licence key
+          that covers SSO is entered
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -37711,6 +38896,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
+        - `samlSso`: SAML single sign-on, with a licence key that covers SSO
 
         **Example - Single Factor (Password or Google):**
 
@@ -37770,10 +38956,14 @@ paths:
               no steps or more than 3, a step with no methods, a method twice in one step or in two
               steps, an unknown method type, an `order` that is missing, repeated or not a number,
               or a body that is not a JSON object
-            - A method removed in 1.0 (`samlSso`, `oauth`) or the old name `azureAd`
-              (`VALIDATION_ERROR`): `"samlSso" sign-in was removed in PipesHub 1.0. Use password,
+            - A method removed in 1.0 (`oauth`) or the old name `azureAd`
+              (`VALIDATION_ERROR`): `"oauth" sign-in was removed in PipesHub 1.0. Use password,
               email OTP, Google or Microsoft sign-in instead.` or `"azureAd" sign-in is now
               "microsoft". Use "microsoft" instead.`
+            - `samlSso` in a policy of more than one step (`VALIDATION_ERROR`)
+            - A save while a saved `samlSso` is held back, when the saved policy or the new one
+              has more than one step, since `samlSso` could not be kept where it was
+              (`HTTP_BAD_REQUEST`)
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -37794,6 +38984,10 @@ paths:
             The caller is not an admin of this organization, or the bearer token is an OAuth
             access token, a personal access token or a service token rather than an interactive
             user session
+
+            Also returned when the policy names `samlSso` and the install's licence key does not
+            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the licence key here
+            does not cover it. ...`)
           content:
             application/json:
               schema:
@@ -37966,9 +39160,9 @@ paths:
           in: query
           required: false
           description: |
-            Page number (1-based). Defaults to 1 when omitted. The validator accepts any
-            run of digits, but `0` and values above 90071992547409
-            (`Number.MAX_SAFE_INTEGER / 100`) then fail in the handler with `500`.
+            Page number (1-based). Defaults to 1 when omitted. A positive integer without a
+            leading zero; `0`, `01` or a value above 90071992547409
+            (`Number.MAX_SAFE_INTEGER / 100`) is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -37978,8 +39172,8 @@ paths:
           in: query
           required: false
           description: |
-            Number of users per page. Defaults to 25, capped at 100 (`101` and above is a `400`).
-            `0` passes validation and then fails in the handler with `500`.
+            Number of users per page. Defaults to 25, capped at 100. `0`, a leading zero or `101`
+            and above is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -38379,6 +39573,10 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
+            The installation has had more users than its licence covers for 14 days, so new users are
+            refused until the count is back within it (`Your licence covers N users. Remove users or add
+            seats to invite more.`). Nothing is created.
+
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
           content:
             application/json:
@@ -38732,6 +39930,8 @@ paths:
             - Requester is not admin and is trying to update a different user
             - Promoting to admin would exceed the organization limit of 5 admins
             - Demoting the last remaining admin
+            - Making a service account an admin (`A service account cannot be an administrator`)
+            - Changing a person's email to an address at `service.pipeshub.internal`
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:  
@@ -39456,12 +40656,19 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
+        New and restored accounts each take a licence seat. Once the installation has had more users
+        than its licence covers for 14 days, they are refused, whole and in the order given, beyond
+        the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
+        out. If nothing else was done, the request is refused with `403` and that reason.
+
         Optional `groupIds` adds new/restored users to the specified groups via `$addToSet`.
 
         Addresses are trimmed and lower-cased before they are matched, so an existing account is
         found whatever the letter case. Every address must pass the handler's own check
         (`local@domain.tld`, see below); one failing address refuses the whole batch with `400`
-        `Invalid emails are found` before anything is created. Body fields other than `emails`,
+        `Invalid emails are found` before anything is created. An address at
+        `service.pipeshub.internal` (reserved for service accounts) refuses the whole batch the same
+        way, with `400` and a fixed sentence that names no address. Body fields other than `emails`,
         `groupIds` and `role` are dropped by the validator, not refused.
 
         **Middleware chain:**
@@ -39546,7 +40753,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
                 properties:
                   message:
                     type: string
@@ -39571,6 +40778,13 @@ paths:
                     type: integer
                     minimum: 0
                     description: Addresses skipped because they already belong to an active account
+                  refused:
+                    type: array
+                    items: { type: string }
+                    description: Addresses not added or restored because the licence has no seat left
+                  refusedReason:
+                    type: string
+                    description: Present when `refused` is not empty, such as `Your licence covers 10 users. Remove users or add seats to invite more.`
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -39586,6 +40800,7 @@ paths:
             - Missing or empty `emails`, a non-string item, a `role` other than `admin`/`member`, or a
               `groupIds` that is not an array of strings (`VALIDATION_ERROR`)
             - An address that fails the handler's check (`Invalid emails are found`)
+            - An address reserved for service accounts (`Addresses reserved for service accounts cannot be invited.`)
             - Organization is an individual account (`accountTypeCheck`)
             - Inviting as admin would exceed the organization limit of 5 admins
             - Email is not set up (`reasonCode: smtp_not_configured`, "Email is not set up for this organization. An admin can set it up in Mail settings.") or an admin turned it off (`reasonCode: email_turned_off`) (`smtpConfigCheck`)
@@ -39605,6 +40820,9 @@ paths:
           description: |
             A member (not an org admin) asked to invite as `admin` (`Members can only invite users as member`)
             or to assign `groupIds` (`Members cannot assign groups when inviting`).
+
+            Every new or restored address was refused because the licence has no seat left, and nothing
+            else was done (`Your licence covers N users. Remove users or add seats to invite more.`).
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
@@ -39759,7 +40977,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
+        not added because the licence has no seat left, with the reason).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -42909,6 +44128,867 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /license:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence status
+      description: |
+        The licence key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a licence's signature.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The licence status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseStatus'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Organizations
+      summary: Install or replace the licence key
+      description: |
+        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
+        on permission sync is updated at once.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: installLicense
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license]
+              properties:
+                license:
+                  type: object
+                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+      responses:
+        '200':
+          description: Installed, or already installed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [installed, alreadyInstalled, status]
+                properties:
+                  installed:
+                    type: boolean
+                  alreadyInstalled:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/LicenseStatus'
+        '400':
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS or WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an admin of this organization, or an OAuth access token lacks the `org:admin` scope (`Insufficient scope. Required: org:admin`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A different file with the same licence ID is already installed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /license/notice:
+    get:
+      tags:
+        - Organizations
+      summary: Read the licence notices
+      description: |
+        What the in-app licence notices need, for any signed-in user: whether the upgrade grace runs and when it
+        ends, whether permission sync is allowed, whether a development key (not for production) is in force, and
+        how many company-wide connectors are limited or restoring access. Admins also get each such connector's
+        name and sync status; a member gets only counts, of the connectors someone else created. Never includes
+        the licence file, its signature or the licensee.
+
+        **Requirements:** a signed-in user (a session, or an OAuth access token with `org:read`).
+      operationId: getLicenseNotice
+      security:
+        - bearerAuth: []
+        - oauth2: [org:read]
+      responses:
+        '200':
+          description: The licence notices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                properties:
+                  seatLimit:
+                    description: |
+                      Admins only, for the seat banner: the same seat state as `GET /license` returns. Null for a member,
+                      when nothing limits seats, or when it could not be worked out (the other notices still answer).
+                    allOf:
+                      - $ref: '#/components/schemas/LicenseStatus/properties/seatLimit'
+                  upgradeGrace:
+                    type: object
+                    nullable: true
+                    description: Set while no key is in force and the upgrade grace runs.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                      key:
+                        type: string
+                        enum: [missing, startsLater, ended]
+                        description: No key installed, a key dated ahead, or a key that ended inside the grace.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        nullable: true
+                        description: When the key starts (startsLater) or ended (ended); null when missing.
+                      keyIncludesSync:
+                        type: boolean
+                        description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  permissionSync:
+                    type: boolean
+                  notForProduction:
+                    type: boolean
+                  connectors:
+                    type: object
+                    required: [limited, restoring, items]
+                    properties:
+                      limited:
+                        type: integer
+                      restoring:
+                        type: integer
+                      items:
+                        type: array
+                        nullable: true
+                        description: Admins only; null for a member.
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            type:
+                              type: string
+                            state:
+                              type: string
+                              enum: [affected, limited, restoring]
+                            status:
+                              type: string
+                              nullable: true
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /license/grace:
+    get:
+      tags:
+        - Organizations
+      summary: Read when the upgrade grace ends
+      description: |
+        When this install's upgrade grace ends, while it runs with no licence key in force. `graceEndsAt` is null
+        otherwise: a key is in force, the grace has not started (or the install does not need one), or it has ended.
+        Nothing else is returned: no licence details, no organization name, no counts.
+
+        **Note:** This endpoint requires no authentication and is publicly accessible, so a site can check it
+        server to server. It is rate limited per address, like the other public routes.
+      operationId: getLicenseGrace
+      security: []
+      responses:
+        '200':
+          description: When the upgrade grace ends, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [graceEndsAt]
+                additionalProperties: false
+                properties:
+                  graceEndsAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: The end of the upgrade grace (ISO 8601, UTC), or null when it is not running.
+              examples:
+                inGrace:
+                  value:
+                    graceEndsAt: '2026-12-14T09:30:00.000Z'
+                notInGrace:
+                  value:
+                    graceEndsAt: null
+        '429':
+          description: Rate limit exceeded — global rate limiter (MAX_REQUESTS_PER_MINUTE)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+  /license/trial/start:
+    post:
+      tags:
+        - Organizations
+      summary: Start a 14-day trial
+      description: |
+        Asks the billing service, server to server, to email a 6-digit trial code to the address. Registers this
+        install with the billing service first if it has not yet: the install ID it issues is stored and binds every
+        key it issues to this install; its registration token stays in this install's configuration store and is
+        never answered. Refused without calling the billing service when any licence key was ever installed here.
+        Nothing is sent to the billing service except through the `/license` trial, development key, purchase and
+        subscription routes, each pressed by an admin, and the daily refresh of a purchased key.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseTrial
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The address to email the code to, and the name the key shows.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                orgName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: The name on the key. Without it, the key shows the email's company domain.
+      responses:
+        '200':
+          $ref: '#/components/responses/LicenseCodeSent'
+        '400':
+          description: "A malformed body."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "No trial for this install. `reasonCode`: `email_used`, `domain_used` or `install_used` (the billing service's trial limits), `already_licensed` (a paid key is held), or `install_licensed` (a key was installed here; the billing service was not asked)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/trial/verify:
+    post:
+      tags:
+        - Organizations
+      summary: Verify the trial code and install the trial key
+      description: |
+        Sends the code to the billing service; the trial key it answers with is installed exactly as
+        `POST /license` installs a pasted key, so a key that fails its checks is refused the same way.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: verifyLicenseTrial
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseEmailedCode'
+      responses:
+        '200':
+          description: The trial key is installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseInstallResult'
+        '400':
+          $ref: '#/components/responses/LicenseCodeRefused'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `not_found`: the billing service knows no such code request."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "No trial. `reasonCode` `install_licensed`: a key was installed since the code was sent, so the trial is not installed (found before the billing service is asked, it is not asked; found as the trial key is about to be written, its key is not installed and the key in force stays). Or the billing service's trial limits, as for `POST /license/trial/start`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/email/start:
+    post:
+      tags:
+        - Organizations
+      summary: Email a code to verify the admin's address
+      description: |
+        The first step of a development key or a purchase. Asks the billing service to email a 6-digit code to
+        the address, registering this install first if it has not yet (as for `POST /license/trial/start`).
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseEmailCheck
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The address to verify.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+      responses:
+        '200':
+          $ref: '#/components/responses/LicenseCodeSent'
+        '400':
+          description: "A malformed body."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/email/verify:
+    post:
+      tags:
+        - Organizations
+      summary: Verify the admin's address
+      description: |
+        Trades the emailed code for an email token, which stays in this install's configuration store for the hour
+        it holds and is never answered. `POST /license/development` and `POST /license/checkout` use it.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: verifyLicenseEmail
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseEmailedCode'
+      responses:
+        '200':
+          description: The address is verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verified, expiresAt]
+                additionalProperties: false
+                properties:
+                  verified:
+                    type: boolean
+                    enum: [true]
+                  expiresAt:
+                    type: string
+                    format: date-time
+                    description: Until when the check holds (an hour).
+        '400':
+          $ref: '#/components/responses/LicenseCodeRefused'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `not_found`: the billing service knows no such code request."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/development:
+    post:
+      tags:
+        - Organizations
+      summary: Get or renew the free development key
+      description: |
+        For the address verified in the last hour (`POST /license/email/verify`), asks the billing service for a
+        development key (10 users, a year, not for production use) and installs it as `POST /license` installs a
+        pasted key. Asked again from the same address, the key is renewed for a year from then.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseDevelopmentKey
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The name the key shows.
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                orgName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+      responses:
+        '200':
+          description: The development key is installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseInstallResult'
+        '400':
+          description: "A malformed body; `reasonCode` `email_not_verified` (verify the address first: none was verified in the last hour, or the billing service no longer accepts the check); or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "`reasonCode` `development_used` (this address has a development key on another install, or this install one for another address) or `already_licensed` (a paid key is held)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/checkout:
+    post:
+      tags:
+        - Organizations
+      summary: Start buying a subscription
+      description: |
+        For the address verified in the last hour, opens a checkout on the billing service. Its poll token is kept
+        in this install's configuration store (the last five checkouts: a sixth started drops the oldest, whose key,
+        if it is paid later, then arrives only by email to be installed by hand), never sent to the browser; the
+        browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
+        `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
+        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the licence page
+        on it as where to return.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: startLicenseCheckout
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        description: The plan and how many users to buy.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan, seats]
+              properties:
+                plan:
+                  type: string
+                  enum: [enterprise_monthly, enterprise_annual]
+                  description: Billed each month or each year.
+                seats:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  description: Larger orders go through sales.
+                orgName:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: The name on the key. Without it, the name given on Stripe's page.
+      responses:
+        '200':
+          description: Send the browser to the checkout
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, launchOffer]
+                additionalProperties: false
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                    description: "The billing service's `/v1/checkouts/{checkoutId}/redirect`: https, or the configured billing service's own address in development."
+                  launchOffer:
+                    type: boolean
+                    description: The launch offer applies to this purchase; Stripe's page shows the discount.
+        '400':
+          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set) or `email_not_verified` (verify the address first)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '422':
+          description: "`reasonCode` `disposable_email`: a throwaway address."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/checkout/poll:
+    post:
+      tags:
+        - Organizations
+      summary: Read a purchase's status and install its key once paid
+      description: |
+        Asks the billing service, with the poll token kept here, for the checkout's status. Payment is confirmed
+        only here, never by the return address. Once `paid`, the key is installed as `POST /license` installs one,
+        the billing service is told which install uses it (a check-in whose failure changes nothing), and the poll
+        token is removed. A paid checkout whose key was revoked answers `refunded`.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: pollLicenseCheckout
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseCheckoutId'
+      responses:
+        '200':
+          description: The checkout's status, and the install result once paid
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [checkout, emailedTo]
+                    additionalProperties: false
+                    properties:
+                      checkout:
+                        type: string
+                        enum: [open, processing, expired, failed, refunded]
+                      emailedTo:
+                        type: string
+                        nullable: true
+                        description: The payer's email, masked.
+                  - allOf:
+                      - $ref: '#/components/schemas/LicenseInstallResult'
+                      - type: object
+                        required: [checkout, emailedTo]
+                        properties:
+                          checkout:
+                            type: string
+                            enum: [paid]
+                          emailedTo:
+                            type: string
+                            nullable: true
+        '400':
+          description: "A malformed body, or the key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoCheckout'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/checkout/returned:
+    post:
+      tags:
+        - Organizations
+      summary: Report a return from Stripe without payment
+      description: |
+        Tells the billing service, with the poll token kept here, that the admin came back without paying.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: reportLicenseCheckoutReturned
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        $ref: '#/components/requestBodies/LicenseCheckoutId'
+      responses:
+        '200':
+          description: Reported
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+        '400':
+          description: "A malformed body."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoCheckout'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/subscription:
+    get:
+      tags:
+        - Organizations
+      summary: Read the purchased subscription
+      description: |
+        Asks the billing service for the subscription of the newest purchased key installed here (the key is the
+        credential, sent server to server and never answered). A newer key it brings (a renewal, a seat change or
+        the 30-day refresh) is installed as `POST /license` installs one. `subscription` is null with no purchased
+        key here, or when the billing service revoked the key (`revoked`): nothing new is installed then, and the
+        key held runs to its end and its grace. The periodic licence check makes the same request once a day.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicenseSubscription
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The subscription, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subscription, revoked, keyUpdated]
+                additionalProperties: false
+                properties:
+                  subscription:
+                    type: object
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/LicenseSubscription'
+                  revoked:
+                    type: boolean
+                    description: The billing service revoked the key (a lost dispute, or a refund).
+                  keyUpdated:
+                    type: boolean
+                    description: A newer key was installed by this request.
+        '400':
+          description: "The newer key was refused (`code` `HTTP_LICENSE_<REASON>`, as for `POST /license`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          description: "`reasonCode` `license_not_found`: the billing service has no subscription for the key."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/subscription/seats:
+    post:
+      tags:
+        - Organizations
+      summary: Change the subscription's seats
+      description: |
+        Refused below the number of people already holding a seat. Otherwise asks the billing service to change the
+        seats (Stripe charges or credits the pro-rata difference on the card on file) and installs the new key it
+        answers with. Sending the current count changes nothing.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: changeLicenseSeats
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seats]
+              properties:
+                seats:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+      responses:
+        '200':
+          description: The seats changed and the new key is installed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/LicenseInstallResult'
+                  - type: object
+                    required: [subscription]
+                    properties:
+                      subscription:
+                        $ref: '#/components/schemas/LicenseSubscription'
+        '400':
+          description: "A malformed body; `reasonCode` `seats_in_use` (fewer seats than people already hold one); or the new key was refused (`code` `HTTP_LICENSE_<REASON>`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '402':
+          description: "`reasonCode` `payment_failed`: the pro-rata charge was declined; nothing changed. Fix the card in the billing portal."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoSubscription'
+        '409':
+          description: "`reasonCode` `subscription_not_active`: the subscription is past due or cancelled; settle it in the billing portal first."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: "`reasonCode` `license_expired` (the key held has ended; the daily refresh fetches a fresh one) or `license_revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/subscription/portal:
+    post:
+      tags:
+        - Organizations
+      summary: Open the billing portal
+      description: |
+        A short-lived link to Stripe's billing portal for the purchased key's subscription: card, invoices and
+        cancelling at the end of the paid period. Stripe returns to the licence page. Create it on click.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: openLicenseBillingPortal
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: Send the browser to the portal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                additionalProperties: false
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                    description: An https address (or the configured billing service's own address in development).
+        '400':
+          description: "`reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
+        '404':
+          $ref: '#/components/responses/LicenseNoSubscription'
+        '410':
+          description: "`reasonCode` `license_revoked`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
   /org:
     post:
       tags:
@@ -43799,7 +45879,7 @@ paths:
         Only `custom` groups can be created. The validator accepts any non-empty `type`; the
         controller then refuses `admin`, `everyone` and `standard` (the system groups) and any
         other value with `400 HTTP_BAD_REQUEST`. The names `admin`, `everyone` and `standard`
-        are refused the same way (the check is case-sensitive, so `Standard` is allowed).
+        are refused the same way, in any case (`Standard` and ` Admin ` too).
 
         **Validation:**
 
@@ -43934,9 +46014,8 @@ paths:
         - `search` — case-insensitive substring match on group name
         - `createdAfter` / `createdBefore` — filter by creation date (`YYYY-MM-DD`)
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getAllUserGroups
       security:
         - bearerAuth: []
@@ -43945,7 +46024,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -43953,7 +46032,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of groups per page. Outside 1-100 or not a number is a `500`.
+          description: Number of groups per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -44237,7 +46316,8 @@ paths:
 
             - `VALIDATION_ERROR`: missing body, missing, blank or non-string `name`, or an invalid
               `groupId` format (must be a 24-character hex ObjectId)
-            - `HTTP_BAD_REQUEST`: new name `admin`, `everyone` or `standard`, or another group with
+            - `HTTP_BAD_REQUEST`: new name `admin`, `everyone` or `standard` in any case (a
+              `standard` group may take back the name `standard`), or another group with
               the same name already exists in the organization ("Group already exists")
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -44253,7 +46333,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Groups of type `admin` or `everyone` cannot be renamed ("Not Allowed"), the caller is
+            Groups of type `admin` or `everyone` cannot be renamed, the caller is
             not an admin of this organization, or an OAuth token without the `usergroup:write` scope.
           content:
             application/json:
@@ -44660,9 +46740,8 @@ paths:
         carries each member's id, name and address, so a service account here
         would be fully identifiable — and its id is what binds an agent to it.
 
-        `page` and `limit` are not validated by the gateway: a value below 1, a `limit` above
-        100 or a non-numeric value is answered `500 INTERNAL_ERROR`, and a fractional value is
-        truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+        A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
+        `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -44678,7 +46757,7 @@ paths:
         - name: page
           in: query
           required: false
-          description: Page number (1-based). Below 1 or not a number is a `500`; a fraction is truncated.
+          description: Page number (1-based). Below 1 or not a number is a `400`; a fraction is truncated.
           schema:
             type: integer
             minimum: 1
@@ -44686,7 +46765,7 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Number of users per page. Outside 1-100 or not a number is a `500`.
+          description: Number of users per page. Outside 1-100 or not a number is a `400`.
           schema:
             type: integer
             minimum: 1
@@ -52094,7 +54173,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -52646,7 +54726,8 @@ paths:
             `MESSAGE`, `MAIL`, `GROUP_MAIL`, `TICKET`, `COMMENT`,
             `INLINE_COMMENT`, `CONFLUENCE_PAGE`, `CONFLUENCE_BLOGPOST`,
             `SHAREPOINT_PAGE`, `SHAREPOINT_LIST`, `SHAREPOINT_LIST_ITEM`,
-            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `PULL_REQUEST`,
+            `SHAREPOINT_DOCUMENT_LIBRARY`, `LINK`, `PROJECT`, `RELEASE`, `ITERATION`,
+            `PULL_REQUEST`,
             `MEETING`, `PRODUCT`, `DEAL`, `CASE`, `TASK`, `ARTIFACT`,
             `CODE_FILE`, `SQL_TABLE`, `SQL_VIEW`, `OTHERS`
           schema:
@@ -69642,7 +71723,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Result of exchanging the code. `success` is false when the provider refused it.
+          description: The code was exchanged and the connector is signed in (`success` is true).
           content:
             application/json:
               schema:
@@ -69654,22 +71735,7 @@ paths:
                   redirectUrl:
                     type: string
                     description: Where the web app would send the user next
-                    example: "https://pipeshub.mycompany.com/connectors/oauth/callback?oauth_error=access_denied"
-                  error:
-                    type: string
-                    description: |
-                      Only when `success` is `false`. The provider's own code when
-                      it was passed in `error`, otherwise one of `invalid_state`,
-                      `instance_not_found`, `config_not_found`,
-                      `oauth_config_fetch_error`, `invalid_token`, `server_error`, or
-                      `temporarily_unavailable` (PipesHub's own storage did not respond; try again). The
-                      connector's signed-in state is left as it was (an existing sign-in is not cleared), but if
-                      only the final status write failed, the new tokens may already be saved, so don't assume
-                      the old token is still in use.
-                    example: "access_denied"
-                  errorMessage:
-                    type: string
-                    description: Only when `error` is `server_error` or `temporarily_unavailable`. A readable reason for the failed sign-in.
+                    example: "https://pipeshub.mycompany.com/workspace/connectors/c1"
                 required:
                   - success
         '400':
@@ -69680,7 +71746,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid credentials
           content:
@@ -69702,6 +71770,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            The provider reported `temporarily_unavailable`, or PipesHub's own storage did not respond; try again. The connector
+            service being unreachable is answered with the standard error body instead.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ConnectorOAuthCallbackFailure'
+                  - $ref: '#/components/schemas/ErrorResponse'
 
   # -------------------- Connector Filters --------------------
   /connectors/{connectorId}/filters:
@@ -72871,7 +74949,7 @@ paths:
             /instances/{instance_id}/oauth/authorize endpoint to authenticate.`); `auth` is missing or empty
             (`Credentials are required.`) or not an object (`auth must be an object.`); `auth` holds a field
             the toolset does not declare (`Unexpected credential fields for this toolset: ...`); or a field
-            the auth type requires is missing (`Invalid authentication configuration: ...`). The path id
+            the auth type requires is missing (`Invalid authentication configuration: ...`). A field sent as the mask `••••••••` is refused (`A masked value cannot be saved. Enter the value again.`). The path id
             contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..` (answered before the
             token check).
 
@@ -72975,7 +75053,7 @@ paths:
             validator has dropped unlisted fields (`Credentials are required.`, checked before the instance
             is looked up); the instance uses OAuth (`OAuth toolsets sign in through the OAuth flow. Use
             reauthenticate to start a new one.`); or `auth` holds a field the toolset does not declare
-            (`Unexpected credential fields for this toolset: ...`). The path id contains `/`, `\`, `?`, `#`,
+            (`Unexpected credential fields for this toolset: ...`). A secret sent back as the mask `••••••••` keeps the stored value, but not when the save also changes, blanks or leaves out an address field that has a stored value (`Enter the credentials again to use this new endpoint.`). The path id contains `/`, `\`, `?`, `#`,
             `%` or a control character, or is `.` or `..` (answered before the token check).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -74525,8 +76603,6 @@ paths:
       operationId: updateMcpInstance
       security:
         - bearerAuth: []
-        - oauth2:
-            - mcp:write
       parameters:
         - $ref: '#/components/parameters/McpInstanceId'
       requestBody:
@@ -74573,7 +76649,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `mcp:write` scope
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance, or a custom `stdio` server was requested and the deployment does not allow them (`MCP_ALLOW_CUSTOM_STDIO`)
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
@@ -74928,6 +77003,10 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:read` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the deployment's URL guard refused the server's address (a private, loopback, link-local or
+              cloud metadata address: "This MCP server's address points to a private or internal network and
+              is blocked. Ask an admin to change the server URL."), or its token endpoint's, or its
+              local-command policy refused the server. The address itself is never named.
           content:
             application/json:
               schema:
@@ -74961,12 +77040,18 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached or answered with an error other than a sign-in request,
-            or a sign-in that couldn't be renewed because its provider is down, rate-limiting or busy
-            (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction). `error.reasonCode` says why:
-            `unreachable`, `timeout`, `blocked` (this deployment's URL guard or local-command policy) or
-            `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub, not the MCP server's.
+            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
+            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
+            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
+            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
+            PipesHub or, during a token refresh, at the server's sign-in provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -75536,6 +77621,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:read` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the sign-in provider's registration endpoint is on an address the deployment's URL guard refuses
+              (private, loopback, link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -75560,7 +77647,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected failure in the gateway or in the connectors service, including a failed dynamic client registration with the OAuth provider.
+            Unexpected failure in the gateway or in the connectors service.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -75569,8 +77656,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            The MCP server could not be reached or refused the connection (`HTTP_BAD_GATEWAY`; see Relayed
-            failures in the introduction).
+            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -75624,6 +77712,8 @@ paths:
             Forbidden — one of:
             - the OAuth token lacks the `mcp:write` scope
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the token endpoint is on an address the deployment's URL guard refuses (private, loopback,
+              link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -75651,8 +77741,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached or that answered with an error other than a rejected
-            refresh token (`HTTP_BAD_GATEWAY`; see Relayed failures in the introduction).
+            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
+            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
+            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -75752,8 +77843,6 @@ paths:
       operationId: updateMcpOAuthConfig
       security:
         - bearerAuth: []
-        - oauth2:
-            - mcp:write
       parameters:
         - $ref: '#/components/parameters/McpInstanceId'
       requestBody:
@@ -75811,7 +77900,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `mcp:write` scope
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller may not manage this instance
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
@@ -76464,6 +78552,8 @@ paths:
             - the OAuth token lacks the `agent:write` scope
             - no edit access to the agent
             - MCP servers are disabled for this organization (`ENABLE_MCP` feature flag is off)
+            - the sign-in provider's registration endpoint is on an address the deployment's URL guard refuses
+              (private, loopback, link-local or cloud metadata); the address itself is never named
           content:
             application/json:
               schema:
@@ -76489,9 +78579,18 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
-            Unexpected failure in the gateway or in the connectors service, including a failed dynamic client registration with the OAuth provider.
+            Unexpected failure in the gateway or in the connectors service.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
+            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
+            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
           content:
             application/json:
               schema:
@@ -76933,7 +79032,6 @@ paths:
       operationId: createApiToolset
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       requestBody:
         description: The toolset to add
         required: true
@@ -76967,7 +79065,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator, or API Toolsets are disabled
           content:
@@ -77044,7 +79141,6 @@ paths:
       operationId: updateApiToolset
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       requestBody:
         description: The toolset's new settings
         required: true
@@ -77077,7 +79173,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator
           content:
@@ -82348,6 +84443,182 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/authConfig/sso:
+    post:
+      tags:
+        - Authentication Configuration
+      summary: Configure SAML single sign-on
+      description: |
+        Saves the SAML identity provider settings, replacing any saved before. Available while
+        the install's licence key covers SSO. Every API process reads the settings for each
+        sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
+      operationId: setSamlAuthConfig
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The SAML identity provider settings
+        required: true
+        content:
+          application/json:
+              schema:
+                type: object
+                required: [entryPoint, certificate, emailKey]
+                properties:
+                  entryPoint:
+                    type: string
+                    description: The identity provider's single sign-on URL
+                  certificate:
+                    type: string
+                    description: The identity provider's signing certificate (PEM or base64); PEM markers and whitespace are removed before it is stored
+                  emailKey:
+                    type: string
+                    description: The assertion attribute holding the account's email. Only this attribute is read; a sign-in without a valid email in it is refused
+                  enableJit:
+                    type: boolean
+                    default: true
+                  samlPlatform:
+                    type: string
+                    description: The identity provider's name, shown on the sign-in button
+      responses:
+        '200':
+          description: SAML settings saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+                    example: Sso config created successfully
+        '400':
+          description: A field is missing or empty (`VALIDATION_ERROR`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization, the bearer token is not an
+            interactive session or lacks `config:write`, or the install's licence key does not
+            cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      tags:
+        - Authentication Configuration
+      summary: Get SAML single sign-on configuration
+      description: |
+        The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
+        is saved. Available while the install's licence key covers SSO.
+      operationId: getSamlAuthConfig
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: SAML settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entryPoint: { type: string }
+                  certificate: { type: string }
+                  emailKey: { type: string }
+                  enableJit: { type: boolean }
+                  samlPlatform: { type: string }
+                  spEntityId:
+                    type: string
+                    description: The SP entity ID and audience, to enter at the identity provider as returned. `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`
+                  acsUrl:
+                    type: string
+                    description: The ACS URL to register at the identity provider, as returned. Built from the public URL (`FRONTEND_PUBLIC_URL`, else the saved public endpoint, else `http://localhost:<PORT>`); sign-in requests name this same address
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization, the bearer token lacks
+            `config:read`, or the install's licence key does not cover SSO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/internal/authConfig/sso:
+    get:
+      tags:
+        - Authentication Configuration
+      summary: Get SAML single sign-on configuration (Internal)
+      description: |
+        The same answer as `GET /configurationManager/authConfig/sso`, for the sign-in code,
+        with a scoped token. Not held back by the licence: the sign-in routes check it.
+      operationId: getSamlAuthConfigInternal
+      security:
+        - scopedToken: []
+      responses:
+        '200':
+          description: SAML settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entryPoint: { type: string }
+                  certificate: { type: string }
+                  emailKey: { type: string }
+                  enableJit: { type: boolean }
+                  samlPlatform: { type: string }
+                  spEntityId:
+                    type: string
+                    description: The SP entity ID and audience, to enter at the identity provider as returned. `SAML_SP_ENTITY_ID`, else `FRONTEND_PUBLIC_URL`, else `pipeshub`
+                  acsUrl:
+                    type: string
+                    description: The ACS URL to register at the identity provider, as returned. Built from the public URL (`FRONTEND_PUBLIC_URL`, else the saved public endpoint, else `http://localhost:<PORT>`); sign-in requests name this same address
+        '401':
+          description: Scoped token missing, invalid, expired, or lacking `fetch:config`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/ai-models/{modelType}:
     get:
       tags:
@@ -82355,7 +84626,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -82732,6 +85003,230 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/ai-mode:
+    get:
+      tags:
+        - AI Models Providers
+      summary: Get the AI mode
+      description: |
+        The organization's AI mode (admin-only): the mode stored, the mode in effect and why, the
+        deployment's settings, and what each mode's card shows. `cloud` sends model calls wherever the
+        configured models are. Choosing a Private mode (`cpu`, `gpu_small`, `gpu_large`) saves the mode and
+        its settings (lighter defaults for slower hardware), and moves model defaults and roles to models
+        marked local after a health check. In a Private mode every model call stays on local models: a call to
+        a model that is not local is refused.
+
+        A mode change applies to new requests within 30 seconds (5 seconds on a key-value store without
+        change notifications).
+
+        Every enum here (card `state`, `reasons`, `effective.source`) may gain values; a client treats a
+        value it does not know as "unavailable" and shows the card's message.
+      operationId: getAiMode
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: The AI mode and its cards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiModeState'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization.
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error, including a deployment whose `PIPESHUB_AI_MODE` names no mode (it must be empty, `cloud`, `cpu`, `gpu_small` or `gpu_large`).
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      tags:
+        - AI Models Providers
+      summary: Change the AI mode
+      description: |
+        Applies the change a preview (`POST /configurationManager/ai-mode/preview`) showed, confirmed by
+        its `diffHash`, which binds the previewed diff, settings, mode and overrides: a request with other
+        overrides is refused with `AI_MODE_DIFF_CHANGED`, even when its diff is the same. Refusals are answered as JSON before anything happens. Every `200` is a
+        `text/event-stream` (see `AiModeJobEvent`): a request for the mode and overrides already stored,
+        with nothing left to re-point, tells the services to reload their models again and is one `done`
+        event with `changed: false`, whatever the hash.
+
+        Otherwise the job health-checks each local model the change points a default or role to, and,
+        for a Private mode, each language model it keeps as the default or a role
+        (`AI_MODE_HEALTH_TIMEOUT_MS` per check, default 120000), then saves the mode and the re-points in
+        one compare-and-set write, and tells the services to reload their models. A comment line
+        (`: keep-alive`) is sent every 15 seconds while the job runs. A client that leaves before the save
+        stops the job; after the save has started the job runs to the end. No model entry is created or
+        deleted, and the embedding model is never changed.
+
+        The compare and the write are one atomic step on every supported key-value store (Redis,
+        PostgreSQL and etcd), so a concurrent writer is never overwritten.
+
+        Session only: OAuth access tokens and personal access tokens are refused.
+      operationId: updateAiMode
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiModeUpdateRequest'
+      responses:
+        '200':
+          description: |
+            SSE stream (`text/event-stream`): `progress` frames, then one `done` or `error`. See `AiModeJobEvent`.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/AiModeJobEvent'
+        '400':
+          description: |
+            Invalid body: an unknown mode, or an override this mode does not take (unknown key, wrong type,
+            out of range, or a Private-only override with `cloud`).
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid or expired bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            `AI_MODE_NOT_AVAILABLE`: a Private mode while this deployment does not offer them
+            (`PIPESHUB_PRIVATE_AI_MODES` is off).
+
+            Also returned when the caller is not an admin of this organization, and when the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Nothing was changed. `error.code` says why (more codes may be added):
+
+            - `AI_MODE_CONTRACT_MISMATCH`: `contractVersion` is not this server's; reload.
+            - `AI_MODE_BELOW_DEPLOYMENT_FLOOR`: the deployment runs a Private mode, so `cloud` cannot be chosen.
+            - `AI_MODE_SETTINGS_LOCKED`: the mode cannot be changed for this organization.
+            - `AI_MODE_CARD_BLOCKED`: the mode's card is blocked; `error.details.reasons` lists why.
+            - `AI_MODE_DIFF_CHANGED`: the AI model settings changed since the preview; preview again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error, before the stream started.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /configurationManager/ai-mode/preview:
+    post:
+      tags:
+        - AI Models Providers
+      summary: Preview an AI mode change
+      description: |
+        What choosing the mode would change, computed from the stored AI model settings. Writes nothing.
+
+        A Private mode moves each default of `llm`, `decision`, `imageGeneration`, `tts` and `stt` that is
+        not on a local model to that type's first local model (by `modelKey`), and each role the same way
+        by its model type. The embedding model is never moved. A type with no local model, and a
+        non-local default or role of `slm`, `ocr`, `reasoning` or `multiModal`, is listed in `unresolved`:
+        it stays where it is, and calls to it are refused in that mode. Every model that is not local is
+        listed in `blocked`.
+        Choosing `cloud` re-points nothing.
+
+        `diffHash` names this diff against the stored settings for the requested mode and overrides; pass
+        it as `confirmDiffHash` to `PUT /configurationManager/ai-mode` with the same mode and overrides.
+        Overrides that give the same diff (one set to its mode's default, or left unset) still give
+        different hashes, since they store different settings. `diffHash` and `docDigest` are opaque: do not parse them.
+
+        Session only: OAuth access tokens and personal access tokens are refused.
+      operationId: previewAiMode
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiModeRequest'
+      responses:
+        '200':
+          description: The change, and the hash a save confirms
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiModePreview'
+        '400':
+          description: |
+            Invalid body: an unknown mode, or an override this mode does not take (unknown key, wrong type,
+            out of range, or a Private-only override with `cloud`).
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid or expired bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            `AI_MODE_NOT_AVAILABLE`: a Private mode while this deployment does not offer them.
+
+            Also returned when the caller is not an admin of this organization, and when the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The mode cannot be chosen: `AI_MODE_CONTRACT_MISMATCH`, `AI_MODE_BELOW_DEPLOYMENT_FLOOR`,
+            `AI_MODE_SETTINGS_LOCKED`, or `AI_MODE_CARD_BLOCKED` with `error.details.reasons`. More codes may be added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /configurationManager/ai-models/providers/batch:
     post:
       tags:
@@ -82770,6 +85265,13 @@ paths:
                 defaultModel:
                   type: string
                   description: Model to make default. If the type has no models yet, the first saved model becomes default even when this one fails.
+                locality:
+                  type: string
+                  enum: [local]
+                  description: |
+                    Declare every model added `local`, under the rules for `locality` in
+                    `AddAIModelProviderRequest` for this `modelType` and `provider` (judged on the shared
+                    `configuration`), else 400 `LOCALITY_NOT_PRIVATE` before any model is checked.
                 models:
                   type: array
                   minItems: 1
@@ -82794,10 +85296,17 @@ paths:
                       configuration:
                         type: object
                         additionalProperties: true
+                        properties:
+                          rateLimit:
+                            type: object
+                            nullable: true
+                            allOf:
+                              - $ref: '#/components/schemas/AIModelRateLimit'
+                            description: Provider rate limit for this model (beta, embedding models only). A non-null value on another model type, or a malformed one, is refused with 400.
                         description: |
                           Non-secret settings that differ for this model, applied over the shared `configuration`.
                           Only the model's public settings apply (those reads return as stored, such as
-                          `defaultReasoningEffort`); credentials, the endpoint, `model` and `modelFriendlyName`
+                          `defaultReasoningEffort` and `rateLimit`); credentials, the endpoint, `model` and `modelFriendlyName`
                           stay shared, and any other key is ignored. `contextLength` goes in the field of its own.
       responses:
         '200':
@@ -86527,7 +89036,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -86685,7 +89194,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.

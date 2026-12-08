@@ -10,7 +10,7 @@ import asyncio
 import uuid
 import re
 from collections.abc import AsyncGenerator
-from datetime import datetime
+from datetime import datetime, timezone
 from logging import Logger
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
@@ -495,6 +495,24 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             listing=self._user_listing,
         )
 
+    def _audit_sync_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "permissions", "audit_log")
+
+    async def _open_audit_window(self) -> None:
+        """Start the audit log window when the sync starts, if none is open yet, as Confluence Cloud does.
+
+        Without it the first sync opened the window only when it ended, so a restriction changed while it ran (after
+        its page was read) was never read again.
+        """
+        try:
+            if not await self.audit_log_sync_point.read_sync_point(self._audit_sync_key()):
+                await self.audit_log_sync_point.update_sync_point(
+                    self._audit_sync_key(), {"last_sync_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000)}
+                )
+        except Exception as e:
+            # The window then opens when the sync ends, as before.
+            self.logger.warning(f"Could not open the audit log window: {type(e).__name__}")
+
     async def run_sync(self) -> None:
         """
         Run full synchronization of Confluence Data Center data.
@@ -529,6 +547,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "confluencedatacenter", self.connector_id, self.logger
             )
+            await self._open_audit_window()
 
             # Step 1: Sync users
             async with self.removing_listed_authenticator_link_on_failure():
@@ -699,6 +718,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             total_synced = 0
             total_skipped = 0
             listed: set[str] = set()      # source ids of the active users listed, for the withdrawal below
+            keyless = False               # a known user listed without an id: who is listed is not fully known
             read_complete = True
             # Whether /user/list names deactivated users is not documented, so the listing proves the
             # authenticator present but never absent. A user without an email is an unidentified row.
@@ -770,8 +790,11 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                         if can_use is not None and source_id not in can_use:
                             total_skipped += 1
                             continue
-                        if source_id and (active_list or can_use is not None):
-                            listed.add(source_id)
+                        if active_list or can_use is not None:
+                            if source_id:
+                                listed.add(source_id)
+                            else:
+                                keyless = True
                     else:
                         # Flatten: merge nested 'user' dict with top-level fields
                         user_data = {**user_result.get("user", {}), **{k: v for k, v in user_result.items() if k != "user"}}
@@ -820,11 +843,15 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
 
             # A linked account the complete active list no longer shows was disabled, unlicensed or deleted since: it
             # loses the connector, as it is not linked either. A cut or empty list withdraws nobody. Enabled again, it
-            # is linked on the next read. The account the connector signs in with keeps its link.
-            if (active_list or can_use is not None) and read_complete and listed:
+            # is linked on the next read. The account the connector signs in with keeps its link, and so do ``creator_``
+            # ids, the stand-in the connector's creator is linked with. The 9.3-10.0 docs list no fields for an entry:
+            # one without a key could be a linked user, so then nobody is withdrawn rather than everyone the list
+            # seems to leave out.
+            if (active_list or can_use is not None) and read_complete and listed and not keyless:
                 gone = [
                     u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
                     if u.source_user_id not in listed and u.source_user_id != self._authenticated_source_user_id
+                    and not u.source_user_id.startswith("creator_")
                 ]
                 if gone:
                     await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)

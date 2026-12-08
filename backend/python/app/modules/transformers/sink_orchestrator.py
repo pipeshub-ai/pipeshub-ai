@@ -30,6 +30,7 @@ from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
+from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.modules.indexing.parse_now_marker import (
     ParseNowStatus,
     current_run,
@@ -95,6 +96,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.parsing.wait_reason import clearing_fields
 from app.telemetry.modules.activity_metrics import record_service_activity
 from app.telemetry.modules.record_storage_metrics import (
     record_artifact_write,
@@ -708,6 +710,20 @@ class SinkOrchestrator(Transformer):
             elif task is not None and not task.cancelled():
                 task.exception()  # read, so an unused failed read does not log "never retrieved"
 
+    async def _stored_item_type(self, record: Record) -> tuple[str | None, bool]:
+        """The item type a record's point carries, and whether it is known. Indexing hands a base Record, which does
+        not hold the type its Ticket node stores, so a ticket's is read, as the title and duplicate paths do."""
+        if isinstance(record, TicketRecord):
+            return record.type, True
+        if not has_item_type(record.record_type):
+            return None, True
+        try:
+            return (await item_types_of(self.graph_provider, [record.id])).get(record.id), True
+        except Exception as exc:
+            self.logger.warning("Item type of record %s not read; its entity point is kept as stored: %s",
+                                record.id, exc)
+            return None, False
+
     async def _sync_record_identity_entities(self, ctx: TransformContext, reads: "_IdentityReads | None" = None) -> None:
         """Write the record's own entity points, its title and its record group
         (a Jira project, a Drive folder), in one batch.
@@ -727,9 +743,14 @@ class SinkOrchestrator(Transformer):
         record = ctx.record
         entities: list[EntityRecord] = []
         if isinstance(record.record_name, str) and record.record_name.strip():
-            entities.append(EntityRecord.for_record(
-                record.id, record.record_name, record.org_id, record.connector_id, record.record_group_id,
-            ))
+            item_type, known = await self._stored_item_type(record)
+            # A point rewritten without the item type it has would drop out of its kind's search, while the
+            # app still counts its facets complete: without the type, the stored point is left as it is.
+            if known:
+                entities.append(EntityRecord.for_record(
+                    record.id, record.record_name, record.org_id, record.connector_id, record.record_group_id,
+                    record_type=record.record_type, item_type=item_type,
+                ))
         if record.record_group_id:
             try:
                 with stage("entities.group_read"):
@@ -746,6 +767,7 @@ class SinkOrchestrator(Transformer):
             if isinstance(group_name, str) and group_name.strip():
                 entities.append(EntityRecord.for_record_group(
                     record.record_group_id, group_name, record.org_id, record.connector_id,
+                    group_type=(group_doc or {}).get("groupType"),
                 ))
         if entities:
             try:
@@ -941,8 +963,12 @@ class SinkOrchestrator(Transformer):
             identities: list[EntityRecord] = []
             record_name = record_doc.get("recordName")
             if record_name and record_name.strip():
+                item_types = await item_types_of(self.graph_provider, [str(record_key)]) if has_item_type(
+                    record_doc.get("recordType"),
+                ) else {}
                 identities.append(EntityRecord.for_record(
                     str(record_key), record_name, org_id, connector_id, record_group_id,
+                    record_type=record_doc.get("recordType"), item_type=item_types.get(str(record_key)),
                 ))
 
             if record_group_id:
@@ -956,7 +982,7 @@ class SinkOrchestrator(Transformer):
                 )
                 if group_name and group_name.strip():
                     identities.append(EntityRecord.for_record_group(
-                        record_group_id, group_name, org_id, connector_id,
+                        record_group_id, group_name, org_id, connector_id, group_type=group_doc.get("groupType"),
                     ))
 
             failed = 0
@@ -1209,6 +1235,8 @@ class SinkOrchestrator(Transformer):
         ))
         if current_attempt() is not None:
             status.update(cleared_fields())
+        # Whatever the run (parse-now, no embed attempt), the write that ends it takes the parsing-capacity wait text away.
+        status.update(clearing_fields())
         if ctx.settings.get(ENRICHMENT_FOLLOWS):
             if await is_classify_on_first_use_enabled(self.config_service):
                 # Decided here, once, so the status and the dispatch agree.

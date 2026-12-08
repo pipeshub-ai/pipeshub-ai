@@ -6,7 +6,12 @@ import { useTranslation } from 'react-i18next';
 import { isValidEmail } from '@/lib/utils/validators';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import AuthTitleSection from '../components/auth-title-section';
-import { EmailField, PasswordField } from './form-components';
+import {
+  EmailField,
+  PasswordField,
+  ProviderButton,
+  getSamlProviderNameFromAuthProviders,
+} from './form-components';
 import GoogleSignInButton from './form-components/google-sign-in-button';
 import MicrosoftSignInButton from './form-components/microsoft-sign-in-button';
 import { useAuthActions } from '../hooks/use-auth-actions';
@@ -39,6 +44,7 @@ export interface SingleProviderProps {
  * |----------|-----------------------------------------------------------|
  * | otp      | Title → Email → Send OTP → Verify code → Sign In (same layout as email step) |
  * | password | Title → Email → Password → Forgot → Sign In              |
+ * | samlSso  | Title → SSO button                                        |
  * | google   | Title → Google button → Go Back                          |
  * | microsoft| Title → Microsoft button → Go Back                       |
  */
@@ -200,6 +206,30 @@ export default function SingleProvider({
             </Flex>
           </Flex>
         </form>
+      </Box>
+    );
+  }
+
+  // ── SSO only ──────────────────────────────────────────────────────────────
+
+  if (method === 'samlSso') {
+    return (
+      <Box style={{ width: '100%', maxWidth: '440px' }}>
+        {!hideTitle && <AuthTitleSection />}
+
+        <Flex direction="column" gap="4">
+          <Flex gap="2">
+            <Box style={{ flex: 1 }}>
+              <ProviderButton
+                provider="sso"
+                samlProviderName={getSamlProviderNameFromAuthProviders(authProviders)}
+                onClick={auth.redirectToSSO}
+                loading={auth.ssoLoading}
+                primary
+              />
+            </Box>
+          </Flex>
+        </Flex>
       </Box>
     );
   }

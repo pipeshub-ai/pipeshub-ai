@@ -232,8 +232,10 @@ class TestGetCurrentUserInfo:
         resp.error = "Auth failed"
         resp.data = None
         connector.data_source.users_get_current_account = AsyncMock(return_value=resp)
-        with pytest.raises(ValueError, match="Auth failed"):
+        with pytest.raises(ValueError, match="account information: dropbox_error") as raised:
             await connector._get_current_user_info()
+        # The error's kind, never Dropbox's text, which can quote an email.
+        assert "Auth failed" not in str(raised.value)
 
     async def test_no_data(self, connector):
         resp = MagicMock()

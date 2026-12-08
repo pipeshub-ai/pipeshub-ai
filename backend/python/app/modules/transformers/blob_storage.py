@@ -5,6 +5,7 @@ import contextlib
 import errno
 import functools
 import json
+import logging
 import os
 import random
 import threading
@@ -65,9 +66,11 @@ from app.telemetry.modules.record_storage_metrics import (
     record_retire_mark,
     record_store_switch,
 )
+from app.utils.error_class import log_failure
 from app.utils.jwt import mint_service_token
+from app.utils.logging_fields import log_event
 from app.utils.request_context import inject_request_headers
-from app.utils.storage_move import post_move_tree
+from app.utils.storage_move import MoveTreeSourceMissing, post_move_tree
 from app.utils.storage_path import build_hierarchical_storage_path
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.turn_memo import in_turn, memo
@@ -1107,8 +1110,8 @@ class BlobStorage(Transformer):
             return None
         record = await self._decode_record(data, lease)
         self.logger.debug(
-            "✅ Successfully retrieved record %s from storage for virtual_record_id: %s",
-            record.get("record_name"), virtual_record_id,
+            "Retrieved the record from storage for virtual_record_id: %s",
+            virtual_record_id,
         )
         return record
 
@@ -2918,32 +2921,33 @@ class BlobStorage(Transformer):
             # A record whose name used to clean to nothing was filed at its
             # parent's path; storage refuses to move a folder into itself, and
             # moving the parent would carry its siblings along.
-            self.logger.debug(
-                "Not relocating vrid %s into its own folder: %s -> %s",
-                virtual_record_id, current_path, expected_path,
-            )
+            self.logger.debug("Not relocating vrid %s into its own folder", virtual_record_id)
             return current_path
+        # Paths hold record and folder names: the lines below carry ids only.
+        ids = {"virtual_record_id": virtual_record_id, "record_id": record_id, "document_id": document_id}
         try:
             headers, nodejs_endpoint, _ = await self._get_auth_and_config(org_id)
             result = await post_move_tree(
                 get_shared_session(), nodejs_endpoint, headers, current_path, expected_path,
                 virtual_record_ids=[virtual_record_id],
             )
+        except MoveTreeSourceMissing:
+            # Nothing under current_path for this copy: a concurrent move already carried it, or the
+            # folder on disk is not the one its row names. Not a lost copy: this write just stored the
+            # document, and reads go through its stored URL, which a refused move leaves as it was.
+            result = {"moved": 0}
         except Exception as e:
-            self.logger.warning(
-                "Could not relocate vrid %s from %s to %s: %s",
-                virtual_record_id, current_path, expected_path, e,
-            )
+            # An outage is not an absence: the copy stays where its row says, and the next write retries.
+            log_failure(self.logger, "blob.relocate.failed", e, include_error_text=False, **ids)
             return current_path
         if result.get("failed"):
-            return current_path
+            return current_path  # the storage service logged which document it could not move
         if not result.get("moved"):
-            # Nothing at current_path: a concurrent move already carried it.
             raw_path = await self._get_current_document_path(org_id, document_id)
+            log_event(self.logger, "blob.relocate.end", level=logging.DEBUG, outcome="skipped",
+                      reason="nothing_at_source", **ids)
             return self._strip_org_prefix(org_id, raw_path) if raw_path else current_path
-        self.logger.info(
-            "📦 Relocated stored copy of vrid %s: %s -> %s", virtual_record_id, current_path, expected_path,
-        )
+        log_event(self.logger, "blob.relocate.end", outcome="success", **ids)
         return expected_path
 
     async def _live_holders(self, virtual_record_id: str) -> list[str] | None:
@@ -3680,8 +3684,8 @@ class BlobStorage(Transformer):
                     if keep_raw:
                         sizing["raw"] = body
                 self.logger.debug(
-                    "✅ Successfully retrieved record %s from storage for virtual_record_id: %s",
-                    record.get("record_name"), virtual_record_id,
+                    "Retrieved the record from storage for virtual_record_id: %s",
+                    virtual_record_id,
                 )
                 return record
             if data.get("signedUrl"):

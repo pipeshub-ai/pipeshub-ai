@@ -42,12 +42,20 @@ export class StreamError extends Error {
   readonly serverText: boolean;
   /** Which fixed line the message is: set only on `streamHttpError`'s fixed lines and on `sessionExpiredError()`. */
   readonly kind?: StreamErrorKind;
+  /** The parsed JSON body of a refusal, for a caller that reads its own codes and details from it. */
+  readonly body?: unknown;
 
   constructor(
     message: string,
     status?: number,
     code?: string,
-    extra: { reasonCode?: string; details?: Record<string, unknown>; serverText?: boolean; kind?: StreamErrorKind } = {},
+    extra: {
+      reasonCode?: string;
+      details?: Record<string, unknown>;
+      serverText?: boolean;
+      kind?: StreamErrorKind;
+      body?: unknown;
+    } = {},
   ) {
     super(message);
     this.name = 'StreamError';
@@ -57,6 +65,7 @@ export class StreamError extends Error {
     this.details = extra.details;
     this.serverText = extra.serverText ?? false;
     if (extra.kind !== undefined) this.kind = extra.kind;
+    if (extra.body !== undefined && extra.body !== null) this.body = extra.body;
   }
 }
 
@@ -157,14 +166,14 @@ export async function streamHttpError(
   const code = extractApiErrorCode(body);
   const details = extractApiErrorDetails(body);
   const reasonCode = reasonCodeOf(body);
-  const fail = (kind: StreamErrorKind) => new StreamError(messages[kind], status, code, { details, kind });
+  const fail = (kind: StreamErrorKind) => new StreamError(messages[kind], status, code, { details, kind, body });
   if (status === 401) return fail('sessionExpired');
   const keepsServerText = (status >= 400 && status < 500) || (status >= 500 && code !== undefined);
   const readable = keepsServerText ? readableServerMessage(body) : null;
   const serverMessage = status === 429 && readable && GENERIC_RATE_LIMIT.test(readable) ? null : readable;
-  if (serverMessage) return new StreamError(serverMessage, status, code, { details, reasonCode, serverText: true });
+  if (serverMessage) return new StreamError(serverMessage, status, code, { details, reasonCode, serverText: true, body });
   if (status === 429 || status === 503 || status === 504) {
-    return new StreamError(busyMessage(retryAfterSeconds(response)), status, code, { details, reasonCode });
+    return new StreamError(busyMessage(retryAfterSeconds(response)), status, code, { details, reasonCode, body });
   }
   if (status === 403) return fail('forbidden');
   return fail('unavailable');

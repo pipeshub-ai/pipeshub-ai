@@ -1870,6 +1870,7 @@ class TestConfluenceDataCenterSyncOrder:
         )
         conn.data_entities_processor = MagicMock(org_id="org")
         conn.drop_authenticator_link_if_listed = step("drop")
+        conn._open_audit_window = step("audit")
         conn._sync_users = step("users")
         conn._register_authenticated_identity = step("register", error=_AtlassianStop())
         return conn
@@ -1884,7 +1885,8 @@ class TestConfluenceDataCenterSyncOrder:
         ), pytest.raises(_AtlassianStop):
             await ConfluenceDataCenterConnector.run_sync(conn)
 
-        assert order == ["drop", "users", "register"]
+        # The audit window opens before any page is read, so a restriction changed during the sync is read after it.
+        assert order == ["drop", "audit", "users", "register"]
 
     async def test_a_listing_left_by_an_earlier_run_is_reset_before_the_listing(self) -> None:
         conn = self._conn([])
