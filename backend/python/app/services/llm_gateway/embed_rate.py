@@ -50,6 +50,7 @@ from app.utils.aimodels import (
     rate_limit_of,
 )
 from app.utils.aimodels import RateLimits as ConfiguredLimits
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -256,9 +257,9 @@ class _FloorCount:
     wire_requests: int = 0
 
 
-def _skip(reason: str) -> None:
+def _skip(cause: str) -> None:
     METRICS["embed_rate_debits_skipped_total"] += 1
-    logger.debug("embed_rate.debit_skipped", extra={"reason": reason})
+    logger.debug("embed_rate.debit_skipped", extra={"cause": cause})
 
 
 def _debit_threadsafe(adapter: EmbeddingRateAdapter, cost: Cost, kind: Literal["index", "query"]) -> None:
@@ -419,15 +420,16 @@ def _convert(limits: ConfiguredLimits | None) -> RateLimits | None:
     return None if limits is None else RateLimits(rpm=limits.rpm, tpm=limits.tpm)
 
 
-def _key_of_entry(entry: Mapping[str, Any]) -> BucketKey | None:
+def _key_of_entry(entry: Mapping[str, Any], model_name: str | None = None) -> BucketKey | None:
+    """The key of the model a caller selected from ``entry`` (the entry's first model when none is named, as ``attach`` does)."""
     provider = entry.get("provider")
     if not isinstance(provider, str) or provider in LOCAL_CPU_EMBEDDING_PROVIDERS:
         return None
-    return bucket_key_for(provider, entry.get("configuration"))
+    return bucket_key_for(provider, entry.get("configuration"), model_name)
 
 
-def _write(entry: Mapping[str, Any], registry: LimitsRegistry) -> BucketKey | None:
-    key = _key_of_entry(entry)
+def _write(entry: Mapping[str, Any], registry: LimitsRegistry, model_name: str | None = None) -> BucketKey | None:
+    key = _key_of_entry(entry, model_name)
     if key is None:
         return None
     registry.set(key, _convert(rate_limit_of(entry.get("configuration"))))
@@ -436,25 +438,28 @@ def _write(entry: Mapping[str, Any], registry: LimitsRegistry) -> BucketKey | No
 
 def apply_embedding_limits(
     entry: Mapping[str, Any], reader: Callable[[], Awaitable[Mapping[str, Any] | None]],
-    *, registry: LimitsRegistry | None = None,
+    *, registry: LimitsRegistry | None = None, model_name: str | None = None,
 ) -> BucketKey | None:
-    """Set this process's limits for the key ``entry`` describes, and register ``reader`` as that key's refresher.
+    """Set this process's limits for the key ``entry`` describes (for ``model_name`` when the entry lists several, else its first), and register ``reader`` as that key's refresher.
 
     ``reader()`` returns the key's current embedding entry from a read that bypasses the configuration cache and raises when the
     store cannot be read; ``None`` means the read worked but showed no entry for the key. Idempotent, no I/O, and it never rebuilds a
     client. Local CPU providers have no key (None). Every process that applies limits also re-reads them every
     ``EMBEDDING_RATE_LIMITS_REREAD_S`` (60 s) once an event loop is available."""
     registry = registry or limits_registry()
-    key = _write(entry, registry)
+    key = _write(entry, registry, model_name)
     if key is None:
         return None
+    reads = {"started": 0, "applied": 0}  # a read applies only if no read that began after it has been applied
 
     async def refresh() -> None:
+        reads["started"] += 1
+        mine = reads["started"]
         try:
             fresh = await reader()
         except Exception as e:  # an unreadable store is not "no limit": the registry stays as it is
             METRICS["embed_rate_limits_refresh_failed_total"] += 1
-            logger.warning("embed_rate.limits_refresh_failed", extra={"error_class": type(e).__name__})
+            log_failure(logger, "embed_rate.limits_refresh_failed", e, include_error_text=False)
             return
         if fresh is None:
             return
@@ -462,9 +467,12 @@ def apply_embedding_limits(
             # Not an entry we can read a limit from: say so and keep what we have (writing "no limit" for the provider's
             # empty configuration would be a guess about a key that is not this one).
             METRICS["embed_rate_limits_refresh_failed_total"] += 1
-            logger.warning("embed_rate.limits_refresh_skipped", extra={"reason": "configuration_not_an_object"})
+            logger.warning("embed_rate.limits_refresh_skipped", extra={"cause": "configuration_not_an_object"})
             return
-        _write(fresh, registry)  # an entry that raises here is counted by ``refresh_all_limits`` for this key only
+        if mine < reads["applied"]:
+            return  # a read that began later has already been applied: this older answer must not put its limit back
+        reads["applied"] = mine
+        _write(fresh, registry, model_name)  # an entry that raises here is counted by ``refresh_all_limits`` for this key only
 
     with _REFRESHERS_LOCK:
         _REFRESHERS[key] = refresh
@@ -473,7 +481,7 @@ def apply_embedding_limits(
     return key
 
 
-def entry_reader(config_service: Any, key: BucketKey) -> Callable[[], Awaitable[Mapping[str, Any] | None]]:  # noqa: ANN401
+def entry_reader(config_service: Any, key: BucketKey, model_name: str | None = None) -> Callable[[], Awaitable[Mapping[str, Any] | None]]:  # noqa: ANN401
     """A reader for ``apply_embedding_limits``: the embedding entry of ``key`` from the configuration store, never from the
     configuration cache, raising when the store cannot be read."""
 
@@ -482,7 +490,7 @@ def entry_reader(config_service: Any, key: BucketKey) -> Callable[[], Awaitable[
 
         ai_models = await load_ai_models(config_service, raise_on_error=True)
         for candidate in ai_models.get("embedding") or []:
-            if isinstance(candidate, dict) and _key_of_entry(candidate) == key:
+            if isinstance(candidate, dict) and _key_of_entry(candidate, model_name) == key:
                 return candidate
         return None
 
@@ -498,7 +506,7 @@ async def refresh_all_limits() -> None:
             await fn()
         except Exception as e:  # one key's refresher never stops the others, or the periodic task
             METRICS["embed_rate_limits_refresh_failed_total"] += 1
-            logger.warning("embed_rate.limits_refresh_failed", extra={"error_class": type(e).__name__})
+            log_failure(logger, "embed_rate.limits_refresh_failed", e, include_error_text=False)
 
 
 _periodic: asyncio.Task[None] | None = None

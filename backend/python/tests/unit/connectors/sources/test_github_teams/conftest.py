@@ -79,6 +79,7 @@ def make_mock_connector() -> MagicMock:
     dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_nodes_by_filters = AsyncMock(return_value=[])
     dep.batch_update_nodes = AsyncMock(return_value=True)
+    dep.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     c.data_entities_processor = dep
 
     runtime = MagicMock()
@@ -94,6 +95,7 @@ def make_mock_connector() -> MagicMock:
         return await runtime.ds_call(c.data_source.get_repo_by_id, repo_id)
 
     runtime.get_repo_by_id = AsyncMock(side_effect=_get_repo_by_id)
+    runtime.forget_repo_lookup = AsyncMock()
     c.runtime = runtime
 
     rsp = MagicMock()
@@ -141,7 +143,7 @@ def make_mock_connector() -> MagicMock:
     c.record_remover.remove_records = AsyncMock()
     c.record_remover.remove_group = AsyncMock(return_value=0)
     c.issue_reconciler.source_total = AsyncMock(return_value=0)
-    c.issue_reconciler.reconcile = AsyncMock(return_value=0)
+    c.issue_reconciler.reconcile = AsyncMock(return_value=(0, 0))
 
     return c
 

@@ -304,7 +304,7 @@ spec:
             failureThreshold: {{ .Values.healthCheck.readinessProbe.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: /api/v1/health
+              path: {{ include "pipeshub-ai.appLivenessPath" . | quote }}
               port: backend
             initialDelaySeconds: {{ .Values.healthCheck.livenessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.healthCheck.livenessProbe.periodSeconds }}

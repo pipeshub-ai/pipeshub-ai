@@ -2568,7 +2568,8 @@ async def _live_mcp_listing(
     return listed
 
 
-@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+# Node also lists deleted agents here to filter archived-chat search (conversation:read).
+@router.get("/", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ, OAuthScopes.CONVERSATION_READ))])
 async def get_agents(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-based)"),

@@ -1,4 +1,4 @@
-"""``python -m app.capacity facts [--export]`` and ``python -m app.capacity plan [--json]``."""
+"""``python -m app.capacity facts [--export]``, ``python -m app.capacity plan [--json]`` and ``python -m app.capacity kh-read-workers``."""
 
 from __future__ import annotations
 
@@ -19,7 +19,14 @@ def main(argv: list[str] | None = None) -> int:
     facts_cmd.add_argument("--export", action="store_true", help="print one KEY=value line for a shell to export")
     plan_cmd = sub.add_parser("plan", help="print the plan")
     plan_cmd.add_argument("--json", action="store_true")
+    sub.add_parser("kh-read-workers", help="print how many Knowledge Hub read workers to run (0: none)")
     args = parser.parse_args(argv)
+
+    if args.command == "kh-read-workers":
+        from app.capacity.kh_read import kh_read_workers
+
+        sys.stdout.write(f"{kh_read_workers()}\n")
+        return 0
 
     if args.command == "facts":
         facts = Cgroup().read()

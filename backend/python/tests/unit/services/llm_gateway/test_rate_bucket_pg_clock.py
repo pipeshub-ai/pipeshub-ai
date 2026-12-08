@@ -73,6 +73,7 @@ class _Tx:
                 raise LockTimeout("canceling statement due to lock timeout")
             return None
         if "clockus" in sql:
+            await asyncio.sleep(self.db.statement_delay_s)
             return self.db.now
         if "state.get" in sql:
             return self.db.kv.get(args[0])
@@ -110,6 +111,7 @@ class _Db:
         self.now = 1_700_000_000_000_000
         self.lock_timeout = False
         self.lock_delay_s = 0.0
+        self.statement_delay_s = 0.0
 
     async def db(self) -> "_Db":
         return self
@@ -247,3 +249,19 @@ async def test_negative_a_single_budget_around_the_lock_wait_raises(monkeypatch)
     db.lock_delay_s = 0.35
     with pytest.raises(asyncio.TimeoutError):
         await engine.call(KEY, _admit(rb.RateLimits(tpm=200_000)))
+
+
+def test_the_lock_wait_is_a_fixed_fraction_of_the_call_budget() -> None:
+    """The lock timeout stays at or below 80% of the call budget, so a BUSY answer for a held lock always fits inside it."""
+    assert rb.PG_LOCK_TIMEOUT_MS / 1000.0 <= 0.8 * rb.STORE_CALL_TIMEOUT_S
+
+
+async def test_a_lock_granted_late_still_gets_the_whole_call_budget_for_its_statements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lock wait (bounded by the lock timeout) is not taken out of the budget the statements get: a lock granted just
+    under the timeout, then statements that use most of the budget, is an OK answer and not a TimeoutError."""
+    monkeypatch.setattr(rb, "PG_LOCK_TIMEOUT_MS", 100)
+    db = _Db()
+    engine = rb.PgEngine(PgState(runtime=db), timeout_s=0.25)  # type: ignore[arg-type]
+    db.lock_delay_s, db.statement_delay_s = 0.09, 0.2  # 0.29 s in all: over the budget alone, inside budget plus lock wait
+    reply = await engine.call(KEY, _admit(rb.RateLimits(tpm=200_000)))
+    assert reply.code == ops.OK
