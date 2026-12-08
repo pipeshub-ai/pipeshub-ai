@@ -524,12 +524,10 @@ export const sharepointCredentialsSchema = z.object({
     .object({
       clientId: z.string().min(1, { message: 'Client ID is required' }),
       clientSecret: z.string().min(1, { message: 'Client Secret is required' }),
-      tenantId: z.string().min(1, { message: 'Tenant ID is required' }),
-    sharepointDomain: z
-      .string()
-      .min(1, { message: 'SharePoint Domain is required' }),
-      hasAdminConsent: adminConsentSchema,
-    }),
+    tenantId: z.string().min(1, { message: 'Tenant ID is required' }),
+      sharepointDomain: z.string().min(1, { message: 'SharePoint Domain is required' }),
+    hasAdminConsent: adminConsentSchema,
+  }),
 });
 
 export const onedriveCredentialsSchema = microsoftConnectorCredentialsSchema;
@@ -692,14 +690,24 @@ const refuseRateLimitUnlessEmbedding = (
 
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
 export const configurationSchema = z.object({
-  model: z.string().optional().describe("Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')"),
-  modelFriendlyName: z.string().optional().describe("Friendly name for the model (only allowed when model contains a single model name, not comma-separated)"),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        "Model name(s) - can be comma-separated for multiple models (e.g., 'gpt-5.6-luna, gpt-5.6-terra')",
+      ),
+    modelFriendlyName: z
+      .string()
+      .optional()
+      .describe(
+        'Friendly name for the model (only allowed when model contains a single model name, not comma-separated)',
+      ),
     apiKey: z.string().optional().describe('API key for the model'),
-  endpoint: z.string().optional().describe("Endpoint URL for the model"),
+    endpoint: z.string().optional().describe('Endpoint URL for the model'),
   organizationId: z.string().optional().describe("Organization ID"),
-  deploymentName: z.string().optional().describe("Azure deployment name"),
+    deploymentName: z.string().optional().describe('Azure deployment name'),
     provider: z.string().optional().describe('Provider name'),
-  awsAccessKeyId: z.string().optional().describe("AWS access key ID"),
+    awsAccessKeyId: z.string().optional().describe('AWS access key ID'),
   awsAccessSecretKey: z.string().optional().describe("AWS secret access key"),
   region: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Region cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("AWS region"),
     // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
@@ -708,8 +716,11 @@ export const configurationSchema = z.object({
     rateLimit: rateLimitSchema.describe(
       'Provider rate limit for this embedding model',
     ),
-  encode_kwargs: z.record(z.string(), z.any()).optional().describe("Additional encoding kwargs"),
-  cache_folder: z.string().optional().describe("Cache folder for models"),
+    encode_kwargs: z
+      .record(z.string(), z.any())
+      .optional()
+      .describe('Additional encoding kwargs'),
+    cache_folder: z.string().optional().describe('Cache folder for models'),
   // Python's LLM factory treats a blank value as "no default", same as absent.
   defaultReasoningEffort: z
     .string()
@@ -737,7 +748,8 @@ export const configurationSchema = z.object({
     return true;
   },
   {
-    message: "Model friendly name can only be set when a single model name is provided (not comma-separated)",
+      message:
+        'Model friendly name can only be set when a single model name is provided (not comma-separated)',
       path: ['modelFriendlyName'],
     },
 );
@@ -761,8 +773,9 @@ const nonEmbeddingModelConfigurationSchema =
     ]),
   );
 
-export const updateProviderRequestSchema = z.object({
-  params: z.object({
+export const updateProviderRequestSchema = z
+  .object({
+    params: z.object({
     modelType: modelType,
     modelKey: z.string().min(1, { message: 'Model key is required' }),
   }),
@@ -773,7 +786,10 @@ export const updateProviderRequestSchema = z.object({
         .boolean()
         .default(false)
         .describe('Whether the model supports multimodal input'),
-    isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
+      isReasoning: z
+        .boolean()
+        .default(false)
+        .describe('Whether the model supports reasoning'),
       isDefault: z
         .boolean()
         .default(false)
@@ -783,7 +799,11 @@ export const updateProviderRequestSchema = z.object({
         .nullable()
         .optional()
         .describe(LOCAL_MODEL_UPDATE),
-    contextLength: z.number().optional().nullable().describe("Context length for the model")
+      contextLength: z
+        .number()
+        .optional()
+        .nullable()
+        .describe('Context length for the model'),
   }),
   })
   .superRefine((request, ctx) =>
@@ -854,15 +874,15 @@ export const batchAddModelsRequestSchema = z.object({
   }).superRefine((body, ctx) => {
     const seen = new Set<string>();
     for (const model of body.models) {
-      if (seen.has(model.model)) {
+        if (seen.has(model.model)) {
           ctx.addIssue({
           code: 'custom',
-          message: `Duplicate model id ${model.model}`,
-          path: ['models'],
-        });
+            message: `Duplicate model id ${model.model}`,
+            path: ['models'],
+          });
+        }
+        seen.add(model.model);
       }
-      seen.add(model.model);
-    }
       refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
         'configuration',
       ]);
@@ -874,17 +894,18 @@ export const batchAddModelsRequestSchema = z.object({
           ['models', index, 'configuration'],
         ),
       );
-  }),
+    }),
 });
 
 export const rotateConnectionCredentialsSchema = z.object({
   body: z.object({
     configuration: z.object({
-      apiKey: z.string().optional(),
+        apiKey: z.string().optional(),
         awsAccessKeyId: z.string().optional(),
-      awsAccessSecretKey: z.string().optional(),
-      serviceAccountJson: z.string().optional(),
-    }).strict(),
+        awsAccessSecretKey: z.string().optional(),
+        serviceAccountJson: z.string().optional(),
+      })
+      .strict(),
   }),
   params: z.object({
     connectionId: z.string().min(1),
@@ -892,12 +913,19 @@ export const rotateConnectionCredentialsSchema = z.object({
 });
 
 export const addProviderRequestSchema = z.object({
-  body: z.object({
-    modelType: modelType,
-    provider: providerType,
-    configuration: configurationSchema,
-    isMultimodal: z.boolean().default(false).describe("Whether the model supports multimodal input"),
-    isReasoning: z.boolean().default(false).describe("Whether the model supports reasoning"),
+  body: z
+    .object({
+      modelType: modelType,
+      provider: providerType,
+      configuration: configurationSchema,
+      isMultimodal: z
+        .boolean()
+        .default(false)
+        .describe('Whether the model supports multimodal input'),
+      isReasoning: z
+        .boolean()
+        .default(false)
+        .describe('Whether the model supports reasoning'),
       isDefault: z
         .boolean()
         .default(false)
