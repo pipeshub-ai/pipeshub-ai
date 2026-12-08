@@ -216,13 +216,24 @@ class _IndexObservations:
         self._seen[name] = (fields, self._clock())
 
 
+def _placed(schema: dict, run: "_IndexEnsureRun") -> dict:
+    """``schema`` with the run's placement: its tier, or on_disk for a keyword index of a new collection."""
+    if run.memory is not None:
+        return {**schema, "memory": run.memory.value}
+    if run.on_disk and schema.get("type") == "keyword":
+        return {**schema, "on_disk": True}
+    return schema
+
+
 class _IndexEnsureRun:
     """One payload-index ensure in flight: the observation generation it started under, and the memory tier its
-    remaining creates carry (a caller that joins may supply it)."""
+    remaining creates carry (a caller that joins may supply it). ``on_disk``: the collection was just created, so a
+    keyword index without a tier is created memory-mapped rather than in process memory."""
 
-    def __init__(self, generation: int, memory: MemoryTier | None) -> None:
+    def __init__(self, generation: int, memory: MemoryTier | None, *, on_disk: bool = False) -> None:
         self.generation = generation
         self.memory = memory
+        self.on_disk = on_disk
         self.task: asyncio.Task[None]
 
 
@@ -267,6 +278,10 @@ class CollectionRegistry:
         self._index_retries: dict[str, asyncio.Task[None]] = {}
         # One payload-index ensure per collection at a time: callers that arrive while it runs wait for its outcome.
         self._index_ensures: dict[tuple[str, asyncio.AbstractEventLoop], _IndexEnsureRun] = {}
+        # A new collection's index placement (tier, on_disk), kept until all its indexes exist: a retry after a failed
+        # create (a later ensure without it) still places the ones left. Keyed to the observation generation, so a
+        # drop or recreate under the name ends it.
+        self._pending_placement: dict[str, tuple[int, MemoryTier | None, bool]] = {}
 
     @property
     def strategy(self) -> CollectionStrategy:
@@ -500,9 +515,9 @@ class CollectionRegistry:
                 collection_name=name, config=config
             )
             self._logger.info("Created collection '%s'", name)
-            # The tier goes only on a new collection's indexes: re-sending an index
-            # with other params rebuilds it, which belongs to an explicit reconcile.
-            await self._ensure_payload_indexes(name, memory=config.tiers.payload_indexes)
+            # The tier, or without one on_disk for the keyword indexes, goes only on a new collection's indexes:
+            # re-sending an index with other params moves or rebuilds it, which belongs to an explicit reconcile.
+            await self._ensure_payload_indexes(name, memory=config.tiers.payload_indexes, new_collection=True)
         except Exception as e:
             if "already exists" not in str(e).lower():
                 self._logger.error("Error creating collection '%s': %s", name, e)
@@ -624,9 +639,9 @@ class CollectionRegistry:
     def _managed_indexes(self) -> tuple[tuple[str, dict], ...]:
         return PAYLOAD_KEYWORD_INDEXES + ((*SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES) if scope_fields_enabled() else ())
 
-    async def _present_indexes(self, name: str, indexes: dict[str, dict]) -> frozenset[str]:
-        """The fields the store says are already indexed; empty when it cannot tell. Raises when the store is out of
-        reach: every create after it would wait out the same timeout."""
+    async def _present_indexes(self, name: str, indexes: dict[str, dict]) -> frozenset[str] | None:
+        """The fields the store says are already indexed; empty when the provider cannot tell, None when the read
+        failed. Raises when the store is out of reach: every create after it would wait out the same timeout."""
         try:
             present = await self._vector_db_service.existing_payload_indexes(name, indexes)
         except Exception as e:
@@ -636,11 +651,13 @@ class CollectionRegistry:
                 self._logger, "vector.payload_index_read_failed", e,
                 level=logging.WARNING, include_error_text=False, collection=name,
             )
-            return frozenset()
+            return None
         # A provider that cannot tell answers None (a mocked one, a mock); either way every field is created.
         return frozenset(present) if isinstance(present, (set, frozenset)) else frozenset()
 
-    async def _ensure_payload_indexes(self, name: str, memory: MemoryTier | None = None) -> None:
+    async def _ensure_payload_indexes(
+        self, name: str, memory: MemoryTier | None = None, *, new_collection: bool = False
+    ) -> None:
         """Create the payload indexes the collection lacks.
 
         Only the missing ones: creating one that is there is a write on Qdrant that queues behind the optimizer.
@@ -656,21 +673,29 @@ class CollectionRegistry:
         # A run joins only callers that see the collection as the run did: after a drop or recreate (the observation
         # generation moved) a caller starts its own, so it never adopts the outcome of a collection that is gone.
         generation = self._indexed.generation(name)
+        pending = self._pending_placement.get(name)
+        if pending is not None and pending[0] == generation:
+            memory = memory if memory is not None else pending[1]
+            new_collection = new_collection or pending[2]
         # Keyed with the loop too: a task is awaited only on its own loop, so each loop has its own run to join.
         loop = asyncio.get_running_loop()
         key = (name, loop)
         run = self._index_ensures.get(key)
         if run is None or run.generation != generation:
-            run = _IndexEnsureRun(generation=generation, memory=memory)
+            run = _IndexEnsureRun(generation=generation, memory=memory, on_disk=new_collection)
             # Collection-level work shared by every caller: no one request's context (org, unit of work) goes with it.
             run.task = spawn_detached(self._run_payload_index_ensure(name, run), name="vector-index-ensure")
             self._index_ensures[key] = run
             run.task.add_done_callback(lambda done: self._forget_index_ensure(key, run, done))
-        elif run.memory is None:
-            # The tier goes on the creates a run has yet to send: a joiner that carries one must not lose it. An index
-            # the run already created keeps the store's default placement; it is not sent again, since re-sending an
-            # index with other params rebuilds it.
-            run.memory = memory
+        else:
+            # The tier (or a new collection's on_disk) goes on the creates a run has yet to send: a joiner that carries
+            # one must not lose it. An index the run already created keeps the store's default placement; it is not
+            # sent again, since re-sending an index with other params rebuilds it.
+            if run.memory is None:
+                run.memory = memory
+            run.on_disk = run.on_disk or new_collection
+        if run.memory is not None or run.on_disk:
+            self._pending_placement[name] = (generation, run.memory, run.on_disk)
         # Shielded: a caller that is cancelled (a record's timeout) leaves the run going for the others.
         await asyncio.shield(run.task)
 
@@ -691,7 +716,7 @@ class CollectionRegistry:
         # failure) is about a collection that is gone, so it records neither and the next ensure checks again.
         generation = self._indexed.generation(name)
         try:
-            done = set(await self._present_indexes(name, indexes))
+            present = await self._present_indexes(name, indexes)
         except Exception as e:
             log_failure(
                 self._logger, "vector.payload_index_failed", e,
@@ -700,6 +725,14 @@ class CollectionRegistry:
             if self._indexed.generation(name) == generation:
                 self._index_failed(name, fence=bool(wanted & _FENCE_FIELDS))
             return
+        if present is None and run.memory is None and not run.on_disk:
+            # An existing collection whose indexes could not be read: re-sending one that exists with other placement
+            # moves it (Qdrant applies an on_disk-only change), so nothing is sent; the backoff tries again. A new
+            # collection's creates carry its placement, so they are safe to send.
+            if self._indexed.generation(name) == generation:
+                self._index_failed(name, fence=bool(wanted & _FENCE_FIELDS))
+            return
+        done = set(present or ())
         failed = False
         for field_name, schema in indexes.items():
             if field_name in done:
@@ -708,7 +741,7 @@ class CollectionRegistry:
                 await self._vector_db_service.create_index(
                     collection_name=name,
                     field_name=field_name,
-                    field_schema={**schema, "memory": run.memory.value} if run.memory is not None else schema,
+                    field_schema=_placed(schema, run),
                 )
             except Exception as e:
                 err = str(e).lower()
@@ -730,6 +763,7 @@ class CollectionRegistry:
         self._fence_missing.discard(name)
         self._index_retry.succeeded(name)
         self._indexed.record(name, wanted)
+        self._pending_placement.pop(name, None)
 
     def _index_failed(self, name: str, *, fence: bool) -> None:
         if fence:
@@ -1051,11 +1085,10 @@ class CollectionRegistry:
                 continue
             await self._drop(entry.name)
             absent_at = self._pins().now()
-            await self._vector_db_service.create_collection(
-                collection_name=entry.name,
-                config=self._collection_config_factory(records_dimension),
-            )
-            await self._ensure_payload_indexes(entry.name)
+            config = self._collection_config_factory(records_dimension)
+            await self._vector_db_service.create_collection(collection_name=entry.name, config=config)
+            # Placed like any new collection's indexes (see ensure_collection).
+            await self._ensure_payload_indexes(entry.name, memory=config.tiers.payload_indexes, new_collection=True)
             await self._guard().replace_stale_for_writer(entry.name, entry.embedding_model, absent_at)
             await self._manifest_store.record(
                 ManagedCollection(

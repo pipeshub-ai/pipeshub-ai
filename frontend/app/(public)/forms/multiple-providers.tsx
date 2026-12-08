@@ -40,6 +40,8 @@ function getTabConfig(method: AuthMethod, t: TFunction): TabConfig {
       };
     case 'otp':
       return { method, label: t('auth.login.tabEmailOtp'), icon: 'mail_lock', iconType: 'material' };
+    case 'samlSso':
+      return { method, label: 'SSO', icon: 'security', iconType: 'material' };
     case 'google':
       return {
         method,

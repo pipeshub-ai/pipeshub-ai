@@ -1,6 +1,10 @@
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # numpy is imported by the stores that build arrays, not by every process that reads these types
+    import numpy as np
+    from numpy.typing import NDArray
 
 FilterValue = str | int | float | bool | list[str | int | float | bool]
 
@@ -228,10 +232,25 @@ def _as_str_list(value: Any) -> list[str]:  # noqa: ANN401
     return []
 
 
+@dataclass(frozen=True)
+class WireCosts:
+    """What one point costs on a store's wire while a flush is serialised: upper bounds, each with its reason in the store's own
+    ``wire_costs`` (the contract test asserts the sum against the bytes the store's client library emits)."""
+
+    per_point: int  # fixed bytes: ids, framing, the text's own wrapper
+    dense_per_dim: float  # bytes per dimension of the dense vector
+    sparse_per_nnz: int  # bytes per non-zero of the sparse vector
+    payload_factor: float  # multiple of the payload's JSON length (without its text)
+    per_key: int  # bytes per payload and metadata key (stores that name each field)
+    text_escaped: bool  # text goes out JSON-escaped (quotes, backslashes, control characters) rather than as raw UTF-8
+    per_flush: int  # fixed bytes of the largest single request or statement of a flush, charged once per flush (0 where per_point covers it)
+
+
 @dataclass
 class VectorPoint:
     id: str
-    dense_vector: list[float] | None = None
+    # A row of float32 is as good as a list: every store adapter encodes either, and the list is what a provider returns.
+    dense_vector: "list[float] | NDArray[np.float32] | None" = None
     sparse_vector: SparseVector | None = None
     payload: dict[str, Any] = field(default_factory=dict)
 
@@ -466,6 +485,17 @@ class CollectionConfig:
         )
 
 
+class VectorWriteNotCompleted(RuntimeError):
+    """A store answered a waited write without saying it was applied: ``status`` is what it reported (``wait_timeout``,
+    ``acknowledged``, ``clock_rejected``, or ``unknown`` when it reported none). The write may or may not land later, so a caller must
+    treat it as failed and try again; it never counts as stored. Retryable, unlike the org errors."""
+
+    def __init__(self, op: str, status: str) -> None:
+        super().__init__(f"vector store write '{op}' was not completed (status={status})")
+        self.op = op
+        self.status = status
+
+
 class ScrollWindowExceededError(RuntimeError):
     """A scroll offset lies past what the provider can page to (RediSearch's
     MAXSEARCHRESULTS). Every page before it was returned; the rest cannot be."""
@@ -540,6 +570,11 @@ class CollectionMemoryFootprint:
     payload_index_bytes: int
     # Full-precision vectors held in the cached tier; 0 when they are only read to rescore.
     original_vectors_bytes: int = 0
+    # Dense vectors the segments hold: the points, plus deleted ones not yet vacuumed when telemetry tells.
+    stored_vectors: int = 0
+    # Bytes of the stored full-precision dense vectors, and the collection's segment cap (None: Qdrant's choice).
+    full_vector_bytes: int = 0
+    max_segment_size_kb: int | None = None
 
     @property
     def index_bytes(self) -> int:
@@ -579,6 +614,10 @@ class VectorDBMemoryReport:
     points: int
     nodes: int
     collections: list[CollectionMemoryFootprint] = field(default_factory=list)
+    # Writing: search plus the page cache the largest merge reads, judged on its own.
+    write_needed_bytes: int | None = None
+    write_status: str | None = None
+    recommendation: str | None = None  # "cap_segments" when capping merges would make writing fit
 
     def to_dict(self) -> dict[str, Any]:
         # The HTTP body: the verdict and totals an admin needs to size Qdrant.
@@ -592,6 +631,9 @@ class VectorDBMemoryReport:
             "availableSource": self.available_source,
             "points": self.points,
             "nodes": self.nodes,
+            "writeNeededBytes": self.write_needed_bytes,
+            "writeStatus": self.write_status,
+            "recommendation": self.recommendation,
         }
 
 

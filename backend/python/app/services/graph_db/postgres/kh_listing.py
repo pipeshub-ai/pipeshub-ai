@@ -54,9 +54,11 @@ SCOPE_MAX = 100_000
 # The rows a depth bound from the connector carries to its statements: past this many each row's own hops are asked instead (``kgl.within_sql``), so a bound over a large
 # connector lists its page rather than reading every row within it first (at 10M records a drive's second level is millions of rows).
 WITHIN_MAX = 10_000
+# The deepest bound a listing reads by stored depth (``kgl.depth_scopes``: one range per depth, merged in the order): a deeper one reads the connector's order, as before.
+DEPTH_SCOPES_MAX = 8
 COUNT_CAP = 10_000          # a count of what kg decides is exact up to this many rows; a listing with more reports the cap
 PENDING_KEY = re.compile(r"[1-8]:[\s\S]+\Z")      # a change-log key the drain can read (drainer.quarantined refuses the others)
-NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order, where it meets its rows early
+NAME_HITS_MAX = 10_000      # nodes a name search reads by the name index (``_kh_name_hits``); a search that matches more walks the sort order with the search as a mark
 NAME_PROOF_MAX = 50_000     # rows (by key, live or not) a name search reads at most to prove it matches more than NAME_HITS_MAX (``_kh_name_hits``)
 NAME_SAMPLE = 200           # probes of the connector's rows (spread over its keys) that size the proof: at least three quarters distinct rows, half of them live and matched
 UNDECIDED_MAX = 200         # rows kg does not decide that a count may hand to the walk
@@ -69,6 +71,10 @@ CLASS_WINDOW_MAX = 2_000
 CLASS_COVER = 2_000
 COUNT_SCAN = 500            # candidates the total asks the access check about when kg does not serve the connector (the check is the expensive part during a sync); more than that is reported as "at least"
 WINDOW_MAX = 2_000
+# A window the classes admit in its statement (``kgl.page_sql`` with ``admit``) hands back only the rows they open and its boundary, never its other rows, so once it grows
+# it reads up to this many rows: a viewer who sees few of a large connector's rows reads it in a quarter of the windows, and each window binds the viewer's class arrays
+# (thousands of keys, encoded on the event loop) once. A window that hands back every row it reads stays at WINDOW_MAX.
+ADMITTED_WINDOW_MAX = 8_000
 ADMIT_CHUNK = 2_000
 ARROW_CHILDREN = 200         # the children of a row asked about for its arrow when the access check decides them (a sample: a row whose only readable child is further down shows no arrow)
 # shortcut: each placeholder's own walk follows its way down for LEAD_NODES rows, LEAD_DEPTH levels and LEAD_PER children of a node; past those it is taken as leading nowhere (not listed, never a leak).
@@ -186,32 +192,32 @@ async def class_sets(tx: Tx, org: str, app_sk: int, held: KhGrants, only: list[i
     default). ``why`` receives the reason for a None: ``class_max`` or ``distrusted``. ``known`` holds the classes the read returned (rows of this connector): an asked class
     with no row, or another connector's, is no class the sets decide, so its rows are the access check's, as ``read.decide`` sends them to the walk."""
     bound = CLASS_MAX if bound is None else bound
-    # The connector's classes are read in the order of their index with sorts off (as the literals after them are), so the plan is that index whatever the statistics say:
-    # with sorts on, statistics that put the organisation at a few classes made it a bitmap read of the organisation's classes, then a sort.
-    was = await tx.fetchval(kg_read.SORTS_OFF) if only is None and not sorts_off_held else None
-    try:
-        got = await (tx.fetchrow(kgl.CLASSES, org, app_sk, bound + 1) if only is None else tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only))
+    if only is None:
+        # every class of the connector: its index is kept per kg epoch (``kg_read.connector_classes``), and only the clauses the viewer's grants can meet are tested
+        ix = await kg_read.connector_classes(tx, org, app_sk, bound, sorts_off_held=sorts_off_held)
+        if ix is None:
+            if why is not None:
+                why.append("class_max")
+            return None
+        plain, own = kg_read.judge(ix, held.held, by_sk=held.by_sk)
+        sets = {"plain": plain, "own": own, "unvouched": set(ix.unvouched), "known": None}
+    else:
+        got = await tx.fetchrow(kgl.CLASSES_OF, org, app_sk, only)
         if got["n"] > bound:
             if why is not None:
                 why.append("class_max")
             return None
         found = {int(c): cl for c, cl in json.loads(got["doc"]).items()}
-        verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk, sorts_off_held=sorts_off_held or was is not None)
-    except BaseException:
-        # a failed read aborted the unit, which ends the setting with it: a statement now would fail too and hide the read's own error (as hierarchy.depths)
-        was = None
-        raise
-    finally:
-        if was is not None:
-            await tx.fetchval(kg_read.SORTS_BACK, was)
+        verdicts = await kg_read.class_verdicts(tx, org, found, held.held, by_sk=held.by_sk, sorts_off_held=sorts_off_held)
+        sets = {"plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]},
+                "unvouched": {c for c, v in verdicts.items() if v is None}, "known": set(found)}
     # after the last await: a connector distrusted while the classes were read decides nothing by class, the page's own nor one whose grants the verdicts used
     # shortcut: a distrust after this returns still leaves the sets to the statements this page runs with them; re-check before each one if a page must stop mid-read
     if distrusted(org, app_id, held):
         if why is not None:
             why.append("distrusted")
         return None
-    return {"app_id": app_id, "app_sk": app_sk, "plain": {c for c, v in verdicts.items() if v and v[0]}, "own": {c for c, v in verdicts.items() if v and v[1] and not v[0]}, "unvouched": {c for c, v in verdicts.items() if v is None},
-            "known": None if only is None else set(found), "held": held}
+    return {"app_id": app_id, "app_sk": app_sk, **sets, "held": held}
 
 
 def distrusted(org: str, app_id: str, held: KhGrants) -> bool:
@@ -427,13 +433,14 @@ class KhListingMixin(PgBase):
         org = current_org_id()
         filters = filters or {}
         start = None
-        if scoped:      # a flatten below the connector lists the start's connector, as a browse of the start resolves it (``_kh_browse``)
+        deferred = scoped and transaction is None      # the start is read once, in the page's snapshot below, not in a unit of its own before it
+        if scoped and not deferred:      # a flatten below the connector lists the start's connector, as a browse of the start resolves it (``_kh_browse``)
             found = await self._kq(lambda tx: tx.fetch(kgl.BROWSE_START, org, start_id), transaction) if org_id == org else []
             start = found[0] if len(found) == 1 else None
             app_id = (start["app_id"] if start else None) or ""
-        if flatten and (org_id != org or app_id not in set(gated_app_ids)):
+        if flatten and not deferred and (org_id != org or app_id not in set(gated_app_ids)):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
-        if flatten:      # a browse resolves its App from its start first (``_kh_browse``)
+        if flatten and not deferred:      # a browse resolves its App from its start first (``_kh_browse``)
             self._kh_v3_require_other_grants(app_id, gated_app_ids, granted_ids, grants_by_connector, user_key)      # before any read
         if transaction is None:
             # One snapshot for the page (a browse's too): whether kg serves the connector and the rows its classes admit are read at one commit. A change to the connector as a whole hides it
@@ -467,36 +474,65 @@ class KhListingMixin(PgBase):
         if app_sk is None:
             return await self._kh_not_ready(org, start_id, at_app=not scoped, access=access, transaction=transaction, include_scope=include_scope, include_total=include_total)
         admit = self._kh_admitter(org, access, transaction, served=served)
+        admitted_of = self._kh_admitted_of(sets, gset, admit)
+        # A flatten below a start: the classes decide the start, each level of the walk down and the trail, as they do the page's rows, but never more than the check would.
+        # A connector this snapshot's gate left out is the check's alone (``read.decide`` refuses it), and so is an id kg holds in two collections (its "ambiguous": the walk
+        # answers by id).
+        below = sets if app_id in set(access.get("gated_app_ids") or ()) else None
+        below_of = self._kh_admitted_of(below, gset, admit)
+
+        async def opened_of(rows: list[Any]) -> set[str]:
+            if below is None or not rows:
+                return await below_of(rows) if rows else set()
+            twice = {r["id"] for r in await self._kq(lambda tx: tx.fetch(kgl.HELD_TWICE, org, [r["sk"] for r in rows]), transaction)}
+            return await below_of([r for r in rows if r["id"] not in twice]) | (await admit(sorted(twice)) if twice else set())
         scope: list[int] | None = None
         deep: tuple[list[int], list[int], int] | None = None      # a depth bound too wide to carry as rows: each row's way up is part of the conditions
         crumbs: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+        named = None
         if scoped:
             # a start of this connector that is live, not hidden by a group above it and that the viewer may open (else the flatten's 404, as the browse's)
-            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await admit([start_id]):
+            if start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden) or start_id not in await opened_of([start]):
                 return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=False)
-            scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, admit, max_depth, transaction)
+            scope = await self._kh_flat_below(org, start["sk"], app_sk, hidden, opened_of, max_depth, transaction)
             if include_scope:
                 trail = await self._kq(lambda tx: self._kh_browse_trail(tx, org, start), transaction)
-                opened = await admit([r["id"] for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
+                opened = await opened_of([r for sk, r in trail[4].items() if sk != start["sk"] and r["kind"] != 1]) | {start_id}
                 crumbs = self._kh_browse_scope(app_id, app_doc, start["sk"], trail, opened, set(gated_app_ids))
         elif max_depth < 50:
             within = await self._kh_flat_within(org, app_id, app_sk, max_depth, transaction)
             scope, deep = (within, None) if isinstance(within, list) else (None, within)
         elif snapshot:      # its reads (the graph's names, the change log, the rows) must be of one commit: a caller's transaction reads each at a new one, and walks
             scope = await self._kh_name_hits(org, app_id, app_sk, filters, transaction)
+            # A search the index could not narrow walks the order with the search as a mark, as a depth bound too wide to carry: as a condition, one statement read the
+            # connector until it found a window of matches (a rare one, the whole connector), past the scan budget.
+            # shortcut: not in name order, whose window past a boundary reads the name index from the connector's start (``kgl.after``), so windows to a rare match
+            # read the connector quadratically; upgrade with the stored, indexed name prefix ``kgl.after`` names.
+            named = filters.get("search_query") if scope is None and sort_field != "name" else None
         if filtered_out(app_id, app_doc, filters):
             return self._kh_v3_empty_page(start_id, include_scope=include_scope, include_total=include_total, admitted=True)
-        base, where = where_of(org, app_sk, app_doc, filters, hidden)
+        base, where = where_of(org, app_sk, app_doc, {**filters, "search_query": None} if named else filters, hidden)
+        bare, name_mark = where, None
+        if named:      # the classes' undecided rows are still read with the search as a condition (``_kh_flat_viewer``), its parameter shared with the windows' mark
+            cond = kgl.filters_sql({"search_query": named}, base)
+            where, name_mark = where + cond, cond.removeprefix(" AND ")
         keys = None
         if scope is not None:
             keys = base.add(scope)
             where += f" AND r.sk = ANY({keys}::bigint[])"
-        admitted_of = self._kh_admitted_of(sets, gset, admit)
         viewer = await self._kh_flat_viewer(sets, where, base, admit, gset, transaction, keys)
-        admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), where
+        admit_sql, pbase, page_where = None, kgl.Params(list(base.values)), bare if named else where
         # A bound too wide to carry is no condition of the read: each window reads its candidates in the order (at most a window of them, whatever few lie within the
         # bound) and marks the ones that do (``hit``), so no statement reads further than its window and the scan budget below holds between windows.
-        within = kgl.within_sql(pbase, app_id, *deep) if deep is not None else None
+        within = kgl.within_sql(pbase, app_id, *deep) if deep is not None else name_mark
+        scopes = None
+        if snapshot and deep is not None and max_depth <= DEPTH_SCOPES_MAX and (sort_field, order) in kgl.DEPTH_SORTS and await self._kq(
+                lambda tx: tx.fetchval(kgl.DEPTH_READY, org, app_sk), transaction):
+            # The connector's stored depths are current in this snapshot (``kg.depth``): its rows are read by depth, one range per depth within the bound, and the rows of
+            # depth 0 (not reached from the connector) as a range of their own, which each row's way up still decides (the mark). No row deeper than the bound is read. Only in the page's own
+            # snapshot: a caller's transaction reads each statement at a new commit, so the depths and the rows could be of two hierarchies.
+            scopes = kgl.depth_scopes(max_depth)
+            within = f"(r.hdepth > 0 OR {within})"
         if viewer is not None and scope is not None:
             # The rows of a scope are read by their keys whatever the window, so each window read them all again: the classes admit inside the read, and one window is the page.
             page_where += f" AND {kgl.class_admit('r', pbase, viewer, raw=True)}"
@@ -531,7 +567,7 @@ class KhListingMixin(PgBase):
                     p.values[2] = window
                     branches = kgl.after(sort_field, order, direction, boundary, p) if boundary is not None else None
                     if scope is None:
-                        got = await profile.fetch(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, mark=within, held_twice=by_class is not None), tuple(p.values))
+                        got = await profile.fetch(kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, scopes, mark=within, held_twice=by_class is not None), tuple(p.values))
                     else:      # a scope's rows by their keys, then sorted: as a condition, a new organisation's connector looked small enough to read whole in the order's index
                         sql = kgl.page_sql(sort_field, order, direction, page_where, branches, admit_sql, kgl.keyed_scope(keys), held_twice=by_class is not None)
                         got = await self._kq(lambda tx, s=sql, v=tuple(p.values): tx.fetch(s, *v), transaction)
@@ -561,7 +597,8 @@ class KhListingMixin(PgBase):
                         if len(kept) < need:
                             resume = boundary
                         break
-                    window = min(WINDOW_MAX, window * 8)
+                    # never past the scan budget: the windows stop at MAX_SCANNED rows whatever their size
+                    window = min(ADMITTED_WINDOW_MAX if admit_sql is not None else WINDOW_MAX, window * 8, MAX_SCANNED - scanned)
                     if len(kept) >= need:      # past a full page only the count reads on: no more than what is left of COUNT_SCAN
                         window = min(window, COUNT_SCAN - scanned)
                 dropped = await by_class.refuse(kept[:need]) if by_class is not None else set()
@@ -606,7 +643,8 @@ class KhListingMixin(PgBase):
             total, counts, capped = sum(found.values()), {k: v for k, v in found.items() if v}, True
         elif within is not None and include_total:
             # a later page's windows start past its cursor: the total is the listing's from its start, read as a first page counts it (up to COUNT_SCAN candidates)
-            total, counts, capped = await self._kh_within_count(pbase, sort_field, order, page_where, admit_sql, within, admit if viewer is None else None, transaction)
+            total, counts, capped = await self._kh_within_count(pbase, sort_field, order, page_where, admit_sql, within, admit if viewer is None else None, transaction,
+                                                                 scopes=scopes)
         elif include_total:
             total, counts, capped = await self._kh_flat_exact(org, app_sk, where, base, viewer, transaction, keys) if viewer is not None else await self._kh_flat_count(org, app_sk, where, base, admit, transaction)
         # the arrow of a group or a folder: on exactly when a browse of it lists something
@@ -632,7 +670,7 @@ class KhListingMixin(PgBase):
             page["resume"] = resume
         return page
 
-    async def _kh_flat_below(self, org: str, start_sk: int, app_sk: int, hidden: list[int], admit: Callable[[list[str]], Awaitable[set[str]]], depth: int,
+    async def _kh_flat_below(self, org: str, start_sk: int, app_sk: int, hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], depth: int,
                              transaction: str | None) -> list[int]:
         """What a flatten below a start lists before its filters: the rows of the connector that browsing down from the start reaches in ``depth`` hops, each one a hierarchy child
         the viewer may open (the walk of Neo4j's and ArangoDB's flatten from a start, by the browse's rule: ``_kh_browse``). Not hidden by a group that hides its children."""
@@ -641,15 +679,15 @@ class KhListingMixin(PgBase):
             if not frontier:
                 break
             rows = await self._kq(lambda tx, f=frontier: tx.fetch(kgl.children_of_sql("", total=True), org, f, SCOPE_MAX + 1, hidden, SCOPE_MAX + 1), transaction)      # at most SCOPE_MAX + 1 rows in all, whatever the frontier
-            fresh = {r["sk"]: r["id"] for r in rows if r["sk"] not in seen and r["app_sk"] == app_sk}
+            fresh = {r["sk"]: r for r in rows if r["sk"] not in seen and r["app_sk"] == app_sk}
             seen |= set(fresh)
             if len(rows) > SCOPE_MAX or len(seen) > SCOPE_MAX:
                 raise KnowledgeHubListingTooLarge
             if level == depth - 1:      # the last level leads nowhere further, and the page and its count admit each row they keep
                 out += list(fresh)
                 break
-            opened = await admit(list(fresh.values())) if fresh else set()
-            frontier = [sk for sk, i in fresh.items() if i in opened]      # whether the viewer may open a row does not depend on the way to it: a row it may not is passed once
+            opened = await admitted_of(list(fresh.values())) if fresh else set()
+            frontier = [sk for sk, r in fresh.items() if r["id"] in opened]      # whether the viewer may open a row does not depend on the way to it: a row it may not is passed once
             out += frontier
         return out
 
@@ -813,7 +851,8 @@ class KhListingMixin(PgBase):
         await super().name_knowledge_hub_parents(rows, org_id, access, transaction=transaction)
 
     async def _kh_within_count(self, pbase: kgl.Params, sort_field: str, order: str, where: str, admit_sql: str | None, within: str,
-                               admit: Callable[[list[str]], Awaitable[set[str]]] | None, transaction: str | None) -> tuple[int, dict[str, int], bool]:
+                               admit: Callable[[list[str]], Awaitable[set[str]]] | None, transaction: str | None, *,
+                               scopes: list[tuple[str, str]] | None = None) -> tuple[int, dict[str, int], bool]:
         """The total of a depth bound too wide to carry, from the start of its listing: the candidates within the bound that the classes (``admit_sql``) or, without them,
         ``admit`` admit, among the first COUNT_SCAN rows of the order, by type; capped (a lower bound) when the listing goes on past them."""
         found = {"record": 0, "folder": 0, "recordGroup": 0}
@@ -822,7 +861,7 @@ class KhListingMixin(PgBase):
             p = kgl.Params(list(pbase.values))
             p.values[2] = window = min(WINDOW_MAX, COUNT_SCAN - scanned)
             branches = kgl.after(sort_field, order, "next", boundary, p) if boundary is not None else None
-            got = await self._kq_page(kgl.page_sql(sort_field, order, "next", where, branches, admit_sql, mark=within), tuple(p.values), transaction)
+            got = await self._kq_page(kgl.page_sql(sort_field, order, "next", where, branches, admit_sql, scopes, mark=within), tuple(p.values), transaction)
             cand = [r for r in got if r["hit"]]
             allowed = await admit([r["id"] for r in cand]) if admit is not None and cand else set()
             for r in cand:
@@ -1047,7 +1086,7 @@ class KhListingMixin(PgBase):
             admit_c = kgl.class_admit("c", q, {"plain": sorted(sets["plain"]), "own": sorted(sets["own"]), "unvouched": sorted(sets["unvouched"]), "granted": sorted(gset.own),
                                                 "by_sk": gset.by_sk, "walked": set()})
             # a child the classes do not decide (no stamp, a placeholder, a class kg cannot vouch for, another connector's): only the rows that have one are sampled
-            found = await tx.fetch(kgl.arrows_sql(admit_c, kgl.undecided_child(q, sorted(sets["unvouched"]), sets["app_sk"]), ARROW_CHILDREN), *q.values)
+            found = await tx.fetch(kgl.as_sets(kgl.arrows_sql(admit_c, kgl.undecided_child(q, sorted(sets["unvouched"]), sets["app_sk"]), ARROW_CHILDREN), q.values), *q.values)
             lists = {r["sk"] for r in found if r["lists"]}
             rest = [r["sk"] for r in found if not r["lists"] and r["undecided"]]
         # the sample: a row's first children (never a pass over all of them), the classes deciding what they can and the live check the rest
