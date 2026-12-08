@@ -3116,6 +3116,8 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log" ;;\nesac\n' "$work"
+    # The Private mode's models are already in the model volume: the prefetch check finds them and fetches nothing.
+    printf 'case " $* " in *"app.ai_mode.prefetch --check"*) exit 0 ;;\nesac\n'
     printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
     printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
   } >"$work/run/docker"
