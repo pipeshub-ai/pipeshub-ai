@@ -1803,6 +1803,26 @@ def test_padding_never_brings_two_ruled_tables_within_the_merge_distance(gap: fl
     assert len(ola._resolve_overlaps(regions)) == 2
 
 
+def test_padding_measures_the_gap_from_the_neighbours_grid_not_its_model_box() -> None:
+    # grids 3.5 pt apart; each model box sits 1.5 pt inside its grid, so the model boxes are 6.5 pt apart
+    names, prose = ["alpha", "beta", "gamma"], ["one two three", "four five six", "seven eight"]
+
+    def draw(c: canvas.Canvas) -> list[Fixture]:
+        return [draw_ruled_table(c, x0, 100, col_w=(60.0, 120.0), names=names, prose=prose, wrap_chars=20)
+                for x0 in (40.0, 223.5)]
+
+    pdf, page, fx = make_page(draw)
+    try:
+        words = page.extract_words()
+        out = ola._prefer_model_tables(page, PAGE_W, PAGE_H, [], words, [model_box(f.bbox, 1.5) for f in fx])
+        left, right = sorted(out, key=lambda r: r.bbox[0])
+        assert left.bbox[2] >= fx[0].bbox[2] and right.bbox[0] <= fx[1].bbox[0]  # the grids' rules stay inside
+        assert right.bbox[0] - left.bbox[2] > ola._PROXIMITY_MERGE_GAP
+        assert len(ola._resolve_overlaps(out)) == 2
+    finally:
+        pdf.close()
+
+
 def test_a_targeted_read_that_cannot_read_its_words_gives_no_grid() -> None:
     from unittest.mock import MagicMock
 

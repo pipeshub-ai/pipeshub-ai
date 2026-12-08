@@ -3046,13 +3046,15 @@ def _region_bbox(
 
     The region is re-extracted later from this box, and the grid's own outer rules
     (which stick out half their thickness) must fall inside it, so it is padded by
-    the rule tolerance. Toward a neighbouring box the padding takes at most a third
+    the rule tolerance. Toward a neighbouring table the padding takes at most a third
     of the distance beyond the proximity merge gap: when both sides pad, the two
     regions are still farther apart than that gap, so two tables the merge would
-    keep apart unpadded stay apart."""
+    keep apart unpadded stay apart. ``others`` are the neighbours' unpadded published
+    extents (``_unpadded_region_bbox``), not their model boxes: a model box inside its
+    grid would overstate the distance."""
     if own is None:
         return box
-    x0, y0, x1, y1 = own[0], min(own[1], box[1]), own[2], own[3]
+    x0, y0, x1, y1 = _unpadded_region_bbox(own, box)
     pad = [_RULE_TOLERANCE, 0.0, _RULE_TOLERANCE, _RULE_TOLERANCE]  # left, top, right, bottom (top reaches the box)
 
     def room(d: float) -> float:
@@ -3068,6 +3070,15 @@ def _region_bbox(
         if v_overlap and oy0 >= y1:
             pad[3] = min(pad[3], room(oy0 - y1))
     return (x0 - pad[0], y0 - pad[1], x1 + pad[2], y1 + pad[3])
+
+
+def _unpadded_region_bbox(
+    own: Optional[tuple[float, float, float, float]], box: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """``_region_bbox`` before its padding: the grid's own bbox reaching up to the box's top, or the box."""
+    if own is None:
+        return box
+    return own[0], min(own[1], box[1]), own[2], own[3]
 
 
 def _may_hold_record_lines(grid: list[list[Optional[str]]]) -> bool:
@@ -3132,10 +3143,8 @@ def _prefer_model_tables(
         if sum(1 for o in boxes if o is not b and _overlap_ratio(o[0], b[0]) >= 0.9) < 2
     ]
     model: list[LayoutRegion] = []
-    pixel_boxes = [
-        _clamp_bbox((fx0 * page_w, fy0 * page_h, fx1 * page_w, fy1 * page_h), page_w, page_h)
-        for (fx0, fy0, fx1, fy1), _score in boxes
-    ]
+    # A re-extracted ruled grid is padded once every region's extent is known (``_region_bbox``).
+    own_of: dict[int, tuple[tuple[float, float, float, float], tuple[float, float, float, float]]] = {}
     for (fx0, fy0, fx1, fy1), _score in boxes:
         bbox = _clamp_bbox((fx0 * page_w, fy0 * page_h, fx1 * page_w, fy1 * page_h), page_w, page_h)
         if not _valid_bbox(bbox) or any(_boxes_overlap(bbox, m.bbox) for m in model):
@@ -3162,10 +3171,19 @@ def _prefer_model_tables(
             own_bbox = None
         if not grid or len(grid) < 2 or max(len(r) for r in grid) < 2:
             continue
-        model.append(LayoutRegion(
-            type=LayoutRegionType.TABLE, bbox=_region_bbox(own_bbox, bbox, [b for b in pixel_boxes if b != bbox]), text=_grid_to_text(grid), table_grid=grid,
-            table_row_spans=spans,
-        ))
+        region = LayoutRegion(
+            type=LayoutRegionType.TABLE, bbox=_unpadded_region_bbox(own_bbox, bbox), text=_grid_to_text(grid),
+            table_grid=grid, table_row_spans=spans,
+        )
+        if own_bbox is not None:
+            own_of[id(region)] = (own_bbox, bbox)
+        model.append(region)
+    extents = [m.bbox for m in model]
+    beside = [r.bbox for r in rule_tables if not any(_boxes_overlap(r.bbox, e) for e in extents)]
+    for i, m in enumerate(model):
+        if id(m) in own_of:
+            own, box = own_of[id(m)]
+            m.bbox = _region_bbox(own, box, extents[:i] + extents[i + 1:] + beside)
     kept = [r for r in rule_tables if not any(_boxes_overlap(r.bbox, m.bbox) for m in model)]
     return kept + model
 
