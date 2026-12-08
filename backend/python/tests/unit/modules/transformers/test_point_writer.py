@@ -686,3 +686,30 @@ async def test_the_rows_left_behind_by_a_split_push_do_not_keep_the_matrix_alive
         assert all(p.dense_vector.base is matrix or p.dense_vector.base is matrix.base for p in store.calls[0]["points"]) if store.calls else True
         await w.drain()
     assert budget.held == 0
+
+
+async def test_a_failed_flush_does_not_keep_its_built_messages_reachable_through_the_stored_failure(gates):
+    import gc
+    import weakref
+
+    class Built(list):
+        pass
+
+    refs: list[weakref.ref] = []
+
+    class Builds(_BuildingStore):
+        async def prepare_points(self, pts):
+            built = Built(pts)
+            refs.append(weakref.ref(built))
+            return built
+
+        async def upsert_points(self, *, collection_name, points):
+            raise ConnectionError("store down")
+
+    store = Builds()
+    async with writer(store, gates) as w:
+        await push(w, gates[0], points(5))
+        with pytest.raises(VectorStoreError):
+            await w.drain()
+        gc.collect()
+        assert refs and refs[0]() is None, "the stored failure's traceback keeps the built messages alive"

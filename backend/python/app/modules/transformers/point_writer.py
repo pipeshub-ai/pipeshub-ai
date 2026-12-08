@@ -397,7 +397,8 @@ class PointWriter:
         except BaseException as exc:
             outcome = "failed"
             if self._failure is None:
-                self._failure, self._failure_index = exc, flush.index
+                # Without its traceback: the frames of the failed call hold the built messages, and the failure stays until the writer goes.
+                self._failure, self._failure_index = exc.with_traceback(None), flush.index
             logger.warning(
                 "vector_write.flush_failed",
                 extra={
