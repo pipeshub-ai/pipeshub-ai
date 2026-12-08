@@ -8,6 +8,7 @@ from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import kh_listing
 
 from .pg_support import new_org, round_trips, statements
+from .test_kg_depth import _recompute, _world
 from .test_kg_derivation import ctx
 from .test_kg_read import _admin
 from .test_kh_listing_flat import _wide_world, prov, seed, walk
@@ -115,3 +116,42 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
     assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
     assert sum(seen.values()) == 86, seen
+
+
+async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_marks_its_windows_once(pg_db, monkeypatch) -> None:
+    """The agent's navigate of app1 three levels down, a bound too wide to carry read by stored depth, on a connector whose classes are over CLASS_MAX (each window
+    decided by the classes it holds): a window's statement carries the way up of a row once (for the rows of depth 0) and the seek of an id kg holds twice once, asked
+    of the rows the window keeps, not in each of its 12 reads (planned in each, they took about 30 ms a window at 10M records). The rows are those of the per-row walk
+    and of the connector under the bound. A change to the round trips pinned here is a change for every such navigate: recount it on purpose."""
+    import app.core.db.uow as uow
+
+    p, org = prov(pg_db), new_org()
+    await _world(p, pg_db, org)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "u1", "orgId": org, "email": "u@example.com", "userId": "mu1", "isActive": True}], "users")
+    nav = GraphNavigator(p, "mu1", "u1", org)
+    monkeypatch.setattr(kh_listing, "WITHIN_MAX", 3)      # the 37 rows within three hops are too many to carry
+
+    async def listed() -> list[str]:
+        with ctx(org):
+            return sorted(r.id for r in (await nav.navigate(node_id="app1", depth=3, page=1)).rows)
+    want = sorted(["g1", "f1", "r1", "r4", "f2", "r2", "r9", *(f"x{i:02d}" for i in range(30))])      # r3 is four hops down; r9 belongs to g1 with no hierarchy parent
+    assert await listed() == want                       # depths not stored yet: each row's way up
+    assert await _recompute(pg_db, org) == "ready"
+    assert await listed() == want                       # by stored depth, the classes admitting in the statement
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    assert await listed() == want                       # warm: the per-epoch class cache, as a viewer's second page finds it
+    windows: list[str] = []
+    real = uow.Tx._run
+
+    async def spy(self, op, sql, *args, internal=False) -> object:
+        if "pipeshub:kg.listing_page " in sql[:40]:
+            windows.append(sql)
+        return await real(self, op, sql, *args, internal=internal)
+    monkeypatch.setattr(uow.Tx, "_run", spy)
+    with round_trips(monkeypatch) as seen, ctx(org):
+        view = await nav.navigate(node_id="app1", depth=3, page=1)
+    assert sorted(r.id for r in view.rows) == want
+    assert windows and all(w.count("r.hdepth = ") >= 4 for w in windows), windows      # a read per range: depths 1 to 3, and 0
+    assert all(w.count("graph.edges e") == 1 and w.count("unnest('{1,2,3}'::smallint[])") == 1 for w in windows), windows
+    assert sum(seen.values()) == 94, seen

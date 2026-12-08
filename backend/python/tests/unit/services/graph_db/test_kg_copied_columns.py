@@ -585,10 +585,16 @@ def gone_statements() -> list[str]:
     return [g.PAGE_FREE, g.GONE_APPS]
 
 
+def kh_listing_statements() -> list[str]:
+    """The listing's read of a name search's classes: composed at import with the listing's read of rows by their keys (``kg.listing.keyed_rows``)."""
+    return [importlib.import_module("app.services.graph_db.postgres.kh_listing").SCOPE_CLASSES]
+
+
 READ = "python/app/services/graph_db/postgres/kg/read.py"
 GONE = "python/app/services/graph_db/postgres/kg/gone.py"
+KH_LISTING = "python/app/services/graph_db/postgres/kh_listing.py"
 RENDERED = {LISTING: listing_statements, HIERARCHY: hierarchy_statements, COUNTS: counts_statements, TRASH: trash_statements, KB_ROOT: kb_root_statements,
-            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements}
+            KB_FOLDER: kb_folder_statements, READ: read_statements, GONE: gone_statements, KH_LISTING: kh_listing_statements}
 
 
 def sources() -> dict[str, tuple[list[str], list[str]]]:

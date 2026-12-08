@@ -186,6 +186,38 @@ describe('License page: status', () => {
   });
 });
 
+describe('License page: asking sales for more time', () => {
+  for (const [status, label, ends] of [
+    ['expiring', 'Ending soon', 20],
+    ['grace', 'In grace period', -3],
+    ['expired', 'Expired', -30],
+  ] as const) {
+    it(`offers an email to sales when the key is ${status}`, async () => {
+      api.getStatus.mockResolvedValue(
+        view({
+          status,
+          license: license({ type: 'trial', endDate: iso(ends), graceEndsAt: iso(ends + 14) }),
+          permissionSync: { allowed: status !== 'expired', until: null },
+        }),
+      );
+      renderPage();
+      expect(await screen.findByText(label)).toBeTruthy();
+      const link = screen.getByRole('link', { name: 'sales@pipeshub.com' });
+      expect(link.getAttribute('href')).toBe('mailto:sales@pipeshub.com');
+      expect(link.parentElement?.textContent).toBe('Need more time? Email sales@pipeshub.com.');
+    });
+  }
+
+  it('does not offer it while the key has time left', async () => {
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license(), permissionSync: { allowed: true, until: iso(303) } }),
+    );
+    renderPage();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'sales@pipeshub.com' })).toBeNull();
+  });
+});
+
 describe('License page: a key dated ahead, and a key without permission sync', () => {
   it('pending: shows the upcoming key with its start date, and no trial or install-a-key callout', async () => {
     const upcoming = license({ licensee: 'Future Labs', seats: 40, startDate: iso(5), endDate: iso(370) });

@@ -221,7 +221,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, services, gateway, modules, harness, harness-contracts, core]
+        shard: [connectors-a, connectors-ms, connectors-b, connectors-c, messaging, sharepoint, agents, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code

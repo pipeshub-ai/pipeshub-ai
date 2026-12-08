@@ -304,6 +304,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # knowledge base's connector); this service asks it when a route finds the caller missing.
     register_caller_node_ensurer(connectors_user_node_ensurer(app_container.config_service()))
 
+    # Query embeddings are debited to the install's shared rate bucket. Reads the install secret (never creates it) and binds the
+    # store in the background: a missing secret or an unreachable store never delays start-up or fails a query.
+    from app.services.llm_gateway import rate_bucket
+    from app.services.llm_gateway.query_rate import QueryRateBinding
+
+    rate_bucket.set_home_loop(asyncio.get_running_loop())
+    query_rate = QueryRateBinding(app_container.config_service(), logger)
+    app.state.query_rate = query_rate
+    await query_rate.start()
+
     # Start all message consumers centrally
     try:
         consumers = await start_kafka_consumers(app_container)
@@ -608,6 +618,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await asyncio.to_thread(load_ledger.close)
     except Exception as e:
         logger.error(f"Error flushing the sandbox load ledger: {e}")
+
+    try:
+        await app.state.query_rate.close()
+    except Exception as e:
+        logger.error(f"Error stopping the embedding rate limiter binding: {type(e).__name__}")
 
     # Stop all message consumers
     try:

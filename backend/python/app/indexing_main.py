@@ -84,6 +84,9 @@ from app.modules.indexing.points_repair import (
     repair_completed_without_points,
     vector_rebuild_running,
 )
+from app.modules.indexing.property_projection_sweep import (
+    run_property_projection_sweep_loop,
+)
 from app.modules.indexing.rate_limit_deferral import (
     DEFERRAL_PENDING_FIELD,
     deferral_due,
@@ -142,6 +145,7 @@ from app.services.llm_gateway.fleet_redis import (
     open_fleet_redis,
 )
 from app.services.llm_gateway.gateway import get_llm_gateway
+from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging import consumer_concurrency
@@ -3354,6 +3358,7 @@ async def start_kafka_consumers(
         logger.info("✅ RetryManager initialized for %s consumer", broker_type.value)
         await _bind_drain_requeue_tracker(app_container, retry_manager, logger)
         await _bind_fleet_state(app_container, logger)
+        set_home_loop(asyncio.get_running_loop())  # the embedding rate bucket's admitter and store calls run here
 
         if _distributed_leases_wanted():
             concurrency_manager = MessagingFactory.create_lease_manager(logger, redis_config)
@@ -3932,6 +3937,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids),
             worker_loop,
         )
+        app.state.property_sweep_future = asyncio.run_coroutine_threadsafe(
+            run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids),
+            worker_loop,
+        )
     else:
         app.state.recovery_task = spawn_detached(
             run_stale_recovery_loop(app_container, graph_provider)
@@ -3950,6 +3959,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         app.state.scope_sweep_task = spawn_detached(
             run_scope_sweep_loop(app_container, graph_provider, _all_org_ids)
+        )
+        app.state.property_sweep_task = spawn_detached(
+            run_property_projection_sweep_loop(app_container, graph_provider, _all_org_ids)
         )
 
     app.state.pdf_page_limit_audit_task = spawn_detached(run_pdf_page_limit_audit_once(app_container, graph_provider))
@@ -4171,6 +4183,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         except Exception as e:
             logger.error(f"❌ Error during named entity sweep future shutdown: {str(e)}")
+
+    property_task = getattr(app.state, "property_sweep_task", None)
+    if property_task:
+        if not property_task.done():
+            property_task.cancel()
+        try:
+            await property_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during property projection sweep shutdown: {str(e)}")
+
+    property_future = getattr(app.state, "property_sweep_future", None)
+    if property_future:
+        if not property_future.done():
+            property_future.cancel()
+        try:
+            await asyncio.wrap_future(property_future)
+        except (asyncio.CancelledError, RuntimeError):
+            pass
+        except Exception as e:
+            logger.error(f"Error during property projection sweep future shutdown: {str(e)}")
 
     completion_task = getattr(app.state, "named_entity_completion_task", None)
     if completion_task:
