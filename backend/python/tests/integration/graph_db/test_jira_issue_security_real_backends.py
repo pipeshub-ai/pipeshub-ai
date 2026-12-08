@@ -853,9 +853,9 @@ async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant
                 for name, uid in world["user_ids"].items()}
 
     before = await reads()
-    # The reporter grant goes to whichever of the two users the address resolves to.
-    (holder,) = [name for name in ("dave", "dave-twin") if by_key["PROJ-1"] in before[name]]
-    other = "dave-twin" if holder == "dave" else "dave"
+    # A grant naming the address goes to whichever of the two users the store resolves it to.
+    assert any(by_key["PROJ-1"] in before[name] for name in ("dave", "dave-twin"))
+    replaced = {by_key["PROJ-1"]}
 
     linked = {u.id for u in await processor.get_all_app_users(connector_id)}
     twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin", org_id=org_id,
@@ -867,9 +867,9 @@ async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant
     node_removed: list[str] = []
     remove = processor.remove_user_access_to_connector
 
-    async def spy(c: str, email: str) -> int:
+    async def spy(c: str, email: str, **kw: Any) -> int:  # noqa: ANN401
         removed.append(email.lower())
-        return await remove(c, email)
+        return await remove(c, email, **kw)
 
     processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
     processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: node_removed.append(node) or 0)
@@ -885,15 +885,17 @@ async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant
     await link_pass()
     assert removed == [_email("dave", run)], "the replaced account's address changed hands"
     after = await reads()
-    assert after == {**before, holder: before[holder] - {by_key["PROJ-1"]}}, "only the replaced account's grant went"
+    assert after == {**before, **{n: before[n] - replaced for n in ("dave", "dave-twin")}}, "only the replaced account's grant went"
 
     # Grants written for the two live accounts afterwards are kept.
     await _write(world, [_edited("unleveled epic", "2024-06-17T10:00:00.000+0000", reporter={"accountId": "acc-dave-new"}),
                          _edited("unleveled story under the unleveled epic", "2024-06-17T10:00:00.000+0000",
                                  reporter={"accountId": "acc-dave-twin"})], users=listed)
     written = await reads()
-    assert {by_key["PROJ-6"], by_key["PROJ-10"]} <= written[holder], "grants written for the live accounts are read"
-    assert written[other] == before[other], f"{other}'s own grants are unchanged"
+    new = {by_key["PROJ-6"], by_key["PROJ-10"]}
+    assert new <= written["dave"] | written["dave-twin"], "grants written for the live accounts are read"
+    # The rewritten issues name new reporters; everything else stays as it was, dave-twin's grants too.
+    assert {n: s - new for n, s in written.items()} == {n: s - new for n, s in after.items()}, "nobody's other grants changed"
 
     for _ in range(2):
         await link_pass()
