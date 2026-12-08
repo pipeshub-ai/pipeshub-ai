@@ -834,10 +834,11 @@ async def test_an_account_already_linked_elsewhere_that_takes_an_address_reads_i
 
 
 @pytest.mark.parametrize("cut_short", [False, True], ids=["read_in_full", "read_cut_short"])
-async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any], cut_short: bool) -> None:
-    """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account, and
-    dave's account is replaced. The email upsert cannot place two accounts on one address, so this is left as on
-    main: nothing is removed, every user linked before stays linked and keeps what it read, over several passes."""
+async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant(world: dict[str, Any], cut_short: bool) -> None:
+    """Two PipesHub users share dave's address (it differs only in case), each linked to its own Jira account, and dave's
+    account is replaced: acc-dave-new and acc-dave-twin are listed with the address. Jira shows PROJ-1's reporter right to
+    neither of them, so the grant written for the replaced account goes, once. Grants written for the two live accounts
+    are kept, nobody else's access changes, and later passes remove and write nothing."""
     await _sync_project(world)
     processor, connector = world["processor"], world["connector"]
     org_id, connector_id, run = world["org_id"], world["connector_id"], world["run"]
@@ -848,30 +849,56 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
     ids = list(by_key.values())
 
     async def reads() -> dict[str, set[str]]:
-        # The reporter grant goes to whichever of the two users the address resolves to: compare with what was.
         return {name: set(await world["graph"].filter_accessible_record_ids(ids, uid, org_id))
                 for name, uid in world["user_ids"].items()}
 
-    as_main = await reads()
-    assert any(by_key["PROJ-1"] in as_main[name] for name in ("dave", "dave-twin"))
+    before = await reads()
+    # The reporter grant goes to whichever of the two users the address resolves to.
+    (holder,) = [name for name in ("dave", "dave-twin") if by_key["PROJ-1"] in before[name]]
+    other = "dave-twin" if holder == "dave" else "dave"
 
-    before = {u.id for u in await processor.get_all_app_users(connector_id)}
+    linked = {u.id for u in await processor.get_all_app_users(connector_id)}
     twin = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-twin", org_id=org_id,
                    email=_email("dave", run), full_name="dave twin", is_active=True)
     new_dave = AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="acc-dave-new",
                        org_id=org_id, email=_email("dave", run), full_name="dave", is_active=True)
     listed = [*(u for u in _users(world) if u.source_user_id != PEOPLE["dave"]), new_dave, twin]
     removed: list[str] = []
-    processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: removed.append(node) or 0)
+    node_removed: list[str] = []
+    remove = processor.remove_user_access_to_connector
+
+    async def spy(c: str, email: str) -> int:
+        removed.append(email.lower())
+        return await remove(c, email)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    processor.remove_user_node_access_to_connector = AsyncMock(side_effect=lambda _c, node: node_removed.append(node) or 0)
     connector._user_read_unfinished = cut_short
-    for _ in range(3):
+
+    async def link_pass() -> None:
         stored = await processor.get_all_app_users(connector_id)
         connector._stored_app_users = list(stored)
         await connector._link_app_users(listed)
         assert connector._stored_app_users == stored
-        assert before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
-    assert removed == []
-    assert await reads() == as_main
+        assert linked <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a linked user lost the link"
+
+    await link_pass()
+    assert removed == [_email("dave", run)], "the replaced account's address changed hands"
+    after = await reads()
+    assert after == {**before, holder: before[holder] - {by_key["PROJ-1"]}}, "only the replaced account's grant went"
+
+    # Grants written for the two live accounts afterwards are kept.
+    await _write(world, [_edited("unleveled epic", "2024-06-17T10:00:00.000+0000", reporter={"accountId": "acc-dave-new"}),
+                         _edited("unleveled story under the unleveled epic", "2024-06-17T10:00:00.000+0000",
+                                 reporter={"accountId": "acc-dave-twin"})], users=listed)
+    written = await reads()
+    assert {by_key["PROJ-6"], by_key["PROJ-10"]} <= written[holder], "grants written for the live accounts are read"
+    assert written[other] == before[other], f"{other}'s own grants are unchanged"
+
+    for _ in range(2):
+        await link_pass()
+    assert removed == [_email("dave", run)] and node_removed == [], "a repeat pass removes nothing"
+    assert await reads() == written, "a repeat pass changes no grant"
 
 
 @pytest.mark.parametrize("read_in_full", [True, False], ids=["read_in_full", "read_cut_short"])
