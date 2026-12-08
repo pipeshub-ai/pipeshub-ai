@@ -117,7 +117,7 @@ function PersonMatch({ user, onPick }: { user: User; onPick: () => void }) {
             {userLabel(user)}
           </Text>
           {showEmail ? (
-            <Text size="2" truncate title={user.email} style={{ color: 'var(--slate-10)', minWidth: 0 }}>
+            <Text size="2" truncate title={user.email} style={{ color: 'var(--slate-11)', minWidth: 0 }}>
               {user.email}
             </Text>
           ) : null}
