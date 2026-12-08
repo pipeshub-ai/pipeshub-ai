@@ -84,6 +84,30 @@ def test_prefiltered_and_ceiling_boxes_make_no_crop(spool) -> None:
     assert rec["reason"] == "prefilter" and rec.get("png") is None and col.sent == 0
 
 
+def test_a_page_too_wide_to_resize_is_skipped_before_it_is_rendered(spool) -> None:
+    """A 20,000 x 200-point strip renders to 16 Mpx, under the render bound, but resized to the model's page height it
+    would be 105 Mpx."""
+    from tests.support.table_shadow import FakeDecision, grid_words
+
+    def renderer(index: int) -> tuple:
+        raise AssertionError("the strip must not be rendered")
+
+    box = (40.0, 20.0, 300.0, 120.0)
+    col = flow.TableJobCollector(spool, "x.pdf", renderer=renderer)
+    col.collect_page(0, 20000.0, 200.0, [FakeDecision(box)], [], None, grid_words(box))
+    rec = read_index(spool)[0]
+    assert rec["reason"] == "page_too_large" and rec.get("png") is None and col.sent == 0 and col.errors == 0
+
+
+def test_resizing_a_page_past_the_pixel_bound_raises_before_it_allocates() -> None:
+    import numpy as np
+
+    with pytest.raises(ValueError, match="resized page too large"):
+        flow.resize_page(np.zeros((40, 4000, 3), np.uint8))  # 1,024 x 102,400 once resized
+    out, _ = flow.resize_page(np.zeros((2048, 1448, 3), np.uint8))
+    assert out.shape == (1024, 724, 3)
+
+
 def test_a_page_too_large_to_render_is_skipped_before_it_is_rendered(spool) -> None:
     from tests.support.table_shadow import FakeDecision, grid_words
 

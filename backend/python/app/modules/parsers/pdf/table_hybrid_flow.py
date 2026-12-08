@@ -154,6 +154,8 @@ def resize_page(img: np.ndarray, height: int = RESIZE_HEIGHT) -> tuple[np.ndarra
 
     h, w = img.shape[:2]
     r = height / float(h)
+    if int(w * r) * height > RENDER_MAX_PIXELS:
+        raise ValueError("resized page too large")
     return cv2.resize(img, (int(w * r), height), interpolation=cv2.INTER_AREA), r
 
 
@@ -442,7 +444,8 @@ class TableJobCollector:
             return
         # The model's input is the page at scale 2: rendered smaller, the grids are not the measured ones. The text
         # layer's page is the media box, which holds the rendered crop box, so this bounds the render before it runs.
-        if page_w * page_h * RENDER_SCALE * RENDER_SCALE > RENDER_MAX_PIXELS:
+        # A long, short page passes that bound and is then resized up to RESIZE_HEIGHT: bound that copy too.
+        if page_w * page_h * RENDER_SCALE * RENDER_SCALE > RENDER_MAX_PIXELS or RESIZE_HEIGHT * RESIZE_HEIGHT * page_w / max(page_h, 1.0) > RENDER_MAX_PIXELS:
             rec["reason"] = "page_too_large"
             return
         img, w, h, dx, dy, pw, ph = self._render(page_index)
@@ -690,9 +693,12 @@ class ShadowCoordinator:
             stats.outcome = f"error:{type(exc).__name__}"
         finally:
             stats.phase2_wall_s = round(self._clock() - t0, 3)
-            self._busy = False
             self._log_document(stats, admission.spool_dir)
-            await asyncio.shield(asyncio.to_thread(remove_spool, admission.spool_dir))
+            # the slot is held until the spool is gone: one spool on disk at a time
+            try:
+                await asyncio.shield(asyncio.to_thread(remove_spool, admission.spool_dir))
+            finally:
+                self._busy = False
 
     async def _phase2(self, spool_dir: str, stats: DocStats, t0: float) -> None:
         records = await asyncio.to_thread(_read_index, spool_dir)
