@@ -787,6 +787,67 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   check "the override alone brings both profiles" ",$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)," ",postgres,postgres-migrate,"
 )
 
+# --reconfigure rewrites .env in full; keys the operator added by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) must
+# come back, written so that the installer can source them, and keys the installer leaves out on purpose must not.
+(
+  work="$TMP_ROOT/reconfigure-carry"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  printf '%s\n' 'SEARXNG_SECRET=old' 'CRAWL4AI_API_TOKEN=tok' 'SEARXNG_SECRET=s3cret' 'HAND_SPACED=two words' \
+    'HAND_DOLLAR=se$cret' 'HAND_TICK=se`cret`' 'HAND_LEADING=   padded' 'HAND_EMPTY=' '# HAND_COMMENTED=1' '' \
+    'HAND_EQ=c2VjcmV0==' 'HAND_HASH=pa#ss' 'HAND_DQ="dq words"' 'HAND_TRAILING=val # note' \
+    'PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai@sha256:abc' 'ARANGO_MEMORY_LIMIT=4G' \
+    'HAND_BS=C:\cache\' 'HAND_BS2=C:\cache\\' 'HAND_PATH=C:\cache' 'EXTRA_KEY=fromold' \
+    $'HAND_TAB=val\t# note' 'UID=1000' "HAND_ML='first" 'HAND_INSIDE=inside-text' "last'" 'EXPORTED_KEY=fromold' \
+    'PATH=/nonexistent' 'FLAG_PRINT_ENV_ONLY=false' 'export HAND_EXPORTED=kept' 'HAND_TOKEN=tok' >>"$work/.env"
+  printf "EXTRA_KEY=fromextra\nexport EXPORTED_KEY=fromextra\nEXTRA_ML='first\nHAND_TOKEN=inside-text\nlast'\n" >"$work/extra.env"
+  status=0
+  out="$(cd "$work" && PIPESHUB_ENV_EXTRA="$work/extra.env" bash ./install.sh --reconfigure --yes --print-env-only 2>&1)" || status=$?
+  check_exact "--reconfigure with hand-added keys exits 0" "$status" "0"
+  env_now="$(cat "$work/.env")"
+  check "a hand-added key survives --reconfigure" "$env_now" $'\nCRAWL4AI_API_TOKEN=tok\n'
+  check_exact "the last value of a repeated key wins, once" "$(grep '^SEARXNG_SECRET=' "$work/.env")" "SEARXNG_SECRET=s3cret"
+  check "a value with a space comes back quoted" "$env_now" $'\nHAND_SPACED=\'two words\'\n'
+  check_exact "the quoted value sources back as typed" "$(set -e; set -a; . "$work/.env"; printf '%s' "$HAND_SPACED")" "two words"
+  check_exact "a base64 secret, a # inside and a double-quoted value source back as typed" \
+    "$(set -e; set -a; . "$work/.env"; printf '%s|%s|%s' "$HAND_EQ" "$HAND_HASH" "$HAND_DQ")" "c2VjcmV0==|pa#ss|dq words"
+  check_exact "a value with a trailing comment is left out" "$(grep -c '^HAND_TRAILING=' "$work/.env")" "0"
+  check_exact "leading blanks are trimmed" "$(grep "^HAND_LEADING=" "$work/.env")" "HAND_LEADING=padded"
+  check_exact "a value with \$ or a backtick is left out" "$(grep -cE '^HAND_(DOLLAR|TICK)=' "$work/.env")" "0"
+  check "the warning names the key and the backup" "$out" "HAND_DOLLAR was not carried over"
+  check "the warning names the backup file" "$(grep 'HAND_TICK was not carried over' <<<"$out")" ".env.bak."
+  [[ "$out" != *se\$cret* && "$out" != *'se`cret`'* ]] && pass "the refused values are not printed" || fail "the refused values are not printed"
+  check_exact "empty values and comments are not carried" "$(grep -cE '^(# )?HAND_(EMPTY|COMMENTED)=' "$work/.env")" "0"
+  check_exact "installer-owned keys left out are not resurrected" "$(grep -cE '^(PIPESHUB_APP_PINNED|ARANGO_MEMORY_LIMIT)=' "$work/.env")" "0"
+  check_exact "a key from PIPESHUB_ENV_EXTRA wins, once" "$(grep '^EXTRA_KEY=' "$work/.env")" "EXTRA_KEY=fromextra"
+  # Compose reads a ' after an odd run of backslashes as escaped and refuses the whole file: such a value is left out.
+  check_exact "a value with a trailing backslash is left out" "$(grep -c '^HAND_BS=' "$work/.env")" "0"
+  check "and named in the warning" "$out" "HAND_BS was not carried over"
+  [[ "$out" != *'C:\cache\'* ]] && pass "and its value is not printed" || fail "and its value is not printed"
+  check_exact "a path with backslashes, or an even run at the end, sources back as typed" \
+    "$(set -e; set -a; . "$work/.env"; printf '%s|%s' "$HAND_PATH" "$HAND_BS2")" 'C:\cache|C:\cache\\'
+  check_exact "and comes back quoted" "$(grep '^HAND_PATH=' "$work/.env")" "HAND_PATH='C:\\cache'"
+  check_exact "a comment after a tab is left out like one after a space" "$(grep -c '^HAND_TAB=' "$work/.env")" "0"
+  check_exact "a variable bash will not let a file set is left out" "$(grep -c '^UID=' "$work/.env")" "0"
+  check "and named in the warning" "$out" "UID was not carried over"
+  check_exact "a line inside a value that spans lines is not read as a key" "$(grep -cE '^HAND_(INSIDE|ML)=' "$work/.env")" "0"
+  check_exact "an export line from PIPESHUB_ENV_EXTRA wins over the old value" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "export EXPORTED_KEY=fromextra"
+  check_exact "a name the installer uses itself is not carried" "$(grep -cE '^(PATH|FLAG_PRINT_ENV_ONLY)=' "$work/.env")" "0"
+  check "and named in the warning" "$out" "PATH was not carried over"
+  check_exact "a KEY= line inside a multi-line value of PIPESHUB_ENV_EXTRA does not hide the old key" "$(grep '^HAND_TOKEN=' "$work/.env" | tail -1)" "HAND_TOKEN=tok"
+  check_exact "an old export line is carried as a plain assignment" "$(grep -E '^(export )?HAND_EXPORTED=' "$work/.env")" "HAND_EXPORTED=kept"
+  # The project is the installer's: a PROJECT_NAME line in the old .env neither comes back nor changes -p.
+  check_exact "PROJECT_NAME is not carried over" "$(grep -c '^PROJECT_NAME=' "$work/.env")" "0"
+  _proj="$(grep '^COMPOSE_PROJECT_NAME=' "$work/.env" | cut -d= -f2-)"
+  check "the printed command uses the project .env records" "$out" "-p ${_proj} up -d"
+  [[ -n "$_proj" && "$out" != *"-p testproj"* ]] && pass "the stale PROJECT_NAME is not used for -p" || fail "the stale PROJECT_NAME is not used for -p"
+  (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a second --reconfigure keeps one line per carried key" "$(grep -c '^SEARXNG_SECRET=' "$work/.env"):$(grep -c '^HAND_SPACED=' "$work/.env")" "1:1"
+  check_exact "a second --reconfigure keeps the EXTRA_KEY from the first" "$(grep '^EXTRA_KEY=' "$work/.env")" "EXTRA_KEY=fromextra"
+  check_exact "and the key the first got from an export line" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "EXPORTED_KEY=fromextra"
+)
+
 # A PostgreSQL install gets the metrics exporters with no setting; off is refused unless on/off, saved, and survives --reconfigure.
 (
   work="$TMP_ROOT/pg-metrics-default"; mkdir -p "$work/postgres"
