@@ -207,6 +207,7 @@ CLI_VERSION=""
 CLI_AI_MODE=""
 CLI_MODEL_URL=""
 CLI_MODEL_KEY_FILE=""
+CLI_MODEL_KEY=""
 
 # ── CLI argument parsing ──────────────────────────────────────────────────────
 usage() {
@@ -267,6 +268,7 @@ Options:
                        engines are on
       --ai-mode MODE   Hold the install to an AI mode: cpu, gpu_small or gpu_large (every model call stays on this
                        network; an admin cannot pick a cloud model), or cloud (the admin's choice, the default).
+                       It is a floor: it replaces Cloud, but an org that has already saved a Private mode keeps it.
                        cpu also starts a local chat model (llama.cpp, profile local-ai) and downloads its weights
                        (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
                        Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
@@ -347,7 +349,7 @@ while [[ $# -gt 0 ]]; do
         [[ "$CLAUDE_CODE_BINARY" == /* ]] || CLAUDE_CODE_BINARY="${INVOKED_DIR}/${CLAUDE_CODE_BINARY}"
       fi ;;
     --doctor)            FLAG_DOCTOR=true ;;
-    --ai-mode)           [[ $# -lt 2 ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
+    --ai-mode)           [[ $# -lt 2 || -z "$2" ]] && die "--ai-mode requires a mode (cpu, gpu_small, gpu_large or cloud)"; CLI_AI_MODE="$2"; shift ;;
     --model-url)         [[ $# -lt 2 ]] && die "--model-url requires the model server's URL"; CLI_MODEL_URL="$2"; shift ;;
     --model-key-file)    [[ $# -lt 2 ]] && die "--model-key-file requires a file"; CLI_MODEL_KEY_FILE="$2"; shift ;;
     --stop)              FLAG_STOP=true ;;
@@ -952,12 +954,16 @@ if [[ -n "$CLI_MODEL_URL" || -n "$CLI_MODEL_KEY_FILE" ]]; then
   CLI_MODEL_KEY_FILE="$(cd "$(dirname "$CLI_MODEL_KEY_FILE")" && pwd)/$(basename "$CLI_MODEL_KEY_FILE")"
   _refusal="$(model_url_refusal "$CLI_MODEL_URL")" || die "refusing --model-url ${CLI_MODEL_URL}: ${_refusal}"
   env_value_storable "$CLI_MODEL_URL" || die "refusing --model-url ${CLI_MODEL_URL}: ${ENV_STORABLE_HINT}"
-  # The app sends the file's first line, as the key the server reads from its own copy.
-  _model_key="$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
-  [[ -n "$_model_key" ]] || die "refusing ${CLI_MODEL_KEY_FILE}: it holds no key on its first line, which is the key the app sends"
-  env_value_storable "$_model_key" || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
-  unset _model_key
+  # The app sends the file's first line, as the key the server reads from its own copy. Read once: the value checked
+  # here is the one saved, whatever happens to the file meanwhile.
+  CLI_MODEL_KEY="$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+  [[ -n "$CLI_MODEL_KEY" ]] || die "refusing ${CLI_MODEL_KEY_FILE}: it holds no key on its first line, which is the key the app sends"
+  env_value_storable "$CLI_MODEL_KEY" || die "refusing the key in ${CLI_MODEL_KEY_FILE}: ${ENV_STORABLE_HINT}"
 fi
+
+# The profiles the install was started with, read before anything is written: --reconfigure rewrites .env before the
+# AI mode is applied, and whether this run leaves the bundled model server is decided from these.
+STARTED_PROFILES="$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")"
 
 # Write the AI mode's settings to .env (--ai-mode). cpu also gets the bundled model server: its key (only the app and
 # the server hold it), its size, and its weights, which are downloaded and checked against their pinned checksum.
@@ -1060,7 +1066,7 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   if [[ -n "$url" ]]; then
     # The app sends this key to that URL alone; .env is 0600. Without --model-key-file the saved key stays.
     ai_mode_set_env PIPESHUB_LOCAL_LLM_URL "$url"
-    [[ -n "$CLI_MODEL_KEY_FILE" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$(head -n 1 "$CLI_MODEL_KEY_FILE" | tr -d '\r\n')"
+    [[ -n "$CLI_MODEL_KEY" ]] && ai_mode_set_env LOCAL_LLM_API_KEY "$CLI_MODEL_KEY"
     local root="${url%/}"; root="${root%/v1}"
     if curl -fsS --max-time 5 "${root}/health" >/dev/null 2>&1; then
       success "The model server at ${url} answers its health check"
@@ -1102,11 +1108,13 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   # The limit accepted above, kept for later runs and for a plain `docker compose up`; without the space Compose allows
   # before the unit ("12 G"), which would break the .env this script sources.
   [[ -n "${LOCAL_LLM_MEMORY_LIMIT:-}" ]] && ai_mode_set_env LOCAL_LLM_MEMORY_LIMIT "${LOCAL_LLM_MEMORY_LIMIT// /}"
+  # The helper does not read .env: it is given the directory Compose mounts, in the printed command and the download.
+  local models_dir="${LOCAL_LLM_MODELS_DIR:-./local-ai/models}"
   if $FLAG_PRINT_ENV_ONLY; then
-    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh '' ${LOCAL_LLM_MODEL_FILE}"
+    info "Download the local model before starting: ${SCRIPT_DIR}/scripts/local-ai-model.sh $(printf '%q' "$models_dir") ${LOCAL_LLM_MODEL_FILE}"
   else
     # The server runs as its own user (10001): the weights must be readable by it, whatever this shell's umask.
-    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$(_unquote "$(_saved_env_val LOCAL_LLM_MODELS_DIR)")" \
+    (umask 022 && "${SCRIPT_DIR}/scripts/local-ai-model.sh" "$models_dir" \
       "$LOCAL_LLM_MODEL_FILE") || die "The local model could not be downloaded or checked; see above. Run the install again when it can be."
   fi
   success "AI mode: cpu, with a local chat model at http://local-llm:8080/v1 (add it in Workspace -> AI Models, declared local)"
@@ -2799,6 +2807,11 @@ if $FLAG_DOCTOR; then
   exit "$_doctor_rc"
 fi
 
+# Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
+# bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
+# disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai"
+
 if $FLAG_STOP; then
   header "Stopping PipesHub"
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
@@ -2810,7 +2823,7 @@ if $FLAG_STOP; then
   # profile stays attached to the network and blocks its removal
   # ("Resource is still in use"). --remove-orphans clears containers left by a
   # previously-active profile too.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
   success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
   info "To start again: ./install.sh"
@@ -2833,7 +2846,7 @@ if $FLAG_UNINSTALL; then
   # profile was active for this deployment.  Without this, volumes from a
   # previously-used profile (e.g. arango_data after switching to neo4j) would
   # be silently left behind.
-  export COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,postgres,postgres-migrate,postgres-metrics"
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
   # `down -v` with the postgres profile would delete the database with everything else: keep it unless asked.
   _keep_pg=false
   _pg_vol=""
@@ -4198,7 +4211,8 @@ _parse_mem_mb() {
 }
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
-if [[ -n "$_app_mem_mb" && -n "$_app_memswap_mb" ]] && (( _app_memswap_mb < _app_mem_mb )); then
+# 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
+if [[ -n "$_app_mem_mb" && -n "$_app_memswap_mb" ]] && (( _app_memswap_mb != 0 && _app_memswap_mb < _app_mem_mb )); then
   die "APP_MEMSWAP_LIMIT (${APP_MEMSWAP_LIMIT:-16G}) must be >= APP_MEMORY_LIMIT (${APP_MEMORY_LIMIT:-10G}). Raise APP_MEMSWAP_LIMIT in .env (or raise both together) before launching."
 fi
 # Resolve APP_PORT from .env when wizard was skipped (upgrade / reuse)
@@ -4412,10 +4426,10 @@ fi
 # this, reusing an .env written by an older installer (or hand-edited) can start
 # the app while leaving its graph DB / broker container down, so the health
 # check can never pass. Derive the correct set, fix it in memory, and persist it.
-# Whether this run leaves the bundled model server: it ran (local-ai in the profiles .env started) and the mode now
-# applied uses no bundled server (cloud, another Private mode, or a server on another machine).
+# Whether this run leaves the bundled model server: it ran (local-ai in the profiles the install started with) and the
+# mode now applied uses no bundled server (cloud, another Private mode, or a server on another machine).
 _ran_bundled_server=false
-[[ ",${COMPOSE_PROFILES:-}," == *",local-ai,"* ]] && _ran_bundled_server=true
+[[ ",${STARTED_PROFILES}," == *",local-ai,"* ]] && _ran_bundled_server=true
 apply_ai_mode
 LEAVES_BUNDLED_SERVER=false
 if $_ran_bundled_server && ! { [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; }; then

@@ -3531,6 +3531,7 @@
           "blocked": "Models that won't be used in this mode",
           "policy": "Settings that change with the mode",
           "unresolved": "Roles with no local model (the default model is used instead)",
+          "unresolvedDefaults": "Models with no local replacement (calls that need them are refused in this mode)",
           "noChanges": "Nothing else changes.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Apply",

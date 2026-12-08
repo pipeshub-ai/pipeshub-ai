@@ -14,7 +14,7 @@ from app.services.model_identity.call_context import ModelCallContext, bind_call
 from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
 from app.utils.llm import LLMUnavailableError, ModelNotAllowedError, require_placement
-from tests.support.ai_mode_world import ModeConfig
+from tests.support.ai_mode_world import ModeConfig, without_deployment_secret
 
 MODEL_TYPES = ["llm", "slm", "reasoning", "multiModal", "embedding", "imageGeneration", "tts", "stt", "decision"]
 CLOUD_PROVIDER = {
@@ -75,7 +75,7 @@ async def test_the_built_in_embedder_is_local() -> None:
 async def test_a_private_mode_without_the_deployment_secret_refuses_even_a_local_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("SECRET_KEY", raising=False)
+    without_deployment_secret(monkeypatch)
     with pytest.raises(ModelNotAllowedError, match="SECRET_KEY"):
         await require_local_in_private_mode(ModeConfig("cpu"), "llm", "openAICompatible", _local("llm"))
 

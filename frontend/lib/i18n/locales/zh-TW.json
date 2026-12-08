@@ -3500,6 +3500,7 @@
           "blocked": "此模式下不會使用的模型",
           "policy": "隨模式變化的設定",
           "unresolved": "沒有本機模型的角色（改用預設模型）",
+          "unresolvedDefaults": "沒有本機替代的模型（此模式下需要它們的呼叫會被拒絕）",
           "noChanges": "其他內容不變。",
           "change": "{{name}}：{{from}} → {{to}}",
           "confirm": "套用",
