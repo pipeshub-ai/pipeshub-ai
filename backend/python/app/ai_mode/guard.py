@@ -366,7 +366,9 @@ def _separate_shared_clients(model: Any, *, local: bool, endpoint: str | None) -
             slot.replace(own)
 
 
-def _boto_refusal(**_: object) -> None:
+def refuse_cloud_request(**_: object) -> None:
+    """Raise ``LocalityRefused`` while the org's mode is Private or cannot be decided: for a cloud request no httpx hook
+    sees (a botocore ``before-send`` handler, a ``requests`` call)."""
     private = _private_now_sync()
     if private is None:
         raise LocalityRefused(MODE_UNKNOWN)
@@ -397,7 +399,7 @@ def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: M
     for boto in botos:
         with contextlib.suppress(Exception):
             # First: the wire's own before-send handler counts the request as sent and spends the job's allowance.
-            boto.meta.events.register_first("before-send", _boto_refusal)
+            boto.meta.events.register_first("before-send", refuse_cloud_request)
     if not clients and not botos:
         _mark_unguarded(model)
     if model_type in ("llm", "slm", "reasoning", "multiModal"):
@@ -442,6 +444,16 @@ def is_unguarded(model: Any) -> bool:  # noqa: ANN401
             return True
         current = _wrapped_by(current)
     return False
+
+
+def ai_mode_async_client(model: Any) -> httpx.AsyncClient | None:  # noqa: ANN401
+    """The model's async client that carries the request hook, for a direct SDK transport to send through."""
+    from app.services.model_identity.transport.client_paths import iter_http_clients
+
+    for client in iter_http_clients(model):
+        if isinstance(client, httpx.AsyncClient) and getattr(client, GUARD_MARKER, None) is not None:
+            return client
+    return None
 
 
 async def refuse_unguarded(config_service: Any, model: Any, *, org_id: str | None = None) -> None:  # noqa: ANN401

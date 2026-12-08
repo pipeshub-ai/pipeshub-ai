@@ -106,7 +106,9 @@ def test_people_in_one_org_share_only_the_org_salt_and_the_stable_block() -> Non
         salted, shared = cache_params.salt_messages(bob, cache_params.call_salt())
     a, b = alice[0]["content"], bob[0]["content"]
     common = a[: next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)]
-    assert shared == [{"role": "system", "content": common.removesuffix("\n\n<conversation id=")}]
+    # Two salts can start with the same characters: the shared text ends at the salt's tag.
+    common = common[: common.index("\n\n<conversation id=")]
+    assert shared == [{"role": "system", "content": common}]
     assert common.startswith("<organization id=") and STABLE in common
     for private in ("ACME", "Alice", "Bob", "Current request"):
         assert private not in common

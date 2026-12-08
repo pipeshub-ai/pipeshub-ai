@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -34,7 +35,7 @@ from app.ai_mode import cache_params, runtime
 from app.ai_mode.budget import UNCHANGED, EndpointBudget, budget_for
 from app.ai_mode.caps import CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
-from harness_core.contracts.canonical_json import canonical_digest
+from harness_core.contracts.canonical_json import CanonicalJsonError, canonical_digest
 
 if TYPE_CHECKING:
     from app.ai_mode.contract import AiMode
@@ -55,6 +56,8 @@ RESPONSES_REFUSED: Final = (
 # A lease outlives its call by this much before it is taken back; without a call timeout, this long in total.
 LEASE_GRACE_S: Final = 30.0
 LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
+# A call without a time limit renews its lease on every answer chunk; a server silent this long ends it first.
+STREAM_IDLE_S: Final = LEASE_TTL_WITHOUT_TIMEOUT_S - LEASE_GRACE_S
 WARM_TIMEOUT_S: Final = 120.0
 _TIMINGS_MARK: Final = b'"timings"'
 # The OpenAI SDK numbers each send of one call; 0 is the first. Its retries run in the caller's task, so they see the
@@ -114,6 +117,28 @@ def _note_fresh_reuse(prefix: _Prefix, cache_n: int) -> bool:
         prefix.boundary = cache_n
         return False
     return cache_n > prefix.boundary + SUSPECT_SLACK_TOKENS
+
+
+def _prefix_digest(template: dict[str, Any]) -> str:
+    """The canonical digest of a request's shared prefix. An integer no double holds exactly (a tool schema's int64
+    bound) is digested as a tagged string, so such a prefix still has an exact, stable digest; every other prefix's
+    digest is unchanged."""
+    try:
+        return canonical_digest(template)
+    except CanonicalJsonError:
+        return canonical_digest(_exact_ints(template))
+
+
+def _exact_ints(value: Any) -> Any:  # noqa: ANN401 - any JSON value
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and float(value) != value:
+        return {"\u0000int": str(value)}
+    if isinstance(value, dict):
+        return {k: _exact_ints(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_exact_ints(v) for v in value]
+    return value
 
 
 def suspect_endpoints() -> frozenset[str]:
@@ -217,12 +242,14 @@ def _timings_from(chunk: bytes) -> dict[str, Any] | None:
 
 class _CallStream(httpx.AsyncByteStream):
     """The answer's bytes, passed through unchanged. Ends the call at its deadline, releases the slot when the body
-    is done or abandoned, and reads the server's timings on the way."""
+    is done or abandoned, and reads the server's timings on the way. With ``renew`` (a call without a deadline), the
+    slot's lease is renewed while bytes keep coming, so it is never taken back from an open answer."""
 
-    def __init__(self, inner: Any, done: Any, deadline: float | None) -> None:  # noqa: ANN401 - httpx streams
+    def __init__(self, inner: Any, done: Any, deadline: float | None, renew: Any = None) -> None:  # noqa: ANN401
         self._inner = inner
         self._done = done
         self._deadline = deadline
+        self._renew = renew
         self._tail = b""
         self._buffered: list[bytes] = []
         self._size = 0
@@ -246,6 +273,9 @@ class _CallStream(httpx.AsyncByteStream):
             remaining = None if self._deadline is None else self._deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 raise _timed_out()
+            if self._renew is not None:
+                self._renew()
+                remaining = STREAM_IDLE_S if remaining is None else min(remaining, STREAM_IDLE_S)
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
@@ -363,8 +393,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         elif llama:
             # Nothing to salt: the server must not reuse a cached prompt for this request.
             body["cache_prompt"] = False
-        prefix_digest = self._remember_prefix(body, request.headers, shared) if llama and salted and shared else None
-
+        prefix_digest: str | None = None
         released = False
 
         def done(timings: dict[str, Any] | None) -> None:
@@ -377,6 +406,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             self._observe(plan, lease, timings, started, prefix_digest)
 
         try:
+            if llama and salted and shared:
+                prefix_digest = self._remember_prefix(body, request.headers, shared)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
         except (TimeoutError, httpx.ReadTimeout) as exc:
@@ -389,7 +420,10 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             # A transport that answered with the whole body already read: nothing more will come through a stream.
             done(_timings_in_body(response.content))
             return response
-        response.stream = _CallStream(response.stream, done, deadline)
+        renew = None
+        if lease_pool is not None and lease is not None and deadline is None:
+            renew = functools.partial(lease_pool.renew, lease, LEASE_TTL_WITHOUT_TIMEOUT_S)
+        response.stream = _CallStream(response.stream, done, deadline, renew)
         return response
 
     def _observe(
@@ -453,7 +487,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                          "cache_prompt", "n", "logprobs", "top_logprobs")
         }
         template["messages"] = static
-        digest = canonical_digest(template)
+        digest = _prefix_digest(template)
         kept = {k: v for k, v in headers.items() if k.lower() in ("authorization", "api-key")}
         with _prefix_lock:
             current = _prefixes.get(self._key)

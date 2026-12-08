@@ -548,8 +548,8 @@ async def test_a_warm_up_after_a_probe_uses_the_key_the_probe_used() -> None:
 
 
 async def test_a_warm_up_has_one_time_limit_for_headers_and_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Headers and body each within the limit but not together: the warm-up still ends at the limit (its lease must
-    not outlive it), and its answer is closed before its slot is freed."""
+    """The limit the headers start under still covers the body (its lease must not outlive it), and the answer is
+    closed before its slot is freed."""
     from app.ai_mode.slots import lease_for
 
     server = FakeLlama(total_slots=1)
@@ -557,28 +557,48 @@ async def test_a_warm_up_has_one_time_limit_for_headers_and_body(monkeypatch: py
     with bind_call_context(_ctx("u1", "a")):
         await _ask(client, [STATIC, {"role": "user", "content": "q"}])
     await _warmed()
-    monkeypatch.setattr(local_wire, "WARM_TIMEOUT_S", 0.3)
+    limits: list[asyncio.Timeout] = []
+    real_timeout = asyncio.timeout
+
+    def recorded(delay: float | None) -> asyncio.Timeout:
+        limit = real_timeout(delay)
+        if delay == local_wire.WARM_TIMEOUT_S:
+            limits.append(limit)
+        return limit
+
+    monkeypatch.setattr(asyncio, "timeout", recorded)
     pool = lease_for("http://llm.internal:8080", 1)
     order: list[str] = []
     real_release = pool.release
     monkeypatch.setattr(pool, "release", lambda lease: (order.append("released"), real_release(lease)))
+    headers_asked, headers_sent, body_asked = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    class SlowBody(httpx.AsyncByteStream):
+    class SilentBody(httpx.AsyncByteStream):
         async def __aiter__(self):  # noqa: ANN204
-            await asyncio.sleep(0.2)  # the server's own pace, not a wait of this test
+            body_asked.set()
+            await asyncio.Event().wait()  # only the time limit ends the body
             yield b"{}"
 
         async def aclose(self) -> None:
             order.append("closed")
 
     async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.2)
-        return httpx.Response(200, stream=SlowBody())
+        headers_asked.set()
+        await headers_sent.wait()
+        return httpx.Response(200, stream=SilentBody())
 
     client._transport._inner = httpx.MockTransport(slow)
     local_wire._prefixes["http://llm.internal:8080"].warmed.clear()  # the server restarted
+    warm = asyncio.create_task(local_wire._warm("http://llm.internal:8080", restarted=True))
+    await headers_asked.wait()
+    [limit] = limits
+    started_at = limit.when()
+    headers_sent.set()
+    await body_asked.wait()
+    assert limits == [limit] and limit.when() == started_at  # the body runs under the headers' limit
+    limit.reschedule(asyncio.get_running_loop().time())  # that limit is reached
     with pytest.raises(TimeoutError):
-        await local_wire._warm("http://llm.internal:8080", restarted=True)
+        await warm
     assert order == ["closed", "released"]
     assert pool.held() == 0
 
@@ -1000,3 +1020,108 @@ async def test_a_request_whose_stable_block_is_not_named_shares_and_warms_nothin
     assert server.bodies[-1]["messages"][0]["content"].startswith("<conversation id=")
     assert response.json()["timings"]["cache_n"] <= 8
     assert not local_wire._prefixes
+
+
+async def test_a_tool_schema_with_an_int64_bound_is_sent_and_its_prefix_kept_exactly() -> None:
+    """A valid JSON integer no double holds (an MCP tool's int64 ``maximum``) must not stop the call nor hold its
+    slot; prefixes that differ only in such an integer stay apart, and other prefixes keep their canonical digest."""
+    from app.ai_mode.slots import lease_for
+    from harness_core.contracts.canonical_json import canonical_digest
+
+    def tools(bound: int) -> list[dict[str, Any]]:
+        schema = {"type": "object", "properties": {"n": {"type": "integer", "maximum": bound}}}
+        return [{"type": "function", "function": {"name": "count", "parameters": schema}}]
+
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    digests = []
+    for bound in (2**63 - 1, 2**63 - 2):
+        with bind_call_context(_ctx("u1", "x")):
+            response = await _ask(client, [STATIC, {"role": "user", "content": "q"}], tools=tools(bound))
+        assert response.status_code == 200
+        assert server.bodies[-1]["tools"] == tools(bound)
+        digests.append(local_wire._prefixes["http://llm.internal:8080"].digest)
+    assert digests[0] != digests[1]
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
+    template = {"model": "gemma", "tools": TOOLS, "messages": [STATIC]}
+    assert local_wire._prefix_digest(template) == canonical_digest(template)
+
+
+async def test_a_failure_recording_the_prefix_frees_the_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.ai_mode.slots import lease_for
+
+    def broken(template: dict[str, Any]) -> str:
+        raise RuntimeError("prefix bookkeeping failed")
+
+    monkeypatch.setattr(local_wire, "_prefix_digest", broken)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("cpu", server)
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(RuntimeError):
+        await _ask(client, [STATIC, {"role": "user", "content": "q"}])
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
+
+
+async def test_an_answer_streaming_past_its_lease_keeps_its_slot_until_it_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call without a time limit (gpu_large) streams past the lease's time to live: the slot stays its own while
+    answer bytes keep coming, and is freed when the answer closes."""
+    from app.ai_mode.slots import lease_for
+
+    async def no_limit(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, None)
+
+    monkeypatch.setattr(local_wire, "budget_for", no_limit)
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("gpu_large", server)
+    pool = lease_for("http://llm.internal:8080", 1)
+    now = [0.0]
+    pool._clock = lambda: now[0]
+    more = asyncio.Event()
+
+    class Tokens(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            yield b"data: one\n\n"
+            await more.wait()
+            yield b"data: two\n\n"
+
+    client._transport._inner = httpx.MockTransport(lambda request: httpx.Response(200, stream=Tokens()))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}], "stream": True}
+    with bind_call_context(_ctx("u1", "x")):
+        async with client.stream("POST", f"{ENDPOINT}/chat/completions", json=body) as response:
+            chunks = response.aiter_raw()
+            assert await anext(chunks) == b"data: one\n\n"
+            now[0] = local_wire.LEASE_TTL_WITHOUT_TIMEOUT_S - 1
+            more.set()
+            assert await anext(chunks) == b"data: two\n\n"
+            now[0] = local_wire.LEASE_TTL_WITHOUT_TIMEOUT_S + 1  # past the first lease, within the renewed one
+            with pytest.raises(TimeoutError):
+                await pool.acquire("y", interactive=True, timeout_s=0)
+            assert pool.held() == 1
+    assert pool.held() == 0
+
+
+async def test_an_answer_without_a_time_limit_ends_when_the_server_falls_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its lease is renewed only while bytes come: a server silent for a whole lease ends the call before the lease
+    could be taken back from it."""
+    from app.ai_mode.slots import lease_for
+
+    async def no_limit(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, None)
+
+    monkeypatch.setattr(local_wire, "budget_for", no_limit)
+    monkeypatch.setattr(local_wire, "STREAM_IDLE_S", 0.05)  # the limit under test, not a wait of this test
+    server = FakeLlama(total_slots=1)
+    _, client = await _world("gpu_large", server)
+
+    class Silent(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            yield b"data: one\n\n"
+            await asyncio.Event().wait()
+            yield b""
+
+    client._transport._inner = httpx.MockTransport(lambda request: httpx.Response(200, stream=Silent()))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}], "stream": True}
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(httpx.ReadTimeout):
+        async with client.stream("POST", f"{ENDPOINT}/chat/completions", json=body) as response:
+            async for _ in response.aiter_raw():
+                pass
+    assert lease_for("http://llm.internal:8080", 1).held() == 0

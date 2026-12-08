@@ -8,7 +8,8 @@
 # The models are Gemma 4, Google's quantization-aware 4-bit builds (Q4_0), from Hugging Face. Their repositories ask
 # each account to accept the Gemma terms first: accept them on the model page, then set HF_TOKEN to a read token.
 # A file already in DIR with the right checksum is kept. A wrong one is never served: the script fails.
-# Air-gapped hosts: copy the file into DIR by other means; the script then only checks it.
+# Air-gapped hosts: copy the file into DIR by other means (readable by everyone, as the server runs as its own user);
+# the script then only checks it.
 # deployment/model-server/install-model-server.sh uses this script too.
 set -euo pipefail
 
@@ -22,7 +23,8 @@ case "$MODEL_FILE" in
     MODEL_REPO="google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
     MODEL_SHA256="3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"
     MODEL_SIZE="14.4 GB" ;;
-  *) echo "local-ai: no pinned checksum for '${MODEL_FILE}'; copy it into the models directory yourself" >&2; exit 2 ;;
+  *) echo "local-ai: no pinned checksum for '${MODEL_FILE}'; use one of the pinned model files: gemma-4-E4B_q4_0-it.gguf, gemma-4-26B_q4_0-it.gguf" >&2
+     exit 2 ;;
 esac
 MODEL_URL="https://huggingface.co/${MODEL_REPO}/resolve/main/${MODEL_FILE}"
 

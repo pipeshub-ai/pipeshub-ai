@@ -6,13 +6,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.support.ai_mode_world import clear_proxy_env
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
-
-PROXY_VARIABLES = tuple(
-    name for scheme in ("HTTP", "HTTPS", "ALL", "NO") for name in (f"{scheme}_PROXY", f"{scheme.lower()}_proxy")
-)
-
 
 def _clear_shared_clients() -> None:
     from langchain_openai.chat_models import _client_utils
@@ -27,8 +24,7 @@ def _no_inherited_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ahead of the transport a test swaps in, so the Private-mode guard refuses the proxy before the fake server sees
     the request. Tests about proxies set their own. LangChain shares one client per base URL across tests, so a client
     built under another proxy setting is dropped on both sides of each test."""
-    for name in PROXY_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+    clear_proxy_env(monkeypatch)
     _clear_shared_clients()
     yield
     _clear_shared_clients()
