@@ -134,3 +134,29 @@ async def test_sync3_s4_a_disconnect_that_cannot_remove_the_old_copy_fails(
     with pytest.raises(RuntimeError):
         _ = await mcp_routes._shared_aware_credential_path(dict(INSTANCE), CREATOR, config)
     assert await mcp_service.resolve_effective_user_auth(dict(INSTANCE), CALLER, config) is not None
+
+
+async def test_sync3_s5_a_retry_after_a_partial_disconnect_still_removes_the_old_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config, _, seam = await migrated_creator_binding(monkeypatch)
+    real_delete = legacy_records_module.delete_config_or_raise
+    failures = [RuntimeError("store kept the record")]
+
+    async def delete_once_refused(config_service: Any, key: str) -> None:  # noqa: ANN401
+        if failures:
+            raise failures.pop()
+        await real_delete(config_service, key)
+
+    monkeypatch.setattr(legacy_records_module, "delete_config_or_raise", delete_once_refused)
+    with pytest.raises(RuntimeError):
+        await disconnect(config, seam)
+    # The binding is revoked, so a read finds nothing, but the raw copy is still stored.
+    assert await mcp_service.resolve_effective_user_auth(dict(INSTANCE), CALLER, config) is None
+    assert CREATOR_PATH in config.values
+
+    await disconnect(config, seam)
+
+    assert CREATOR_PATH not in config.values
+    monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS)
+    assert await mcp_service.resolve_effective_user_auth(dict(INSTANCE), CALLER, config) is None

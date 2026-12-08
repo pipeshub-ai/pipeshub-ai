@@ -903,6 +903,13 @@ async def update_instance(
     return {**record, "credentialsReset": credentials_reset}
 
 
+def _legacy_shared_creator(instance: dict[str, Any]) -> Optional[str]:
+    """The creator whose path holds a shared credential saved before it had its own slot."""
+    if instance.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER):
+        return None
+    return instance.get("createdBy") or None
+
+
 async def _settle_shared_credential(
     config_service: ConfigurationService, existing: dict[str, Any], record: dict[str, Any],
 ) -> bool:
@@ -924,12 +931,12 @@ async def _settle_shared_credential(
         return False
     shared_path = get_mcp_credentials_path(record["_id"], mcp_service.SHARED_CREDENTIAL_OWNER)
     removed = isinstance(await config_service.get_config(shared_path, default=None, use_cache=False), dict)
-    if shared_before and await await_or_503(
-        mcp_service.legacy_shared_credential(existing, config_service, raise_on_error=True)
-    ) is not None:
+    if shared_before and _legacy_shared_creator(existing):
         # Sharing turned off: the shared credential still at the creator's path must not stay
-        # usable as the creator's own.
-        removed = True
+        # usable as the creator's own. Removed even when a read finds nothing, to finish a retry.
+        removed = removed or await await_or_503(
+            mcp_service.legacy_shared_credential(existing, config_service, raise_on_error=True)
+        ) is not None
         await await_or_503(legacy_records(config_service).remove(
             "mcp", org_of(record) or "", record["_id"], existing["createdBy"],
         ))
@@ -1134,9 +1141,9 @@ async def _shared_aware_credential_path(
     legacy path is removed there first; a failure raises, so the disconnect never reports
     success while that copy can still be found."""
     owner_id = mcp_service.credential_owner_id(instance, caller_id)
-    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER and await await_or_503(
-        mcp_service.legacy_shared_credential(instance, config_service, raise_on_error=True)
-    ) is not None:
+    # Chosen from the record, not from a read: a retry after a partial removal reads nothing (the
+    # binding is revoked) while the raw copy may remain.
+    if owner_id == mcp_service.SHARED_CREDENTIAL_OWNER and _legacy_shared_creator(instance):
         await await_or_503(legacy_records(config_service).remove(
             "mcp", current_org_id(), instance["_id"], instance["createdBy"], user_id=caller_id
         ))
