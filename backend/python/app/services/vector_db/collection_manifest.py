@@ -83,8 +83,11 @@ class CollectionManifestStore:
         entries = await self._read(fresh=fresh, strict=strict)
         return list(entries.values())
 
-    async def get(self, name: str, *, fresh: bool = False) -> ManagedCollection | None:
-        return (await self._read(fresh=fresh)).get(name)
+    async def get(
+        self, name: str, *, fresh: bool = False, raise_if_unreadable: bool = False
+    ) -> ManagedCollection | None:
+        """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
+        return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
     async def record(self, entry: ManagedCollection) -> None:
         """Add or update one entry, preserving entries written elsewhere.

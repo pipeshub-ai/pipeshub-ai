@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -92,3 +93,49 @@ async def test_the_search_answers_an_explicit_error_never_an_empty_result() -> N
     assert response["status"] == "SEARCH_INDEX_UNAVAILABLE" or response["status_code"] >= 500
     assert response.get("searchResults", []) == []
     assert "different embedding model" in response["message"]
+
+
+class TestCheckedEveryTime:
+    async def test_a_failed_manifest_read_refuses_the_write_instead_of_relabelling(self) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        get_config = registry.manifest_store.config_service.get_config.side_effect
+        calls = 0
+
+        async def flaky(key, default=None, raise_on_error=False, use_cache=False):  # noqa: ANN202
+            nonlocal calls
+            calls += 1
+            if calls == 1:  # the store is down for this one read only
+                if raise_on_error:
+                    raise RuntimeError("KV store unreachable")
+                return default
+            return await get_config(key, default, raise_on_error, use_cache)
+
+        registry.manifest_store.config_service.get_config.side_effect = flaky
+        with pytest.raises(RuntimeError):
+            await registry._record_in_manifest("records", RecordContext(org_id="o", embedding_model=M3), 1024)
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == LARGE
+
+    @pytest.mark.parametrize("expired", [False, True], ids=["fresh cache entry", "expired cache entry"])
+    async def test_a_cached_collection_of_another_model_of_the_same_width_is_checked_again(self, expired) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        assert await registry.ensure_collection(RecordContext(org_id="o", embedding_model=LARGE), 1024) == "records"
+        if expired:
+            entries = registry._existence._entries
+            for name, entry in list(entries.items()):
+                entries[name] = replace(entry, checked_at=entry.checked_at - 10_000)
+        with pytest.raises(EmbedderMismatchError):
+            await registry.ensure_collection(RecordContext(org_id="o", embedding_model=M3), 1024)
+        await registry.drain_refreshes()
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == LARGE
+
+    async def test_a_rebuild_for_a_new_model_records_that_model(self) -> None:
+        registry = await _registry_holding(LARGE, points=500)
+        assert await registry.recreate_records_collections(1024, embedding_model=M3) == ["records"]
+
+        assert (await registry.manifest_store.get("records", fresh=True)).embedding_model == M3
+        assert await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=M3)) == ["records"]
+        # Served from the cache the rebuild marked, under the model it was rebuilt for.
+        assert await registry.ensure_collection(RecordContext(org_id="o", embedding_model=M3), 1024) == "records"
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="o", embedding_model=LARGE))
+
