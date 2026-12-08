@@ -25,6 +25,9 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
 from app.services.notification.types import NotificationOutcome
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 N = UNCONFIRMED_SYNCS_BEFORE_CLOSE
 
@@ -53,7 +56,7 @@ def _member(email: str) -> MagicMock:
     m = MagicMock()
     m.mail = m.user_principal_name = email
     m.display_name = email
-    m.id = email
+    m.id = f"u-{email.split('@')[0]}"  # the Entra id the user cache names the address by
     m.odata_type = "#microsoft.graph.user"
     return m
 
@@ -93,7 +96,7 @@ def _written(proc: MagicMock, gid: str) -> list[list[str]]:
 class Outlook:
     def __init__(self) -> None:
         self.proc = _processor()
-        self.c = OutlookConnector(logging.getLogger("t"), self.proc, MagicMock(), MagicMock(), "c1", "team", "creator")
+        self.c = stub_source_accounts(OutlookConnector(logging.getLogger("t"), self.proc, MagicMock(), MagicMock(), "c1", "team", "creator"))
         self.c.user_sync_point = _SyncPoint()
         self.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
         self.c.sync_filters = FilterCollection()
@@ -129,7 +132,7 @@ class Outlook:
 class SharePoint:
     def __init__(self) -> None:
         self.proc = _processor()
-        self.c = SharePointConnector(logging.getLogger("t"), self.proc, MagicMock(), MagicMock(), "c1", "team", "creator")
+        self.c = stub_source_accounts(SharePointConnector(logging.getLogger("t"), self.proc, MagicMock(), MagicMock(), "c1", "team", "creator"))
         self.c.user_sync_point = _SyncPoint()
         self.c._group_grace.sync_point = self.c.user_sync_point
         self.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
