@@ -169,6 +169,11 @@ def get_mcp_tool_catalog_blob_path(digest: str) -> str:
     return f"{MCP_ROOT}/tool-catalogs/blobs/{digest}"
 
 
+def get_mcp_refused_credential_path(instance_id: str, owner_key: str) -> str:
+    """Which of `owner_key`'s stored API tokens or headers the instance's server last answered HTTP 401 to."""
+    return f"{MCP_ROOT}/tool-catalogs/refused/{instance_id}/{owner_key}"
+
+
 def get_mcp_user_tool_rules_path(user_id: str, instance_id: str) -> str:
     return f"{MCP_ROOT}/user-tool-rules/{user_id}/{instance_id}"
 

@@ -33,8 +33,6 @@ from app.agents.mcp.service import (
 )
 from app.agents.mcp.stdio_policy import is_allowed_env_name
 from app.agents.mcp.token_refresh import refresh_credential_record
-from app.core.org_context import org_of
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from mcp.shared.exceptions import MCPError
 
 if TYPE_CHECKING:
@@ -45,9 +43,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ENV_VAR_NAME = "API_TOKEN"
 
-# When the server answered HTTP 401 to a stored API token or header. No refresh can renew those, so
-# without this the listing keeps answering "Connected" from the tool cache until a reconnect.
-REFUSED_AT_FIELD = "credentialRefusedAt"
+# No refresh can renew a stored API token or header, so without a mark the listing keeps answering
+# "Connected" from the tool cache after the server has refused it.
 _STORED_TOKEN_MODES = frozenset({MCPAuthMode.API_TOKEN.value, MCPAuthMode.HEADERS.value})
 
 
@@ -59,27 +56,16 @@ async def note_credential_refused(
     *,
     refused: bool,
 ) -> None:
-    """Marks the stored API token or header `auth` as refused by the server, or clears the mark once it
-    works again. Only the record that was sent: a token saved since (a new `connectedAt`) is left alone.
-    Never raises."""
-    if instance.get("authMode") not in _STORED_TOKEN_MODES or bool(auth.get(REFUSED_AT_FIELD)) == refused:
-        return
-    from app.harness.credentials.legacy_records import legacy_records
+    if instance.get("authMode") in _STORED_TOKEN_MODES:
+        await tool_cache.set_refused(config_service, instance=instance, owner_id=owner_id, auth=auth, refused=refused)
 
-    records = legacy_records(config_service)
-    org_id, instance_id = org_of(instance) or "", instance["_id"]
-    try:
-        record = await records.load("mcp", org_id, instance_id, owner_id)
-        if not isinstance(record, dict) or record.get("connectedAt") != auth.get("connectedAt"):
-            return
-        if bool(record.get(REFUSED_AT_FIELD)) == refused:
-            return
-        # A new dict: the config cache holds the one get_config returned.
-        kept = {key: value for key, value in record.items() if key != REFUSED_AT_FIELD}
-        updated = {**kept, REFUSED_AT_FIELD: get_epoch_timestamp_in_ms()} if refused else kept
-        await records.save("mcp", org_id, instance_id, owner_id, updated, narrowing=refused)
-    except Exception as e:
-        logger.warning(f"Couldn't record whether MCP server {instance.get('_id')} refused its stored credential: {e}")
+
+async def credential_was_refused(
+    config_service: "ConfigurationService", instance: dict[str, Any], owner_id: str, auth: dict[str, Any],
+) -> bool:
+    return instance.get("authMode") in _STORED_TOKEN_MODES and await tool_cache.is_refused(
+        config_service, instance=instance, owner_id=owner_id, auth=auth,
+    )
 
 
 def _allowed_stdio_env_names(config: MCPServerConfig) -> set[str]:

@@ -108,7 +108,7 @@ class TestARefusedApiTokenIsNotListedAsConnected:
         assert [t["name"] for t in entry["tools"]] == ["search"]
 
     async def test_a_new_token_is_not_marked_by_a_refusal_of_the_old_one(self) -> None:
-        from app.agents.mcp.discovery import note_credential_refused
+        from app.agents.mcp.discovery import credential_was_refused, note_credential_refused
 
         store = _store()
         instance = store.data["/services/mcp/instances/inst-1"]
@@ -117,7 +117,8 @@ class TestARefusedApiTokenIsNotListedAsConnected:
 
         await note_credential_refused(store, instance, "user-1", old, refused=True)
 
-        assert "credentialRefusedAt" not in store.data[_CREDENTIALS]
+        assert not await credential_was_refused(store, instance, "user-1", store.data[_CREDENTIALS])
+        assert store.data[_CREDENTIALS]["credentials"] == {"apiToken": "new"}
 
 
 class TestTheListingsAnswerFromTheCache:

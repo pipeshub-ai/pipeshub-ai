@@ -226,7 +226,8 @@ class TestCall:
         with pytest.raises(MCPHttpStatusError):
             await manager.call(server, "search", {})
 
-        assert isinstance(config.data[path]["credentialRefusedAt"], int)
+        assert config.data["/services/mcp/tool-catalogs/refused/inst-1/user-1"] == {"credentialStamp": 5}
+        assert config.data[path] == record
 
     async def test_another_error_propagates_without_a_refresh(
         self, client_manager_factory: _FakeClientManagerFactory, tokens: _TokenStore,
