@@ -277,10 +277,16 @@ describe('every model history path checks card options', () => {
       const rest = text
         .replace(/let cardTurns: Array<Record<string, unknown>> \| undefined;/, '')
         .replace(/cardTurns = runHistoryTurns\(/, '')
-        .replace(/checkedHistoryCardAnswers\(\s*cardTurns \?\? \[\],/, '')
+        .replace(/withCheckedCardAnswers\(\s*input,\s*turn,\s*cardTurns \?\? \[\],/, '')
         .replace(/storedHistoryCardReply\(\s*cardTurns \?\? previousConversations,/, '')
       expect(rest, `${file}: the stored card options reach something besides the reply's check`).to.not.match(/\bcardTurns\b/)
     }
+    // The helper both stores check through hands them only to the check.
+    const helper = withoutComments(read('src/libs/repositories/agent-harness/run-admission-store/history-turns.ts'))
+    expect(
+      helper.replace(/cardTurns: ReadonlyArray<Record<string, unknown>>,/, '').replace(/checkedHistoryCardAnswers\(cardTurns,/, ''),
+      'history-turns.ts: the stored card options reach something besides the reply\'s check',
+    ).to.not.match(/\bcardTurns\b/)
   })
 
   it('a live route formats only history its own reader check ran over, with that check\'s access', () => {
