@@ -3263,15 +3263,12 @@ class VectorStore(Transformer):
             return _is_openai_api(self._effective_openai_endpoint())
         return True
 
-    def _packs_by_tokens_under_limit(self) -> bool:
-        """Under a tokens-per-minute limit, a batch of the OpenAI protocol is cut by tokens, not by a count of 50: the client
-        splits it into requests of its own chunk size anyway, and what the key allows is tokens, so a batch of a few hundred
-        tokens would need dozens of requests in flight for the same rate.
-
-        Wider than ``_batches_by_tokens`` on purpose: that one is for OpenAI's own API, because another OpenAI-protocol server may
-        cap the inputs of a request. A key an operator has given a limit is a metered endpoint they configured for these
-        providers, and the client's own chunk size (1,000 inputs, 2,048 for Azure) still bounds every request it sends."""
-        return self.embedding_provider in _TOKEN_BATCHED_EMBEDDING_PROVIDERS or self._batches_by_tokens()
+    def _documents_per_token_batch(self, max_documents: int) -> int:
+        """The most documents a batch cut by tokens (under a rate limit) may hold. On OpenAI's own API and Azure's it is the
+        client's chunk size; on another OpenAI-protocol endpoint it stays the plain count bound, because such a server may cap
+        the inputs of one request below that and a rejected request fails the record. A batch there is still cut by tokens
+        as well, so a batch of short documents is no longer than the count bound allowed before a limit was set."""
+        return _TOKEN_BATCH_MAX_DOCUMENTS if self._batches_by_tokens() else max_documents
 
     def _effective_openai_endpoint(self) -> str:
         """Where the OpenAI client actually sends requests. With no endpoint
@@ -3514,6 +3511,7 @@ class VectorStore(Transformer):
                     limiter, texts, dims=self.embedding_size or 0, extra_bytes=extra_bytes, slept_s=slept_s, progress=progress,
                 )
             attempt_ok = False
+            pause_armed = False  # the shared pause was written for this attempt's 429
             try:
                 with admitted.send_scope() if admitted is not None else contextlib.nullcontext():
                     vectors = await self._embed_once(
@@ -3530,7 +3528,7 @@ class VectorStore(Transformer):
                 last_error = e
             except Exception as e:
                 if admitted is not None and gateway is not None and gateway.retry_kind(e) is RetryKind.THROTTLE:
-                    await admitted.adapter.bucket.throttled(admitted.ticket, retry_after_of(e))
+                    pause_armed = await admitted.adapter.bucket.throttled(admitted.ticket, retry_after_of(e))
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
@@ -3558,9 +3556,10 @@ class VectorStore(Transformer):
                 # The gateway's full-jitter wait, already capped to the call's sleep allowance: no fixed floor.
                 delay = decision.delay_s
                 slept_s += delay
-            if admitted is not None and gateway is not None and last_error is not None and gateway.retry_kind(last_error) is RetryKind.THROTTLE:
-                # The fleet pause was armed above; the next attempt's admission waits it out. Its length still counts into
-                # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not.
+            if pause_armed and last_error is not None:
+                # The fleet pause is written; the next attempt's admission waits it out. Its length still counts into
+                # slept_s, so repeated throttles end in a hand-back; the time spent queued for admission does not. When the
+                # pause could not be written the local delay stays, so the retry cannot reach the provider early.
                 delay = 0.0
             # The innermost cause, not the text: the OpenAI SDK reports every transport failure as
             # "Connection error." with the httpx error that says which one as __cause__, and a
@@ -3702,7 +3701,7 @@ class VectorStore(Transformer):
         self,
         documents: List[Document],
         sparse_embeddings: list[SparseVector | None],
-        dense_embeddings: List[List[float]],
+        dense_embeddings: list[list[float]],
         witnessed: list[tuple[str, bool]],
         reservation: Any,  # noqa: ANN401 - a Reservation or None
         record_id: str,
@@ -3811,7 +3810,7 @@ class VectorStore(Transformer):
             # Under a rate limit one request is at most half a second of the key's rate (a text over it is sent alone).
             "cap_tokens": cap_tokens,
             "cap_documents": cap_documents,
-            "token_batch_documents": _TOKEN_BATCH_MAX_DOCUMENTS if self._packs_by_tokens_under_limit() else max_documents,
+            "token_batch_documents": self._documents_per_token_batch(max_documents),
         }
         if _plans_inline(langchain_document_chunks):
             # A summary or a residue: a _RECORD_CPU slot can be held by another record's chunking for seconds.
