@@ -2976,6 +2976,10 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
 (
   work="$TMP_ROOT/model-url"; mkdir -p "$work/scripts"
   docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  # A recording curl that answers nothing, on PATH before the first remote setup: the installer probes the model
+  # server's /health even with --print-env-only, and no request may leave the test.
+  mkdir -p "$work/bin"; printf '#!/bin/sh\necho "curl $*" >>"%s/curl.log"\nexit 7\n' "$work" >"$work/bin/curl"; chmod +x "$work/bin/curl"
+  PATH="$work/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
@@ -2986,6 +2990,7 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
   printf '%s\n' "$secret" >"$work/model.key"
   out="$(cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key \
     --yes --print-env-only 2>&1)" && pass "--ai-mode cpu --model-url exits 0" || fail "--ai-mode cpu --model-url exits 0"
+  check "its health probe goes to the curl stand-in, not the network" "$(cat "$work/curl.log" 2>/dev/null)" "http://10.1.2.3:18080/health"
   env_text="$(cat "$work/.env")"
   check "--model-url points the app at the remote server" "$env_text" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
   check "--model-key-file's key is what the app sends" "$env_text" "LOCAL_LLM_API_KEY=${secret}"
@@ -3014,7 +3019,6 @@ exec "%s" "$@"
   # A re-run without --ai-mode applies the saved URL again: a hand edit to a public address is refused before any
   # request goes to it.
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://8.8.8.8:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
-  mkdir -p "$work/bin"; printf '#!/bin/sh\necho "curl $*" >>"%s/curl.log"\nexit 7\n' "$work" >"$work/bin/curl"; chmod +x "$work/bin/curl"
   out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --yes --print-env-only 2>&1)" \
     && fail "a saved public model URL is refused on a re-run" \
     || check "a saved public model URL is refused on a re-run" "$out" "refusing the saved PIPESHUB_LOCAL_LLM_URL http://8.8.8.8:8080/v1"
@@ -3098,6 +3102,10 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
 (
   work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
   docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
+  # A recording curl that answers nothing, on PATH before the first remote setup: the installer probes the model
+  # server's /health even with --print-env-only, and no request may leave the test.
+  mkdir -p "$work/bin"; printf '#!/bin/sh\necho "curl $*" >>"%s/curl.log"\nexit 7\n' "$work" >"$work/bin/curl"; chmod +x "$work/bin/curl"
+  PATH="$work/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
@@ -3106,6 +3114,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   printf '%s\n' "$secret" >"$work/model.key"
   (cd "$work" && bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 --model-key-file model.key \
     --yes --print-env-only </dev/null >/dev/null 2>&1) && pass "a new remote-server install exits 0" || fail "a new remote-server install exits 0"
+  check "its health probe goes to the curl stand-in, not the network" "$(cat "$work/curl.log" 2>/dev/null)" "http://10.1.2.3:18080/health"
   before="$(grep -E "$ai_keys" "$work/.env" | sort)"
   check "the remote-server install has its URL" "$before" "PIPESHUB_LOCAL_LLM_URL=http://10.1.2.3:18080/v1"
   out="$(cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1)" \
@@ -3322,6 +3331,14 @@ STUB
   check "an unpinned model is refused, naming the pinned ones" "$out" \
     "use one of the pinned model files: gemma-4-E4B_q4_0-it.gguf, gemma-4-26B_q4_0-it.gguf"
 )
+
+# --reconfigure's backups of .env hold the same secrets: git ignores them as it does .env.
+if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git -C "$REPO_ROOT" check-ignore -q deployment/docker-compose/.env.bak.20260101000000 \
+    && pass "git ignores .env backups" || fail "git ignores .env backups"
+else
+  pass "git ignores .env backups (skipped: not a git checkout)"
+fi
 
 # The bundled server's entrypoint starts it only with a key file that loads a key. The pinned llama.cpp reads every
 # line that is not empty and does not start with # as a key, and with no key it checks none: a file of blank or

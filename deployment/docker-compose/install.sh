@@ -268,6 +268,7 @@ Options:
                        engines are on
       --ai-mode MODE   Hold the install to an AI mode: cpu, gpu_small or gpu_large (every model call stays on this
                        network; an admin cannot pick a cloud model), or cloud (the admin's choice, the default).
+                       It is a floor: it replaces Cloud, but an org that has already saved a Private mode keeps it.
                        cpu also starts a local chat model (llama.cpp, profile local-ai) and downloads its weights
                        (about 5.2 GB; set HF_TOKEN after accepting the Gemma terms on Hugging Face). Then add it in
                        Workspace -> AI Models as an OpenAI-compatible model at http://local-llm:8080/v1, declared
