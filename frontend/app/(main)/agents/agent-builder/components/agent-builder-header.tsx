@@ -75,6 +75,13 @@ export function AgentBuilderHeader(props: {
   /** Open service-account confirmation (create or convert). */
   onEnableServiceAccount?: () => void;
   serviceAccountPermissionDenied?: boolean;
+  /**
+   * The viewer may see which identity this service agent searches as, but not
+   * change it. Separate from `serviceAccountPermissionDenied` because an owner
+   * who is not an administrator may still convert an agent, and only an
+   * administrator may choose the account it then searches as.
+   */
+  serviceAccountIdentityPermissionDenied?: boolean;
   /** When editing, show meatball → delete (opens confirmation in parent). */
   canDeleteAgent?: boolean;
   deletePermissionDenied?: boolean;
@@ -123,6 +130,7 @@ export function AgentBuilderHeader(props: {
     loading = false,
     onEnableServiceAccount,
     serviceAccountPermissionDenied = false,
+    serviceAccountIdentityPermissionDenied = false,
     canDeleteAgent = false,
     deletePermissionDenied = false,
     onRequestDeleteAgent,
@@ -418,7 +426,9 @@ export function AgentBuilderHeader(props: {
             value={serviceAccountUserId}
             onChange={onServiceAccountUserIdChange}
             disabled={isFlowStructureLocked || loading || saving}
-            permissionDenied={serviceAccountPermissionDenied}
+            permissionDenied={
+              serviceAccountPermissionDenied || serviceAccountIdentityPermissionDenied
+            }
           />
         ) : null}
         {showConvertOption && !showConvertInMenu ? (

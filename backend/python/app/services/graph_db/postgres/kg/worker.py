@@ -19,6 +19,7 @@ from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg import (
     bootstrap,
     counts,
+    depth,
     flush,
     gone,
     legacy,
@@ -60,6 +61,8 @@ class KgWorker:
         self._due: dict[tuple[str, str], float] = {}        # when a connector may next be taken to enforce (bootstrap)
         self._turns: dict[tuple[str, str], asyncio.Task] = {}     # the connectors' bootstrap turns in flight, which may outlast a pass (bootstrap)
         self._boot_task: asyncio.Task | None = None
+        self._depth_task: asyncio.Task | None = None
+        self._depth_state = depth.DueState()
         self.passes = 0                                    # loop iterations done (tests wait on it)
 
     def _on_demote(self, payload: str) -> None:
@@ -180,6 +183,27 @@ class KgWorker:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), net.verify_rest(time.monotonic() - t0))
 
+    async def _depth_loop(self) -> None:
+        """The connectors' stored depths (``depth.run_due``), in a task of their own: a walk of a large connector takes minutes and must not hold up the drain."""
+        while not self._stop.is_set():
+            made = 0
+            try:
+                orgs = await self._orgs()
+            except Exception:
+                LOOP_FAILED.inc("depth")
+                logger.exception("kg depth iteration failed; continuing")
+                orgs = []
+            for org in orgs:
+                if self._stop.is_set():
+                    break
+                try:                                       # as in run_once: one org's failure holds up no other org
+                    made += await depth.run_due(self._db, org, self._depth_state, self._stop)
+                except Exception:
+                    LOOP_FAILED.inc("depth")
+                    logger.exception("kg depth recompute failed for an org; retrying")
+            if not made:
+                await self._pause(self._poll)
+
     async def _bootstrap_loop(self) -> None:
         """The connectors' turns (``bootstrap.bring_to_enforce``), in a task of their own: a drain of the pass that waits for the lock of a connector whose verify is in flight
         must not hold up the turns of the others."""
@@ -217,16 +241,18 @@ class KgWorker:
         self._verify_task = spawn_detached(self._verify_loop(), name="kg-verify")       # apart from the drain: a slow verify never holds a projection
         self._boot_task = spawn_detached(self._bootstrap_loop(), name="kg-bootstrap")
         self._boot_task.add_done_callback(self._died)
+        self._depth_task = spawn_detached(self._depth_loop(), name="kg-depth")
+        self._depth_task.add_done_callback(self._died)
 
     async def stop(self) -> None:
         self._stop.set()
         self._wake.set()
         for ln in self._listeners:
             await ln.stop()
-        for t in (*self._demotes, self._verify_task, self._boot_task):      # the bootstrap loop only waits on its turns: they end (or are cut) below
+        for t in (*self._demotes, self._verify_task, self._boot_task, self._depth_task):      # the bootstrap loop only waits on its turns: they end (or are cut) below
             if t is not None:
                 t.cancel()
-        await asyncio.gather(*(t for t in (*self._demotes, self._verify_task, self._boot_task) if t is not None), return_exceptions=True)
+        await asyncio.gather(*(t for t in (*self._demotes, self._verify_task, self._boot_task, self._depth_task) if t is not None), return_exceptions=True)
         await net.shutdown()
         inflight = [t for t in (self._task, *self._turns.values()) if t is not None]     # the pass, and the turns it carried over from earlier passes
         if inflight:

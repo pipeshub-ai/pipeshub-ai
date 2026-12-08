@@ -78,3 +78,49 @@ def test_check_without_dns_allows_private_hosts_only_with_allow_private() -> Non
 def test_check_without_dns_does_not_resolve_hostnames() -> None:
     # Hostnames are vetted at connect time by the resolver; this check must not block on DNS.
     check_http_url_without_resolving("https://does-not-exist.invalid/a.png", allow_private=True)
+
+
+# A zone (`%eth0`) only means something on a link-local address, and the zoned form compares unequal to the plain
+# one, so a zoned metadata address slipped past the metadata list wherever private addresses are allowed.
+ZONED = ["fd00:ec2::254%eth0", "fd00:ec2::254%25eth0", "fe80::1%eth0", "fd12:3456::1%eth0", "::1%lo", "2001:db8::1%1"]
+
+
+@pytest.mark.parametrize("address", ZONED)
+def test_a_zoned_ipv6_address_is_never_allowed(address: str) -> None:
+    from app.utils.url_fetcher import is_never_allowed_address
+
+    ip = ipaddress.ip_address(address)
+    assert is_never_allowed_address(ip)
+    assert _ip_is_blocked(ip)
+    assert _ip_is_blocked(ip, allow_private=True)
+
+
+@pytest.mark.parametrize("address", ["fd00:ec2::254%25eth0", "fd12:3456::1%25eth0", "fe80::1%25eth0"])
+def test_a_zoned_url_is_refused_at_save_time(address: str) -> None:
+    with pytest.raises(FetchError):
+        check_http_url_without_resolving(f"http://[{address}]:8000/v1", allow_private=True)
+
+
+@pytest.mark.parametrize("address", ["fd00:ec2::254%eth0", "fd12:3456::1%eth0"])
+def test_model_egress_refuses_a_zoned_answer_even_when_private_addresses_are_allowed(address: str) -> None:
+    from app.utils.model_egress import address_refusal
+    from app.utils.url_fetcher import HostCheckError, check_addresses
+
+    assert address_refusal([ipaddress.ip_address(address)], allow_private=True) is not None
+    with pytest.raises(HostCheckError):
+        check_addresses("models.internal", [ipaddress.ip_address(address)])
+
+
+@pytest.mark.parametrize("address", ["fd00:ec2::254%eth0", "fd12:3456::1%eth0"])
+def test_the_web_connector_guard_refuses_a_zoned_answer(address: str) -> None:
+    from app.connectors.sources.web.address_guard import UnsafeAddressError, _check
+
+    with pytest.raises(UnsafeAddressError):
+        _check("wiki.internal", address, allow_private=True)
+
+
+@pytest.mark.parametrize("address", ["fd00:ec2::254%eth0", "fd12:3456::1%eth0"])
+def test_the_mcp_address_rule_refuses_a_zoned_answer(address: str) -> None:
+    from app.harness.mcp_hub.ssrf import AddressRule
+
+    assert AddressRule(pinned=False).refuses(ipaddress.ip_address(address))

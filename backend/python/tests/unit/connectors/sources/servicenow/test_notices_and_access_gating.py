@@ -707,6 +707,29 @@ async def test_no_change_reads_and_writes_no_access(servicenow_connector) -> Non
     assert {k: graph.readers(k) for k in graph.store.records} == readers
 
 
+# The tables only grants depend on: an unlicensed connector writes none of them, so it does not read them.
+GRANT_TABLES = ("user_criteria", "kb_uc_can_read_mtom", "kb_uc_cannot_read_mtom", "kb_uc_can_contribute_mtom",
+                "kb_uc_cannot_contribute_mtom", "sys_user_grmember", "sys_user_has_role")
+
+
+@pytest.mark.asyncio
+async def test_an_unlicensed_connector_reads_no_grant_table_to_decide_the_reread(servicenow_connector) -> None:
+    """Without a licence key no grant is written, so the access check reads none of the tables only grants depend on,
+    and a change in one of them does not make the next run re-read the articles with criteria."""
+    sc = servicenow_connector
+    sc.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+    inst, _ = _criteria_model(sc)
+    await _sync(sc, inst)
+    _later(sc)
+    inst.members.append(("plain", "g-hr"))
+
+    await _sync(sc, inst)
+
+    assert _reread(inst.fake) == []
+    for table in GRANT_TABLES:
+        assert inst.fake.calls_to(table) == [], table
+
+
 @pytest.mark.asyncio
 async def test_an_access_change_reads_the_kb_criteria_once(servicenow_connector) -> None:
     sc = servicenow_connector

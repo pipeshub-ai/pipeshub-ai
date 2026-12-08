@@ -11,13 +11,15 @@ tests cover the actual short-circuit.
 """
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from starlette.datastructures import QueryParams
+
 
 class TestStrictScopeMergedIntoFilters:
     @staticmethod
     def _mock_request() -> MagicMock:
         request = MagicMock()
         request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@corp.com"}
-        request.query_params = {"sendUserInfo": True}
+        request.query_params = QueryParams("sendUserInfo=true")
         request.app.container.logger.return_value = MagicMock()
         return request
 

@@ -6,6 +6,7 @@ import {
 } from '../../../../modules/control-plane/domain/errors';
 import type { PolicyLayer } from '../../../../modules/control-plane/domain/policy-alias';
 import {
+  assertStorableLayer,
   readPolicyLayer,
   scopeKindOf,
 } from '../../../../modules/control-plane/domain/policy-layer';
@@ -106,6 +107,7 @@ export class MongoPolicyStore
     if (layer !== null && readPolicyLayer(layer) === null) {
       throw new InvalidObject(`the policy layer for ${scope} does not parse`);
     }
+    assertStorableLayer(scope, layer);
     const session = sessionOf(tx);
     const _id = idOf(tx.orgId, scope);
     const revisionNow = async (): Promise<number> =>

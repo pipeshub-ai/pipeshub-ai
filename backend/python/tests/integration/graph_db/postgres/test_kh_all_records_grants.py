@@ -20,6 +20,7 @@ from tests.permissions import gen
 from tests.permissions import kh_layer as khl
 from tests.permissions.kh_worlds import KH_WORLDS
 from tests.permissions.scenario import load_all
+from tests.support import plan_gate
 
 from . import test_kh_kg_grants as kgg
 from .pg_support import new_org
@@ -250,20 +251,30 @@ async def test_a_connector_distrusted_while_another_ones_trust_is_read_takes_all
     assert {"L1", "A1"} <= seen(got) and got == await as_before(p, all_records(p, org, "u1")), got
 
 
+@pytest.mark.pg_table_lock           # analyses the shared tables
 async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(pg_db, monkeypatch) -> None:
     """The viewer holds 500, then 5,000 grants in another connector. The grant statements All Records runs (the read by id of every grant, kg's read of the grants, the check's
     reads per node): read by id, every grant costs its edge and its graph node (about 3 blocks a grant, once); read as kg keys, a range of members per principal, many to a block
-    (about a fifth of a block a grant, once per connector page: two here)."""
+    (about a fifth of a block a grant, once per connector page: two here).
+
+    The reads are judged on tables the test has analysed: a table the planner has not seen the rows of is estimated as empty, and kg's read of the grants then takes
+    ``scope_members_by_node`` (the whole organisation, under the grants' filter) where it takes ``scope_members_viewer`` (the viewer's range) once it knows them. Whether
+    autovacuum had analysed ``kg.scope_members`` by then followed the tests that ran before this one: 120 blocks a read at 5,000 grants analysed, 847 not.
+    Analysing changes what the planner knows, not what is read: the statements are still the ones the service runs for the viewer (``u1``, scoped by principal and
+    connector), the bound is unchanged, and the reads are still measured as the viewer's."""
     real = uow.Tx.fetch
     blocks: list[int] = []
+    reads: list[tuple[str, int, str]] = []      # (statement, blocks, the indexes it read): what a failure of the bound below is read from
 
     async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
         if any(n in sql for n in GRANT_READS):
             plan = json.loads(await self._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args))
             blocks.append(plan[0]["Plan"]["Shared Hit Blocks"] + plan[0]["Plan"]["Shared Read Blocks"])
+            reads.append((next(n for n in GRANT_READS if n in sql).split(":")[1].split(" ")[0], blocks[-1], ",".join(str(n.get("Index Name")) for n in plan_gate.nodes(plan) if n.get("Index Name"))))
         return await real(self, sql, *args)
     p = prov(pg_db)
     by_size: dict[int, int] = {}
+    detail: dict[int, list[tuple[str, int, str]]] = {}
     for n in (500, 5000):
         org = new_org()
         await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "L1")])
@@ -271,14 +282,21 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
             await p.batch_upsert_nodes([{**kgg._rec(f"B{i:05d}", "app2"), "orgId": org} for i in range(n)], "records")
             await p.batch_create_edges([kgg._perm("u1", "users", f"B{i:05d}") for i in range(n)], "permission")
         await drain_org(pg_db, org)
+        await _admin("VACUUM (ANALYZE) graph.nodes, graph.edges, kg.records, kg.node_keys, kg.scope_classes, kg.links, kg.scope_members, kg.principal_closure")
         monkeypatch.setattr(uow.Tx, "fetch", fetch)
         blocks.clear()
+        reads.clear()
         with ctx(org):
             resp = await service(p).get_nodes("u1", org, flattened=True, include=["counts"], limit=50, sort_by="name", sort_order="asc")
         monkeypatch.setattr(uow.Tx, "fetch", real)
         assert resp.success and resp.pagination.totalItems == n + 1 and len(resp.items) == 50, resp
         by_size[n] = sum(blocks)
-    assert by_size[5000] - by_size[500] < 4500 // 2, by_size      # under a block for two more grants (read by id: about 6)
+        detail[n] = list(reads)
+    # at 5,000 grants the claim holds because the viewer's grants are read as their own range (scope_members_viewer); a plan that reads the organisation's members
+    # under a filter (scope_members_by_node) or the viewer's by the primary key is the read this test must not pass, and the bound alone lets the second through
+    viewer = [indexes.split(",") for statement, _, indexes in detail[5000] if statement == "kg.viewer_grants"]
+    assert viewer and all("scope_members_viewer" in i and "scope_members_by_node" not in i for i in viewer), detail[5000]
+    assert by_size[5000] - by_size[500] < 4500 // 2, (by_size, detail)      # under a block for two more grants (read by id: about 6)
 
 
 # ---- the permission corpus and the generated worlds ------------------------------------------------------------------------------------------------------------------------------

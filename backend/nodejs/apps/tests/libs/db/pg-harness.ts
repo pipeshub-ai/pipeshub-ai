@@ -200,6 +200,21 @@ const BACKEND = join(__dirname, '../../../../..')
 const py = (module: string, env: Record<string, string>, ...args: string[]) =>
   execFileSync(MIGRATE_PY, ['-m', module, ...args], { cwd: BACKEND, stdio: 'pipe', env: { ...process.env, PYTHONPATH: BACKEND, ...env } })
 
+/**
+ * The tables added by the build's extra migration modules (EXTRA_MIGRATION_LOCATIONS, backend/db/extra/<module>/allowlist.yaml; none in a core
+ * build). db.migrate's surface check holds the migrated catalog to those files, so a test of this tree's tables can set them aside.
+ */
+export function extraModuleTables(): Set<string> {
+  const script = [
+    'from db import surface',
+    "for x in surface.expected_lines([f for f in surface.expected_files() if f.suffix == '.yaml']):",
+    '    w = x.split()',
+    "    if w[0] == 'rel' and w[2] in ('kind=r', 'kind=p'): print(w[1])",
+  ].join('\n')
+  const out = execFileSync(MIGRATE_PY, ['-c', script], { cwd: BACKEND, stdio: 'pipe', env: { ...process.env, PYTHONPATH: BACKEND } })
+  return new Set(out.toString().split('\n').filter(Boolean))
+}
+
 /** Bootstrap the roles, migrate to heads (surface check on) and add the fixture schema. */
 export async function createKernelDb(cluster: Cluster, name: string): Promise<void> {
   await cluster.admin((c) => c.query(`CREATE DATABASE ${name}`))

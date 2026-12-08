@@ -241,7 +241,7 @@ def test_the_first_run_script_creates_every_sign_in_persona_and_asks_the_restric
 # What each fixture system is called in the connector's name: the agent picks sources by name.
 SYSTEM_NAMES = {
     "GITHUB": "GitHub", "JIRA": "Jira", "SLACK": "Slack", "DRIVE": "Google Drive", "SERVICENOW": "ServiceNow",
-    "ZENDESK": "Zendesk", "CONFLUENCE": "Confluence", "GMAIL": "Gmail", "SALESFORCE": "Salesforce",
+    "ZENDESK": "Zendesk", "CONFLUENCE": "Confluence", "GMAIL": "Gmail", "SALESFORCE": "Salesforce", "LINEAR": "Linear",
 }
 # Knowledge-base uploads are files in PipesHub itself, not a source to pick.
 UNNAMED_SYSTEMS = {"KB"}

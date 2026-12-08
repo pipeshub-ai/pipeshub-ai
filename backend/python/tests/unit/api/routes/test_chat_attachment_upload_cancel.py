@@ -32,6 +32,17 @@ if TYPE_CHECKING:
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
+def _route_dependency(app: Any, path: str, param: str) -> Any:  # noqa: ANN401
+    """The callable the mounted route at *path* resolves *param* with: the app may mount the route with a dependency
+    other than the one the route module defines, and an override keyed by the module's function would not apply."""
+    for route in app.routes:
+        if getattr(route, "path", None) == path:
+            for dep in route.dependant.dependencies:
+                if dep.name == param:
+                    return dep.call
+    raise LookupError(f"{path} has no dependency {param!r}")
+
+
 def _request(content: bytes, disconnect_after: float) -> MagicMock:
     req = MagicMock()
     req.json = AsyncMock(return_value={"attachments": [{
@@ -266,7 +277,8 @@ def test_a_real_client_that_closes_its_socket_mid_read_stops_the_parse_worker(
     monkeypatch.setattr(query_main, "authMiddleware", authenticated)
     monkeypatch.setitem(app.dependency_overrides, query_main.get_initialized_container, lambda: MagicMock())
     monkeypatch.setitem(app.dependency_overrides, chatbot.get_graph_provider, lambda: graph)
-    monkeypatch.setitem(app.dependency_overrides, chatbot.get_config_service, lambda: AsyncMock())
+    config_dependency = _route_dependency(app, "/api/v1/chat/attachments/upload", "config_service")
+    monkeypatch.setitem(app.dependency_overrides, config_dependency, lambda: AsyncMock())
 
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))

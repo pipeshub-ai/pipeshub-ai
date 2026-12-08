@@ -11,7 +11,7 @@ import uuid
 import re
 from collections import defaultdict
 from collections.abc import AsyncGenerator
-from datetime import datetime
+from datetime import datetime, timezone
 from logging import Logger
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
@@ -67,6 +67,7 @@ from app.connectors.sources.atlassian.core.apps import ConfluenceDataCenterApp
 from app.connectors.sources.atlassian.core.confluence_access import (
     _is_folder,
     listing_modified_after,
+    v1_next_start,
 )
 from app.connectors.sources.atlassian.core.confluence_html import prepare_streaming_html
 from app.connectors.sources.atlassian.core.people import confluence_people
@@ -138,6 +139,10 @@ CONTENT_V1_COMMENT_EXPAND = (
     "body.storage,body.export_view,version,history.lastUpdated,extensions.inlineProperties"
 )
 CONTENT_V1_ATTACHMENT_EXPAND = "version,history,metadata,extensions"
+
+# GET /rest/api/admin/users/list/active is in the published REST docs from 9.3.0 (absent from 9.0.0-9.2.1 and the
+# 8.x docs) to 11.1.0, the newest published; a newer release is asked too, and a refusal links nobody.
+ACTIVE_USER_LIST_SINCE = (9, 3)
 
 @ConnectorBuilder("Confluence Data Center")\
     .in_group("Atlassian")\
@@ -366,6 +371,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
 
         # Cache for server version (fetched once during first space sync)
         self._server_version: Optional[tuple[int, ...]] = None
+        self._server_version_unreadable = False   # _server_version is the assumed fallback, not the server's
 
     async def init(self) -> bool:
         """Initialize the Confluence Data Center connector with credentials and client.
@@ -470,6 +476,24 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             listing=self._user_listing,
         )
 
+    def _audit_sync_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "permissions", "audit_log")
+
+    async def _open_audit_window(self) -> None:
+        """Start the audit log window when the sync starts, if none is open yet, as Confluence Cloud does.
+
+        Without it the first sync opened the window only when it ended, so a restriction changed while it ran (after
+        its page was read) was never read again.
+        """
+        try:
+            if not await self.audit_log_sync_point.read_sync_point(self._audit_sync_key()):
+                await self.audit_log_sync_point.update_sync_point(
+                    self._audit_sync_key(), {"last_sync_time_ms": int(datetime.now(timezone.utc).timestamp() * 1000)}
+                )
+        except Exception as e:
+            # The window then opens when the sync ends, as before.
+            self.logger.warning(f"Could not open the audit log window: {type(e).__name__}")
+
     async def run_sync(self) -> None:
         """
         Run full synchronization of Confluence Data Center data.
@@ -504,6 +528,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "confluencedatacenter", self.connector_id, self.logger
             )
+            await self._open_audit_window()
 
             # Step 1: Sync users
             async with self.removing_listed_authenticator_link_on_failure():
@@ -624,7 +649,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         """
         Sync users from Confluence using offset-based pagination.
 
-        DC (USE_DATA_CENTER_APIS = True):  GET /rest/api/user/list
+        DC (USE_DATA_CENTER_APIS = True):  GET /rest/api/admin/users/list/active
         Cloud (USE_DATA_CENTER_APIS = False): GET /rest/api/search/user?cql=type=user
 
         Filters out users without email addresses.
@@ -632,11 +657,37 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         try:
             self.logger.info("Starting user synchronization...")
 
+            active_list = False
+            if USE_DATA_CENTER_APIS:
+                if self._server_version_unreadable:
+                    self._server_version = None   # a version a past run could not read is asked for again
+                    self._server_version_unreadable = False
+                server_version = await self._get_server_version()
+                if self._server_version_unreadable:
+                    self.logger.error(
+                        "The Confluence Data Center version could not be read, so it is unknown whether the server "
+                        "can tell active users from disabled ones; no user is linked this run"
+                    )
+                    return
+                # /rest/api/user/list returns "Disabled users" too, and its Person entries carry no documented status
+                # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-user/). Data Center allows
+                # duplicate emails, so a linked disabled account would read as its address changing hands and take
+                # the active account's grants. The active list "will exclude users that are: anonymous, deactivated,
+                # externally deleted, shadowed, unlicensed"
+                # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-admin-users/).
+                # shortcut: the list "relies on search index and might not be accurate when site reindex is in
+                # progress": a sync during a reindex can still link a just-disabled account, or withdraw an active
+                # one it misses, until the next sync after the reindex.
+                active_list = server_version[:2] >= ACTIVE_USER_LIST_SINCE
+
             # Pagination variables
             batch_size = 200 if USE_DATA_CENTER_APIS else 100
             start = 0
             total_synced = 0
             total_skipped = 0
+            listed: set[str] = set()      # source ids of the active users listed, for the withdrawal below
+            keyless = False               # a known user listed without an id: who is listed is not fully known
+            read_complete = True
             # Whether /user/list names deactivated users is not documented, so the listing proves the
             # authenticator present but never absent. A user without an email is an unidentified row.
             listing = self._user_listing = SourceUserListing(includes_inactive=False)
@@ -648,7 +699,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             for link in await self.data_entities_processor.get_app_user_links(self.connector_id):
                 if link.email and link.source_user_id and link.id:
                     stored[link.email.lower()].append(link)
-            listed: dict[str, list[AppUser]] = defaultdict(list)  # in listing order
+            by_address: dict[str, list[AppUser]] = defaultdict(list)  # the accounts listed, in listing order
             held_back: list[AppUser] = []  # listed users whose address's one link names another account
 
             def moved(u: AppUser) -> bool:
@@ -684,12 +735,14 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             while True:
                 datasource = await self._get_fresh_datasource()
 
-                if USE_DATA_CENTER_APIS:
-                    # DC: Use reliable /user/list endpoint (avoids truncation bug in /search/user)
-                    response = await datasource.get_user_list_v1(
-                        start=start,
-                        limit=batch_size
-                    )
+                if active_list:
+                    response = await datasource.get_active_users_v1(start=start, limit=batch_size)
+                elif USE_DATA_CENTER_APIS:
+                    # shortcut: before 9.3 the docs give no per-user status (https://docs.atlassian.com/ConfluenceServer/
+                    # rest/8.5.0/, https://developer.atlassian.com/server/confluence/rest/v900/ to v921): /user/list
+                    # lists "Disabled users" and the user status has no documented values. Its users are linked, so a
+                    # disabled account keeps the grants of a PipesHub user with its address; exact from 9.3.
+                    response = await datasource.get_user_list_v1(start=start, limit=batch_size)
                 else:
                     # Cloud: Use CQL search
                     response = await datasource.search_users(
@@ -701,13 +754,15 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     self.logger.error(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
+                    read_complete = False
                     listing.cut("a user page could not be read")
                     break
 
                 response_data = response.json()
                 users_data = response_data.get("results") if isinstance(response_data, dict) else None
                 if not isinstance(users_data, list):
-                    self.logger.error("User list response has no 'results' list; keeping the listing incomplete")
+                    self.logger.error("Failed to fetch users: the user listing is not a page of results")
+                    read_complete = False
                     listing.cut("a user page had no results list")
                     break
 
@@ -716,6 +771,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 has_next = bool((response_data.get("_links") or {}).get("next"))
                 if not users_data:
                     if has_next:
+                        read_complete = False
                         listing.cut("an empty user page pointed further")
                     else:
                         listing.finish()
@@ -724,9 +780,19 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 # Transform users (skip users without email)
                 app_users = []
                 for user_result in users_data:
-                    # DC /user/list returns flat user objects; Cloud /search/user wraps in 'user' key
+                    # DC returns flat user objects; Cloud /search/user wraps in 'user' key
                     if USE_DATA_CENTER_APIS:
                         user_data = user_result
+                        if active_list:
+                            # "`type`: The type of user (e.g., `known`, `anonymous`)" (same page as above); any other
+                            # or missing value is not a user we can vouch for, so it is not linked.
+                            if user_data.get("type") != "known":
+                                total_skipped += 1
+                                continue
+                            if source_id := user_data.get("userKey") or user_data.get("key"):
+                                listed.add(source_id)
+                            else:
+                                keyless = True
                     else:
                         # Flatten: merge nested 'user' dict with top-level fields
                         user_data = {**user_result.get("user", {}), **{k: v for k, v in user_result.items() if k != "user"}}
@@ -744,17 +810,16 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                         app_users.append(app_user)
 
                 for u in app_users:
-                    listed[u.email.lower()].append(u)
+                    by_address[u.email.lower()].append(u)
                 held_back += [u for u in app_users if moved(u)]
                 total_synced += await save([u for u in app_users if not moved(u)])
 
-                # Move to next page
-                start += len(users_data)
-
-                # Check if we've reached the end
-                if len(users_data) < batch_size and not has_next:
+                # The active list documents no maximum page size, so a page shorter than asked for may not be the last.
+                next_start = v1_next_start(response_data, start, len(users_data), batch_size, use_link_offset=False)
+                if next_start is None:
                     listing.finish()
                     break
+                start = next_start
 
             # A user key "will never change for a given user"
             # (https://developer.atlassian.com/server/confluence/renamable-users-in-confluence-5-2/), so an address whose
@@ -768,15 +833,28 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # shortcut: an address held by two accounts on either side is left as it was, since the email upsert
             # cannot place two accounts on one address; revisit with links keyed by account.
             moved_to = {u.email.lower() for u in held_back}
-            for old in [stored[email][0] for email in sorted(moved_to) if len(listed[email]) == 1]:
+            for old in [stored[email][0] for email in sorted(moved_to) if len(by_address[email]) == 1]:
                 await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
             total_synced += await save(held_back)
             # Saved late, a held-back user must not take an address two listed accounts share from the one a save
             # in listing order would have left linked (the last listed).
-            await save([listed[email][-1] for email in sorted(moved_to)
-                        if listed[email][-1] is not [u for u in held_back if u.email.lower() == email][-1]])
+            await save([by_address[email][-1] for email in sorted(moved_to)
+                        if by_address[email][-1] is not [u for u in held_back if u.email.lower() == email][-1]])
 
-            self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email): {total_skipped}")
+            # A linked account the complete active list no longer shows was disabled, unlicensed or deleted since: it
+            # loses the connector, as it is not linked either. A cut or empty list withdraws nobody. Enabled again, it
+            # is linked on the next read. ``creator_`` ids are the stand-in the connector's creator is linked with.
+            # The 9.3-10.0 docs list no fields for an entry: one without a key could be a linked user, so then
+            # nobody is withdrawn rather than everyone the list seems to leave out.
+            if active_list and read_complete and listed and not keyless:
+                gone = [
+                    u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
+                    if u.source_user_id not in listed and not u.source_user_id.startswith("creator_")
+                ]
+                if gone:
+                    await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+
+            self.logger.info(f"✅ User sync complete. Synced: {total_synced}, Skipped (no email or not a known user): {total_skipped}")
 
         except Exception as e:
             self.logger.error(f"❌ User sync failed: {e}", exc_info=True)
@@ -2563,6 +2641,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 "Failed to probe Confluence server version, assuming modern (>= 9.1)"
             )
             self._server_version = (9, 1, 0)
+            self._server_version_unreadable = True
             return self._server_version
 
         except Exception as e:
@@ -2570,6 +2649,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 f"Error probing Confluence server version: {e}, assuming modern (>= 9.1)"
             )
             self._server_version = (9, 1, 0)
+            self._server_version_unreadable = True
             return self._server_version
 
     def _extract_cursor_from_next_link(self, next_url: str) -> Optional[str]:
