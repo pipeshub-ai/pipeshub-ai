@@ -531,6 +531,45 @@ describe('session-end records rewritten at start-up', () => {
       });
     }
 
+    it('the clearing starts when the store is not ready in time, and runs once it is', async () => {
+      useStoreListing();
+      store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+      let up = false;
+      setSessionEndStoreReady(() => up);
+      setSessionEndedLister(async (dir) => {
+        if (!up) throw new Error('store down');
+        return [...store.keys()].filter((k) => k.startsWith(dir));
+      });
+      const error = sinon.stub(Logger.prototype, 'error');
+      sinon.stub(Logger.prototype, 'warn');
+      const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
+      await startSessionEndReplay({ windowMs: WINDOW, deps, pollMs: 1, storeWaitMs: 20, delaysMs: [5] });
+      expect(error.getCalls().some((c) => c.args[0] === 'session_end_replay.gave_up'), 'the rewrite gave up').to.equal(true);
+      expect(store.has(sessionEndedKey(B, U1))).to.equal(true);
+      up = true;
+      await erasedSweepSettled();
+      expect(store.has(sessionEndedKey(B, U1))).to.equal(false);
+    });
+
+    for (const windowMs of [WINDOW, 0]) {
+      it(`the clearing runs when the start-up's announcement keeps failing (rewrite ${windowMs === 0 ? 'off' : 'on'})`, async () => {
+        useStoreListing();
+        store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));
+        setSessionEndedWriter(async (key, value) => {
+          if (key === REPLAY_STATE_KEY) throw new Error('store down');
+          store.set(key, value);
+        });
+        const error = sinon.stub(Logger.prototype, 'error');
+        const deps = { ...fakes({ orgs: [] }), erased: async (orgId: string) => orgId === B };
+        await startSessionEndReplay({ windowMs, deps, delaysMs: [1] });
+        await erasedSweepSettled();
+        expect(store.has(REPLAY_STATE_KEY), 'nothing was announced').to.equal(false);
+        if (windowMs !== 0)
+          expect(error.getCalls().some((c) => c.args[0] === 'session_end_replay.gave_up')).to.equal(true);
+        expect(store.has(sessionEndedKey(B, U1))).to.equal(false);
+      });
+    }
+
     it('with the rewrite switched off, a clearing that fails is still tried again', async () => {
       useStoreListing();
       store.set(sessionEndedKey(B, U1), JSON.stringify({ at: T - HOUR, type: 'LOGOUT' }));

@@ -547,6 +547,10 @@ export function startSessionEndReplay(
         }
       }
       const delays = options.delaysMs ?? RETRY_DELAYS_MS;
+      // Started first and on its own: neither the wait for the store nor the rewrite's own limits hold it up (stores given
+      // without an erase check: nothing is asked, as in the pass).
+      const erased = options.deps ? options.deps.erased : erasedByNow;
+      if (erased !== undefined) startErasedSweep(erased, delays);
       if (windowMs !== 0) {
         // started detached: its ticks never carry the org of whatever started the process
         heartbeat = detachedInterval(() => {
@@ -572,10 +576,6 @@ export function startSessionEndReplay(
             return;
           }
           await writeAnnouncement(windowMs);
-          // stores given without an erase check: nothing is asked, as in the pass
-          const erased = options.deps ? options.deps.erased : erasedByNow;
-          if (erased !== undefined)
-            startErasedSweep(erased, options.delaysMs ?? RETRY_DELAYS_MS);
           if (windowMs === 0) return;
           if (passStart === undefined) {
             await ensureSessionClock();
