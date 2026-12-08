@@ -184,6 +184,13 @@ def test_importing_litellm_alone_offline_still_dials_out(tmp_path: Path) -> None
     assert "raw.githubusercontent.com" in out, out
 
 
+def test_an_inherited_proxy_does_not_hide_the_host_the_counter_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example.invalid:8080")
+    out = outbound_attempts_on_fresh_import(tmp_path, ["import litellm"], HF_HUB_OFFLINE="1")
+    assert "raw.githubusercontent.com" in out and "proxy.example.invalid" not in out, out
+
+
 def test_connected_import_of_app_then_litellm_fetches_current_prices(tmp_path: Path) -> None:
     # A connected install is unchanged: `import app` does not switch the price map off.
     out = outbound_attempts_on_fresh_import(tmp_path, ["import app", "import litellm"])

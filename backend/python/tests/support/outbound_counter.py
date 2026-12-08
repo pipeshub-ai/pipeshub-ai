@@ -46,10 +46,10 @@ _OUTBOUND_COUNTER_DRIVER = textwrap.dedent(
 
 def outbound_attempts_on_fresh_import(tmp_path: Path, statements: list[str], **env_overrides: str) -> str:
     backend_python = Path(__file__).resolve().parents[2]
-    env = {
-        k: v for k, v in os.environ.items()
-        if k not in {"LITELLM_LOCAL_MODEL_COST_MAP", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"}
-    }
+    # A proxy from the caller's shell would make HTTP clients dial the proxy instead of the real host; a test that wants one passes it.
+    dropped = {"LITELLM_LOCAL_MODEL_COST_MAP", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"}
+    dropped |= {f"{scheme}_proxy" for scheme in ("http", "https", "all", "no")} | {f"{scheme}_PROXY" for scheme in ("HTTP", "HTTPS", "ALL", "NO")}
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
     env.update(
         HOME=str(tmp_path), TMPDIR=str(tmp_path),
         PYTHONPATH=os.pathsep.join(filter(None, [str(backend_python), os.environ.get("PYTHONPATH", "")])),
