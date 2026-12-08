@@ -99,6 +99,12 @@ def true_box(extra_top: float = 0.0, extra_bottom: float = 0.0) -> tuple[float, 
     return (60, 300 - extra_top, 420, 300 + 20 * len(ROWS) + extra_bottom)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_warning_history(monkeypatch) -> None:
+    """Each test starts with no unknown mode warned yet, and the module's history is restored after it."""
+    monkeypatch.setattr(tr, "_warned", set())
+
+
 # --- the switch -----------------------------------------------------------------------------
 
 
@@ -108,12 +114,21 @@ def test_mode_defaults_to_legacy(value, monkeypatch, caplog) -> None:
         monkeypatch.delenv(tr.ENV_MODE, raising=False)
     else:
         monkeypatch.setenv(tr.ENV_MODE, value)
-    tr._warned.clear()
     with caplog.at_level(logging.WARNING):
         assert tr.table_extraction_mode() == "legacy"
         assert tr.table_extraction_mode() == "legacy"
     warned = [r for r in caplog.records if tr.ENV_MODE in r.getMessage()]
     assert len(warned) == (1 if value == "bogus" else 0)
+
+
+@pytest.mark.parametrize("run", [1, 2])
+def test_an_unknown_mode_warns_once_in_every_test(run, monkeypatch, caplog) -> None:
+    """The second run would miss its warning if the first one's value stayed in the module's history."""
+    monkeypatch.setenv(tr.ENV_MODE, "bogus")
+    with caplog.at_level(logging.WARNING):
+        tr.table_extraction_mode()
+        tr.table_extraction_mode()
+    assert len([r for r in caplog.records if tr.ENV_MODE in r.getMessage()]) == 1
 
 
 @pytest.mark.parametrize("value", ["shadow", "evidence", "Evidence"])
@@ -980,3 +995,91 @@ def test_a_table_evidence_failure_is_logged_without_its_text(monkeypatch, caplog
         assert "secret cell text" not in caplog.text
     finally:
         pdf.close()
+
+
+def _tiles(c: canvas.Canvas) -> None:
+    """Four touching background fills, 150 x 100 pt, no stroke, one word in each: no rule anywhere."""
+    for i, (x, y) in enumerate([(100, 500), (250, 500), (100, 400), (250, 400)]):
+        c.setFillGray(0.85)
+        c.rect(x, y, 150, 100, stroke=0, fill=1)
+        c.setFillGray(0)
+        c.setFont("Helvetica", 10)
+        c.drawString(x + 60, y + 45, f"Tile{i}")
+
+
+def test_touching_background_fills_are_no_ruled_table() -> None:
+    pdf, page = page_of(_tiles)
+    try:
+        (lattice,) = page.find_tables()  # the default finder reads the fills' outlines as a 2 x 2 lattice
+        assert len(lattice.rows) == 2
+        assert tr.drawn_lattices(page, *tr.page_rules(page)) == []
+        (d,) = tr.reconcile(page, page.extract_words(), [(100.0, top(600), 400.0, top(400))])
+        assert d.kind != "ruled" and not d.tables
+    finally:
+        pdf.close()
+
+
+def test_a_grid_of_strokes_or_of_thin_filled_bars_is_a_drawn_lattice() -> None:
+    def bars(c: canvas.Canvas) -> None:
+        c.setFillGray(0)
+        for y in (300, 320, 340, 360):
+            c.rect(60, top(y) - 0.5, 360, 1.0, stroke=0, fill=1)
+        for x in XS:
+            c.rect(x - 0.5, top(360), 1.0, 60, stroke=0, fill=1)
+        c.setFont("Helvetica", 8)
+        for r in range(3):
+            for k in range(3):
+                c.drawString(XS[k] + 4, top(300 + 20 * r + 11), f"r{r}c{k}")
+
+    for draw, n_rows in ((simple, len(ROWS)), (bars, 3)):
+        pdf, page = page_of(draw)
+        try:
+            (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
+            assert len(lattice.rows) == n_rows and len(lattice.rows[0].cells) == len(XS) - 1
+            assert lattice.bbox == pytest.approx(page.find_tables()[0].bbox, abs=1.0)
+        finally:
+            pdf.close()
+
+
+def test_a_fill_beside_a_ruled_grid_does_not_join_its_lattice(monkeypatch) -> None:
+    def fill_beside(c: canvas.Canvas) -> None:
+        grid_table(c, 60, 300, XS, ROWS)
+        c.setFillGray(0.85)
+        c.rect(420, top(340), 80, 40, stroke=0, fill=1)
+
+    pdf, page = page_of(fill_beside)
+    try:
+        assert page.find_tables()[0].bbox[2] == pytest.approx(500.0)  # the default finder joins the fill to the grid
+        (lattice,) = tr.drawn_lattices(page, *tr.page_rules(page))
+        assert lattice.bbox == pytest.approx((60.0, 300.0, 420.0, 300.0 + 20 * len(ROWS)), abs=1.0)
+        (t,) = tables(regions(page, [mbox(true_box())], "evidence", monkeypatch))
+        assert t.from_evidence and t.table_grid == ROWS
+    finally:
+        pdf.close()
+
+
+@pytest.mark.parametrize("scores", [(0.9, 0.8, 0.7), (0.7, 0.9, 0.8)])
+def test_near_duplicate_model_boxes_keep_one_box_for_the_evidence_path(scores, monkeypatch) -> None:
+    """heron has no NMS: one table reported three times, each copy at least 0.9 inside the other two."""
+    monkeypatch.setenv(tr.ENV_MODE, "evidence")
+    copies = [(100.0, 100.0, 400.0, 300.0), (101.0, 100.0, 400.0, 301.0), (100.0, 101.0, 401.0, 300.0)]
+    pdf, page = page_of(lambda c: c.drawString(60, top(60), "page"))
+    try:
+        seen: list[list] = []
+        with patch.object(tr, "reconcile", side_effect=lambda _p, _w, kept, _l: seen.append(kept) or []):
+            ola._apply_table_evidence(page, W, H, [], [], [(mbox(b)[0], s) for b, s in zip(copies, scores)])
+        (kept,) = seen
+        assert len(kept) == 1
+        best = copies[scores.index(max(scores))]
+        assert kept[0] == pytest.approx(best)
+    finally:
+        pdf.close()
+
+
+def test_a_group_box_is_dropped_and_its_tables_and_copies_stay() -> None:
+    group = (60.0, 100.0, 500.0, 400.0)
+    a, b = (60.0, 100.0, 500.0, 240.0), (60.0, 260.0, 500.0, 400.0)
+    copy = (61.0, 100.0, 500.0, 241.0)
+    assert ola._without_group_boxes([group, a, b], lambda x: x) == [a, b]
+    assert ola._without_group_boxes([group, (60.0, 100.0, 501.0, 401.0), a, b], lambda x: x) == [a, b]
+    assert ola._without_group_boxes([a, copy], lambda x: x) == [a, copy]  # deduplicated later, by score

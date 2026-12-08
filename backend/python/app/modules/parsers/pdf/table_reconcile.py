@@ -228,6 +228,27 @@ def row_rules(
     return out
 
 
+def drawn_lattices(page: Page, hrules: Sequence[Rule], vrules: Sequence[Rule]) -> list[Table]:
+    """The lattices the page's rules (``page_rules``) form.
+
+    The default finder reads ``page.edges``, which hold the outline of every rectangle: touching background fills
+    would give it a lattice the PDF never ruled, and a fill beside a ruled grid would join the grid."""
+    if len(hrules) < 2 or len(vrules) < 2:
+        return []
+
+    def edge(x0: float, top: float, x1: float, bottom: float, orientation: str) -> dict[str, Any]:
+        return {
+            "object_type": "rule_edge", "orientation": orientation, "x0": x0, "x1": x1, "top": top, "bottom": bottom,
+            "width": x1 - x0, "height": bottom - top,
+        }
+
+    return list(page.find_tables({
+        "vertical_strategy": "explicit", "horizontal_strategy": "explicit",
+        "explicit_vertical_lines": [edge(x, a, x, b, "v") for x, a, b in vrules],
+        "explicit_horizontal_lines": [edge(a, y, b, y, "h") for y, a, b in hrules],
+    }))
+
+
 def column_rule_at(x: float, y0: float, y1: float, vrules: Sequence[Rule]) -> bool:
     """A vertical rule at ``x`` covers the height from ``y0`` to ``y1``."""
     return any(abs(p - x) <= SNAP and a <= y0 + 1 and b >= y1 - 1 for p, a, b in vrules)
@@ -786,8 +807,8 @@ def reconcile(
     if not boxes:
         return []
     try:
-        lattices = list(page.find_tables())
         hrules, vrules = page_rules(page)
+        lattices = drawn_lattices(page, hrules, vrules)
     except Exception as e:  # no page evidence: no decision, the legacy regions stay
         # a parser error can quote the page's text
         log_failure(logger, "table_evidence.page_failed", e, level=logging.WARNING, include_error_text=False)
