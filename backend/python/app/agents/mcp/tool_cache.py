@@ -326,6 +326,10 @@ async def forget(config_service: "ConfigurationService", *, instance_id: str, ow
         logger.warning(f"MCP tool cache: couldn't forget the cached tools of {instance_id}: {e}")
 
 
+def _refused_path(instance: dict[str, Any], owner_id: str, auth: dict[str, Any]) -> str:
+    return get_mcp_refused_credential_path(instance["_id"], owner_key(instance, owner_id), credential_stamp(auth))
+
+
 async def set_refused(
     config_service: "ConfigurationService",
     *,
@@ -336,10 +340,10 @@ async def set_refused(
 ) -> None:
     """Remembers that the server refused this credential record, or drops that once it works. Kept beside
     the record, never in it, so a token saved at the same moment can't be overwritten."""
-    path = get_mcp_refused_credential_path(instance["_id"], owner_key(instance, owner_id))
+    path = _refused_path(instance, owner_id, auth)
     try:
         if refused:
-            await config_service.set_config(path, {"credentialStamp": credential_stamp(auth)}, keep_in_cache=False)
+            await config_service.set_config(path, {"refused": True}, keep_in_cache=False)
         elif await is_refused(config_service, instance=instance, owner_id=owner_id, auth=auth):
             await config_service.delete_config(path)
     except Exception as e:
@@ -350,11 +354,12 @@ async def set_refused(
 async def is_refused(
     config_service: "ConfigurationService", *, instance: dict[str, Any], owner_id: str, auth: dict[str, Any],
 ) -> bool:
-    """Whether the server refused this very record: a new token is a new `connectedAt`."""
-    path = get_mcp_refused_credential_path(instance["_id"], owner_key(instance, owner_id))
+    """Whether the server refused this very record."""
     try:
-        mark = await config_service.get_config(path, default=None, use_cache=False, keep_in_cache=False)
+        mark = await config_service.get_config(
+            _refused_path(instance, owner_id, auth), default=None, use_cache=False, keep_in_cache=False,
+        )
     except Exception as e:
         logger.warning(f"MCP tool cache: couldn't read a refused credential of {instance['_id']}: {type(e).__name__}")
         return False
-    return isinstance(mark, dict) and "credentialStamp" in mark and mark["credentialStamp"] == credential_stamp(auth)
+    return isinstance(mark, dict) and mark.get("refused") is True

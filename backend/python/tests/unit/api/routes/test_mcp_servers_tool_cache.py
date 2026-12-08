@@ -123,6 +123,13 @@ class TestARefusedApiTokenIsNotListedAsConnected:
         assert not await credential_was_refused(store, instance, "user-1", store.data[_CREDENTIALS])
         assert store.data[_CREDENTIALS]["credentials"] == {"apiToken": "new"}
 
+        new = store.data[_CREDENTIALS]
+        await note_credential_refused(store, instance, "user-1", new, refused=True)
+        await note_credential_refused(store, instance, "user-1", old, refused=True)
+        await note_credential_refused(store, instance, "user-1", old, refused=False)
+
+        assert await credential_was_refused(store, instance, "user-1", new)
+
 
 class TestTheListingsAnswerFromTheCache:
     async def test_a_live_listing_is_remembered_and_the_next_one_connects_to_nothing(self) -> None:
