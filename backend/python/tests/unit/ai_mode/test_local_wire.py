@@ -26,7 +26,7 @@ from app.ai_mode.local_wire import (
 from app.services.model_identity.call_context import ModelCallContext, bind_call_context
 from app.services.model_identity.principal import user_principal
 from app.services.model_identity.workload import Workload
-from tests.support.ai_mode_world import ModeConfig, clear_proxy_env, without_deployment_secret
+from tests.support.ai_mode_world import ModeConfig, without_deployment_secret
 from tests.support.fake_llama import FakeLlama
 from tests.support.log_capture import assert_not_logged
 
@@ -42,7 +42,6 @@ TOOLS = [{"type": "function", "function": {"name": "search", "parameters": {"typ
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
-    clear_proxy_env(monkeypatch)
     cache_params.reset_for_tests()
     # What the agent's prompt strategy does: it names its stable block, the only text conversations may share.
     cache_params.declare_shared_prefix(STATIC["content"])

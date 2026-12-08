@@ -418,21 +418,31 @@ def _mark_unguarded(model: Any) -> None:  # noqa: ANN401
         _unguarded[key] = lambda model=model: model
 
 
-_WRAPPED_ATTRS = ("_inner", "inner", "_wrapped", "wrapped")
+_WRAPPER_ATTRS: Final = ("inner", "_inner", "wrapped", "_wrapped")
+_MAX_WRAPPERS: Final = 8
+
+
+def _wrapped_by(model: Any) -> Any:  # noqa: ANN401
+    for name in _WRAPPER_ATTRS:
+        with contextlib.suppress(Exception):
+            # Read past ``__getattr__``: a wrapper that forwards attributes would otherwise answer for the model inside.
+            inner = object.__getattribute__(model, name)
+            if inner is not None:
+                return inner
+    return None
 
 
 def is_unguarded(model: Any) -> bool:  # noqa: ANN401
-    """Whether no hook can see ``model``'s requests, looking through wrappers that keep the model they wrap (the
-    embeddings rate adapter): wrapping a model must not let it through a Private mode."""
-    seen: set[int] = set()
-    while model is not None and id(model) not in seen:
-        seen.add(id(model))
-        ref = _unguarded.get(id(model))
-        if ref is not None and ref() is model:
+    """``model``, or a model it wraps, has no client a hook can see. The guards are installed beneath the wrappers that
+    come after them (the embedding rate limit, the edition's decorators), and callers hold the outermost one."""
+    current = model
+    for _ in range(_MAX_WRAPPERS + 1):
+        if current is None:
+            return False
+        ref = _unguarded.get(id(current))
+        if ref is not None and ref() is current:
             return True
-        # Read from the instance, never through a wrapper's __getattr__ pass-through.
-        fields = getattr(model, "__dict__", None) or {}
-        model = next((fields[name] for name in _WRAPPED_ATTRS if name in fields), None)
+        current = _wrapped_by(current)
     return False
 
 

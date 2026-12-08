@@ -26,7 +26,7 @@ from app.ai_mode.guard import (
 )
 from app.utils.llm import ModelNotAllowedError
 from app.utils.model_egress import VettedAsyncBackend, backend_wraps
-from tests.support.ai_mode_world import ModeConfig, clear_proxy_env, without_deployment_secret
+from tests.support.ai_mode_world import ModeConfig, without_deployment_secret
 
 CLOUD = {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}}
 LOCAL = {"provider": "openAICompatible", "locality": "local",
@@ -36,7 +36,6 @@ LOCAL = {"provider": "openAICompatible", "locality": "local",
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
-    clear_proxy_env(monkeypatch)
     cache_params.reset_for_tests()
 
 
@@ -433,16 +432,38 @@ async def test_models_for_one_server_built_at_the_same_time_keep_their_own_local
 
 async def test_an_unhashable_model_with_no_client_is_still_refused_in_a_private_mode() -> None:
     """Voyage's embeddings are a pydantic model (no ``__hash__``) holding no HTTP client a hook could see."""
+    from app.services.llm_gateway.embed_rate import unwrap_embeddings
     from app.utils.aimodels import get_embedding_model
 
     model = get_embedding_model("voyage", {"provider": "voyage", "configuration": {"model": "voyage-3", "apiKey": "k"}})
     # The remote client comes wrapped by its rate adapter; the model it wraps is the unhashable one.
     with pytest.raises(TypeError):
-        hash(getattr(model, "_inner", model))
+        hash(unwrap_embeddings(model))
     assert guard.is_unguarded(model)
     await refuse_unguarded(ModeConfig("cloud"), model)
     with pytest.raises(ModelNotAllowedError):
         await refuse_unguarded(ModeConfig("cpu"), model)
+
+
+async def test_a_wrapper_around_an_unguarded_model_is_refused_as_the_model_is() -> None:
+    """The guards see the model beneath the rate limit and the edition's decorators; the caller holds the outer one."""
+
+    class Forwarding:
+        def __init__(self, inner: object) -> None:
+            self.inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
+    class NoClient:
+        pass
+
+    unguarded = install_ai_mode_guards(NoClient(), "embedding", "voyage", {"configuration": {}})
+    outer = Forwarding(Forwarding(unguarded))
+    assert guard.is_unguarded(outer)
+    with pytest.raises(ModelNotAllowedError):
+        await refuse_unguarded(ModeConfig("cpu"), outer)
+    assert not guard.is_unguarded(Forwarding(NoClient()))
 
 
 def test_a_refused_botocore_request_is_never_counted_as_sent(monkeypatch: pytest.MonkeyPatch) -> None:

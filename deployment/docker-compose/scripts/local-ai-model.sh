@@ -50,7 +50,36 @@ servable() {
   fi
 }
 
+# One run per model at a time, from the check below through publishing the file: two runs on one .partial would
+# truncate each other's download, and a run could publish weights another is still writing. A lock left by a run that
+# died is taken over, so the next run still resumes the interrupted download.
+lock="${target}.lock"
+cleanup() {
+  if [[ -n "${header_file:-}" ]]; then rm -f "$header_file"; fi
+  if [[ "${locked:-}" == 1 ]]; then rm -rf "$lock"; fi
+}
+trap cleanup EXIT
+running() { ps -p "$1" >/dev/null 2>&1 || kill -0 "$1" 2>/dev/null; }
+
 mkdir -p "$dir"
+told=""
+unnamed=0
+until mkdir "$lock" 2>/dev/null; do
+  owner="$(cat "$lock/pid" 2>/dev/null || true)"
+  # A run that died between taking the lock and naming itself leaves it unnamed; one moment unnamed is a run starting.
+  if [[ -z "$owner" ]]; then unnamed=$((unnamed + 1)); else unnamed=0; fi
+  if (( unnamed > 5 )); then rm -rf "$lock"; unnamed=0; continue; fi
+  if [[ -n "$owner" ]] && ! running "$owner"; then
+    # Only while it still names the dead run: another waiter may have taken it over since.
+    [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && rm -rf "$lock"
+    continue
+  fi
+  [[ -n "$told" ]] || { echo "local-ai: another run is fetching ${MODEL_FILE}; waiting for it" >&2; told=1; }
+  sleep 2
+done
+locked=1
+echo $$ >"$lock/pid"
+
 if [[ -f "$target" ]]; then
   if [[ "$(sha256_of "$target")" == "$MODEL_SHA256" ]]; then
     servable
@@ -62,12 +91,7 @@ if [[ -f "$target" ]]; then
 fi
 
 command -v curl >/dev/null 2>&1 || { echo "local-ai: curl is needed to download the model" >&2; exit 1; }
-# A file of this run's own, renamed into place once verified: two runs on the same directory never write the same
-# file, and nothing half-written ever has the model's name. Removed on any exit; an interruption starts over.
-partial="$(mktemp "${target}.partial.XXXXXX")"
-header_file=""
-trap 'rm -f "$partial" ${header_file:+"$header_file"}' EXIT
-trap 'exit 130' INT TERM
+partial="${target}.partial"
 auth=()
 if [[ -n "${HF_TOKEN:-}" ]]; then
   # From a private file, so the token never appears in the process list.
@@ -77,17 +101,16 @@ if [[ -n "${HF_TOKEN:-}" ]]; then
   auth=(--header "@${header_file}")
 fi
 echo "local-ai: downloading ${MODEL_FILE} (about ${MODEL_SIZE}) from ${MODEL_REPO}"
-if ! curl -fL --retry 3 ${auth[@]+"${auth[@]}"} -o "$partial" "$MODEL_URL"; then
+if ! curl -fL --retry 3 --continue-at - ${auth[@]+"${auth[@]}"} -o "$partial" "$MODEL_URL"; then
   echo "local-ai: the download failed. If the answer was 401 or 403, accept the Gemma terms on" >&2
   echo "  https://huggingface.co/${MODEL_REPO} and set HF_TOKEN to a read token." >&2
   exit 1
 fi
 if [[ "$(sha256_of "$partial")" != "$MODEL_SHA256" ]]; then
+  rm -f "$partial"
   echo "local-ai: the downloaded file does not match the pinned checksum; it was removed" >&2
   exit 1
 fi
-# mktemp makes it 0600; the server reads it as another user.
-chmod 644 "$partial"
-mv -f "$partial" "$target"
+mv "$partial" "$target"
 servable
 echo "local-ai: ${MODEL_FILE} downloaded and verified"

@@ -11,7 +11,7 @@ import pytest
 from app.ai_mode import guard, runtime
 from app.services.llm_gateway.wire import find_http_clients
 from app.utils.aimodels import get_generator_model
-from tests.support.ai_mode_world import ModeConfig, clear_proxy_env
+from tests.support.ai_mode_world import ModeConfig
 
 ENTRIES = {
     "openAI": {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}},
@@ -20,11 +20,6 @@ ENTRIES = {
     "local-openAICompatible": {"provider": "openAICompatible", "locality": "local",
                                "configuration": {"model": "m", "apiKey": "k", "endpoint": "http://llm:8080/v1"}},
 }
-
-
-@pytest.fixture(autouse=True)
-def _no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_proxy_env(monkeypatch)
 
 
 def _answer(request: httpx.Request) -> httpx.Response:

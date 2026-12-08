@@ -3248,7 +3248,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     printf '#!/bin/sh\n'
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
-    printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log" ;;\nesac\n' "$work"
+    # Docker's record of this project's local-llm: llm.up while one exists; rm.fail makes its removal fail.
+    printf 'case " $* " in *" ps "*" local-llm "*) [ ! -f "%s/llm.up" ] || echo c0ffee; exit 0 ;;\nesac\n' "$work"
+    printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log"; [ ! -f "%s/rm.fail" ] || exit 1; rm -f "%s/llm.up" ;;\nesac\n' "$work" "$work" "$work"
     # The Private mode's models are already in the model volume: the prefetch check finds them and fetches nothing.
     printf 'case " $* " in *"app.ai_mode.prefetch --check"*) exit 0 ;;\nesac\n'
     printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
@@ -3262,7 +3264,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   base_env="IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=39978\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,local-ai\nLOCAL_LLM_MODELS_DIR=$work/models\n"
   # A bundled install, its Private modes since switched off by the admin, moved to a model server on another machine.
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=false\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=old-key\n" >"$work/.env"
-  printf 'remote-key\n' >"$work/model.key"
+  printf 'remote-key\n' >"$work/model.key"; : >"$work/llm.up"
   out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cpu --model-url http://10.1.2.3:18080/v1 \
     --model-key-file model.key --yes </dev/null 2>&1)"
   up="$(cat "$work/up.log" 2>/dev/null)"
@@ -3298,15 +3300,28 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --ai-mode cloud --yes --print-env-only </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "--print-env-only removes no server" || fail "--print-env-only removes no server"
-  # --reconfigure rewrites .env before the mode is applied: what leaves the bundled server is read from the profiles
-  # the install started with, before anything is written.
-  : >"$work/rm.log"
+  # The bundled server still runs after that --print-env-only run dropped local-ai from .env: the next launch asks
+  # Docker, not .env, and removes it.
+  : >"$work/llm.up"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  check "a launch after a --print-env-only switch removes the server still running" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile local-ai rm -f -s local-llm"
+  # A removal that failed is tried again on the next launch, though .env no longer names the bundled server.
+  : >"$work/llm.up"; : >"$work/rm.fail"; : >"$work/rm.log"
+  out="$(cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null 2>&1)"
+  check "a failed removal says so" "$out" "Could not remove the bundled model server"
+  rm -f "$work/rm.fail"; : >"$work/rm.log"
+  (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
+  check "and the next launch removes it" "$(cat "$work/rm.log" 2>/dev/null)" "--profile local-ai rm -f -s local-llm"
+  [[ ! -e "$work/llm.up" ]] && pass "leaving no local-llm container" || fail "leaving no local-llm container"
+  # --reconfigure rewrites .env, local-ai dropped, before the server is removed: the removal still finds it.
+  : >"$work/rm.log"; : >"$work/llm.up"
   printf "${base_env}PIPESHUB_AI_MODE=cpu\nPIPESHUB_PRIVATE_AI_MODES=true\nPIPESHUB_LOCAL_LLM_URL=http://local-llm:8080/v1\nLOCAL_LLM_API_KEY=k\n" >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --reconfigure --ai-mode cloud --yes </dev/null >/dev/null 2>&1)
   check "--reconfigure --ai-mode cloud on a bundled install removes its server" "$(cat "$work/rm.log" 2>/dev/null)" \
     "--profile local-ai rm -f -s local-llm"
-  : >"$work/rm.log"
   # A launch that never ran the bundled server (here a cloud install) has none to remove.
+  : >"$work/rm.log"
   printf "${base_env}PIPESHUB_AI_MODE=\nPIPESHUB_LOCAL_LLM_URL=\n" | sed 's/,local-ai//' >"$work/.env"
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
@@ -3372,17 +3387,17 @@ STUB
   out="$(bash "$helper" "$models" 2>&1)" && pass "readable verified weights are used as they are" \
     || fail "readable verified weights are used as they are: $out"
   [[ ! -s "$work/bin/curl.log" ]] && pass "and nothing is downloaded" || fail "and nothing is downloaded"
-  # A download goes to a file of this run's own and is renamed into place once verified: two runs never write the same
-  # file, and nothing half-written is left at the model's name or beside it.
-  for run in 1 2; do (umask 022 && bash "$helper" "$work/dl$run" >/dev/null 2>&1) || fail "download run $run exits 0"; done
-  tmp1="$(sed -n 1p "$work/bin/curl.log")"; tmp2="$(sed -n 2p "$work/bin/curl.log")"
-  [[ -n "$tmp1" && "${tmp1##*/}" != "${tmp2##*/}" ]] && pass "each run downloads to a file of its own" \
-    || fail "each run downloads to a file of its own (got ${tmp1##*/} and ${tmp2##*/})"
+  # A download goes to <model>.partial and is renamed into place once verified, so nothing half-written has the
+  # model's name; two runs on one model take turns (model_server_test covers that lock).
+  (umask 022 && bash "$helper" "$work/dl1" >/dev/null 2>&1) || fail "the download exits 0"
+  check_exact "the download goes to the model's .partial" "$(sed -n 1p "$work/bin/curl.log")" \
+    "$work/dl1/gemma-4-E4B_q4_0-it.gguf.partial"
   check_exact "the verified download is in place, readable by the server" \
     "$(stat -c %a "$work/dl1/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null || stat -f %Lp "$work/dl1/gemma-4-E4B_q4_0-it.gguf")" "644"
   check_exact "and nothing is left beside it" "$(ls "$work/dl1")" "gemma-4-E4B_q4_0-it.gguf"
+  # A failed download keeps its .partial for the next run to resume, never at the model's name, and frees the lock.
   out="$(CURL_FAIL=1 bash "$helper" "$work/dl3" 2>&1)" && fail "a failed download fails" || pass "a failed download fails"
-  check_exact "and leaves nothing behind" "$(ls -A "$work/dl3" 2>/dev/null)" ""
+  check_exact "and leaves only the .partial to resume" "$(ls -A "$work/dl3" 2>/dev/null)" "gemma-4-E4B_q4_0-it.gguf.partial"
   # An unpinned model cannot be staged by hand either: the message names the files it can use.
   out="$(bash "$helper" "$work/x" some-other.gguf 2>&1)"
   check "an unpinned model is refused, naming the pinned ones" "$out" \

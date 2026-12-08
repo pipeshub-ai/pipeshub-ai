@@ -6,7 +6,8 @@
 #     rule for --bind (public, wildcard, loopback and link-local refused), and the printed URL and next step.
 #   - docker-compose.yml: every flag that keeps conversations' caches apart, none that would undo it, images pinned
 #     by digest, the port published on the private address only.
-#   - scripts/local-ai-model.sh: every model a mode uses has a pinned checksum; an unknown one is refused.
+#   - scripts/local-ai-model.sh: every model a mode uses has a pinned checksum; an unknown one is refused; runs for
+#     one model take turns, and a lock left by a dead run is taken over.
 #
 # Run: bash deployment/docker-compose/tests/model_server_test.sh
 # ==============================================================================
@@ -260,6 +261,15 @@ PATH="$TMP_ROOT/own-group:$PATH"
   PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir weights >/dev/null 2>&1
   check "a relative --models-dir is written as a path" "$(cat "$dir/.env")" "MODELS_DIR=./weights"
   [[ -f "$dir/weights/gemma-4-E4B_q4_0-it.gguf" ]] && pass "and the model is downloaded there" || fail "and the model is downloaded there"
+  # Compose would expand $MODEL in .env and mount another directory: refused before anything is written.
+  compose_log="$dir/docker.log"; : >"$compose_log"
+  dir="$(copy literal-dir)"
+  out="$(PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir '/srv/$MODEL/weights' 2>&1)" \
+    && fail "a --models-dir .env cannot hold is refused" || pass "a --models-dir .env cannot hold is refused"
+  check "naming the value" "$out" 'refusing --models-dir /srv/$MODEL/weights'
+  [[ ! -e "$dir/.env" && ! -e "$dir/secrets" ]] && pass "before .env or the key is written" \
+    || fail "before .env or the key is written"
+  [[ ! -s "$compose_log" ]] && pass "and Compose never runs" || fail "and Compose never runs"
 )
 
 # A re-run keeps the saved address, port, models directory and the settings the installer does not write; --mode
@@ -389,6 +399,44 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "with the commands that fix it" "$out" "chmod a+r"
   refute "and never as verified" "$out" "present and verified"
   rm -f "$bin/chmod"; chmod 700 "$models"
+)
+
+# Two runs for one model at once: one downloads, the other waits and finds the verified file. A lock left by a run
+# that died is taken over, and the interrupted download resumes.
+(
+  script="$COMPOSE_DIR/scripts/local-ai-model.sh"
+  pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$script" | head -1)"
+  bin="$TMP_ROOT/race-bin"; mkdir -p "$bin"
+  printf '#!/bin/sh\nif [ "$(cat "$1")" = whole-weights ]; then echo "%s  $1"; else echo "0  $1"; fi\n' "$pinned" >"$bin/sha256sum"
+  # Writes the weights in two parts with a pause between, as a long download does, and logs each call.
+  cat >"$bin/curl" <<'CURL'
+#!/bin/sh
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+echo "curl $out" >>"$CURL_LOG"
+printf whole- >"$out"; sleep 2; printf weights >>"$out"
+CURL
+  chmod +x "$bin/sha256sum" "$bin/curl"
+  models="$TMP_ROOT/race"; export CURL_LOG="$TMP_ROOT/race-curl.log"; : >"$CURL_LOG"
+  PATH="$bin:$PATH" bash "$script" "$models" >"$TMP_ROOT/race-a.out" 2>&1 & a=$!
+  sleep 0.5
+  PATH="$bin:$PATH" bash "$script" "$models" >"$TMP_ROOT/race-b.out" 2>&1 & b=$!
+  wait "$a" && pass "the first run succeeds" || fail "the first run succeeds: $(cat "$TMP_ROOT/race-a.out")"
+  wait "$b" && pass "the second run succeeds" || fail "the second run succeeds: $(cat "$TMP_ROOT/race-b.out")"
+  calls="$(wc -l <"$CURL_LOG" | tr -d ' ')"
+  [[ "$calls" == 1 ]] && pass "the model is downloaded once" || fail "the model is downloaded once (got $calls)"
+  check "the second run waits, then finds the verified file" "$(cat "$TMP_ROOT/race-b.out")" "is present and verified"
+  [[ "$(cat "$models/gemma-4-E4B_q4_0-it.gguf" 2>/dev/null)" == whole-weights ]] && pass "the published weights are whole" \
+    || fail "the published weights are whole"
+  [[ ! -e "$models/gemma-4-E4B_q4_0-it.gguf.lock" ]] && pass "the lock is released" || fail "the lock is released"
+
+  models="$TMP_ROOT/stale"; mkdir -p "$models/gemma-4-E4B_q4_0-it.gguf.lock"
+  sh -c 'exit 0' & dead=$!; wait "$dead"
+  echo "$dead" >"$models/gemma-4-E4B_q4_0-it.gguf.lock/pid"
+  : >"$CURL_LOG"
+  out="$(PATH="$bin:$PATH" bash "$script" "$models" 2>&1)" && pass "a lock left by a dead run is taken over" \
+    || fail "a lock left by a dead run is taken over: $out"
+  check "and the download runs" "$(cat "$CURL_LOG")" "gemma-4-E4B_q4_0-it.gguf.partial"
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"
