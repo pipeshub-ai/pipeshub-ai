@@ -44,6 +44,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.failure_notices import (
     ReconnectRequiredError,
+    note_token_accepted,
     notify_reconnect,
     renew_access_token,
     switched_off_after_rejection,
@@ -188,6 +189,7 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.streaming import create_stream_record_response
+from app.utils.url_redaction import redact_urls_in_text
 
 # Confluence Cloud OAuth URLs
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -241,6 +243,25 @@ SITE_LISTING_REFUSALS = {
         "may have been removed. Check the site and reconnect the connector."
     ),
 }
+
+
+
+def atlassian_error(response: HTTPResponse) -> str:
+    """Atlassian's own code and message from an error answer, bounded and without URLs, for the log."""
+    try:
+        body = response.json()
+    except Exception:
+        return "no readable error body"
+    if not isinstance(body, dict):
+        return "no readable error body"
+    first = (body.get("errors") or [None])[0]  # v2: {"errors": [{"code", "title", "detail"}]}
+    if isinstance(first, dict):
+        code, message = first.get("code"), first.get("detail") or first.get("title")
+    else:  # v1 and the API gateway: {"statusCode"/"code", "message"}
+        code, message = body.get("code") or body.get("statusCode"), body.get("message") or body.get("reason")
+    text = f"{code}: {message}" if code is not None else str(message or "no error message")
+    return redact_urls_in_text(" ".join(text.split()))[:200]
+
 
 # Largest page the v2 space content listings return
 V2_CONTENT_LIST_LIMIT = 250
@@ -965,8 +986,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         why = SITE_LISTING_REFUSALS.get(response.status) if response is not None else None
         if why is None:
             return response
-        self.logger.error(f"Confluence refused the {listing} (HTTP {response.status}): the sync stops and nothing is removed")
-        raise ReconnectRequiredError(f"Confluence refused the {listing}. {why} Syncing stopped and nothing was removed.")
+        self.logger.error(
+            f"Confluence refused the {listing} (HTTP {response.status}, {atlassian_error(response)}): "
+            "the sync stops here and removes nothing it has not read"
+        )
+        raise ReconnectRequiredError(
+            f"Confluence refused the {listing}. {why} Syncing stopped there, and nothing it could not read was removed."
+        )
 
     async def run_sync(self) -> None:
         """
@@ -1046,6 +1072,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             self.logger.info("✅ Confluence sync completed successfully")
             self._sync_finished = True
+            # A token whose rejections were counted works again: the next rejection starts a new count.
+            note_token_accepted(self)
 
         except asyncio.CancelledError:
             # Stopped on purpose (disabled, deleted, stopped): no notice saying it finished.

@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -3553,7 +3553,7 @@ class TestRefusedSiteListing:
         with caplog.at_level(logging.INFO), pytest.raises(ReconnectRequiredError) as err:
             await self._run(db, checkpoints)
         assert f"Confluence refused the {listing}" in str(err.value)
-        assert "nothing was removed" in str(err.value)
+        assert "nothing it could not read was removed" in str(err.value)
         assert db.withdrawn_users == [] and db.deleted == [] and db.deleted_groups == []
         if listing == "user list":
             assert "User sync complete" not in caplog.text, "a refused list is not a complete user sync"
@@ -3580,17 +3580,20 @@ class TestRefusedSiteListing:
 
     @pytest.mark.parametrize("path", [f"{V1}/search/user", f"{V1}/group"])
     async def test_a_refused_user_or_group_list_fails_the_run(self, api, db, checkpoints, caplog, path) -> None:
-        api.on("GET", path, json_response({"message": "Forbidden"}, status=403))
+        api.on("GET", path, json_response(
+            {"statusCode": 403, "message": "Current user not permitted to use Confluence"}, status=403))
         listing = "user list" if path.endswith("/user") else "group list"
 
         await self._refused(db, checkpoints, caplog, listing)
 
         self.renew.assert_not_awaited()
+        assert "HTTP 403, 403: Current user not permitted to use Confluence" in caplog.text, "Atlassian's reason is logged"
 
     async def test_a_missing_space_list_fails_the_run_with_one_reconnect_notice(
         self, api, db, checkpoints, caplog
     ) -> None:
-        api.on("GET", f"{V2}/spaces", json_response({"message": "Not Found"}, status=404))
+        api.on("GET", f"{V2}/spaces", json_response(
+            {"errors": [{"status": 404, "code": "NOT_FOUND", "title": "Not Found", "detail": None}]}, status=404))
         connector, _ = await make_connector(db, checkpoints)
         assert await connector.init() is True
         for step in self.LATER_STEPS:
@@ -3600,9 +3603,10 @@ class TestRefusedSiteListing:
             await connector.run_sync()
         await drain_notifications(connector)
 
+        assert "HTTP 404, NOT_FOUND: Not Found" in caplog.text
         (note,) = connector._notification_service.sent
         assert "needs to be reconnected" in note["title"]
-        assert "nothing was removed" in note["message"]
+        assert "nothing it could not read was removed" in note["message"]
         connector._remove_spaces_out_of_scope.assert_not_awaited()
         assert db.withdrawn_users == [] and db.deleted == []
         assert connector.full_sync_coverage().complete is False, "a full sync unlinks nothing it did not see"
@@ -3621,3 +3625,22 @@ class TestRefusedSiteListing:
         (note,) = connector._notification_service.sent
         assert "finished with problems" in note["title"]
         assert db.deleted == []
+
+    async def test_only_a_finished_run_clears_the_rejected_token_count(
+        self, api, db, checkpoints, monkeypatch
+    ) -> None:
+        from app.connectors.core.base.token_service.startup_service import (
+            startup_service,
+        )
+
+        service = MagicMock()
+        monkeypatch.setattr(startup_service, "get_token_refresh_service", lambda: service)
+        service.told_switched_off_recently.return_value = False
+        await self._run(db, checkpoints)
+        service.note_access_token_accepted.assert_called_once_with(CONNECTOR_ID)
+
+        service.reset_mock()
+        api.on("GET", f"{V1}/search/user", json_response({"message": "Unauthorized"}, status=401))
+        with pytest.raises(ReconnectRequiredError):
+            await self._run(db, checkpoints)
+        service.note_access_token_accepted.assert_not_called()
