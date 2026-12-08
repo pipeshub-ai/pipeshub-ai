@@ -179,7 +179,7 @@ async def test_the_witness_of_a_recovered_batch_is_one_agreed_entry_or_an_error(
         witnessed: list[tuple[str, bool]] = []
         with _gateway_of(vs):
             vectors = await vs._embed_documents_with_retry(texts, "r1", witnessed)
-            recovered = await vs._recover_dense_count(texts, vectors, "r1", witnessed)
+            recovered = await vs._recover_dense_count(texts, vectors, "r1", witnessed, embedder=vs.dense_embeddings)
         assert recovered == [_vector(t) for t in texts]
         assert witnessed == [("fp32", False)]
 
@@ -190,7 +190,7 @@ async def test_the_witness_of_a_recovered_batch_is_one_agreed_entry_or_an_error(
         with _gateway_of(vs):
             vectors = await vs._embed_documents_with_retry(texts, "r1", witnessed)
             with pytest.raises(EmbeddingError, match="precision changed during recovery"):
-                await vs._recover_dense_count(texts, vectors, "r1", witnessed)
+                await vs._recover_dense_count(texts, vectors, "r1", witnessed, embedder=vs.dense_embeddings)
 
 
 async def test_an_unembeddable_chunk_is_retried_within_attempts() -> None:
@@ -239,7 +239,7 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
         ), patch.object(vectorstore_module.wire, "open_scope", wraps=vectorstore_module.wire.open_scope) as scope:
             witnessed: list[tuple[str, bool]] = []
             vectors = await vs._embed_documents_with_retry(texts, "r1", witnessed)
-            await vs._recover_dense_count(texts, vectors, "r1", witnessed)
+            await vs._recover_dense_count(texts, vectors, "r1", witnessed, embedder=vs.dense_embeddings)
     assert len(spy_calls) == 1 + 3  # the batch, then one call per text, all through the shared function
     assert server.slots == 4  # every call took a bulk gate slot
     assert all(kw["attempt_timeout"] == vectorstore_module._REMOTE_EMBEDDING_BATCH_TIMEOUT_S for kw in server.slot_args)
@@ -264,7 +264,7 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
         vectors = await vs._embed_documents_with_retry(texts, "r1")
         assert real_sleep is vectorstore_module.asyncio.sleep
         with pytest.raises(EmbeddingError):
-            await vs._recover_dense_count(texts, vectors, "r1", [])
+            await vs._recover_dense_count(texts, vectors, "r1", [], embedder=vs.dense_embeddings)
 
     # a failed single call goes once through the gateway's decision, and a rate limit is handed back as the batch path does
     class Limited(Provider):
@@ -277,12 +277,12 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
     vs = _store(provider)
     gateway = vs._gateway
     with _gateway_of(vs), patch.object(gateway, "decide", wraps=gateway.decide) as decide, patch.object(
-        gateway, "rate_limited", wraps=gateway.rate_limited
+        gateway, "hand_back_throttle", wraps=gateway.hand_back_throttle
     ) as limited, patch.object(vectorstore_module.wire, "charge_failed_sends") as charged:
         vectors = await vs._embed_documents_with_retry(texts, "r1")
         with pytest.raises(EmbeddingRateLimited):
-            await vs._recover_dense_count(texts, vectors, "r1", [])
-    assert decide.call_count == 1 and decide.call_args.args[0] == 0
+            await vs._recover_dense_count(texts, vectors, "r1", [], embedder=vs.dense_embeddings)
+    assert decide.call_count == 0  # nothing is retried, so no retry-budget token is spent
     assert limited.call_count == 1
     assert charged.called  # the failed send is charged
     assert len(provider.calls) == 1  # and nothing after it was sent
@@ -298,4 +298,82 @@ async def test_recovery_calls_keep_every_batch_control() -> None:
     with _gateway_of(vs):
         vectors = await vs._embed_documents_with_retry(texts, "r1")
         with pytest.raises(EmbeddingError):
-            await vs._recover_dense_count(texts, vectors, "r1", [])
+            await vs._recover_dense_count(texts, vectors, "r1", [], embedder=vs.dense_embeddings)
+
+
+async def test_a_short_retry_after_in_recovery_is_still_handed_back() -> None:
+    # Kills: handing back only when the gateway refuses a retry (a 1 s wait is "retry allowed", so it raised a plain
+    # error without the marker and spent a budget token for a retry recovery never makes).
+    class Limited(Provider):
+        async def aembed_documents(self, texts: list[str], **kw: Any) -> list[list[float]]:  # noqa: ANN401
+            if len(texts) == 1:
+                raise _rate_limit("1")
+            return await super().aembed_documents(texts, **kw)
+
+    vs = _store(Limited(skip=(1,)))
+    budget = vs._gateway._retry_budget
+    tokens_before = budget.tokens
+    with _gateway_of(vs), pytest.raises(EmbeddingRateLimited) as raised:
+        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+    assert raised.value.retry_after == 1.0
+    assert budget.tokens == tokens_before  # no retry-budget token is spent for a retry that is not made
+
+
+async def test_recovery_errors_hide_the_provider_text_from_logs() -> None:
+    # Kills: a recovery error that logs the provider's message, which can echo the chunk, through its cause chain.
+    class Echo(Provider):
+        async def aembed_documents(self, texts: list[str], **kw: Any) -> list[list[float]]:  # noqa: ANN401
+            if len(texts) == 1:
+                raise ValueError(f"cannot embed {texts[0]}")
+            return await super().aembed_documents(texts, **kw)
+
+    vs = _store(Echo(skip=(1,)))
+    with _gateway_of(vs), pytest.raises(EmbeddingError) as raised:
+        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+    assert getattr(raised.value, "log_hide_text", False) is True
+
+    class Throttled(Provider):
+        async def aembed_documents(self, texts: list[str], **kw: Any) -> list[list[float]]:  # noqa: ANN401
+            if len(texts) == 1:
+                raise _rate_limit("300")
+            return await super().aembed_documents(texts, **kw)
+
+    vs = _store(Throttled(skip=(1,)))
+    with _gateway_of(vs), pytest.raises(EmbeddingRateLimited) as raised:
+        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+    assert getattr(raised.value, "log_hide_text", False) is True
+
+
+async def test_recovery_uses_the_embedder_the_batch_used() -> None:
+    # Kills: recovery re-reading the shared field, so a configuration change during the batch mixes two models.
+    class Swapped(Provider):
+        def __init__(self, store_ref: list[Any], **kw: Any) -> None:  # noqa: ANN401
+            super().__init__(**kw)
+            self.store_ref = store_ref
+
+        async def aembed_documents(self, texts: list[str], **kw: Any) -> list[list[float]]:  # noqa: ANN401
+            if len(texts) > 1:
+                self.store_ref[0].dense_embeddings = Provider()  # a new model is published while this batch runs
+            return await super().aembed_documents(texts, **kw)
+
+    ref: list[Any] = []
+    old = Swapped(ref, skip=(1,))
+    vs = _store(old)
+    ref.append(vs)
+    new_model = Provider()
+    with _gateway_of(vs):
+        await vs._embed_and_upsert_documents(_docs("a", "bb", "ccc"), "r1", "records")
+    assert [len(c) for c in old.calls] == [3, 1, 1, 1]  # the batch, then its three singles, all on the old model
+    assert new_model.calls == []
+
+
+def test_hand_back_throttle_reads_the_failure_and_spends_nothing() -> None:
+    # Contract of EmbeddingGateway.hand_back_throttle: a throttle that says how long to wait is handed back as
+    # EmbeddingRateLimited with that wait; any other failure, or a throttle with no wait, is None; no budget is spent.
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    tokens = gateway._retry_budget.tokens
+    handed = gateway.hand_back_throttle(_rate_limit("7"))
+    assert isinstance(handed, EmbeddingRateLimited) and handed.retry_after == 7.0
+    assert gateway.hand_back_throttle(_rate_limit("0")) is None
+    assert gateway.hand_back_throttle(ValueError("boom")) is None
+    assert gateway._retry_budget.tokens == tokens

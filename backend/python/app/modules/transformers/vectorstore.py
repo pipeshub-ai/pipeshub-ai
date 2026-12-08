@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
 
 import openai
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
 from app.config.constants.arangodb import CollectionNames
@@ -117,7 +118,7 @@ from app.services.embeddings.multimodal.config import MultimodalProviderConfig
 from app.services.embeddings.multimodal.interface import ImageEmbeddingResult
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.llm_gateway import wire
-from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway, get_embedding_gateway
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.services.messaging.config import messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
@@ -171,8 +172,9 @@ from app.utils.embedding_retry import (
     retry_delay_seconds,
     signal_backpressure_if_rate_limited,
 )
+from app.utils.embedding_gate import BulkGate
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import innermost_type, log_failure
+from app.utils.error_class import innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
 from app.utils.indexing_timing import note, stage
 from app.utils.llm import (
@@ -3180,12 +3182,12 @@ class VectorStore(Transformer):
         texts: list[str],
         *,
         attempt_timeout: float,
-        gate: Any,
-        gateway: Any,
+        gate: BulkGate | None,
+        gateway: EmbeddingGateway | None,
         witness_out: list[tuple[str, bool]] | None,
-        embedder: Any = None,
+        embedder: Embeddings | None = None,
         service_name: str | None = None,
-    ) -> List[List[float]]:
+    ) -> list[list[float]]:
         """One embedding request with every control a batch has: the bulk gate slot, the per-attempt timeout, the
         precision witness, the wire scope with failed-send charging, 429 backpressure and progress. It raises what
         the provider raised; whether to send again is the caller's decision."""
@@ -3260,13 +3262,15 @@ class VectorStore(Transformer):
                 progress.call_end()
 
     async def _recover_dense_count(
-        self, texts: list[str], vectors: List[List[float]], record_id: str, witnessed: list[tuple[str, bool]],
-    ) -> List[List[float]]:
+        self, texts: list[str], vectors: list[list[float]], record_id: str, witnessed: list[tuple[str, bool]],
+        *, embedder: Embeddings,
+    ) -> list[list[float]]:
         """Return one vector per text. A provider may answer a batch with fewer vectors than texts (some servers skip
         empty inputs), and pairing them as they come would shift every vector after the gap onto the wrong chunk. The
         batch is then embedded one text at a time, each in a single request with no retry loop, so a batch costs at most
         ``1 + len(texts)`` requests per delivery attempt. A text the provider cannot embed alone is named by its position
-        (never its content), and the error is transient like any other embedding failure."""
+        (never its content), and the error is transient like any other embedding failure. ``embedder`` is the one the
+        batch used: every single request goes to it."""
         if len(vectors) == len(texts):
             return vectors
         self.logger.warning(
@@ -3278,11 +3282,10 @@ class VectorStore(Transformer):
             if self._is_local_cpu_embedding()
             else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S
         )
-        embedder = self.dense_embeddings
         gate = embedder.bulk_gate() if isinstance(embedder, EmbeddingServerEmbeddings) else None
         gateway = None if self._is_local_cpu_embedding() else get_embedding_gateway()
         batch_tuple = witnessed[-1] if witnessed else None
-        recovered: List[List[float]] = []
+        recovered: list[list[float]] = []
         for index, text in enumerate(texts):
             single_witness: list[tuple[str, bool]] = []
             try:
@@ -3294,14 +3297,17 @@ class VectorStore(Transformer):
                 raise
             except Exception as e:
                 if gateway is not None:
-                    decision = gateway.decide(0, e)
-                    limited = gateway.rate_limited(e, decision)
+                    limited = gateway.hand_back_throttle(e)
                     if limited is not None:
+                        # The provider's message can echo the chunk: logs keep the class, not the text.
+                        mark_error(limited, hide_text=True)
                         raise limited from e
-                raise EmbeddingError(
+                failure = EmbeddingError(
                     f"Dense embedding of text {index} of {len(texts)} failed during recovery "
                     f"(record {record_id}): {type(e).__name__}"
-                ) from e
+                )
+                mark_error(failure, hide_text=True)
+                raise failure from e
             if len(got) != 1:
                 raise EmbeddingError(
                     f"The embedding provider returned {len(got)} vectors for text {index} of {len(texts)}, "
@@ -3450,8 +3456,13 @@ class VectorStore(Transformer):
             detail=f"batch of {len(texts)} texts / {sum(len(t) for t in texts)} chars",
         ):
             witnessed: list[tuple[str, bool]] = []
+            # One embedder for the batch and for its recovery: a configuration change meanwhile must not mix models.
+            # The batch reads the same field before its first suspension, so this is the object it uses.
+            batch_embedder = self.dense_embeddings
             dense_embeddings = await self._embed_documents_with_retry(texts, record_id, witnessed)
-            dense_embeddings = await self._recover_dense_count(texts, dense_embeddings, record_id, witnessed)
+            dense_embeddings = await self._recover_dense_count(
+                texts, dense_embeddings, record_id, witnessed, embedder=batch_embedder,
+            )
 
         # The precision of this batch is compared with the index's, right before anything is written.
         batch_precision: str | None = None

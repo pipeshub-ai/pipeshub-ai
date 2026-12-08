@@ -112,8 +112,9 @@ RAW_CALL_ALLOWANCES = {
         "the local embedding server's size probe: not paid, its client retries; a remote model goes through probe_dimension",
     ("modules/transformers/entity_vectorstore.py", "_embed"):
         "the local embedding server: not paid, its client retries; a remote model goes through EmbeddingGateway.call",
-    ("modules/transformers/vectorstore.py", "_embed_documents_with_retry"):
-        "the per-attempt body of the loop whose retry decision is EmbeddingGateway.decide (asserted below)",
+    ("modules/transformers/vectorstore.py", "_embed_once"):
+        "the one request of a batch or of its recovery: the retry decision is EmbeddingGateway.decide in the batch loop, "
+        "and recovery hands a throttle back through EmbeddingGateway.hand_back_throttle (both asserted below)",
     ("modules/transformers/vectorstore.py", "_process_image_embeddings"):
         "multimodal providers: each paid request inside them goes through EmbeddingGateway.call (asserted below)",
     ("modules/parsers/pdf/opencv_layout_analyzer.py", "_rasterize_page"): "a PDF byte stream, not a model",
@@ -193,6 +194,8 @@ def test_the_allowed_embedding_paths_still_use_the_gateway() -> None:
     vectorstore = (APP / "modules" / "transformers" / "vectorstore.py").read_text()
     loop = ast.get_source_segment(vectorstore, _function(vectorstore, "_embed_documents_with_retry")) or ""
     assert "get_embedding_gateway()" in loop and ".decide(" in loop, "the batch loop must ask the gateway before it retries"
+    recovery = ast.get_source_segment(vectorstore, _function(vectorstore, "_recover_dense_count")) or ""
+    assert "get_embedding_gateway()" in recovery and ".hand_back_throttle(" in recovery, "recovery must go through the gateway"
     probe = ast.get_source_segment(vectorstore, _function(vectorstore, "_build_embedding_model")) or ""
     assert "probe_dimension" in probe, "the dimension probe must go through the gateway"
     for provider in ("cohere", "bedrock", "gemini", "voyage"):
