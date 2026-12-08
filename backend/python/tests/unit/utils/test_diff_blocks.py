@@ -147,6 +147,15 @@ class TestLeftAlone:
         text = "````text\n```diff\nexample\n```\n````\n\n" + _block(MISCOUNTED)
         assert repair_diff_blocks(text) == "````text\n```diff\nexample\n```\n````\n\n" + _block(RECOUNTED)
 
+    def test_a_backtick_line_with_inline_code_does_not_hide_the_next_diff_block(self) -> None:
+        # "```example``` text" is inline code, not a fence opener, so it cannot pair with the diff block's closer.
+        text = "```example``` text\n\n" + _block(MISCOUNTED)
+        assert repair_diff_blocks(text) == "```example``` text\n\n" + _block(RECOUNTED)
+
+    def test_an_info_string_that_only_starts_with_patch_is_not_a_diff_block(self) -> None:
+        assert repair_diff_blocks(_block(MISCOUNTED, "patchwork")) == _block(MISCOUNTED, "patchwork")
+        assert repair_diff_blocks(_block(MISCOUNTED, "diff title=f.py")) == _block(RECOUNTED, "diff title=f.py")
+
     def test_text_around_the_block_is_kept(self) -> None:
         out = repair_diff_blocks(_block(MISCOUNTED))
         assert out.startswith("The fix:\n\n```diff\n") and out.endswith("```\n\nThat is all.")

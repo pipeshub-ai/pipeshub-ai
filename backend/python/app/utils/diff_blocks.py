@@ -15,9 +15,10 @@ import re
 
 # A fence opener (up to three spaces, then three or more backticks or tildes, then the info string). A block closes at a
 # line of the same marker at least as long, then only spaces or tabs; a diff block is a backtick block at column 0
-# whose info string starts with diff or patch.
+# whose info string starts with the word diff or patch. A backtick opener's info string has no backtick (CommonMark):
+# such a line is inline code, not a fence.
 _OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
-_DIFF_INFO = re.compile(r"^[ \t]*(?:diff|patch)")
+_DIFF_INFO = re.compile(r"^[ \t]*(?:diff|patch)(?:[ \t]|$)")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 _FILE_META = ("index ", "new file mode", "deleted file mode", "old mode", "new mode", "similarity index", "rename ")
 
@@ -32,7 +33,7 @@ def repair_diff_blocks(text: str) -> str:
     i = 0
     while i < len(lines):
         opener = _OPEN.match(lines[i])
-        if not opener:
+        if not opener or (opener.group(2)[0] == "`" and "`" in opener.group(3)):
             out.append(lines[i])
             i += 1
             continue
