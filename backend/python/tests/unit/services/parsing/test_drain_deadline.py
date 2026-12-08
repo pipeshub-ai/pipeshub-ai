@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi.responses import JSONResponse
 
-from app.services.parsing.drain import CANCEL_CLEANUP_WAIT_S, reset_drain_notice, until_drain_deadline
+from app.services.parsing.drain import (
+    CANCEL_CLEANUP_WAIT_S,
+    reset_drain_notice,
+    until_drain_deadline,
+)
 from tests.support.loop_clock import virtual_loop_time
 from tests.support.settle import settle
 
