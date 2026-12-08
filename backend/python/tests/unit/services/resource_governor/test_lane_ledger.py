@@ -109,10 +109,13 @@ class TestInitialisation:
         assert record.reap_request_at > 0
 
     def test_two_initialisers_in_real_processes_keep_one_halving(self, lane_dir: Path) -> None:
-        procs = [start_role("incident", {"dir": str(lane_dir), "lanes": 8}) for _ in range(3)]
+        # The ledger lock is tried for 20 ms by default and an incident that misses it is dropped by design. Three interpreters
+        # starting on a busy host can miss it, so the children wait for the lock as long as it takes: the test is about no
+        # incident being lost when the lock is had, not about how fast the host starts interpreters.
+        procs = [start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 60.0}) for _ in range(3)]
         try:
             for proc in procs:
-                assert proc.wait(timeout=20) == 0
+                assert proc.wait(timeout=120) == 0
         finally:
             reap(*procs)
         record = record_on_disk(lane_dir)
