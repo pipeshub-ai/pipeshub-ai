@@ -41,6 +41,16 @@ class FakeGraph:
         table.setdefault(key, {}).update(fields)
         return True
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, transaction: Any = None, **_: Any  # noqa: ANN401
+    ) -> bool:
+        table = self.rows if collection == MAPPING else self.records
+        row = table.get(key)
+        if row is None or any(row.get(k) != v for k, v in expected.items()):
+            return False
+        row.update(updates)
+        return True
+
     async def get_records_by_virtual_record_id(
         self, virtual_record_id: str, accessible_record_ids: Any = None, transaction: Any = None, *,  # noqa: ANN401
         raise_on_error: bool = False, visibility: RecordVisibility = RecordVisibility.LIVE,

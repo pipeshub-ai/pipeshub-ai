@@ -301,6 +301,29 @@ async def test_two_orgs_releasing_at_once_still_leave_a_sweep_handle_when_the_la
     assert world.blobs.purges == [(ORG, VRID), (ORG, VRID)]
 
 
+async def test_an_org_named_after_the_row_was_read_is_never_overwritten() -> None:
+    # Kills: an unconditional write of the org, which hands a copy that org A already named (and whose purge is pending)
+    # to org B, whose purge cannot remove A's documents.
+    world = World()
+    world.graph.rows[VRID] = {"id": VRID, "documentId": "doc-1"}  # B reads this row: no org yet
+    real_get = world.graph.get_document
+    reads = {"n": 0}
+
+    async def get_then_a_names_it(key: str, collection: str, *a: Any, **k: Any) -> dict | None:  # noqa: ANN401
+        row = await real_get(key, collection, *a, **k)
+        reads["n"] += 1
+        if reads["n"] == 1:
+            world.graph.rows[VRID]["orgId"] = "org-a"  # A names the row after B's read
+        return row
+
+    world.graph.get_document = get_then_a_names_it  # type: ignore[method-assign]
+    outcome = await world.pipeline.release_abandoned_virtual_record("org-b", VRID)
+
+    assert world.graph.rows[VRID]["orgId"] == "org-a"  # A's naming stands
+    assert world.blobs.purges == []  # B purges nothing under its own org
+    assert outcome in ("content_pending", "kept")
+
+
 # a copy another record holds -----------------------------------------------------------------------------------
 
 
