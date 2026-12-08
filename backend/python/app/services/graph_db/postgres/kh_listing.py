@@ -1069,7 +1069,7 @@ class KhListingMixin(PgBase):
             admit_c = kgl.class_admit("c", q, {"plain": sorted(sets["plain"]), "own": sorted(sets["own"]), "unvouched": sorted(sets["unvouched"]), "granted": sorted(gset.own),
                                                 "by_sk": gset.by_sk, "walked": set()})
             # a child the classes do not decide (no stamp, a placeholder, a class kg cannot vouch for, another connector's): only the rows that have one are sampled
-            found = await tx.fetch(kgl.one_row(kgl.arrows_sql(admit_c, kgl.undecided_child(q, sorted(sets["unvouched"]), sets["app_sk"]), ARROW_CHILDREN), q.values), *q.values)
+            found = await tx.fetch(kgl.as_sets(kgl.arrows_sql(admit_c, kgl.undecided_child(q, sorted(sets["unvouched"]), sets["app_sk"]), ARROW_CHILDREN), q.values), *q.values)
             lists = {r["sk"] for r in found if r["lists"]}
             rest = [r["sk"] for r in found if not r["lists"] and r["undecided"]]
         # the sample: a row's first children (never a pass over all of them), the classes deciding what they can and the live check the rest

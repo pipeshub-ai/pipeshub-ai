@@ -1776,9 +1776,11 @@ async def test_a_browse_of_an_app_that_places_no_chain_tops_reads_no_grant_order
 
 
 @pytest.mark.pg_table_lock           # analyses shared tables
-async def test_the_arrows_and_the_count_read_large_arrays_through_one_row_with_the_same_rows_less_planning_and_index_reads(pg_db, kg_statistics_held) -> None:
-    """``listing_arrows`` and ``browse_count`` with class arrays of thousands (a large connector's): read through :func:`kgl.one_row` they answer the same rows, plan in less
-    time (the planner no longer estimates each element) and still read the org's rows and links by the nodes they ask about."""
+async def test_the_arrows_and_the_count_test_large_arrays_as_hashed_sets_with_the_same_rows_less_planning_and_index_reads(pg_db, kg_statistics_held) -> None:
+    """``listing_arrows`` and ``browse_count`` with class arrays of thousands (a large connector's), written through :func:`kgl.as_sets`: the same rows, less planning time
+    (the planner no longer estimates each element), the org's rows and links still read by the nodes they ask about, and every large array tested through a hash of the set
+    (a hashed SubPlan), so a node with thousands of children the classes deny costs about what it cost with constant arrays (read through a one-row subquery instead, each
+    child's test walked the whole array: a count of 20k such children took 1.6 s for 6.5 ms)."""
     p, org = prov(pg_db), new_org()
     await seed_folder(p, pg_db, org, 400, readable_kids=KIDS[1:6])
     # as in the test above: the folder's children also linked under g1, and most of the org's rows elsewhere, so that a read of the org's range costs what it would
@@ -1787,22 +1789,26 @@ async def test_the_arrows_and_the_count_read_large_arrays_through_one_row_with_t
     await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, parent_sk, name_sort, updated_ms) SELECT $1, 70000000 + g, 3, 'other' || g, 3, a.sk, h.sk, "
                  "convert_to('other' || g, 'UTF8'), g FROM generate_series(1, 4000) g "
                  "JOIN kg.node_keys a ON a.org_id = $1 AND a.coll = 1 AND a.id = 'app1' JOIN kg.node_keys h ON h.org_id = $1 AND h.coll = 2 AND h.id = 'hid'", org)
+    # and a wide node: 3,000 stamped children of c0001 (copies of c0000's row) whose class no array holds, each tested by the class arrays and denied
+    await _admin("INSERT INTO kg.records SELECT (jsonb_populate_record(r, jsonb_build_object('sk', 71000000 + g, 'id', 'deny' || g, 'class_id', 999999999, 'parent_sk', p.sk))).* "
+                 "FROM kg.records r JOIN kg.node_keys p ON p.org_id = r.org_id AND p.coll = 3 AND p.id = 'c0001', generate_series(1, 3000) g WHERE r.org_id = $1 AND r.id = 'c0000'", org)
     from asyncpg import connect
     con = await connect(os.environ["PG_ADMIN_URL"])
     try:
         await con.execute("; ".join(f"ANALYZE {t}" for t in KG_TABLES))
-        key = {r["id"]: r["sk"] for r in await con.fetch("SELECT id, sk FROM kg.node_keys WHERE org_id = $1 AND id = ANY($2::text[])", org, ["fold", "app1", "g1", "c0007"])}
-        classes = sorted({r["class_id"] for r in await con.fetch("SELECT class_id FROM kg.records WHERE org_id = $1 AND class_id IS NOT NULL", org)})
+        key = {r["id"]: r["sk"] for r in await con.fetch("SELECT id, sk FROM kg.node_keys WHERE org_id = $1 AND id = ANY($2::text[])", org, ["fold", "app1", "g1", "c0001", "c0007"])}
+        classes = sorted({r["class_id"] for r in await con.fetch("SELECT class_id FROM kg.records WHERE org_id = $1 AND class_id IS NOT NULL AND class_id <> 999999999", org)})
         assert classes, "the seed stamped no class"
         far = 10**12
         plain, own = sorted([*classes, *range(far, far + 20_000)]), sorted([*classes, *range(2 * far, 2 * far + 5_000)])
         unvouched, granted = list(range(3 * far, 3 * far + 2_000)), sorted([*KIDS[1:6], *(f"x{i}" for i in range(1_000))])
         hidden = [key["c0007"], *range(4 * far, 4 * far + 40)]
         statements = []
-        q = kgl.Params([org, [key["fold"], key["g1"], *range(5 * far, 5 * far + 40)], hidden])
-        admit = kgl.class_admit("c", q, {"plain": plain, "own": own, "unvouched": unvouched, "granted": granted, "walked": set()})
-        statements.append(("arrows", kgl.arrows_sql(admit, kgl.undecided_child(q, unvouched, key["app1"])), q.values))
-        for start in ("fold", "app1", "g1"):
+        for at, asked in (("page", [key["fold"], key["g1"], *range(5 * far, 5 * far + 40)]), ("wide", [key["c0001"]])):
+            q = kgl.Params([org, asked, hidden])
+            admit = kgl.class_admit("c", q, {"plain": plain, "own": own, "unvouched": unvouched, "granted": granted, "walked": set()})
+            statements.append((f"arrows {at}", kgl.arrows_sql(admit, kgl.undecided_child(q, unvouched, key["app1"])), q.values))
+        for start in ("fold", "app1", "g1", "c0001"):
             links = [r["child_sk"] for r in await con.fetch(kgl.LINKED_CHILDREN, org, key[start], kgl.LINKS_MAX + 1, hidden)]
             c, where = kh_listing.where_of(org, key["app1"], {}, {}, hidden, browse=True)
             c.values[1], c.values[2] = key[start], 10_001
@@ -1810,18 +1816,22 @@ async def test_the_arrows_and_the_count_read_large_arrays_through_one_row_with_t
             sql = kgl.browse_count_sql(where, c.add(plain), c.add(own), c.add(granted), c.add(unvouched), c.add(key["app1"]), cl)
             statements.append((f"count {start}", sql, c.values))
         for name, sql, args in statements:
-            wrapped = kgl.one_row(sql, args)
-            assert wrapped.count("((SELECT $") >= 5, f"{name}: {wrapped}"
-            got = [sorted(tuple(r) for r in await con.fetch(s, *args)) for s in (sql, wrapped)]
+            sets = kgl.as_sets(sql, args)
+            assert sets.count("IN (SELECT unnest($") >= 5, f"{name}: {sets}"
+            got = [sorted(tuple(r) for r in await con.fetch(s, *args)) for s in (sql, sets)]
             assert got[0] == got[1], f"{name}: {got}"
-            assert got[0] or name == "count app1", name      # the App's own children: none in this seed
-            planned = []
-            for s in (sql, wrapped):
-                plans = [json.loads(await con.fetchval("EXPLAIN (SUMMARY, FORMAT JSON) " + s, *args))[0] for _ in range(3)]
+            assert got[0] or name in ("count app1", "count c0001"), name      # none: the App's own children (this seed has none), the wide node's (all denied)
+            planned, ran = [], []
+            for s in (sql, sets):
+                plans = [json.loads(await con.fetchval("EXPLAIN (ANALYZE, SUMMARY, FORMAT JSON) " + s, *args))[0] for _ in range(3)]
                 planned.append(min(pl["Planning Time"] for pl in plans))
-            assert planned[1] < planned[0], f"{name}: planning {planned[0]:.1f} ms as written, {planned[1]:.1f} ms through one row"
+                ran.append(min(pl["Execution Time"] for pl in plans))
+            assert planned[1] < planned[0], f"{name}: planning {planned[0]:.1f} ms with constant arrays, {planned[1]:.1f} ms as sets"
+            assert ran[1] < 4 * ran[0] + 20, f"{name}: execution {ran[0]:.1f} ms with constant arrays, {ran[1]:.1f} ms as sets"
+            text = "\n".join(r[0] for r in await con.fetch("EXPLAIN " + sets, *args))
+            assert "hashed SubPlan" in text and not re.search(r"ANY \(\(InitPlan \d+\)", text), f"{name}: a large array is not tested through a hash:\n{text}"
             await con.execute("SET enable_seqscan = off")
-            plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + wrapped, *args))
+            plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sets, *args))
             await con.execute("RESET enable_seqscan")
             seq = [n["Relation Name"] for n in _nodes(plan) if n.get("Node Type") == "Seq Scan" and n.get("Relation Name") in ("records", "links", "node_keys")]
             assert not seq, f"{name}: sequential scan of {seq}"
