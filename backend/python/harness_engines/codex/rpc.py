@@ -136,6 +136,8 @@ class CodexRpc:
             if not future.done():
                 future.set_exception(CodexStreamEnded(f"closed before {method} was answered"))
         self._pending.clear()
+        # Closing cancels the reader before it reports the end, so a turn still reading events would wait forever.
+        await self.incoming.put(StreamEnd(None))
 
 
 __all__ = [
