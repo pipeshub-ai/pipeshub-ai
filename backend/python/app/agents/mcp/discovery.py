@@ -7,6 +7,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.agents.constants.mcp_server_constants import get_mcp_credentials_path
 from app.agents.mcp import step_up, tool_cache
 from app.agents.mcp.client import (
     MCPClientManager,
@@ -33,6 +34,7 @@ from app.agents.mcp.service import (
 )
 from app.agents.mcp.stdio_policy import is_allowed_env_name
 from app.agents.mcp.token_refresh import refresh_credential_record
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from mcp.shared.exceptions import MCPError
 
 if TYPE_CHECKING:
@@ -42,6 +44,38 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_ENV_VAR_NAME = "API_TOKEN"
+
+# When the server answered HTTP 401 to a stored API token or header. No refresh can renew those, so
+# without this the listing keeps answering "Connected" from the tool cache until a reconnect.
+REFUSED_AT_FIELD = "credentialRefusedAt"
+_STORED_TOKEN_MODES = frozenset({MCPAuthMode.API_TOKEN.value, MCPAuthMode.HEADERS.value})
+
+
+async def note_credential_refused(
+    config_service: "ConfigurationService",
+    instance: dict[str, Any],
+    owner_id: str,
+    auth: dict[str, Any],
+    *,
+    refused: bool,
+) -> None:
+    """Marks the stored API token or header `auth` as refused by the server, or clears the mark once it
+    works again. Only the record that was sent: a token saved since (a new `connectedAt`) is left alone.
+    Never raises."""
+    if instance.get("authMode") not in _STORED_TOKEN_MODES or bool(auth.get(REFUSED_AT_FIELD)) == refused:
+        return
+    path = get_mcp_credentials_path(instance["_id"], owner_id)
+    try:
+        record = await config_service.get_config(path, default=None, use_cache=False)
+        if not isinstance(record, dict) or record.get("connectedAt") != auth.get("connectedAt"):
+            return
+        if bool(record.get(REFUSED_AT_FIELD)) == refused:
+            return
+        # A new dict: the config cache holds the one get_config returned.
+        kept = {key: value for key, value in record.items() if key != REFUSED_AT_FIELD}
+        await config_service.set_config(path, {**kept, REFUSED_AT_FIELD: get_epoch_timestamp_in_ms()} if refused else kept)
+    except Exception as e:
+        logger.warning(f"Couldn't record whether MCP server {instance.get('_id')} refused its stored credential: {e}")
 
 
 def _allowed_stdio_env_names(config: MCPServerConfig) -> set[str]:
@@ -251,10 +285,15 @@ async def _discover_listing_for_owner(
     credentials = credentials_to_discovery_dict(auth_mode, auth)
     try:
         runner = await stdio_target(config, credentials, tenant=config.org_id, owner=owner_id)
-        return await discover_tool_listing(config, credentials, timeout_seconds, runner=runner), auth
+        listing = await discover_tool_listing(config, credentials, timeout_seconds, runner=runner)
     except MCPConnectionError as exc:
         if auth_mode != MCPAuthMode.OAUTH.value or not is_http_unauthorized(exc):
+            if is_http_unauthorized(exc):
+                await note_credential_refused(config_service, instance, owner_id, auth, refused=True)
             raise
+    else:
+        await note_credential_refused(config_service, instance, owner_id, auth, refused=False)
+        return listing, auth
     # DEBUG: the refresh's own `credential_refresh.end` says it happened, and how it went.
     logger.debug("The MCP server rejected discovery with HTTP 401; refreshing the token once", extra={"mcp_server_id": config.id})
     tokens = await refresh_credential_record(

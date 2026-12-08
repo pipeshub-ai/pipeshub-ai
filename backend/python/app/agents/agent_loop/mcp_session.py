@@ -38,7 +38,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.agents.agent_loop.mcp_liveness import MCPServerRevoked, mcp_liveness
 from app.agents.mcp import step_up, tool_cache
 from app.agents.mcp.client import MCPClientManager, ToolListing
-from app.agents.mcp.discovery import build_auth_env_and_headers, tool_infos_from_listing
+from app.agents.mcp.discovery import (
+    build_auth_env_and_headers,
+    note_credential_refused,
+    tool_infos_from_listing,
+)
 from app.agents.mcp.errors import (
     MCPCallInterruptedError,
     MCPInsufficientScopeError,
@@ -96,13 +100,18 @@ def _asks_for_more_scopes(
     method: "Callable[..., Awaitable[_Result]]",
 ) -> "Callable[..., Awaitable[_Result]]":
     """A 403 `insufficient_scope` anywhere in `method` (connecting, after a token refresh, in a
-    retry) is remembered for the next sign-in, and raised as what fixes it."""
+    retry) is remembered for the next sign-in, and raised as what fixes it. A 401 to a stored API
+    token or header is remembered too, so the server listing asks for a reconnect."""
 
     @functools.wraps(method)
     async def wrapper(self: "MCPSessionManager", server: "ResolvedMCPServer", *args: Any, **kwargs: Any) -> _Result:  # noqa: ANN401
         try:
             return await method(self, server, *args, **kwargs)
         except Exception as exc:
+            if is_http_unauthorized(exc):
+                await note_credential_refused(
+                    self._context.config_service, server.instance, server.owner_id, server.auth or {}, refused=True,
+                )
             needed = await self._needs_more_scopes(server, exc)
             if needed is None:
                 raise

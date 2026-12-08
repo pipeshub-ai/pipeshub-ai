@@ -81,6 +81,45 @@ class TestARefusedSignInIsNotListedAsConnected:
         assert [t["name"] for t in entry["tools"]] == ["search"]
 
 
+class TestARefusedApiTokenIsNotListedAsConnected:
+    async def _refresh(self, store: FakeConfigService, discover: AsyncMock) -> None:
+        with patch("app.agents.mcp.discovery.discover_tool_listing", new=discover), \
+             patch.object(mcp_servers, "_get_org_instance", new=AsyncMock(return_value=store.data["/services/mcp/instances/inst-1"])):
+            await get_instance_tools(route_request(store, user_id="user-1"), "inst-1")
+
+    async def test_a_token_the_server_refused_asks_for_a_reconnect_until_it_works_again(self) -> None:
+        from app.agents.mcp.errors import MCPHttpStatusError
+
+        store = _store()
+        await _listed(store, _listing("search"))
+
+        with pytest.raises(HTTPException) as exc:
+            await self._refresh(store, AsyncMock(side_effect=MCPHttpStatusError(401)))
+        assert exc.value.status_code == 409
+
+        entry = await _listed(store, AsyncMock(side_effect=AssertionError("must not connect")))
+        assert entry["isAuthenticated"] is True
+        assert entry["toolsErrorCode"] == "auth_expired"
+        assert entry["tools"] == []
+
+        await self._refresh(store, _listing("search"))
+        entry = await _listed(store, AsyncMock(side_effect=AssertionError("cached")))
+        assert entry["toolsErrorCode"] is None
+        assert [t["name"] for t in entry["tools"]] == ["search"]
+
+    async def test_a_new_token_is_not_marked_by_a_refusal_of_the_old_one(self) -> None:
+        from app.agents.mcp.discovery import note_credential_refused
+
+        store = _store()
+        instance = store.data["/services/mcp/instances/inst-1"]
+        old = dict(store.data[_CREDENTIALS])
+        store.data[_CREDENTIALS] = {**old, "credentials": {"apiToken": "new"}, "connectedAt": 9}
+
+        await note_credential_refused(store, instance, "user-1", old, refused=True)
+
+        assert "credentialRefusedAt" not in store.data[_CREDENTIALS]
+
+
 class TestTheListingsAnswerFromTheCache:
     async def test_a_live_listing_is_remembered_and_the_next_one_connects_to_nothing(self) -> None:
         store = _store()

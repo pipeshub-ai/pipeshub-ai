@@ -213,6 +213,21 @@ class TestCall:
 
         assert len(client_manager_factory.built) == 1
 
+    async def test_an_api_token_the_server_refused_is_marked_for_the_listing(
+        self, client_manager_factory: _FakeClientManagerFactory,
+    ) -> None:
+        path = "/services/mcp/credentials/inst-1/user-1"
+        record = {"isAuthenticated": True, "credentials": {"apiToken": "revoked"}, "connectedAt": 5}
+        config = FakeConfigService({path: dict(record)})
+        manager = MCPSessionManager(make_context(config_service=config))
+        server = _server(auth_mode="api_token", auth=record)
+        (await manager._get_or_open(server)).responses = [MCPHttpStatusError(401)]
+
+        with pytest.raises(MCPHttpStatusError):
+            await manager.call(server, "search", {})
+
+        assert isinstance(config.data[path]["credentialRefusedAt"], int)
+
     async def test_another_error_propagates_without_a_refresh(
         self, client_manager_factory: _FakeClientManagerFactory, tokens: _TokenStore,
     ) -> None:
