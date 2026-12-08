@@ -580,9 +580,17 @@ def _bedrock_embeddings_class() -> type:
             if self._inferred_provider != "cohere":
                 return await super().aembed_documents(texts)
             # Every send finishes before an error is raised, so no request is still in flight when the attempt ends.
-            results = await asyncio.gather(
-                *[run_in_executor(None, self._embed_document, text) for text in texts], return_exceptions=True,
-            )
+            # A caller's timeout cannot stop a send already in its thread; it can only stop waiting for it.
+            sends = [asyncio.ensure_future(run_in_executor(None, self._embed_document, text)) for text in texts]
+            try:
+                results = await asyncio.gather(*sends, return_exceptions=True)
+            except asyncio.CancelledError as cancelled:
+                # The caller's timeout would otherwise hide a send that already failed: a 429 must still pause the
+                # consumer, so the failure rides on the cancellation the timeout is raised from.
+                failed = next((s.exception() for s in sends if s.done() and not s.cancelled() and s.exception()), None)
+                if failed is not None and cancelled.__cause__ is None:
+                    cancelled.__cause__ = failed
+                raise
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
