@@ -514,14 +514,25 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
             "serviceAccountJson": configuration.get("serviceAccountJson"),
             "project": configuration.get("project"),
             "location": configuration.get("location"),
-            # Whether a limit is configured decides if the client is wrapped to charge a bucket and if a private endpoint counts
-            # as local. The limit's value does not: it is applied to the registry without a rebuild.
-            "rateLimited": rate_limit_of(configuration) is not None,
             "identityForwarding": settings_from_config({"configuration": configuration}).fingerprint,
         })
     return hashlib.sha256(
         json.dumps(serialisable, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]
+
+
+def embedding_client_key(embedding_configs: "list[dict[str, Any]] | None") -> str:
+    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit.
+
+    A configured limit decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
+    local, so a client cached before a limit was set must be built again. The limit's value is not part of the key (it is
+    applied to the registry without a rebuild), and an entry with no limit keeps the plain hash it always had.
+    """
+    key = embedding_config_hash(embedding_configs)
+    if not embedding_configs:
+        return key
+    entry = next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
+    return f"{key}:limited" if rate_limit_of(entry.get("configuration")) is not None else key
 
 
 # The provider's own per-minute limits for an embedding model, from
