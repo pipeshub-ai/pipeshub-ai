@@ -64,6 +64,10 @@ class _BadFrame(Exception):
     """The child sent a frame whose header is not a JSON object: its stream can no longer be trusted."""
 
 
+class _NotStarted(Exception):
+    """No child is running and the caller holds a permit: the start belongs before the permit (``prepare``)."""
+
+
 class ChildUnavailable(Exception):
     """The child could not be started; ``reason`` is a short machine word (``memory``, ``weights``, ``start``)."""
 
@@ -345,14 +349,17 @@ class TableSupervisor:
             return exc.reason
         return None
 
-    async def run_unlocked(self, spec: dict[str, Any], png: bytes) -> dict[str, Any]:
+    async def run_unlocked(self, spec: dict[str, Any], png: bytes, *, may_start: bool = True) -> dict[str, Any]:
         """As ``run_table`` for a caller that already holds the turn. A cancelled table kills the child: its late answer
-        must never be read as the next table's."""
+        must never be read as the next table's. Without ``may_start`` (a caller holding a permit), a child that is not
+        running, or that exits at its idle time, raises ``_NotStarted`` instead of loading the model here."""
         timeout_s = table_timeout_s(int(spec["cap"]), self.model_timeout_ceiling)
         for attempt in (0, 1):
             if self._proc is not None and self._proc.returncode is not None:
                 self._proc = None
             if self._proc is None:
+                if not may_start:
+                    raise _NotStarted
                 try:
                     await self._start()
                 except ChildUnavailable as exc:
@@ -461,24 +468,35 @@ async def run_tables(
         if stop is None:
             try:
                 async with supervisor.turn(deadline - time.monotonic()):
-                    remaining = deadline - time.monotonic()
-                    not_started = None if remaining < spec.cap * START_ESTIMATE_PER_STEP_S else await supervisor.prepare(remaining)
-                    remaining = deadline - time.monotonic()
-                    if remaining < spec.cap * START_ESTIMATE_PER_STEP_S or not_started == "deadline":
-                        stop = "deadline"
-                    elif not_started is not None:
-                        results.append(TableResult(id=spec.id, status="error", err=not_started))
-                        continue
-                    else:
+                    raw: dict[str, Any] | None = None
+                    # A child that ends between its start and the permit (its idle time ran out while the request waited)
+                    # is started again here, without the permit and within the deadline; once.
+                    for _ in range(2):
+                        remaining = deadline - time.monotonic()
+                        not_started = None if remaining < spec.cap * START_ESTIMATE_PER_STEP_S else await supervisor.prepare(remaining)
+                        remaining = deadline - time.monotonic()
+                        if remaining < spec.cap * START_ESTIMATE_PER_STEP_S or not_started == "deadline":
+                            stop = "deadline"
+                            break
+                        if not_started is not None:
+                            raw = {"status": "error", "err": not_started}
+                            break
                         async with acquire(remaining):
                             try:
-                                raw = await supervisor.run_unlocked(spec.model_dump(exclude={"image"}), images[spec.image])
+                                raw = await supervisor.run_unlocked(
+                                    spec.model_dump(exclude={"image"}), images[spec.image], may_start=False,
+                                )
+                            except _NotStarted:
+                                continue
                             except Exception as exc:  # one table fails; the request, and the other tables, go on
                                 # a library error can quote the request or a local path
                                 log_failure(
                                     logger, "table_structure.table_failed", exc, level=logging.WARNING, include_error_text=False,
                                 )
                                 raw = {"status": "error", "err": "service_exception"}
+                        break
+                    if stop is None:
+                        raw = raw if raw is not None else {"status": "error", "err": "child_exit"}
                         try:
                             results.append(TableResult(id=spec.id, **raw))
                         except Exception:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
@@ -471,7 +472,7 @@ async def test_a_table_that_raises_in_the_service_is_one_text_free_line(monkeypa
     async def ready(_timeout_s: float) -> None:
         return None
 
-    async def boom(_spec: dict, _png: bytes) -> dict:
+    async def boom(_spec: dict, _png: bytes, **_kw: object) -> dict:
         raise RuntimeError("Item1 secret cell text")
 
     monkeypatch.setattr(s, "prepare", ready)
@@ -498,3 +499,44 @@ def test_a_child_that_fails_reports_its_type_only(tmp_path) -> None:
     err = out.stderr.decode()
     assert out.returncode == 1 and "table structure child failed: RuntimeError" in err
     assert "secret cell text" not in err and "Quarterly-salaries" not in err and "Traceback" not in err
+
+
+async def test_a_child_that_ends_before_the_permit_is_started_again_without_it() -> None:
+    """The child prepare started ends while the request waits for its permit (its idle time ran out): the next start
+    runs with no permit held, and the table is still answered."""
+    s = supervisor()
+    held = {"v": False}
+    starts: list[bool] = []
+    real_start = s._start
+
+    async def start() -> None:
+        starts.append(held["v"])
+        await real_start()
+
+    s._start = start  # type: ignore[method-assign]
+    entries = {"n": 0}
+
+    @contextlib.asynccontextmanager
+    async def acquire(_wait_s: float):  # noqa: ANN202
+        entries["n"] += 1
+        if entries["n"] == 1:
+            proc = s._proc
+            assert proc is not None
+            proc.kill()
+            await asyncio.wait_for(proc.wait(), 10)
+        held["v"] = True
+        try:
+            yield
+        finally:
+            held["v"] = False
+
+    meta = ts.TableRequestMeta.model_validate({"v": 1, "tables": [
+        {"id": "t0", "image": "c0", "scale_factor": 1.0, "page_w": 100.0, "page_h": 100.0, "table_bbox": [0, 0, 8, 6], "cap": 10,
+         "tokens": [{"id": 0, "bbox": [0, 0, 1, 1], "text": "x"}]},
+    ]})
+    try:
+        results, refused = await ts.run_tables(meta, {"c0": PNG}, s, acquire, deadline=time.monotonic() + 60.0)
+        assert refused is None and [r.status for r in results] == ["ok"]
+        assert starts == [False, False] and entries["n"] == 2
+    finally:
+        await s.shutdown()

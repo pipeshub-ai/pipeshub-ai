@@ -73,7 +73,7 @@ class FakeSupervisor:
     async def prepare(self, timeout_s: float) -> str | None:
         return None
 
-    async def run_unlocked(self, spec: dict, png: bytes) -> dict:
+    async def run_unlocked(self, spec: dict, png: bytes, *, may_start: bool = True) -> dict:
         return await self.run_table(spec, png)
 
     async def run_table(self, spec: dict, png: bytes) -> dict:
