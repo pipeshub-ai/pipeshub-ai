@@ -1016,4 +1016,4 @@ def test_no_gate_takes_a_part_of_the_seeds_it_reports() -> None:
     ]
     # ``seeds[0]`` of a one-seed control is the whole list
     assert [c for c in cut if c.split(":")[0] not in {n for n, k in SEED_SUBSET.items() if k == 1}] == []
-    assert [len(_seeds(name)) for name in SEED_SUBSET] == [min(k, len(CI_SEEDS)) for k in SEED_SUBSET.values()]
+    assert [len(_seeds(name)) for name in SEED_SUBSET] == [min(k, len(replayable(CI_SEEDS))) for k in SEED_SUBSET.values()]

@@ -22,10 +22,10 @@ before any run, so a failure can be replayed. Locally::
     cd backend/python
     RECORD_CONCURRENCY_TAIL_SEEDS=200 python -m pytest tests/perf/indexing_throughput/test_record_concurrency_tail.py -p no:cacheprovider
 
-To replay a failed night, download its seeds file (``tail-<world index>.json``) and run that world on the saved seeds under the
-same assertions (the other worlds are skipped)::
+To replay a failed night, download its seeds file (``record-concurrency-tail-<world index>.json`` in the nightly results)
+and run that world on the saved seeds under the same assertions (the other worlds are skipped)::
 
-    RECORD_CONCURRENCY_TAIL_REPLAY=tail-0.json python -m pytest tests/perf/indexing_throughput/test_record_concurrency_tail.py -k world0 -p no:cacheprovider
+    RECORD_CONCURRENCY_TAIL_REPLAY=record-concurrency-tail-0.json python -m pytest tests/perf/indexing_throughput/test_record_concurrency_tail.py -k world0 -p no:cacheprovider
 """
 
 from __future__ import annotations
