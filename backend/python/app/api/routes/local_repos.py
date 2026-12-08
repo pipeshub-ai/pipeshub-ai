@@ -325,9 +325,22 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
             filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
             conditions=[Cond("isDeleted", NOT_TRUE)],  # as indexing.failed: a soft-deleted failure is not counted, so not listed
             return_fields=["externalRecordId", "reason"]))
-        out["failedFiles"] = [{"path": r.get("externalRecordId"), "reason": r.get("reason")} for r in rows]
+        out["failedFiles"] = [{"path": _repo_path(r.get("externalRecordId")), "reason": r.get("reason")} for r in rows]
     out["state"] = state
     return out
+
+
+def _repo_path(external_id: str | None) -> str | None:
+    """The file's path as the client pushed it: a stored id is ``scan.safe_name``-encoded (``%`` is ``%25``). A name that
+    is not valid UTF-8 cannot come back as JSON text, so it keeps its stored form."""
+    if external_id is None:
+        return None
+    path = scan.decode_name(external_id)
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return external_id
+    return path
 
 
 async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str) -> tuple[str, int | None]:  # noqa: ANN401

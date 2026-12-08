@@ -208,10 +208,13 @@ def test_a_partial_repository_names_its_failed_files_with_their_stored_reasons(w
     world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 2, "FAILED": 2}}
     world.graph.get_documents_paginated.return_value = [
         {"externalRecordId": "img/broken.png", "reason": "The file could not be read."},
-        {"externalRecordId": "doc.pdf", "reason": None}]
+        {"externalRecordId": "doc.pdf", "reason": None},
+        {"externalRecordId": "a%25b.py", "reason": None}]
     st = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert st["state"] == "partial"
-    assert st["failedFiles"] == [{"path": "img/broken.png", "reason": "The file could not be read."}, {"path": "doc.pdf", "reason": None}]
+    # Paths as pushed: the stored id's safe_name encoding is undone (a%25b.py is the file a%b.py).
+    assert st["failedFiles"] == [{"path": "img/broken.png", "reason": "The file could not be read."}, {"path": "doc.pdf", "reason": None},
+                                 {"path": "a%b.py", "reason": None}]
     args, kwargs = world.graph.get_documents_paginated.await_args
     assert args == ("records",) and kwargs["raise_on_error"] is True and kwargs["limit"] == local_repos.FAILED_FILES_SHOWN
     assert kwargs["filters"] == {"orgId": "org1", "connectorId": "c1", "indexingStatus": "FAILED"}
