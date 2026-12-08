@@ -429,9 +429,15 @@ class KhListingMixin(PgBase):
         if not kg_read.enabled():
             return 0
         org = current_org_id()
+
+        async def read(tx: Tx) -> tuple[int, list[Any]]:
+            return await tx.fetchval(kg_read.EPOCH, org), await tx.fetch(WARM_APPS, org)
+        epoch, apps = await self._q(read, None)
+        for app in apps:      # an index of an older epoch serves no unit: a look at this one drops it, so it never counts as a full cache below
+            kg_read.CLASSES_KEPT.at((org, app["sk"]), epoch)
         n = 0
-        for app in await self._q(lambda tx: tx.fetch(WARM_APPS, org), None):
-            if kg_read.CLASSES_KEPT.used >= kg_read.CLASS_CACHE_MAX:      # full: a warm-up would only evict what pages use
+        for app in apps:
+            if kg_read.CLASSES_KEPT.used >= kg_read.CLASS_CACHE_MAX:      # full of indexes of this epoch: a warm-up would only evict what pages use
                 break
 
             async def build(tx: Tx, sk: int = app["sk"], app_id: str = app["id"]) -> bool:

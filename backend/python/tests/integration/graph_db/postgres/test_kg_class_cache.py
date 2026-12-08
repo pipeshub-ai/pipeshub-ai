@@ -298,14 +298,27 @@ async def test_first_pages_of_one_epoch_that_start_together_read_the_connector_s
     monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
     monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
     real = kg_read.literals
+    joined = asyncio.Event()
+    waiters: list[int] = []
 
-    async def slow(*a, **kw) -> dict:      # a read as long as a large connector's, so that every page reaches the classes while the first builds them
-        await asyncio.sleep(0.5)
+    class _Flights(dict):
+        """``_BUILDING``, noting each look that finds a build in progress (the builder's own last look too)."""
+        def get(self, key: object, default: object = None) -> object:
+            got = super().get(key, default)
+            if got is not None:
+                waiters.append(1)
+                if len(waiters) == len(VIEWERS) - 1:
+                    joined.set()
+            return got
+
+    async def held(*a, **kw) -> dict:      # the build reads its literals only once every other page waits for it
+        await asyncio.wait_for(joined.wait(), 30)
         return await real(*a, **kw)
-    monkeypatch.setattr(kg_read, "literals", slow)
+    monkeypatch.setattr(kg_read, "_BUILDING", _Flights())
+    monkeypatch.setattr(kg_read, "literals", held)
     with statements(monkeypatch) as seen:
         got = await asyncio.gather(*(_first_page(p, org, v) for v in VIEWERS))
-    assert seen["kg.listing_classes"] == 1, dict(seen)
+    assert len(waiters) >= len(VIEWERS) - 1 and seen["kg.listing_classes"] == 1, (len(waiters), dict(seen))
     assert got == expected
     assert kg_read._BUILDING == {}
 
@@ -346,3 +359,21 @@ async def test_the_warm_up_skips_a_connector_kg_does_not_serve_and_reads_nothing
     with statements(monkeypatch) as seen, ctx(org):
         assert await p.kh_warm_classes() == 0
     assert seen["kg.listing_classes"] == 0 and kg_read.CLASSES_KEPT.by_key == {}, dict(seen)
+
+
+async def test_a_warm_up_after_a_write_is_not_stopped_by_indexes_of_the_epoch_before(pg_db, monkeypatch) -> None:
+    """The cache is full of this org's indexes of the epoch before a write: they serve no unit any more, so the next warm-up drops them and builds the new epoch's,
+    instead of stopping as for a cache full of indexes pages use."""
+    p, org = prov(pg_db), new_org()
+    await _seed_viewers(p, pg_db, org)
+    monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+    with ctx(org):
+        assert await p.kh_warm_classes() == 1
+    monkeypatch.setattr(kg_read, "CLASS_CACHE_MAX", kg_read.CLASSES_KEPT.used)      # full
+    await _admin("UPDATE kg.records SET leaf = leaf WHERE org_id = $1 AND id = 'g003'", org)
+    with statements(monkeypatch) as seen, ctx(org):
+        assert await p.kh_warm_classes() == 1
+    assert seen["kg.listing_classes"] == 1, dict(seen)
+    with statements(monkeypatch) as seen:
+        assert await _first_page(p, org, "u1") == await _live(p, org, "u1", monkeypatch)
+    assert seen["kg.listing_classes"] == 0, dict(seen)
