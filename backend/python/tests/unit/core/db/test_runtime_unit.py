@@ -1234,3 +1234,25 @@ async def test_a_refused_write_on_a_new_event_loop_opens_no_pool(monkeypatch, un
     with reads_only(), org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")), pytest.raises(WritesRefused):
         async with getattr(db, unit)(write=True):
             pytest.fail("body must not run")
+
+
+async def test_an_allowed_write_runs_where_writes_are_refused_and_every_other_write_stays_refused(monkeypatch) -> None:
+    from app.core.db import WritesRefused, allowed_write, refuse_writes, uow
+
+    monkeypatch.setattr(uow, "_writes_refused", threading.Event())
+    db, pool = _db(), _CountingPool()
+    db._pool, db._home_loop = pool, asyncio.get_running_loop()  # type: ignore[assignment]
+    refuse_writes()
+    with org_context.bind(org_context.OrgContext("o", "u", "user", "jwt", "r")):
+        with allowed_write("kg.demote_request"), pytest.raises(PoolTimeoutProbe):
+            async with db.uow(write=True):
+                pytest.fail("the probe pool hands out no connection")
+        assert pool.acquired == 1                                      # the named write got as far as a connection
+        for open_unit in (lambda: db.uow(write=True), lambda: db.runtime_uow(write=True), lambda: db.jobs_uow(write=True)):
+            with pytest.raises(WritesRefused):                         # outside its block, every write is refused again
+                async with open_unit():
+                    pytest.fail("body must not run")
+        assert pool.acquired == 1
+    with pytest.raises(ValueError, match="not an allowed write"):
+        with allowed_write("kg.records"):
+            pytest.fail("an unnamed write is never allowed")
