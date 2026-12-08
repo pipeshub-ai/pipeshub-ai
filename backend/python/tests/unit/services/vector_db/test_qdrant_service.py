@@ -20,6 +20,7 @@ Tests cover:
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -33,7 +34,8 @@ from qdrant_client.http.models import (
     KeywordIndexParams,
 )
 
-from app.services.vector_db.qdrant.qdrant import QdrantService
+from app.services.vector_db.qdrant.qdrant import QdrantService, _pending_storage_patches
+from tests.support.qdrant_writes import completed_client
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -73,7 +75,7 @@ def service(qdrant_config):
 
 @pytest.fixture
 def connected_service(service):
-    service.client = AsyncMock()
+    service.client = completed_client()
     return service
 
 
@@ -389,6 +391,21 @@ class TestCreateCollection:
         await connected_service.create_collection()
         wal = connected_service.client.create_collection.call_args[1]["wal_config"]
         assert wal.wal_capacity_mb == expected
+
+    @pytest.mark.asyncio
+    async def test_create_collection_runs_one_optimization_at_a_time(self, connected_service) -> None:
+        await connected_service.create_collection()
+        optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
+        assert optimizers.max_optimization_threads == 1
+        # Nothing else in the optimizer config moves: the segment target stays, the rest is the server's.
+        assert optimizers.model_dump(exclude_none=True) == {"default_segment_number": 8, "max_optimization_threads": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_new_collection_needs_no_optimizer_reconcile(self, connected_service) -> None:
+        await connected_service.create_collection()
+        optimizers = connected_service.client.create_collection.call_args[1]["optimizers_config"]
+        info = SimpleNamespace(config=SimpleNamespace(optimizer_config=optimizers, params=None))
+        assert "optimizers.max_optimization_threads" not in [p.field for p in _pending_storage_patches(info, CollectionConfig())]
 
     @pytest.mark.asyncio
     async def test_create_collection_not_connected(self, service):
@@ -903,7 +920,6 @@ class TestDeletePointsEmptyFilterGuard:
     @pytest.mark.asyncio
     async def test_non_empty_filter_does_not_raise(self, connected_service):
         """delete_points with a non-empty filter must proceed normally."""
-        connected_service.client.delete = AsyncMock()
         filter_expr = FilterExpression(
             must=[GenericFieldCondition(key="metadata.orgId", value="o1"), GenericFieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )

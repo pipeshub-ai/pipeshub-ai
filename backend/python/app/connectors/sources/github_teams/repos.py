@@ -211,6 +211,13 @@ class ReposSync:
         """The branch whose code is synced: the admin's pick, else the repo's default."""
         return code_branch(self.c.sync_filters) or repo.default_branch
 
+    async def _is_empty(self, repo: GhObject) -> bool:
+        """True only when GitHub says so: it answers 409 "Git Repository is empty" for the commits."""
+        res = await self.c.runtime.ds_call(
+            self.c.data_source.list_commits_first_and_last, repo.owner.login, repo.name,
+        )
+        return res.status_code == HttpStatusCode.CONFLICT.value
+
     async def run(self, repo: GhObject) -> bool:
         """Sync a repo's code: incremental from the checkpoint's commit, full
         sync when there is none or the incremental pass fails.
@@ -235,6 +242,11 @@ class ReposSync:
                     "Branch %s chosen in the connector's filters does not exist in %s; "
                     "code not synced, existing records kept", branch, repo.full_name,
                 )
+            elif branch_res.status_code == HttpStatusCode.NOT_FOUND.value and await self._is_empty(repo):
+                # GitHub names "main" as the default of a repository with no commit, yet
+                # answers 404 for it. There is nothing to sync, and nothing to prune.
+                self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
+                return True
             else:
                 self.logger.error(
                     "Failed to fetch branch %s for %s: %s", branch, repo.full_name, branch_res.error

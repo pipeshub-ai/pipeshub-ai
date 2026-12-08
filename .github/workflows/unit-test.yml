@@ -15,6 +15,8 @@ on:
       # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
       - 'backend/db/versions/**'
       - 'backend/db/surface.snapshot.txt'
+      # The core shard runs the key-value access map test (tests/test_kv_access_map.py, the ones that need no PostgreSQL).
+      - 'backend/db/tests/test_kv_access_map.py'
       - 'backend/python/app/**'
       - 'backend/python/harness_core/**'
       - 'backend/python/harness_engines/**'
@@ -28,6 +30,9 @@ on:
       - 'deployment/sandbox/**'
       # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
       - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # The wait-reason writer inventory test reads the markers the UI matches on.
+      - 'frontend/lib/utils/wait-reason.ts'
+      - 'frontend/lib/utils/rate-limit-pause.ts'
       - 'scripts/unit_shards.py'
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'

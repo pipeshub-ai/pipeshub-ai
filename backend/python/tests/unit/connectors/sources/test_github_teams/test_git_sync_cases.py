@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.connectors.core.base.content_cache import layout, size_budget
+from app.connectors.core.base.content_cache import layout, size_budget, sweeper
 from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import RepoKey
 from app.connectors.sources.github_teams import git_sync
@@ -355,9 +355,17 @@ async def test_a_stalled_listing_is_retried_in_the_same_sync_with_the_limit_the_
         return await real(self, repo, sha, stop=stop)  # type: ignore[arg-type]
 
     monkeypatch.setattr(git_source.GitFetchRunner, "__call__", stall_first)
+    real_sweep = sweeper.Sweeper.run_once
+
+    async def sweep_late(self: sweeper.Sweeper, now: float, live: Any) -> Any:  # noqa: ANN401
+        # a loaded host: the sweep runs a second after the retry published its listing
+        return await real_sweep(self, now + 1.0, live)
+
+    monkeypatch.setattr(sweeper.Sweeper, "run_once", sweep_late)
     assert await repos.git.full_sync(rig.source.repo(), rig.source.head()) is True
     assert len(calls) == 2 and calls[1] > calls[0], calls
     assert not rig.rest.await_count, "the sync fell back to REST"
+    assert "sync_gap_s" not in repos.git.rates.to_dict(), "the retry was counted as a second sync of the repository"
 
 
 async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_too(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
