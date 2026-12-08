@@ -355,7 +355,7 @@ def test_shadow_reports_the_final_table_regions_once_each(monkeypatch) -> None:
     def rebuilt(regions, *a, **k):  # noqa: ANN202
         return [dataclasses.replace(r, table_hybrid=None) for r in real_split(regions, *a, **k)]
 
-    def counted(*a, **k) -> None:  # noqa: ANN002, ANN003
+    def counted(*a, **k) -> None:
         calls.append(1)
         real_report(*a, **k)
 

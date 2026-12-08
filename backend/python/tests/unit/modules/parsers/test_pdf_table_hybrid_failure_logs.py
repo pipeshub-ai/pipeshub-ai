@@ -11,7 +11,9 @@ from app.modules.parsers.pdf import layout_pages
 from app.modules.parsers.pdf import opencv_layout_analyzer as ola
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf import table_reconcile as tr
-from app.modules.parsers.pdf.pdfplumber_opencv_processor import PDFPlumberOpenCVProcessor
+from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
+    PDFPlumberOpenCVProcessor,
+)
 from tests.support.log_capture import failure_line
 from tests.support.table_shadow import PAGE_H, PAGE_W, FakeDecision, grid_words
 

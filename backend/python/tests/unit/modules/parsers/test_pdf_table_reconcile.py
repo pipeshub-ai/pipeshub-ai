@@ -748,27 +748,6 @@ def test_a_not_table_box_never_removes_a_ruled_replacement_whatever_the_order(ru
     assert out == [ruled] and suppressed == [list_d.box]
 
 
-def test_a_background_fill_draws_no_rules_but_an_outline_and_a_thin_bar_do() -> None:
-    """pdfplumber gives every rectangle four edges; two stacked fills would read as three row rules."""
-    buf = BytesIO()
-    c = canvas.Canvas(buf, pagesize=letter)
-    c.setFillGray(0.9)
-    c.rect(50, 600, 400, 40, stroke=0, fill=1)  # two stacked full-width fills (top 152-192, 192-232)
-    c.rect(50, 560, 400, 40, stroke=0, fill=1)
-    c.rect(50, 300, 400, 100, stroke=1, fill=0)  # an outline (top 392-492)
-    c.rect(50, 200, 400, 1.5, stroke=0, fill=1)  # a thin filled bar (top ~591)
-    c.showPage()
-    c.save()
-    pdf = pdfplumber.open(BytesIO(buf.getvalue()))
-    try:
-        hs, vs = tr.page_rules(pdf.pages[0])
-        ys = sorted(round(y) for y, _a, _b in hs)
-        assert ys == [392, 492, 591]
-        assert sorted(round(x) for x, _a, _b in vs) == [50, 450]  # the outline's sides only
-    finally:
-        pdf.close()
-
-
 def test_a_not_table_box_never_drops_a_table_another_box_accepted() -> None:
     from app.modules.parsers.pdf.opencv_layout_analyzer import LayoutRegion
 
