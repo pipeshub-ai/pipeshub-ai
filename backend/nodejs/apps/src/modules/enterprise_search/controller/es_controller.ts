@@ -828,8 +828,10 @@ const redactForViewer = async <M extends object>(
   ownerOf: (message: M) => string | undefined,
   chats: ReadonlyMap<
     string,
-    { userId?: string; initiator?: string; sharedWith?: unknown }
+    { userId?: string; initiator?: string }
   > = new Map(),
+  /** Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut). */
+  sharedWithOf: (sessionId: string) => unknown = () => undefined,
 ): Promise<M[]> => {
   const bySession = new Map<string, number[]>();
   messages.forEach((m, i) => {
@@ -850,8 +852,9 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
-        // Who it is shared with and since when: a member added "from now on" reads its rows from then (the join cut).
-        ...(chat?.sharedWith !== undefined && { sharedWith: chat.sharedWith }),
+        ...(sharedWithOf(sid) !== undefined && {
+          sharedWith: sharedWithOf(sid),
+        }),
       }),
       rows,
       {
@@ -4720,6 +4723,13 @@ export const listAllArchivesConversation =
       const chatOwnerBySession = new Map(
         conversations.map((c) => [c._id, c.userId]),
       );
+      // Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut).
+      const sharedWithBySession = new Map(
+        conversations.map((c) => [
+          String(c._id),
+          (c as { sharedWith?: unknown }).sharedWith,
+        ]),
+      );
       // Each archived chat's rows as its detail shows them to the caller, sources included; none they are given none of.
       const allMessages = await conversationExtensions().views.viewSources(
         withoutAbsent(
@@ -4731,13 +4741,10 @@ export const listAllArchivesConversation =
             new Map(
               conversations.map((c) => [
                 c._id,
-                {
-                  userId: c.userId,
-                  initiator: c.initiator,
-                  sharedWith: (c as { sharedWith?: unknown }).sharedWith,
-                },
+                { userId: c.userId, initiator: c.initiator },
               ]),
             ),
+            (sid) => sharedWithBySession.get(sid),
           ),
         ),
         viewerOf(userId, orgId),
