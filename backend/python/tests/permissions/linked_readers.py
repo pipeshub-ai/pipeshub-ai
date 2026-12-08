@@ -19,12 +19,12 @@ if TYPE_CHECKING:
 ABILITIES = ("canUpload", "canCreateFolders", "canEdit", "canDelete", "canManagePermissions")
 
 
-def linked_worlds(generated: int, adversarial: int | None = None) -> list[tuple[str, World]]:
-    """Every scenario that links a user to a source account, and ``generated`` generated worlds of each generator that do (``gen.linked``)."""
+def linked_worlds() -> list[tuple[str, World]]:
+    """Every scenario that links a user to a source account, and the generated worlds that hold every link trait (``gen.linked_cover``)."""
     from . import gen
     from .scenario import load_all
 
-    return [*((s.id, s.final_world()) for s in load_all() if s.final_world().links), *gen.linked(generated, adversarial)]
+    return [*((s.id, s.final_world()) for s in load_all() if s.final_world().links), *gen.linked_cover()]
 
 
 def linked_viewers(world: World) -> list[str]:

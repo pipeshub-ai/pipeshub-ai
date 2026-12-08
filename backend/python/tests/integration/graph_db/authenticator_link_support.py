@@ -62,6 +62,13 @@ class MemoryConfig:
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.values if k.startswith(directory)]
 
+    async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        # The processor keeps its per-connector source-account state by compare-and-set.
+        if self.values.get(key) != expected:
+            return False
+        self.values[key] = copy.deepcopy(new)
+        return True
+
 
 @dataclass
 class LinkWorld:

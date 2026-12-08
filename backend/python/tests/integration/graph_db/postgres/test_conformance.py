@@ -166,12 +166,13 @@ async def test_generated_worlds_equal_the_oracle(layer: PgLayer, kind: str) -> N
 
 @pytest.mark.parametrize("variant", ["accounts", "withdrawn"])
 async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: str) -> None:
-    """Every world that links a user to a source account, with the account stored as a SourceAccount node instead of a User: the walk must still
+    """Every scenario that links a user to a source account, and the generated worlds that hold every link trait (gen.linked_cover), with the
+    account stored as a SourceAccount node instead of a User: the walk must still
     answer as the oracle does (the account's grants and badges reach the user inside the link's connector only, and nothing else; a withdrawn
     account gives nothing)."""
     layer.variant = variant
     scenarios = [s for s in load_all() if s.final_world().links]
-    generated = gen.linked(25, adversarial=3)      # every proptest world; three of the large adversarial ones keep the run short
+    generated = gen.linked_cover(proptest=25)      # every proptest world: cheap, and random shapes the traits do not measure
     assert scenarios and generated
     await layer.preload([*(s.final_world() for s in scenarios), *(w for _, w in generated)])
     runner = ConformanceRunner(layer)
@@ -197,7 +198,7 @@ async def test_linked_source_accounts_add_no_organisation_to_roles_details_or_se
     layer.variant = variant
     without = PgLayer(pg_provider, pg_db)
     without.variant = variant_without
-    worlds = linked_worlds(4, adversarial=1)      # a snapshot asks every node of a world: one adversarial world (about 200 nodes) is enough
+    worlds = linked_worlds()
     found: list[str] = []
     try:
         await layer.preload(w for _, w in worlds)

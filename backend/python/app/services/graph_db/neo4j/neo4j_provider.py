@@ -367,6 +367,12 @@ from app.services.graph_db.neo4j.neo4j_client import (
 from app.services.graph_db.neo4j.permission_scopes import Neo4jHierarchyView
 from app.services.graph_db.neo4j.permission_stamps import Neo4jStampGraph
 from app.services.graph_db.page_budget import parse_byte_size
+from app.services.graph_db.property_projection_queries import (
+    CHANGE_INDEX_FIELDS,
+    NEO4J_CREATE_CHANGE_INDEX,
+    build_records_needing_projection_cypher,
+    build_records_updated_since_cypher,
+)
 from app.services.graph_db.push_claim import (
     KB_DELETING_STATUS,
     PushClaim,
@@ -1844,6 +1850,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # A person a source names without an email (see Person.source_key).
             "CREATE CONSTRAINT person_org_source_key_unique IF NOT EXISTS "
             f"FOR (n:{Neo4jLabel.PEOPLE.value}) REQUIRE (n.orgId, n.sourceKey) IS UNIQUE",
+            # One source account per (org, connector, source user id); its id is derived from the same three.
+            "CREATE CONSTRAINT source_account_key_unique IF NOT EXISTS "
+            f"FOR (n:{Neo4jLabel.SOURCE_ACCOUNTS.value}) REQUIRE (n.orgId, n.connectorId, n.sourceUserId) IS UNIQUE",
             # A sync point key names one sync point: connectors embed their org and
             # connector id, code-graph build state its record group's id. Without it
             # two first upserts both created one, and reads returned either (B3).
@@ -2258,6 +2267,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(
             "CREATE INDEX syncpoint_connector_id IF NOT EXISTS "
             "FOR (n:SyncPoint) ON (n.connectorId)"
+        )
+
+        # A connector's source accounts by address (linking) and by connector (deletion)
+        indexes.append(
+            "CREATE INDEX source_account_email IF NOT EXISTS "
+            f"FOR (n:{Neo4jLabel.SOURCE_ACCOUNTS.value}) ON (n.email)"
+        )
+        indexes.append(
+            "CREATE INDEX source_account_connector_id IF NOT EXISTS "
+            f"FOR (n:{Neo4jLabel.SOURCE_ACCOUNTS.value}) ON (n.connectorId)"
         )
 
         # ==================== APP INDEXES (Medium Priority) ====================
@@ -6642,6 +6661,76 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             key, CollectionNames.RECORDS.value, updates, conditions, transaction,
         )
 
+    def _record_documents(self, rows: list[dict] | None) -> list[dict]:
+        return [self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value) for row in rows or []]
+
+    async def get_records_updated_since(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        since: int | float,
+        after_id: str,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_records_updated_since`."""
+        rows = await self.client.execute_query(
+            build_records_updated_since_cypher(),
+            parameters={
+                "connector_id": connector_id, "org_id": org_id, "since": since, "after_id": after_id,
+                "props_hash": props_hash, "props_gen": props_gen, "limit": max(1, int(limit)),
+            },
+            txn_id=transaction,
+        )
+        return self._record_documents(rows)
+
+    async def get_records_needing_projection(
+        self,
+        connector_id: str,
+        org_id: str,
+        *,
+        after_key: str | None,
+        props_hash: str,
+        props_gen: int,
+        limit: int,
+        transaction: str | None = None,
+    ) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_records_needing_projection`."""
+        parameters: dict[str, Any] = {
+            "connector_id": connector_id, "org_id": org_id, "props_hash": props_hash,
+            "props_gen": props_gen, "limit": max(1, int(limit)),
+        }
+        if after_key:
+            parameters["after_key"] = after_key
+        rows = await self.client.execute_query(
+            build_records_needing_projection_cypher(has_after_key=bool(after_key)),
+            parameters=parameters,
+            txn_id=transaction,
+        )
+        return self._record_documents(rows)
+
+    async def ensure_record_change_index(self) -> None:
+        """See :meth:`IGraphDBProvider.ensure_record_change_index`."""
+        try:
+            await self.client.execute_query(NEO4J_CREATE_CHANGE_INDEX, parameters={})
+        except Exception as exc:
+            # An equivalent index under another name serves the same hint.
+            if "equivalent" not in str(exc).lower():
+                raise
+
+    async def record_change_index_online(self) -> bool:
+        """See :meth:`IGraphDBProvider.record_change_index_online`. Any name: matched by label and properties."""
+        rows = await self.client.execute_query(
+            "SHOW INDEXES YIELD state, type, labelsOrTypes, properties "
+            "WHERE type = 'RANGE' AND labelsOrTypes = ['Record'] AND properties = $properties "
+            "RETURN state",
+            parameters={"properties": list(CHANGE_INDEX_FIELDS)},
+        )
+        return any(row.get("state") == "ONLINE" for row in rows or [])
+
     async def create_node_if_absent(
         self,
         key: str,
@@ -7500,8 +7589,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (r:Record {connectorId: $connector_id, orgId: $org_id})
             MATCH (r)-[:IS_OF_TYPE]->(m:Mail {conversationIndex: $conversation_index, threadId: $thread_id})
             MATCH (r)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
-            MATCH (u:User)-[:PERMISSION {role: 'OWNER', type: 'USER'}]->(ancestor)
+            MATCH (u:User|SourceAccount)-[:PERMISSION {role: 'OWNER', type: 'USER'}]->(ancestor)
+            // the owner is the user, or a source account the user is linked to in this connector
             WHERE u.userId = $user_id
+               OR EXISTS { (me:User {userId: $user_id})-[l:AUTHENTICATED_AS {connectorId: $connector_id}]->(u)
+                           WHERE u:SourceAccount AND coalesce(u.state, '') <> 'withdrawn' }
             RETURN r
             LIMIT 1
             """
@@ -7799,24 +7891,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-        org_id: str | None = None,
+        org_id: str,
     ) -> dict[str, User]:
         """See :meth:`IGraphDBProvider.get_users_by_emails`."""
         wanted = list(dict.fromkeys(e.lower() for e in emails if e))
         if not wanted:
             return {}
         try:
-            scoped = org_id is not None
-            org_filter = "AND u.orgId = $org_id" if scoped else ""
             # toLower(u.email) keeps matching case-insensitive, which the
             # user_email index cannot serve.
-            query = f"""
+            query = """
             MATCH (u:User)
-            WHERE toLower(u.email) IN $emails {org_filter}
+            WHERE toLower(u.email) IN $emails AND u.orgId = $org_id
             RETURN u
             """
             results = await self.client.execute_query(
-                query, parameters={"emails": wanted, **({"org_id": org_id} if scoped else {})}, txn_id=transaction,
+                query, parameters={"emails": wanted, "org_id": org_id}, txn_id=transaction,
             )
             found: dict[str, User] = {}
             for row in results or []:
@@ -8332,12 +8422,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         query = """
         MATCH (u:User {orgId: $org_id})-[r:USER_APP_RELATION]->(app:App {id: $connector_id})
         WHERE r.sourceUserId IS NOT NULL
-        RETURN u.id AS id, r.sourceUserId AS sourceUserId
+        RETURN u.id AS id, r.sourceUserId AS sourceUserId, u.email AS email
         """
         results = await self.client.execute_query(
             query, parameters={"connector_id": connector_id, "org_id": org_id}, txn_id=transaction
         )
-        return [{"id": r["id"], "sourceUserId": r["sourceUserId"]} for r in results]
+        return [{"id": r["id"], "sourceUserId": r["sourceUserId"], "email": r.get("email")} for r in results]
 
     # ==================== Group Operations ====================
 
@@ -11882,7 +11972,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (start)
             WHERE start.id = $node_key
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
-            MATCH (u:User)-[:PERMISSION]->(ancestor)
+            MATCH (u:User|SourceAccount)-[:PERMISSION]->(ancestor)
+            WHERE NOT (u:SourceAccount AND coalesce(u.state, '') = 'withdrawn')      // a withdrawn account holds for nobody
             RETURN u
             LIMIT 1
             """
@@ -11924,7 +12015,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (start)
             WHERE start.id = $node_key
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
-            MATCH (u:User)-[:PERMISSION]->(ancestor)
+            MATCH (u:User|SourceAccount)-[:PERMISSION]->(ancestor)
+            WHERE NOT (u:SourceAccount AND coalesce(u.state, '') = 'withdrawn')      // a withdrawn account holds for nobody
             RETURN DISTINCT u
             """
 
@@ -12005,7 +12097,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             query = """
             MATCH (start:Record {id: $record_id})
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
-            MATCH (u:User)-[:PERMISSION {role: 'OWNER', type: 'USER'}]->(ancestor)
+            MATCH (u:User|SourceAccount)-[:PERMISSION {role: 'OWNER', type: 'USER'}]->(ancestor)
             RETURN u.email AS email
             LIMIT 1
             """
@@ -12657,18 +12749,30 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         connector_id: str,
         org_id: str,
         transaction: str | None = None,
+        *,
+        target_collection: str = CollectionNames.USERS.value,
     ) -> None:
-        # A relationship cannot be repointed, so a stale link for this connector is
-        # dropped in the same statement before MERGE keeps exactly one per connector.
+        # A relationship cannot be repointed, so a stale link for this connector is dropped in the same statement before
+        # MERGE keeps exactly one per connector. A link to a SourceAccount carries via 'authenticator', so MERGE never takes
+        # a directory link of the same pair for it; directory links are not this link and stay.
         ts = get_epoch_timestamp_in_ms()
-        query = """
-        MATCH (c:User {id: $creator_key})
-        MATCH (s:User {id: $source_user_key})
-        OPTIONAL MATCH (x:User)-[old:AUTHENTICATED_AS {connectorId: $connector_id}]->(y:User)
-        WHERE x <> c OR y <> s
+        to_account = target_collection == CollectionNames.SOURCE_ACCOUNTS.value
+        label = "SourceAccount" if to_account else "User"
+        via = "authenticator" if to_account else ""
+        merge = "{connectorId: $connector_id, via: $via}" if to_account else "{connectorId: $connector_id}"
+        # The SET takes the write lock a delete takes, so isActive is read current: a deactivated user (false; a missing field is a
+        # live user) keeps no authenticator link and gets none.
+        query = f"""
+        MATCH (c:User {{id: $creator_key}})
+        SET c.updatedAtTimestamp = c.updatedAtTimestamp
+        WITH c, coalesce(c.isActive, true) <> false AS live
+        MATCH (s:{label} {{id: $source_user_key}})
+        OPTIONAL MATCH (x:User)-[old:AUTHENTICATED_AS {{connectorId: $connector_id}}]->(y)
+        WHERE coalesce(old.via, 'authenticator') = 'authenticator' AND (NOT live OR x <> c OR y <> s OR coalesce(old.via, '') <> $via)
         DELETE old
-        WITH c, s
-        MERGE (c)-[r:AUTHENTICATED_AS {connectorId: $connector_id}]->(s)
+        WITH DISTINCT c, s, live
+        WHERE live
+        MERGE (c)-[r:AUTHENTICATED_AS {merge}]->(s)
         ON CREATE SET r.orgId = $org_id, r.createdAtTimestamp = $ts, r.updatedAtTimestamp = $ts
         ON MATCH SET r.orgId = $org_id, r.updatedAtTimestamp = $ts
         """
@@ -12679,8 +12783,44 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "source_user_key": source_user_key,
                 "connector_id": connector_id,
                 "org_id": org_id,
+                "via": via,
                 "ts": ts,
             },
+            txn_id=transaction,
+        )
+
+    async def set_directory_link(
+        self,
+        user_key: str,
+        connector_id: str,
+        email: str,
+        org_id: str,
+        transaction: str | None = None,
+    ) -> None:
+        # The SETs take the write locks a withdrawal or a delete also takes, so the state and isActive read after them are current. The
+        # MERGE pattern names via, so an authenticator link of the same pair is never taken for this one.
+        query = """
+        MATCH (u:User {id: $user_key, orgId: $org_id})
+        SET u.updatedAtTimestamp = u.updatedAtTimestamp
+        // a user whose address changed since the caller read it is left as it is: the relink of its new address decides
+        WITH u WHERE toLower(u.email) = toLower($email)
+        OPTIONAL MATCH (s:SourceAccount {orgId: $org_id, connectorId: $connector_id, email: $email})
+        SET s.updatedAtTimestamp = s.updatedAtTimestamp
+        WITH u, [x IN collect(s) WHERE coalesce(x.state, '') <> 'withdrawn'] AS live
+        WITH u, CASE WHEN size(live) = 1 AND coalesce(u.isActive, true) <> false THEN live[0] END AS want
+        OPTIONAL MATCH (u)-[old:AUTHENTICATED_AS {connectorId: $connector_id, via: 'directory'}]->(a)
+        WHERE want IS NULL OR a <> want
+        DELETE old
+        WITH DISTINCT u, want
+        FOREACH (_ IN CASE WHEN want IS NULL THEN [] ELSE [1] END |
+            MERGE (u)-[r:AUTHENTICATED_AS {connectorId: $connector_id, via: 'directory'}]->(want)
+            ON CREATE SET r.orgId = $org_id, r.createdAtTimestamp = $ts, r.updatedAtTimestamp = $ts
+            ON MATCH SET r.updatedAtTimestamp = $ts)
+        """
+        await self.client.execute_query(
+            query,
+            parameters={"user_key": user_key, "connector_id": connector_id, "email": email, "org_id": org_id,
+                        "ts": get_epoch_timestamp_in_ms()},
             txn_id=transaction,
         )
 
@@ -12691,6 +12831,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> bool:
         query = """
         MATCH ()-[r:AUTHENTICATED_AS {connectorId: $connector_id}]->()
+        WHERE coalesce(r.via, 'authenticator') = 'authenticator'
         DELETE r
         RETURN count(*) AS deleted
         """
@@ -14231,6 +14372,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 CollectionNames.PROJECTS.value,
                 CollectionNames.APPS.value,
                 CollectionNames.BLOCKS.value,
+                CollectionNames.SOURCE_ACCOUNTS.value,
             ]
 
             if transaction is None:
@@ -14312,6 +14454,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
                 if not knowledge_success:
                     raise Exception("CRITICAL: Failed to remove the connector from agents.")
+
+                # The connector's source accounts name it by connectorId; their grants and links go with them.
+                _, accounts_success = await self._delete_nodes_by_connector_id(
+                    transaction, connector_id, CollectionNames.SOURCE_ACCOUNTS.value
+                )
+                if not accounts_success:
+                    raise Exception("CRITICAL: Failed to delete the connector's source accounts.")
 
                 # User -> User link is not attached to any node deleted above
                 await self.remove_authenticated_as(connector_id, transaction=transaction)

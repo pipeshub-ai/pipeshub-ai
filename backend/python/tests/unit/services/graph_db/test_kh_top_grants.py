@@ -78,7 +78,7 @@ class _KgTx:
         return [{"sk": 1, "id": "a"}]
 
 
-async def _top_grants(monkeypatch: Any, linked: bool) -> tuple[TopGrants, _KgTx]:  # noqa: ANN401
+async def _top_grants(monkeypatch: Any, linked: bool, granted: KhGrants | None = None) -> tuple[TopGrants, _KgTx]:  # noqa: ANN401
     from app.services.graph_db.postgres import kh_listing
     from app.services.graph_db.postgres.kg import hierarchy
 
@@ -95,7 +95,12 @@ async def _top_grants(monkeypatch: Any, linked: bool) -> tuple[TopGrants, _KgTx]
     monkeypatch.setattr(hierarchy, "answer", answer)
     monkeypatch.setattr(hierarchy, "_served", served)
     provider = kh_listing.KhListingMixin.__new__(kh_listing.KhListingMixin)
-    return await provider._kh_top_grants("o", "app1", "u1", KhGrants(frozenset({"a", "z"})), None), tx
+
+    async def kq(fn: Any, transaction: Any) -> Any:  # noqa: ANN401
+        return await fn(tx)
+    provider._kq = kq  # type: ignore[method-assign]
+    grants = granted if granted is not None else KhGrants(frozenset({"a", "z"}))
+    return await provider._kh_top_grants("o", "app1", "u1", grants, None), tx
 
 
 async def test_a_viewer_linked_to_a_source_account_hands_the_walk_every_grant(monkeypatch) -> None:
@@ -105,3 +110,6 @@ async def test_a_viewer_linked_to_a_source_account_hands_the_walk_every_grant(mo
     assert top.by_group is None and top.parents == {} and await top.ids() == ["a", "z"] and not tx.candidates_read
     top, tx = await _top_grants(monkeypatch, linked=False)
     assert top.by_group == {None: [1]} and await top.ids() == ["a"] and tx.candidates_read
+    # grants read from kg (kg keys): the walk still gets every one of them, as ids
+    top, tx = await _top_grants(monkeypatch, linked=True, granted=KhGrants(frozenset({1}), by_sk=True))
+    assert top.by_group is None and top.granted.by_sk and await top.ids() == ["a"] and not tx.candidates_read

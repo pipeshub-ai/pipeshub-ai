@@ -25,6 +25,7 @@ from app.core.org_context import OrgContext, bind
 from app.migrations.local_repo_browse_migration import migrate_org
 from app.services.graph_db.postgres.kg.drainer import drain_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.in_memory_config import InMemoryConfigService
 
 from .test_kg_read import flip
 
@@ -67,7 +68,7 @@ async def _world(graph, org, tmp_path: Path, *, old: bool, resync: bool = False)
                                          "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
                                          "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
         users[name] = f"uid-{name}-{org}"
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
     processor.org_id = org
     processor.messaging_producer = AsyncMock()
     processor.messaging_producer.send_messages.side_effect = lambda _t, messages, **_: [True] * len(messages)
