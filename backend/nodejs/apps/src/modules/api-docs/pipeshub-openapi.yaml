@@ -78169,7 +78169,6 @@ paths:
       operationId: createApiToolset
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       requestBody:
         description: The toolset to add
         required: true
@@ -78203,7 +78202,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator, or API Toolsets are disabled
           content:
@@ -78280,7 +78278,6 @@ paths:
       operationId: updateApiToolset
       security:
         - bearerAuth: []
-        - oauth2: [connector:write]
       requestBody:
         description: The toolset's new settings
         required: true
@@ -78313,7 +78310,6 @@ paths:
         '403':
           description: |
             Forbidden — one of:
-            - the OAuth token lacks the `connector:write` scope (`Insufficient scope. Required: connector:write`)
             - the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds
             - the caller is not an administrator
           content:
