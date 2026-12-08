@@ -20,6 +20,11 @@ class Clock:
         return self.now
 
 
+async def _queued(lease: SlotLease, count: int = 1) -> None:
+    """Until ``count`` calls wait in the queue with no slot granted yet."""
+    assert await until(lambda: sum(not w.future.done() for w in lease._waiters) == count)
+
+
 async def test_a_conversation_gets_its_slot_back_and_others_take_the_longest_free() -> None:
     clock = Clock()
     lease = SlotLease(2, ttl_s=60, clock=clock)
@@ -68,9 +73,9 @@ async def test_never_more_holders_than_slots_and_chat_goes_first() -> None:
         lease.release(got)
 
     background = asyncio.create_task(take("indexing", False))
-    await asyncio.sleep(0)
+    await _queued(lease)
     chat = asyncio.create_task(take("chat", True))
-    await asyncio.sleep(0)
+    await _queued(lease, 2)
     lease.release(held)
     await asyncio.gather(background, chat)
     assert order == ["chat", "indexing"]
@@ -86,8 +91,10 @@ async def test_a_waiter_that_runs_out_of_time_leaves_the_queue() -> None:
 
 
 async def test_a_lease_held_past_its_ttl_is_taken_back_and_its_late_release_does_nothing() -> None:
-    lease = SlotLease(1, ttl_s=0.05)
+    clock = Clock()
+    lease = SlotLease(1, ttl_s=10, clock=clock)
     dead = await lease.acquire("a", interactive=True, timeout_s=1)
+    clock.now = 10
     taken = await lease.acquire("b", interactive=True, timeout_s=1)
     assert taken.slot == dead.slot
     lease.release(dead)
@@ -104,15 +111,14 @@ async def test_a_waiter_whose_grant_was_taken_back_before_it_ran_waits_again(tim
     lease = SlotLease(1, ttl_s=10, clock=clock)
     first = await lease.acquire("a", interactive=True, timeout_s=1)
     waiter = asyncio.create_task(lease.acquire("b", interactive=True, timeout_s=timeout_s))
-    await asyncio.sleep(0)  # b is queued
+    await _queued(lease)
     lease.release(first)  # granted to b, whose task has not run yet
     clock.now = 20  # b's grant is past its time to live
     other = await lease.acquire("c", interactive=True, timeout_s=1)  # takes it back, without yielding to b
     assert not waiter.done()
 
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert not waiter.done()  # b waits again behind c
+    await _queued(lease)  # b waits again behind c
+    assert not waiter.done()
     clock.now = 21
     lease.release(other)
     got = await asyncio.wait_for(waiter, timeout=5)
@@ -128,20 +134,22 @@ async def test_a_waiter_whose_grant_was_taken_back_after_its_deadline_times_out(
     lease = SlotLease(1, ttl_s=10, clock=clock)
     first = await lease.acquire("a", interactive=True, timeout_s=1)
     waiter = asyncio.create_task(lease.acquire("b", interactive=True, timeout_s=5))
-    await asyncio.sleep(0)
+    await _queued(lease)
     lease.release(first)
     clock.now = 20
     await lease.acquire("c", interactive=True, timeout_s=1)
 
+    # The lease's own deadline ends the wait, not a test's safety net.
+    assert await until(waiter.done)
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(waiter, timeout=5)
+        await waiter
 
 
 async def test_try_take_never_jumps_a_waiting_call_nor_takes_a_used_slot() -> None:
     lease = SlotLease(1, ttl_s=60)
     held = await lease.acquire("a", interactive=True, timeout_s=1)
     waiter = asyncio.create_task(lease.acquire("b", interactive=True, timeout_s=1))
-    await asyncio.sleep(0)
+    await _queued(lease)
     assert lease.try_take(0) is None
     lease.release(held)
     lease.release(await waiter)
@@ -151,23 +159,55 @@ async def test_try_take_never_jumps_a_waiting_call_nor_takes_a_used_slot() -> No
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
 async def test_many_conversations_on_few_slots_with_crashes_never_oversubscribe(seed: int) -> None:
-    """M conversations on N slots (M much larger than N), some holders dying without a release."""
+    """M conversations on N slots (M much larger than N), some holders dying without a release. Each grant is checked
+    against the grants the test itself saw active, so two calls on one slot fail here even where ``held()`` cannot
+    tell. The schedule is the seed's: a live holder ends when the test says so, and a dead one's lease runs out only
+    when the test moves the clock past it."""
     rng = random.Random(seed)
-    slots = 3
-    lease = SlotLease(slots, ttl_s=0.05)
-    peak = 0
+    slots, ttl = 3, 0.01
+    clock = Clock()
+    lease = SlotLease(slots, ttl_s=ttl, clock=clock)
+    active: dict[int, str] = {}  # slot -> the conversation holding it, as this test saw the grants
+    crashed: set[int] = set()
+    live: dict[int, tuple[asyncio.Event, asyncio.Task[None]]] = {}
 
-    async def turn(conversation: str) -> None:
-        nonlocal peak
-        got = await lease.acquire(conversation, interactive=rng.random() < 0.7, timeout_s=5)
-        peak = max(peak, lease.held())
-        await asyncio.sleep(rng.random() * 0.01)
-        if rng.random() < 0.1:
-            return  # the holder crashed: no release
+    async def turn(conversation: str, interactive: bool, crash: bool) -> None:
+        got = await lease.acquire(conversation, interactive=interactive, timeout_s=None)
+        assert got.slot not in active, f"slot {got.slot} granted to {conversation} while {active.get(got.slot)} holds it"
+        active[got.slot] = conversation
+        assert len(active) <= slots
+        if crash:
+            crashed.add(got.slot)
+            return  # the holder died: no release
+        finish = asyncio.Event()
+        live[got.slot] = (finish, asyncio.current_task())  # type: ignore[assignment]
+        await finish.wait()
+        del active[got.slot], live[got.slot]
         lease.release(got)
 
-    await asyncio.gather(*(turn(f"c{rng.randrange(40)}") for _ in range(200)))
-    assert peak <= slots
+    tasks = [
+        asyncio.create_task(turn(f"c{rng.randrange(40)}", rng.random() < 0.7, rng.random() < 0.1)) for _ in range(120)
+    ]
+
+    def settled() -> bool:
+        queued = sum(not w.future.done() for w in lease._waiters)
+        return all(t.done() for t in tasks) or sum(not t.done() for t in tasks) == len(live) + queued
+
+    while not all(t.done() for t in tasks):
+        assert await until(settled)
+        if live:
+            finish, holder = live[rng.choice(sorted(live))]
+            finish.set()
+            await holder
+            continue
+        assert crashed, "calls wait while no slot is held"
+        # Only dead holders are left: their leases run out, and the waiters take the slots back.
+        clock.now += ttl
+        for slot in crashed:
+            del active[slot]
+        crashed.clear()
+        assert await until(lambda: all(t.done() for t in tasks) or bool(live) or bool(crashed))
+    await asyncio.gather(*tasks)
 
 
 async def test_each_lease_lives_for_its_own_holders_time_even_when_queued() -> None:
