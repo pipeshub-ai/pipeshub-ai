@@ -22,6 +22,7 @@ from app.services.llm_gateway import embed_rate as er
 from app.services.llm_gateway import rate_bucket as rb
 from tests.support.eventually import until
 from tests.support.fresh_module import fresh_copy
+from tests.support.log_capture import assert_text_free, failure_line
 from tests.unit.services.llm_gateway.embed_rate_support import WireEmbeddings
 
 if TYPE_CHECKING:
@@ -270,6 +271,9 @@ async def test_an_older_read_finishing_late_does_not_put_its_limit_back() -> Non
     assert registry.get(key) == rb.RateLimits(rpm=7)  # not 100: the older read does not overwrite the newer one
 
 
+EXPECTED_CLASS = "unavailable"
+
+
 async def test_a_failing_reader_is_logged_with_the_failure_fields_and_no_error_text(caplog: pytest.LogCaptureFixture) -> None:
     async def reader() -> None:
         raise ConnectionError("secret-host.internal:5432 refused")
@@ -277,6 +281,41 @@ async def test_a_failing_reader_is_logged_with_the_failure_fields_and_no_error_t
     key = er.apply_embedding_limits(entry({"requestsPerMinute": 5}), reader, registry=rb.LimitsRegistry())
     with caplog.at_level(logging.DEBUG, logger=er.logger.name):
         await er._REFRESHERS[key]()
-    rec = next(r for r in caplog.records if r.getMessage() == "embed_rate.limits_refresh_failed")
-    assert getattr(rec, "outcome", None) == "failure" and getattr(rec, "error_class", None)
-    assert "secret-host" not in str(getattr(rec, "error_message", "")) + rec.getMessage()
+    line = failure_line(caplog.records, "embed_rate.limits_refresh_failed", EXPECTED_CLASS, logging.WARNING, "secret-host")
+    assert line["outcome"] == "failure"
+    assert_text_free(caplog.records, "secret-host")  # in no record at all: not in a message, a field, or a traceback
+
+
+async def test_the_reader_tells_two_models_of_one_credential_apart_whatever_their_order() -> None:
+    """Entries with one credential and endpoint but different models: the reader for ``model-b`` returns b's entry even when a
+    entry for ``model-a`` comes first, so b's refresh never takes a's limit."""
+
+    def model_entry(name: str, rpm: int) -> dict[str, Any]:
+        e = entry({"requestsPerMinute": rpm})
+        e["configuration"]["model"] = name
+        e["isDefault"] = False
+        return e
+
+    class Store:
+        async def get_config(self, *_a: Any, **_k: Any) -> Any:  # noqa: ANN401
+            return None
+
+    registry = rb.LimitsRegistry()
+    entries = [model_entry("model-a", 90), model_entry("model-b", 7)]
+    b_key = er._key_of_entry(entries[1], "model-b")
+    assert b_key is not None
+    import app.utils.llm as llm_mod
+
+    async def fake_load(*_a: Any, **_k: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"embedding": entries}
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(llm_mod, "load_ai_models", fake_load)
+    try:
+        reader = er.entry_reader(Store(), b_key, "model-b")
+        key = er.apply_embedding_limits(model_entry("model-b", 500), reader, registry=registry, model_name="model-b")
+        assert key == b_key
+        await er._REFRESHERS[key]()
+        assert registry.get(key) == rb.RateLimits(rpm=7)  # not 90, a's limit
+    finally:
+        mp.undo()

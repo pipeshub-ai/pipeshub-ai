@@ -179,7 +179,7 @@ from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
     _ambient_cloud_credentials_allowed,
-    embedding_config_hash,
+    embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
 )
@@ -2842,7 +2842,7 @@ class VectorStore(Transformer):
         if seq < self._embedding_published_seq and self.dense_embeddings is not None:
             return self.is_multimodal_embedding
         embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
-        config_hash = embedding_config_hash(embedding_configs)
+        config_hash = embedding_client_key(embedding_configs)
         entry = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]) if embedding_configs else None
         # On every successful read: the key's limits (and its refresher) are set here, whatever the client does next.
         embed_admission.apply_limits(entry, self.config_service)
