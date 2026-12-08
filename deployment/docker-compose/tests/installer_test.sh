@@ -2928,6 +2928,8 @@ ROWS
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
   chmod +x "$work/scripts/local-ai-model.sh"
   group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  # A Private mode is applied only on an image that has it: the stand-in reports this release's capabilities.
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only >/dev/null 2>&1) \
     && pass "--ai-mode cpu on a new install exits 0" || fail "--ai-mode cpu on a new install exits 0"
   env_text="$(cat "$work/.env" 2>/dev/null)"
