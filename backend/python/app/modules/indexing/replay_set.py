@@ -80,8 +80,9 @@ def ttl_ms() -> int:
     """How long a record's keys outlive its last completion: ``REPLAY_SET_TTL_HOURS``, 24 by default, 1 to 168.
 
     A replay older than this runs again (a re-embed, never a wrong result); every indexed record holds two keys this
-    long on a ``noeviction`` Redis. In enforce mode a signed replay is refused as stale within 24 h anyway (envelope age,
-    or the PostgreSQL queue's 24 h admission cap).
+    long on a ``noeviction`` Redis. Only with envelope signing on (``ENVELOPE_SIGN``, off by default) is an old signed
+    replay refused as stale by age; without it, a broker replaying its retained log (a Kafka offset reset, often 7 days
+    of retention) re-embeds what is older than this TTL, so raise it to the retention where that matters.
     """
     return env_int("REPLAY_SET_TTL_HOURS", 24, lo=1, hi=168) * 3600 * 1000
 
