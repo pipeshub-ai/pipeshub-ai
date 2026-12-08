@@ -23,10 +23,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from tests.perf.indexing_throughput import vector_write_harness as h
 from tests.perf.indexing_throughput import w1_ab
+
+if TYPE_CHECKING:
+    from app.services.vector_db.interface.vector_db import IVectorDBService
 
 PAYLOAD = {"connectorIds": ["conn-1"], "recordGroupIds": ["rg-1", "rg-2"]}
 DISK_PATH = "/System/Volumes/Data" if sys.platform == "darwin" else "/"
@@ -87,7 +90,7 @@ async def through_settle(
 
 async def run_arm(
     b: h.QdrantBench,
-    svc: Any,
+    svc: IVectorDBService,
     recs: list[h.Prepared],
     container: str,
     arm: str,

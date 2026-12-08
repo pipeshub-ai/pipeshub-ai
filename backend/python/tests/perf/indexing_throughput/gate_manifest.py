@@ -68,7 +68,8 @@ def main(argv: list[str]) -> int:
         return 2
     for p in pending_paths(argv[0]):
         print(f"::notice::gate test not built yet: {p}", file=sys.stderr)
-    print("\n".join(paths))
+    for path in paths:       # one per line; no paths prints nothing at all (an empty line would be read as a path)
+        print(path)
     return 0
 
 

@@ -19,7 +19,7 @@ import subprocess
 import time
 import urllib.request
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -32,6 +32,8 @@ from app.telemetry.modules.db_metrics import instrument_store
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from app.services.vector_db.interface.vector_db import IVectorDBService
 
 ORG = "org-bench"
 POINTS_PER_BLOCK = 7
@@ -196,7 +198,7 @@ class QdrantBench:
         self.host, self.port, self.grpc_port, self.dim = host, port, grpc_port, dim
         self.rest = f"http://{host}:{port}"
 
-    async def connect(self) -> Any:  # noqa: ANN401 - the wrapped store has no single class
+    async def connect(self) -> IVectorDBService:
         svc = QdrantService(
             QdrantConfig(host=self.host, port=self.port, grpc_port=self.grpc_port)
         )
@@ -205,7 +207,7 @@ class QdrantBench:
             instrument_store(svc, "vector"), VectorLane.INDEXING
         )
 
-    async def create(self, svc: Any, name: str) -> None:  # noqa: ANN401
+    async def create(self, svc: IVectorDBService, name: str) -> None:
         """What a new collection gets in production: the registry's config, then the managed payload indexes."""
         if await svc.collection_exists(name):
             await svc.delete_collection(name)
@@ -229,7 +231,7 @@ class QdrantBench:
 
     async def ingest(
         self,
-        svc: Any,
+        svc: IVectorDBService,
         name: str,
         rec: Prepared,
         batch: int = 50,

@@ -97,3 +97,12 @@ def test_gates_fail_on_a_missing_test_file(
     assert out.out.strip() == "tests/perf/x_missing.py"
     assert "gate test not built yet: tests/perf/y_later.py" in out.err
     assert gate_manifest.main(["nope"]) == 3
+
+
+def test_no_built_test_prints_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """With nothing built the selection is zero bytes: one empty line would be read as a path and select the working directory."""
+    manifest = tmp_path / "gates.json"
+    manifest.write_text('{"smoke": [{"path": "tests/perf/later.py", "built": false}]}')
+    monkeypatch.setattr(gate_manifest, "MANIFEST", manifest)
+    assert gate_manifest.main(["smoke"]) == 0
+    assert capsys.readouterr().out == ""
