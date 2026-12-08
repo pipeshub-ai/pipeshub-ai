@@ -26,7 +26,7 @@ from app.ai_mode.guard import (
 )
 from app.utils.llm import ModelNotAllowedError
 from app.utils.model_egress import VettedAsyncBackend, backend_wraps
-from tests.support.ai_mode_world import ModeConfig, without_deployment_secret
+from tests.support.ai_mode_world import ModeConfig, clear_proxy_env, without_deployment_secret
 
 CLOUD = {"provider": "openAI", "configuration": {"model": "gpt-4o-mini", "apiKey": "k"}}
 LOCAL = {"provider": "openAICompatible", "locality": "local",
@@ -36,6 +36,7 @@ LOCAL = {"provider": "openAICompatible", "locality": "local",
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRET_KEY", secrets.token_urlsafe(48))
+    clear_proxy_env(monkeypatch)
     cache_params.reset_for_tests()
 
 
