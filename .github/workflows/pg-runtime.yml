@@ -259,6 +259,7 @@ jobs:
         working-directory: backend/python
         env:
           PYTHONPATH: ${{ github.workspace }}/scripts
+          PG_SHARD_FOLDER_OUT: ${{ runner.temp }}/py-graph.folder
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
@@ -275,6 +276,7 @@ jobs:
           path: |
             ${{ runner.temp }}/py-graph-junit.xml
             ${{ runner.temp }}/py-graph.collected
+            ${{ runner.temp }}/py-graph.folder
           retention-days: 14
           if-no-files-found: warn
 

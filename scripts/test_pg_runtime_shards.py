@@ -71,6 +71,27 @@ class PlanTest(unittest.TestCase):
             random.Random(seed).shuffle(shuffled)
             self.assertEqual(shards.plan(ids, durations), shards.plan(shuffled, durations), seed)
 
+    def test_the_base_shard_holds_only_the_pinned_cases_whatever_the_durations(self) -> None:
+        pinned_files = set(shards.STATS_FILES)
+        for seed in range(10):
+            ids, durations = world(seed, files=70)
+            extra = [f"{f}::test_light[{n}]" for f in pinned_files for n in range(4)]
+            extra += [f"{G}/test_zz_world.py::test_world[{n}]" for n in range(5)]                 # slow, and statistics-changing in the real folder
+            durations = {**durations, **dict.fromkeys(extra, 3.0), **{f"{G}/test_zz_world.py::test_world[{n}]": 200.0 for n in range(5)}}
+            for wobble in (1.0, 0.7, 1.3):
+                rng = random.Random(seed * 7 + int(wobble * 10))
+                varied = {i: t * (1 if wobble == 1.0 else rng.uniform(wobble if wobble < 1 else 1.0, 1.0 if wobble < 1 else wobble)) for i, t in durations.items()}
+                owner = shards.plan([*ids, *extra], varied)
+                in_base = [i for i, k in owner.items() if k == shards.BASE_SHARD]
+                self.assertTrue(in_base, "the pinned cases are there")
+                self.assertTrue(all(shards._file(i) in pinned_files for i in in_base), f"seed {seed} x{wobble}: {[i for i in in_base if shards._file(i) not in pinned_files][:3]}")
+
+    def test_the_new_unmeasured_cases_never_land_in_the_base_shard_unless_pinned(self) -> None:
+        ids, durations = world(8, files=70)
+        new = [f"{G}/test_zz_new.py::test_a[{n}]" for n in range(30)]                                  # unmeasured, lightest shards first
+        owner = shards.plan([*ids, *new], durations)
+        self.assertTrue(all(owner[i] != shards.BASE_SHARD for i in new))
+
     def test_the_files_that_judge_plans_after_analyse_keep_their_light_cases_together_in_the_base_shard(self) -> None:
         ids, durations = world(6, files=80)
         files = shards.STATS_FILES
@@ -87,9 +108,21 @@ class PlanTest(unittest.TestCase):
         self.assertGreater(shards.estimates([*ids, new], durations)[new], 1.0)
         self.assertEqual(shards.estimates([new], {})[new], shards.HEAVY_SECONDS, "with nothing measured, a case is assumed slow")
 
+    def test_a_new_heavy_test_in_a_file_that_holds_heavy_ones_is_not_taken_for_a_quick_one(self) -> None:
+        # review 41, R41-3: a new test in an existing file used to be estimated at the file's median (0.6-0.9 s), so a 600 s one passed `check`
+        browse = f"{G}/test_kh_browse.py"
+        known = [f"{browse}::test_quick[{n}]" for n in range(30)] + [f"{browse}::test_world"]
+        durations = {**dict.fromkeys(known[:-1], 0.7), known[-1]: 300.0}
+        new = f"{browse}::test_a_new_world"
+        got = shards.estimates([*known, new], durations)[new]
+        self.assertGreaterEqual(got, shards.HEAVY_SECONDS)
+        self.assertLessEqual(got, shards.UNMEASURED_FILE_CAP_SECONDS)
+        owner = shards.plan([*known, new], durations)
+        self.assertNotEqual(owner[new], shards.BASE_SHARD, "an estimate of a heavy case leaves the pinned shard")
+
     def test_new_files_are_spread_not_dropped_whole_into_one_shard(self) -> None:
         for count, each in ((12, 60.0), (20, 50.0)):                        # the counter-examples of review 36: 12 x 60 s and 20 x 50 s
-            ids, durations = world(3, files=120)
+            ids, durations = world(3, files=60)
             new = [f"{G}/test_zz_new.py::test_world[{n}]" for n in range(count)]
             actual = {**durations, **dict.fromkeys(new, each)}
             owner = shards.plan([*ids, *new], durations)
@@ -119,7 +152,7 @@ class PlanTest(unittest.TestCase):
         room = sum(max(0.0, shards.BUDGET_SECONDS - t) for t in shards.predicted(ids, durations).values())
         many = [f"{G}/test_zz_new.py::test_{n}" for n in range(int(room / shards.UNMEASURED_WORST_SECONDS) + 5)]
         found = shards.problems([*ids, *many], durations)
-        self.assertTrue(any("no measured time" in p for p in found), found)
+        self.assertTrue(found and any("budget" in p for p in found), found)
 
     def test_the_cases_of_a_shard_keep_the_order_of_the_folder(self) -> None:
         ids, durations = world(3)
@@ -137,7 +170,7 @@ class PlanTest(unittest.TestCase):
     def test_the_load_is_balanced_by_time(self) -> None:
         ids, durations = world(11, files=200)
         load = shards.predicted(ids, durations)
-        others = [t for k, t in load.items() if k not in shards.SHARD_EXTRA_SECONDS]
+        others = [t for k, t in load.items() if k not in (shards.BASE_SHARD, *shards.SHARD_EXTRA_SECONDS)]
         self.assertLess(max(others) - min(others), shards.SPLIT_FILE_SECONDS + shards.HEAVY_SECONDS * 4, load)
 
 
@@ -186,7 +219,21 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(shards.problems(ids, measured), [])
         new = [f"{G}/test_new_{n}.py::test_a" for n in range(1000)]           # 1,000 x 20 s worst case: 5.5 h, the shards have under 4 h of room
         found = shards.problems([*ids, *new], measured)
-        self.assertTrue(any("no measured time" in p for p in found), found)
+        self.assertTrue(found and any("budget" in p for p in found), found)
+
+    def test_new_cases_that_could_push_their_own_shard_over_fail(self) -> None:
+        open_shards = shards.SHARDS - 1                                                       # the base shard takes only the pinned files
+        # every open shard 30 s under the budget, in heavy cases; a thousand small ones keep the folder's p90 (a new case's estimate) near nothing
+        per = (shards.BUDGET_SECONDS - 30) / 12
+        room_two = int((shards.BUDGET_SECONDS - 30 - shards.SHARD_EXTRA_SECONDS[2]) // per)                # shard 2 also runs the other suites
+        heavy = [f"{G}/test_h{n:03d}.py::test_a" for n in range((open_shards - 1) * 12 + room_two)]
+        small = [f"{G}/test_s{n:04d}.py::test_a" for n in range(1500)]
+        measured = {**dict.fromkeys(heavy, per), **dict.fromkeys(small, 0.01)}
+        ids = [*heavy, *small]
+        self.assertEqual(shards.problems(ids, measured), [])
+        new = [f"{G}/test_zz_new.py::test_{n}" for n in range(open_shards * 3)]                # 30 s of room a shard: three cases at 20 s each do not fit
+        found = shards.problems([*ids, *new], measured)
+        self.assertTrue(any("could take" in p for p in found), found)
 
     def test_the_committed_times_fit_the_budget(self) -> None:
         durations = shards.load()
@@ -216,6 +263,35 @@ class TimingsTest(unittest.TestCase):
         twice = {**legs, "17-2": [*ids[1:], ids[0]]}
         self.assertTrue(any("in 2 shards" in p for p in shards.leg_problems(twice)))
         self.assertTrue(any("in no shard" not in p and "only" in p for p in shards.leg_problems({**legs, "18-2": ids[2:]} | {"18-1": ids[:1]})))
+
+    def test_a_case_that_ran_in_no_shard_on_either_version_is_seen_through_the_folder_record(self) -> None:
+        ids = [f"{G}/test_a.py::test_x", f"{G}/test_a.py::test_y", f"{G}/test_b.py::test_z"]
+        record = shards.folder_record(ids)
+        legs = {"17-1": ids[:1], "17-2": ids[1:2], "18-1": ids[:1], "18-2": ids[1:2]}               # test_z ran nowhere, on both versions
+        self.assertEqual(shards.leg_problems(legs), [], "the lists alone cannot see it")
+        seen = shards.leg_problems(legs, dict.fromkeys(legs, record.strip()))
+        self.assertTrue(any("ran in no shard" in p for p in seen), seen)
+        whole = {"17-1": ids[:2], "17-2": ids[2:], "18-1": ids[:2], "18-2": ids[2:]}
+        self.assertEqual(shards.leg_problems(whole, dict.fromkeys(whole, record.strip())), [])
+        self.assertTrue(any("no folder record" in p for p in shards.leg_problems(whole, {**dict.fromkeys(whole, record.strip()), "18-2": None})))
+        other = {**dict.fromkeys(whole, record.strip()), "17-2": "2 deadbeef"}
+        self.assertTrue(any("different folders" in p for p in shards.leg_problems(whole, other)))
+
+    def test_the_plugin_writes_the_folder_it_collected_before_keeping_its_share(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "test_a.py").write_text("def test_1(): pass\ndef test_2(): pass\n")
+            out = project / "folder.txt"
+            env = {**os.environ, "PYTHONPATH": str(shards.HERE), "PYTHONDONTWRITEBYTECODE": "1", "PG_SHARD_FOLDER_OUT": str(out)}
+            subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-p", "pg_runtime_shards", "--pg-shard", "3"], cwd=project, env=env, capture_output=True, check=False)
+            self.assertEqual(out.read_text(), shards.folder_record(["test_a.py::test_1", "test_a.py::test_2"]))
+
+    def test_a_job_close_to_the_limit_is_flagged_whatever_the_runner_speed(self) -> None:
+        reference = {f"{G}/t.py::t{n}": 10.0 for n in range(30)}
+        slow = {i: 10.0 * 1.0 for i in reference}
+        slow[f"{G}/t.py::big"] = 36 * 60.0                                                       # 36 min of tests as measured, plus 7 of set-up
+        found, _ = shards.report({"17-3": slow}, {**reference, f"{G}/t.py::big": 36 * 60.0 / 2.0})
+        self.assertTrue(any("min a job may take" in p for p in found), found)
 
     def test_a_node_id_with_spaces_is_read_whole(self) -> None:
         ids = [f"{G}/test_a.py::test_x[a record is deleted]", f"{G}/test_a.py::test_y"]
@@ -262,12 +338,12 @@ class TimingsTest(unittest.TestCase):
         self.assertEqual(found, [])
         stale = {**reference, f"{G}/t.py::new": shards.BUDGET_SECONDS * 2}
         found, _ = shards.report({"17-4": stale}, reference)
-        self.assertEqual(len(found), 1, found)
+        self.assertTrue(any("at the committed speed" in p for p in found), found)
 
     def test_a_shard_with_few_slow_cases_is_normalised_by_their_time_too(self) -> None:
         # a shard of three long cases has too few cases for a median, and a slow runner must not read as a shard over budget
-        reference = {f"{G}/t.py::long{n}": 400.0 for n in range(3)}                              # 20 min at the committed speed
-        slow = {i: t * 1.8 for i, t in reference.items()}                                       # 36 min on the slowest runner seen
+        reference = {f"{G}/t.py::long{n}": 250.0 for n in range(3)}                              # 12.5 min at the committed speed
+        slow = {i: t * 1.8 for i, t in reference.items()}                                       # 22.5 min on the slowest runner seen
         self.assertAlmostEqual(shards.runner_speed(slow, reference), 1.8)
         found, _ = shards.report({"17-9": slow}, reference)
         self.assertEqual(found, [])

@@ -292,6 +292,10 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
         assert resp.success and resp.pagination.totalItems == n + 1 and len(resp.items) == 50, resp
         by_size[n] = sum(blocks)
         detail[n] = list(reads)
+    # at 5,000 grants the claim holds because the viewer's grants are read as their own range (scope_members_viewer); a plan that reads the organisation's members
+    # under a filter (scope_members_by_node) or the viewer's by the primary key is the read this test must not pass, and the bound alone lets the second through
+    viewer = [indexes.split(",") for statement, _, indexes in detail[5000] if statement == "kg.viewer_grants"]
+    assert viewer and all("scope_members_viewer" in i and "scope_members_by_node" not in i for i in viewer), detail[5000]
     assert by_size[5000] - by_size[500] < 4500 // 2, (by_size, detail)      # under a block for two more grants (read by id: about 6)
 
 

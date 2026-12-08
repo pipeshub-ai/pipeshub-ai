@@ -10,16 +10,17 @@ ids are sorted first, so the order of collection cannot matter), so every case r
 The plan (`plan`):
   * A unit is what stays together: a file's measured cases that are not slow, or one slow case (HEAVY_SECONDS), or one case with no
     measured time. A file whose measured cases together pass SPLIT_FILE_SECONDS gives each case its own unit.
-  * A case with no measured time is estimated at the slowest measured sibling (same test, another parameter), else its file's median, else
-    the 90th percentile of the measured cases of the folder: never at a token second.
+  * A case with no measured time is estimated at the slowest measured sibling (same test, another parameter), else the larger of the 90th
+    percentile of the folder's measured cases and its file's slowest measured case (at most 60 s): never at a token second or the file's median.
   * Units go largest first to the shard with the least time so far (longest processing time first); inside a shard the cases keep the
     order pytest collects them in.
-  * STATS_FILES (a closed list, with the reason next to it) keep their light cases in BASE_SHARD: four files whose plan, row and block
-    assertions depend on the data the files before them left. Nothing else is pinned.
+  * STATS_FILES (a closed list, with the reason next to it) keep their light cases in BASE_SHARD, and BASE_SHARD runs nothing else: the
+    plan spreads every other unit over the other shards, by time. Four files whose plan, row and block assertions depend on the data the
+    tests before them left run first on an untouched database; nothing else is pinned.
 
 The budget (BUDGET_SECONDS) is derived from the job's limit, the set-up time and the measured spread between runners. `check` (the `shards`
 job of pg-runtime.yml) fails when a shard's predicted time passes it, when one unit does, or when the cases with no measured time, each
-taken at UNMEASURED_WORST_SECONDS, would not fit in the room the shards have left. `report` (the `shard-times` job) reads the junit
+taken at UNMEASURED_WORST_SECONDS, would not fit in the room their shard has left. `report` (the `shard-times` job) reads the junit
 reports and collected lists the shards upload: it fails when a case runs in no shard or in two, when PostgreSQL 17 and 18 collected
 different cases, and when a shard's own measured time, at the committed runner speed, passes the budget (the committed times are stale, or
 a case with no measured time is slow). It also writes the refreshed per-test times.
@@ -42,6 +43,7 @@ Run: python3 scripts/pg_runtime_shards.py check            (the budget, from the
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -77,21 +79,26 @@ SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a
 # token second, and every unmeasured case is its own unit so the plan spreads a new file over the shards instead of landing it whole.
 UNMEASURED_PERCENTILE = 0.9
+UNMEASURED_FILE_CAP_SECONDS = 60.0
 # What `problems` assumes each new case may cost: three times the 95th percentile of the measured cases (6 s), so 80 new cases from a day of merges
 # fit and a refresh is asked for when the unmeasured cases alone could fill the shards' room. A slower case is measured by the next run.
 UNMEASURED_WORST_SECONDS = 20.0
 # Plan gates that judge a plan, the rows or the blocks a read touches after `ANALYZE kg.records`, or with the statistics "not yet there",
-# against the table as the files before them left it. PR 7431 (runs 47805411358 .. 47818031414, PostgreSQL 17 and 18, same layout each time:
-# the same three failures in the same shards): placed by time alone they failed deterministically, and the order-probe job reproduced the first
-# one (test_kh_listing_flat[before_analyze], "Index Scan on records ... org_id" after test_kh_all_records_grants and test_kg_depth ran).
-# They stay together in BASE_SHARD, which holds nothing else of the folder that leaves large tables behind, until each sets the state it reads
-# (see notes/chromium-code-eval/pr-review-cycle-36.md, R36-4, and the PR description). A closed list, named so a test of it can hold it.
+# against the data the tests before them left. PR 7431 (runs 47805411358 .. 47818031414, PostgreSQL 17 and 18, same layout each time: the same
+# three failures in the same shards): placed by time alone they failed deterministically, and a temporary order probe reproduced the first one
+# (test_kh_listing_flat[before_analyze], "Index Scan on records ... org_id" after test_kh_all_records_grants and test_kg_depth ran). What
+# exactly in the predecessors does it is not pinned down, so BASE_SHARD runs nothing but these files' light cases: no generated world, no
+# conformance case, no other statistics-changing test runs before them, whatever the durations say (the plan never fills BASE_SHARD by time).
+# test_kg_read is here for its history of order-dependent plan gates (the G-113 family), not for a failure in these runs. A closed list that
+# goes when each file sets the state it reads (G-146, PR description).
 BASE_SHARD = 1
 STATS_FILES = tuple(
     f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants", "test_kh_browse", "test_kg_read")
 )
 # A shard's measured time may pass the budget by this share before `report` fails: the budget already leaves room for a slow runner.
 MAX_MEASURED_OVER_BUDGET = 1.25
+# The job's time as measured, whatever the runner's speed: close to the limit is a warning that the next slow runner ends in a cancel.
+MAX_RAW_JOB_SECONDS = 40 * 60
 MIN_SPEED_SECONDS = 1.0
 MIN_SPEED_CASES = 20
 MAX_RUNNER_SPREAD = 2.5
@@ -106,8 +113,9 @@ def _file(nodeid: str) -> str:
 
 
 def estimates(ids: list[str], durations: dict[str, float]) -> dict[str, float]:
-    """Seconds per case: the measured time; else the slowest measured sibling (the same test, another parameter); else the median of its file;
-    else the UNMEASURED_PERCENTILE of its directory's measured cases; else of every measured case; else HEAVY_SECONDS (nothing is known)."""
+    """Seconds per case: the measured time; else the slowest measured sibling (the same test, another parameter); else, for a new test, the larger of
+    the UNMEASURED_PERCENTILE of the directory's measured cases and the slowest measured case of its file (at most UNMEASURED_FILE_CAP_SECONDS), so a
+    new test in a file of world cases is not taken for one of the file's quick ones; else HEAVY_SECONDS (nothing is known)."""
     siblings: dict[str, float] = {}
     by_file: dict[str, list[float]] = {}
     by_dir: dict[str, list[float]] = {}
@@ -122,13 +130,13 @@ def estimates(ids: list[str], durations: dict[str, float]) -> dict[str, float]:
         return ordered[min(len(ordered) - 1, int(UNMEASURED_PERCENTILE * len(ordered)))]
 
     everything = [t for v in by_file.values() for t in v]
-    medians = {f: statistics.median(v) for f, v in by_file.items()}
+    slowest = {f: min(max(v), UNMEASURED_FILE_CAP_SECONDS) for f, v in by_file.items()}
     dirs = {d: percentile(v) for d, v in by_dir.items()}
     fallback = percentile(everything) if everything else HEAVY_SECONDS
     return {
         i: durations[i]
         if i in durations
-        else siblings.get(_function(i), medians.get(_file(i), dirs.get(_file(i).rpartition("/")[0], fallback)))
+        else siblings.get(_function(i), max(slowest.get(_file(i), 0.0), dirs.get(_file(i).rpartition("/")[0], fallback)))
         for i in ids
     }
 
@@ -165,14 +173,15 @@ def plan(ids: list[str], durations: dict[str, float], shards: int = SHARDS) -> d
     unit_list = units(ids, seconds, set(durations))
     load = {k: float(SHARD_EXTRA_SECONDS.get(k, 0)) for k in range(1, shards + 1)}
     owner: dict[int, int] = {}
-    # a slow case of those files is a unit of its own and moves like any other; what stays are the files' light cases
+    # a slow case of those files is a unit of its own and moves like any other; what is pinned are the files' light cases, and BASE_SHARD gets nothing else
     for u in [u for u in unit_list if _file(ids[u[0]]) in STATS_FILES and all(seconds[ids[n]] < HEAVY_SECONDS for n in u)]:
         owner.update({n: BASE_SHARD for n in u})
         load[BASE_SHARD] += sum(seconds[ids[n]] for n in u)
+    open_shards = {k: t for k, t in load.items() if k != BASE_SHARD}
     for u in sorted((u for u in unit_list if u[0] not in owner), key=lambda u: (-sum(seconds[ids[n]] for n in u), u[0])):
-        k = min(load, key=lambda s: (load[s], s))
+        k = min(open_shards, key=lambda s: (open_shards[s], s))
         owner.update({n: k for n in u})
-        load[k] += sum(seconds[ids[n]] for n in u)
+        open_shards[k] += sum(seconds[ids[n]] for n in u)
     return {i: owner[n] for n, i in enumerate(ids)}
 
 
@@ -201,15 +210,18 @@ def problems(ids: list[str], durations: dict[str, float], shards: int = SHARDS) 
             found.append(f"{ordered[u[0]]} alone is {sum(seconds[ordered[n]] for n in u) / 60:.1f} min: no split can fit it in the budget")
     new = [i for i in ids if i not in durations]
     if new:
-        measured_ids = [i for i in ids if i in durations]
-        room = sum(max(0.0, BUDGET_SECONDS - t) for t in predicted(measured_ids, durations, shards).values())
-        worst = len(new) * UNMEASURED_WORST_SECONDS
+        owner = plan(ids, durations, shards)
+        total = predicted(ids, durations, shards)
+        extra = dict.fromkeys(total, 0.0)
+        for i in new:
+            extra[owner[i]] += max(0.0, UNMEASURED_WORST_SECONDS - seconds[i])
         files = Counter(_file(i) for i in new)
-        if worst > room:
-            found.append(
-                f"{len(new)} cases in {len(files)} files have no measured time and could take {worst / 60:.0f} min, more than the "
-                f"{room / 60:.0f} min the shards have under the budget: refresh {DURATIONS.name} (see the module docstring)"
-            )
+        for k in sorted(total):
+            if total[k] + extra[k] > BUDGET_SECONDS >= total[k]:
+                found.append(
+                    f"shard {k}: {sum(1 for i in new if owner[i] == k)} of the {len(new)} cases in {len(files)} files with no measured time could take "
+                    f"{extra[k] / 60:.1f} min more than estimated, which passes the {BUDGET_SECONDS / 60:.1f} min budget: refresh {DURATIONS.name} (see the module docstring)"
+                )
     return found
 
 
@@ -221,6 +233,10 @@ def dump(tests: dict[str, float], source: str) -> str:
     head = {"_source": source, "_units": "Seconds of pytest time (set-up, call and tear-down) per node id, relative to backend/python."}
     lines = ",\n".join(f"  {json.dumps(k)}: {v}" for k, v in sorted(tests.items()))
     return json.dumps(head, indent=1)[:-2] + ',\n "tests": {\n' + lines + "\n }\n}\n"
+
+
+def folder_record(ids: list[str]) -> str:
+    return f"{len(ids)} {hashlib.sha256(chr(10).join(sorted(ids)).encode()).hexdigest()}\n"
 
 
 # --- the pytest plugin ---------------------------------------------------------------------------------------------------
@@ -245,6 +261,10 @@ def pytest_collection_modifyitems(config, items) -> None:  # noqa: ANN001
         from _pytest.config import UsageError
 
         raise UsageError(f"--pg-shard {shard}: shards are 1..{SHARDS}")
+    everything = sorted(i.nodeid for i in items)
+    if out := os.environ.get("PG_SHARD_FOLDER_OUT"):
+        # what this leg collected before it kept its share: the count and a hash of every id, for `report` to hold equal across the legs
+        Path(out).write_text(folder_record(everything))
     owner = plan([i.nodeid for i in items], load())
     dropped = [i for i in items if owner[i.nodeid] != shard]
     items[:] = [i for i in items if owner[i.nodeid] == shard]
@@ -301,19 +321,37 @@ def read_collected(directory: Path) -> list[str]:
     return [line for line in (directory / "py-graph.collected").read_text().splitlines() if line]
 
 
-def leg_problems(collected: dict[str, list[str]]) -> list[str]:
+def read_folder(directory: Path) -> str | None:
+    """The folder record one shard job wrote beside its collected list (py-graph.folder), None when it wrote none."""
+    path = directory / "py-graph.folder"
+    return path.read_text().strip() if path.is_file() else None
+
+
+def leg_problems(collected: dict[str, list[str]], folders: dict[str, str | None] | None = None) -> list[str]:
     """What the real legs' collected lists say about exactly-once, which `check --collect` can only say about its own runner: within each
-    PostgreSQL version every case is in exactly one shard, and the versions hold the same cases. {"17-3": ids, ...}."""
+    PostgreSQL version every case is in exactly one shard, the versions hold the same cases, and (`folders`, each leg's record of the whole
+    folder it collected before keeping its share) the shards together hold the whole folder: a case in no shard on any version is seen too.
+    {"17-3": ids, ...}."""
     from assert_no_skips import shard_problems
 
-    found, folders = [], {}
+    found, unions = [], {}
     for pg in sorted({name.split("-")[0] for name in collected}):
         legs = {name: ids for name, ids in collected.items() if name.startswith(f"{pg}-")}
         union = sorted({i for ids in legs.values() for i in ids})
-        folders[pg] = set(union)
+        unions[pg] = set(union)
         found += [f"PostgreSQL {pg}: {p}" for p in shard_problems(union, legs)]
-    if len(folders) > 1:
-        first, *rest = folders.values()
+        if folders is not None:
+            records = {name: folders.get(name) for name in legs}
+            if None in records.values():
+                found.append(f"PostgreSQL {pg}: no folder record from {sorted(n for n, r in records.items() if r is None)}")
+            elif len(set(records.values())) > 1:
+                found.append(f"PostgreSQL {pg}: the legs collected different folders: {sorted(set(records.values()))}")
+            else:
+                count = int(next(iter(records.values())).split()[0])
+                if count != len(union):
+                    found.append(f"PostgreSQL {pg}: the legs collected {count} cases between them, the shards run {len(union)}: {count - len(union)} ran in no shard")
+    if len(unions) > 1:
+        first, *rest = unions.values()
         for other in rest:
             found += [f"collected on one PostgreSQL version only: {i}" for i in sorted(first ^ other)]
     return found
@@ -341,6 +379,8 @@ def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tu
         # the other suites of shard 2 are a committed allowance, not a measurement of this runner: they are added after the speed is applied
         normalised = raw / speed + SHARD_EXTRA_SECONDS.get(int(name.rpartition("-")[2]), 0)
         table.append(f"{name:12} {raw / 60:6.1f} min of folder cases measured, runner {speed:.2f}x, {normalised / 60:6.1f} min at the committed speed")
+        if raw + SHARD_EXTRA_SECONDS.get(int(name.rpartition("-")[2]), 0) + SETUP_MINUTES * 60 > MAX_RAW_JOB_SECONDS:
+            found.append(f"{name}: {(raw + SHARD_EXTRA_SECONDS.get(int(name.rpartition('-')[2]), 0)) / 60:.1f} min of tests as measured plus {SETUP_MINUTES} min of set-up, over the {MAX_RAW_JOB_SECONDS / 60:.0f} min a job may take of its {JOB_LIMIT_MINUTES}")
         if normalised > BUDGET_SECONDS * MAX_MEASURED_OVER_BUDGET:
             found.append(f"{name}: {normalised / 60:.1f} min of tests at the committed speed, over the {BUDGET_SECONDS / 60:.1f} min budget")
     return found, table
@@ -386,7 +426,10 @@ def _main(argv: list[str]) -> int:
         return 0
     runs = {d.name.removeprefix("pg-runtime-junit-"): read_run(d) for d in ns.dirs}
     found, table = report(runs, load())
-    found += leg_problems({d.name.removeprefix("pg-runtime-junit-"): read_collected(d) for d in ns.dirs})
+    found += leg_problems(
+        {d.name.removeprefix("pg-runtime-junit-"): read_collected(d) for d in ns.dirs},
+        {d.name.removeprefix("pg-runtime-junit-"): read_folder(d) for d in ns.dirs},
+    )
     expected = {f"{pg}-{k}" for pg in ("17", "18") for k in range(1, SHARDS + 1)}
     found += [f"{name}: no timings uploaded (the job did not finish)" for name in sorted(expected - set(runs))]
     print("\n".join(table))
