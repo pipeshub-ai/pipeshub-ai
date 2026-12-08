@@ -312,11 +312,11 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         lease = None
         if llama and salted and plan.caps is not None and plan.caps.total_slots:
             ttl = (timeout + LEASE_GRACE_S) if timeout is not None else LEASE_TTL_WITHOUT_TIMEOUT_S
-            lease_pool = lease_for(self._key, plan.caps.total_slots, ttl_s=ttl)
+            lease_pool = lease_for(self._key, plan.caps.total_slots)
             try:
                 lease = await lease_pool.acquire(
                     plan.conversation_id, interactive=plan.interactive,
-                    timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()),
+                    timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()), ttl_s=ttl,
                 )
             except TimeoutError as exc:
                 raise httpx.PoolTimeout("no model slot freed in time") from exc
@@ -488,12 +488,12 @@ async def _warm(key: str, *, restarted: bool = False) -> int:
     caps = await CapsStore(config_service).get(key) if config_service is not None else None
     if caps is None or caps.server_kind != "llama_cpp" or not caps.total_slots:
         return 0
-    pool = lease_for(key, caps.total_slots, ttl_s=WARM_TIMEOUT_S + LEASE_GRACE_S)
+    pool = lease_for(key, caps.total_slots)
     warmed = 0
     for slot in range(caps.total_slots):
         if slot in prefix.warmed:
             continue
-        lease = pool.try_take(slot, unused_only=not restarted)
+        lease = pool.try_take(slot, unused_only=not restarted, ttl_s=WARM_TIMEOUT_S + LEASE_GRACE_S)
         if lease is None:
             continue
         try:

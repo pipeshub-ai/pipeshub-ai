@@ -181,7 +181,7 @@ async def test_a_call_past_its_time_limit_is_ended_and_its_slot_freed(monkeypatc
         await _ask(client, [STATIC, {"role": "user", "content": "q"}])
     from app.ai_mode.slots import lease_for
 
-    assert lease_for("http://llm.internal:8080", 1, ttl_s=1).held() == 0
+    assert lease_for("http://llm.internal:8080", 1).held() == 0
 
 
 async def test_a_fresh_call_reusing_more_than_the_prefix_trips_the_alarm(caplog: pytest.LogCaptureFixture) -> None:

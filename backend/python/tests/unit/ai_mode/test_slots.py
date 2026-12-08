@@ -8,7 +8,8 @@ import random
 
 import pytest
 
-from app.ai_mode.slots import SlotLease
+from app.ai_mode.slots import SlotLease, lease_for
+from tests.support.eventually import until
 
 
 class Clock:
@@ -167,3 +168,49 @@ async def test_many_conversations_on_few_slots_with_crashes_never_oversubscribe(
 
     await asyncio.gather(*(turn(f"c{rng.randrange(40)}") for _ in range(200)))
     assert peak <= slots
+
+
+async def test_each_lease_lives_for_its_own_holders_time_even_when_queued() -> None:
+    """A pool first used by a call with a short time to live: a longer call on the same pool keeps its slot for its own
+    time, whether it got the slot at once or after waiting."""
+    clock = Clock()
+    lease = SlotLease(1, ttl_s=120, clock=clock)
+    long_call = await lease.acquire("a", interactive=True, timeout_s=1, ttl_s=900)
+    clock.now = 200
+    with pytest.raises(TimeoutError):
+        await lease.acquire("b", interactive=True, timeout_s=0)
+    lease.release(long_call)
+
+    short = await lease.acquire("c", interactive=True, timeout_s=1)
+    queued = asyncio.create_task(lease.acquire("d", interactive=True, timeout_s=None, ttl_s=900))
+    assert await until(lambda: bool(lease._waiters))
+    lease.release(short)
+    granted = await queued
+    clock.now = 600
+    with pytest.raises(TimeoutError):
+        await lease.acquire("e", interactive=True, timeout_s=0)
+    lease.release(granted)
+
+
+async def test_a_new_slot_count_keeps_the_leases_held() -> None:
+    """A re-probe that finds more slots must not hand a held slot to a second call."""
+    pool = lease_for("http://llm:8080", 1)
+    first = await pool.acquire("a", interactive=True, timeout_s=1)
+    grown = lease_for("http://llm:8080", 2)
+    second = await grown.acquire("b", interactive=True, timeout_s=1)
+    assert second.slot != first.slot
+    assert grown.held() == 2
+
+
+async def test_a_smaller_slot_count_admits_no_call_until_the_holders_fit() -> None:
+    lease = SlotLease(2, ttl_s=60)
+    a = await lease.acquire("a", interactive=True, timeout_s=1)
+    b = await lease.acquire("b", interactive=True, timeout_s=1)
+    lease.resize(1)
+    waiter = asyncio.create_task(lease.acquire("c", interactive=True, timeout_s=None))
+    assert await until(lambda: bool(lease._waiters))
+    lease.release(b)
+    assert lease.held() == 1 and not lease._waiters[0].future.done()  # a still holds: one call in flight already
+    lease.release(a)
+    got = await waiter
+    assert got.slot == 0 and lease.held() == 1
