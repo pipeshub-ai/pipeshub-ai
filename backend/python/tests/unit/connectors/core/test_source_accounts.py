@@ -198,6 +198,25 @@ async def test_an_old_account_gone_with_two_live_accounts_listed_is_a_change_of_
 
 
 @pytest.mark.asyncio
+async def test_a_stored_link_to_a_replaced_account_is_judged_once(world) -> None:
+    """A second PipesHub user with the address (in other case) keeps its link to the replaced account: the change of hands
+    is judged once, not again on every listing."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    links = directory.processor.get_app_user_links.side_effect
+
+    async def with_stale_link(connector_id: str) -> list[SimpleNamespace]:
+        return [*await links(connector_id), SimpleNamespace(id="node-twin", source_user_id="acc-old", email="DAVE@x.com")]
+
+    directory.processor.get_app_user_links.side_effect = with_stale_link
+    pair = [_user("dave@x.com", "acc-b"), _user("DAVE@x.com", "acc-c")]
+    for _ in range(3):
+        await _admit(directory, accounts, pair)
+
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
 async def test_an_account_that_stays_listed_after_sharing_an_address_keeps_it(world) -> None:
     """Of two live accounts listed with an address, the one still listed later is no change of hands, whichever one the
     address was noted with; after an earlier change of hands it is still admitted by id."""

@@ -524,10 +524,14 @@ class SourceAccounts:
                 changed.add(bucket)
             # Also compared: the accounts its stored links name (another writer may have rewritten one already) and a
             # deleted account the source still lists with it. A listed id linked to some other address says nothing here.
-            others = set(stored_links.get(email, ()))
-            if old is not None and email not in self._reused.get(bucket, {}):
-                others |= {old}
             holders = self._holders(email)
+            reused = self._reused.get(bucket, {})
+            # A re-used address whose holders are still listed was judged already: a stored link that still names an
+            # account it had before (a second PipesHub user with the address keeps its link) is no new change of hands.
+            judged = email in reused and _holder_set(reused[email]) & holders & seen[email]
+            others = set() if judged else set(stored_links.get(email, ()))
+            if old is not None and email not in reused:
+                others |= {old}
             # Nothing remembered: shortcut: a change of hands made before this state existed, with the link already
             # naming the new account, is caught only where ``deleted_users`` lists the old account.
             if others - seen[email] - holders:
