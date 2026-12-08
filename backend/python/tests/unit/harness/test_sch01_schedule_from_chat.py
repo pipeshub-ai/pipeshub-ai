@@ -585,11 +585,19 @@ def test_sch01_a_schema_valid_call_is_refused_only_for_the_code_only_rules(when:
     assert _asks()(_call(arguments), EFFECT) == "allow"
 
 
+# The model is shown the contract's own pattern, whatever whitespace class the contract spells it with.
+_CONTRACT_NAME_PATTERN = json.loads(
+    (Path(__file__).resolve().parents[5] / "contracts/harness/ext/pipeshub/api/schedule-create-arguments.schema.json").read_text(
+        encoding="utf-8"
+    )
+)["properties"]["name"]["pattern"]
+
+
 def test_sch01_the_model_sees_the_contracts_schema() -> None:
     schema = ScheduleCreateTool(NodeSchedules(_Route())).to_schema().input_schema
     assert schema["additionalProperties"] is False and schema["required"] == ["name", "ask", "when"]
     assert schema["properties"]["name"] == {
-        "description": "The schedule's name; not only spaces.", "maxLength": 120, "minLength": 1, "pattern": "\\S",
+        "description": "The schedule's name; not only spaces.", "maxLength": 120, "minLength": 1, "pattern": _CONTRACT_NAME_PATTERN,
         "type": "string",
     }
     notify = schema["properties"]["notify"]

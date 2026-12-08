@@ -29,7 +29,7 @@ def _cache_path_pattern() -> str:
     return pattern
 
 
-def _schema(pattern: str, **extra: Any) -> dict[str, Any]:
+def _schema(pattern: str, **extra: str) -> dict[str, Any]:
     return {
         **extra,
         "type": "object",
@@ -75,3 +75,44 @@ def test_a_dollar_sign_the_pattern_escapes_stays_a_dollar_sign() -> None:
 def test_a_pattern_without_a_closing_dollar_is_read_as_written() -> None:
     assert pattern_program("^abc").search("abc\n") is not None
     assert pattern_program("abc").search("xxabcxx") is not None
+
+
+def test_a_subschema_that_names_its_own_draft_is_read_the_same_way() -> None:
+    nested = {
+        "$id": "https://example.test/path.json",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string",
+        "pattern": "^[A-Z]+$",
+    }
+    schema = {"type": "object", "properties": {"path": nested}, "required": ["path"]}
+    assert _problems(schema, "AB\n") != []
+    assert _problems(schema, "AB") == []
+
+
+def test_pattern_property_names_are_read_the_same_way() -> None:
+    schema = {
+        "type": "object",
+        "patternProperties": {"^k[0-9]+$": {"type": "integer"}},
+        "additionalProperties": False,
+    }
+    check = ArgumentCheck()
+    assert check.check("tool", schema, {"k1": 1}) == ()
+    assert check.check("tool", schema, {"k1\n": 1}) != ()
+
+
+def test_the_message_shows_the_pattern_as_written_and_data_is_left_alone() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "pattern": "^[A-Z]+$",
+                "default": {"pattern": "x$"},
+            },
+            "pattern": {"type": "string", "const": "a$"},
+        },
+        "required": ["path"],
+    }
+    (error,) = ArgumentCheck().check("tool", schema, {"path": "ab"})
+    assert "^[A-Z]+$" in error.problem and "\\Z" not in error.problem
+    assert ArgumentCheck().check("tool", schema, {"path": "AB", "pattern": "a$"}) == ()

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from jsonschema import Draft202012Validator, FormatChecker, SchemaError
 from jsonschema import exceptions as _exceptions
-from jsonschema.validators import extend, validator_for
+from jsonschema.validators import validator_for
 
 from harness_core.tools.base import fuzzy_match_enum
 
@@ -189,8 +189,8 @@ def _field_error(
         case "pattern":
             return FieldError(
                 at,
-                f"{_shown(value)} does not match the pattern {expected}",
-                f"send a value matching {expected}",
+                f"{_shown(value)} does not match the pattern {_as_written(str(expected))}",
+                f"send a value matching {_as_written(str(expected))}",
             )
         case "format":
             return FieldError(
@@ -281,9 +281,8 @@ def _lenient(schema: Mapping[str, object], value: object) -> object:
     return value
 
 
-@cache
-def pattern_program(pattern: str) -> re.Pattern[str]:
-    """``pattern`` read as pydantic (Rust regex) and zod (JS RegExp) read it: a closing ``$`` is the end of the text.
+def portable_pattern(pattern: str) -> str:
+    """``pattern`` as pydantic (Rust regex) and zod (JS RegExp) read it: a closing ``$`` is the end of the text.
 
     Python's own ``$`` also matches before a trailing newline, so a value ending in a newline passed a pattern like
     ``^/[^ ]+$`` here and was then refused by the models that parse the same document (G-148). ``\\Z`` is
@@ -292,22 +291,52 @@ def pattern_program(pattern: str) -> re.Pattern[str]:
     body = pattern[:-1]
     escaped = (len(body) - len(body.rstrip("\\"))) % 2 == 1
     if pattern.endswith("$") and not escaped:
-        return re.compile(body + r"\Z")
-    return re.compile(pattern)
+        return body + r"\Z"
+    return pattern
 
 
-def _pattern_keyword(
-    validator: Validator, pattern: object, instance: object, schema: object
-) -> Iterable[ValidationError]:
-    if (
-        validator.is_type(instance, "string")
-        and pattern_program(str(pattern)).search(str(instance)) is None
-    ):
-        yield _exceptions.ValidationError(f"{instance!r} does not match {pattern!r}")
+@cache
+def pattern_program(pattern: str) -> re.Pattern[str]:
+    return re.compile(portable_pattern(pattern))
 
 
-def _with_portable_pattern(cls: type[Any]) -> type[Any]:
-    return cast("type[Any]", extend(cls, {"pattern": _pattern_keyword}))
+# Instances, not schema: a field called ``pattern`` in an example or a default is data and stays as written.
+_DATA_KEYWORDS: Final = frozenset({"examples", "default", "const", "enum"})
+
+
+def _portable(node: object, *, field_names: bool = False) -> object:
+    """The schema with every ``pattern`` (and ``patternProperties`` key) read as ``portable_pattern`` reads it.
+
+    The rewrite is in the document, not in a validator class, so it holds in a subschema that names its own
+    ``$schema`` (jsonschema then picks the stock draft class for it and would drop a class-level override).
+    """
+    if isinstance(node, list):
+        return [_portable(item) for item in cast("list[object]", node)]
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, object] = {}
+    for key, value in cast("dict[str, object]", node).items():
+        if key in _DATA_KEYWORDS and not field_names:
+            out[key] = value
+        elif key == "pattern" and isinstance(value, str) and not field_names:
+            out[key] = portable_pattern(value)
+        elif key == "patternProperties" and isinstance(value, dict) and not field_names:
+            out[key] = {
+                portable_pattern(name): _portable(sub)
+                for name, sub in cast("dict[str, object]", value).items()
+            }
+        else:
+            # Under ``properties`` / ``$defs`` the keys are names the author chose, so ``pattern`` there is a field.
+            out[key] = _portable(
+                value,
+                field_names=key
+                in {"properties", "$defs", "definitions", "dependentSchemas"},
+            )
+    return out
+
+
+def _as_written(pattern: str) -> str:
+    return pattern[:-2] + "$" if pattern.endswith(r"\Z") else pattern
 
 
 class ArgumentCheck:
@@ -322,10 +351,8 @@ class ArgumentCheck:
         cached = self._compiled.get(name)
         if cached is not None and cached[0] == schema:
             return cached[1]
-        document = dict(schema)
-        cls = _with_portable_pattern(
-            validator_for(document, default=Draft202012Validator)
-        )
+        document = cast("dict[str, Any]", _portable(dict(schema)))
+        cls = validator_for(document, default=Draft202012Validator)
         try:
             cls.check_schema(document)
             validator: Validator | None = cls(document, format_checker=FormatChecker())
