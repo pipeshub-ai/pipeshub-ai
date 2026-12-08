@@ -16,6 +16,7 @@ class ModeConfig:
         self.listeners: list[Any] = []
         self.fail_reads = False
         self.reads = 0
+        self.read_at: dict[str, float] = {}
 
     def set_mode(self, mode: str | None) -> None:
         document = dict(self.values.get(AI_MODELS) or {})
@@ -42,7 +43,11 @@ class ModeConfig:
             if kwargs.get("raise_on_error"):
                 raise ConnectionError("store down")
             return default
+        self.read_at[key] = time.monotonic()  # nothing is cached: every read is a fresh one
         return self.values.get(key, default)
+
+    def cached_at(self, key: str) -> float | None:
+        return self.read_at.get(key)
 
     async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
         self.values[key] = value

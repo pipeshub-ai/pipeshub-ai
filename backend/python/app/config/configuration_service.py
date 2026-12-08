@@ -425,6 +425,11 @@ class ConfigurationService:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
 
+    def cached_at(self, key: str) -> float | None:
+        """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
+        with self._cache_lock:
+            return self._cached_at.get(key) if key in self.cache else None
+
     def change_feed_seen_at(self) -> float | None:
         """When the change subscription last delivered a notification, heartbeats included (monotonic seconds);
         ``None`` when it never has: no subscription, a store that notifies no one (etcd publishes nothing of its own,
