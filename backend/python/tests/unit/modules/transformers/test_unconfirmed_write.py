@@ -17,6 +17,7 @@ from app.services.messaging.precision_flip import FenceMoved, PinAbsent, Precisi
 from app.services.vector_db import precision_guard as pg
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_pin import FP32, INT8
+from app.services.vector_db.models import VectorWriteNotCompleted
 from app.services.vector_db.precision_guard import (
     UNCONFIRMED_WRITE,
     PrecisionDerivationTimeout,
@@ -168,6 +169,25 @@ async def test_a_cancellation_while_confirming_removes_nothing_leaves_debt_and_g
     assert len(db.points) == 1
     assert len(await _debts(store._guard)) == 1
     assert not [t for t in asyncio.all_tasks() if t.get_name() == "unconfirmed-write-debt" and not t.done()]
+
+
+@pytest.mark.asyncio
+async def test_a_write_the_store_stopped_waiting_for_leaves_debt_and_the_error_goes_on() -> None:
+    # Kills: the upsert's "not completed" error leaving before the batch is confirmed or noted, so a write that lands
+    # late after the pin changed has no debt entry and its points are never settled.
+    db = _FakeDb()
+    store, written = _record_store(db)
+    upsert = db.upsert_points
+
+    async def lands_but_times_out(collection_name, points):  # noqa: ANN202
+        await upsert(collection_name, points)
+        raise VectorWriteNotCompleted("upsert", "wait_timeout")
+
+    db.upsert_points = lands_but_times_out
+    error = await _index(store)
+    assert isinstance(error, VectorWriteNotCompleted) or any(isinstance(e, VectorWriteNotCompleted) for e in _chain(error))
+    assert len(db.points) == 1  # nothing is removed on an unknown outcome
+    assert len(await _debts(store._guard)) == 1
 
 
 @pytest.mark.asyncio

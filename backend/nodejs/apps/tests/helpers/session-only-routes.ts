@@ -302,6 +302,13 @@ export const MCP_SERVERS_ROUTER_SPEC: IdentityControlSpec = {
   },
 };
 
+// Shared API toolsets router: creating or editing an instance sets the host its credentials go to.
+export const API_TOOLSETS_ROUTER_SPEC: IdentityControlSpec = {
+  prefixes: [],
+  routes: ['POST /instances', 'PUT /instances/:instanceId'],
+  fieldRoutes: {},
+};
+
 // Shared service token router: minting one; listing and revoking stay open.
 export const SERVICE_TOKEN_ROUTER_SPEC: IdentityControlSpec = {
   prefixes: [],
