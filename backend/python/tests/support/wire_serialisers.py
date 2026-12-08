@@ -10,9 +10,8 @@
 
 from __future__ import annotations
 
-import asyncio
+import functools
 import json
-import weakref
 from typing import TYPE_CHECKING, Any
 
 from app.services.vector_db.opensearch.utils import OpenSearchUtils
@@ -36,36 +35,35 @@ def grpc_request_bytes(points: Sequence[VectorPoint]) -> int:
     return grpc.UpsertPoints(collection_name=COLLECTION_64[:64], wait=True, points=protos).ByteSize() + 5
 
 
-# One REST client per event loop: building an AsyncQdrantClient costs tens of milliseconds (it deep-copies the inference schema),
-# and the per-store grid measures hundreds of flushes. shortcut: one sink per loop, so calls on one loop must not overlap.
-_REST_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[Any, list[int]]] = weakref.WeakKeyDictionary()
-
-
-def _rest_client() -> tuple[Any, list[int]]:
-    import httpx
+@functools.cache
+def _rest_client() -> Any:  # noqa: ANN401
+    """One AsyncQdrantClient a process: building one costs tens of milliseconds (it deep-copies the inference schema), and the
+    per-store grid measures hundreds of flushes. It keeps no transport, loop or sizes: each call brings its own and closes it."""
     from qdrant_client import AsyncQdrantClient
 
-    loop = asyncio.get_running_loop()
-    if loop not in _REST_CLIENTS:
-        sizes: list[int] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            sizes.append(len(request.content))
-            return httpx.Response(200, json={"result": {"operation_id": 1, "status": "completed"}, "status": "ok", "time": 0.0})
-
-        client = AsyncQdrantClient(url="http://127.0.0.1:1", prefer_grpc=False, check_compatibility=False)
-        api = client._client.http.client
-        assert hasattr(api, "_async_client"), "the pinned qdrant-client changed where its httpx client lives"
-        api._async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:1")
-        _REST_CLIENTS[loop] = (client, sizes)
-    return _REST_CLIENTS[loop]
+    client = AsyncQdrantClient(url="http://127.0.0.1:1", prefer_grpc=False, check_compatibility=False)
+    assert hasattr(client._client.http.client, "_async_client"), "the pinned qdrant-client changed where its httpx client lives"
+    return client
 
 
 async def rest_request_bytes(points: Sequence[VectorPoint]) -> int:
-    client, sizes = _rest_client()
-    sizes.clear()
-    for batch in QdrantUtils.vector_points_to_batches(list(points)):
-        await client.upsert(collection_name="c", points=batch)
+    import httpx
+
+    sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sizes.append(len(request.content))
+        return httpx.Response(200, json={"result": {"operation_id": 1, "status": "completed"}, "status": "ok", "time": 0.0})
+
+    client = _rest_client()
+    api = client._client.http.client
+    # shortcut: the transport is swapped on the one shared client, so two calls must not overlap; none do.
+    api._async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:1")
+    try:
+        for batch in QdrantUtils.vector_points_to_batches(list(points)):
+            await client.upsert(collection_name="c", points=batch)
+    finally:
+        await api._async_client.aclose()
     return sum(sizes)
 
 
