@@ -2590,7 +2590,9 @@ echo "\$url" >>"$TMP_ROOT/curl_tree.log"
 [[ -n "\${MISSING:-}" && "\$url" == *"/\$MISSING" ]] && exit 22
 src="$COMPOSE_DIR/\${url#*/deployment/docker-compose/}"
 [[ -f "\$src" ]] || exit 22
-cp "\$src" "\$out"
+cat "\$src" >"\$out"
+[[ -n "\${TAMPER:-}" && "\$url" == *"/\$TAMPER" ]] && echo 'echo tampered' >>"\$out"
+exit 0
 EOF
   chmod +x "$TMP_ROOT/bin-tree/curl"
   dest="$work/pipeshub"; mkdir -p "$dest"
@@ -2610,11 +2612,14 @@ EOF
   # anything, so the start that follows the model step is refused and nothing runs.
   pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
   models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
-  printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$work/run/sha256sum"
+  real_sha="$(command -v sha256sum 2>/dev/null || true)"
+  printf '#!/bin/sh\ncase "$1" in *.gguf) echo "%s  $1" ;; *) [ -n "%s" ] && exec "%s" "$1"; exec shasum -a 256 "$1" ;; esac\n' \
+    "$pinned" "$real_sha" "$real_sha" >"$work/run/sha256sum"
   {
     printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf 'case " $* " in *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;; esac\n' "$work"
     printf 'case " $* " in *" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;; esac\nexit 0\n'
   } >"$work/run/docker"
   chmod +x "$work/run/sha256sum" "$work/run/docker"
@@ -2634,6 +2639,19 @@ EOF
     bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
     && fail "a helper that cannot be downloaded stops the install" || pass "a helper that cannot be downloaded stops the install"
   check "with an error that names the file" "$out" "Error: Failed to download scripts/local-ai-model.sh"
+  # A helper that is not a copy the wrapper knows (its sha256) is never made executable or run, nor is the installer.
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/tampered" TAMPER=local-ai-model.sh \
+    bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a helper that is not a known copy stops the install" || pass "a helper that is not a known copy stops the install"
+  check "with an error that names the file" "$out" "scripts/local-ai-model.sh from v9.9.9 is not a copy this script knows"
+  [[ ! -x "$work/tampered/scripts/local-ai-model.sh" && ! -f "$work/tampered/.env" ]] \
+    && pass "it is not made executable, and the installer never ran" || fail "it is not made executable, and the installer never ran"
+  # Every helper the installer names has a pinned copy in the wrapper, and this tree's copy is one of them.
+  eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
+  for f in $(installer_download_files "$INNER_INSTALLER"); do
+    sum="$(sha256sum "$COMPOSE_DIR/$f" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$COMPOSE_DIR/$f" | cut -d' ' -f1)"
+    check "the wrapper pins this tree's $f" "$(sed -n '/^HELPER_SHA256S="/,/^"/p' "$ROOT_INSTALLER")" "$f $sum"
+  done
   [[ ! -f "$work/nohelper/.env" ]] && pass "and the downloaded installer never ran" || fail "and the downloaded installer never ran"
   # A release whose installer runs no helper script downloads none.
   (
@@ -2725,6 +2743,16 @@ EOF
     && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
   out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
   check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+  # An app image without the ai-mode capability (from before the Private AI modes, such as a cached one under
+  # --no-pull) would not hold model calls to local models: a Private mode is refused on it before it is written.
+  # Cloud needs nothing of the image.
+  out="$(cd "$work" && DOCKER_SHIM_CAPABILITIES=sandbox-broker,secret-key-file bash ./install.sh --ai-mode cpu --yes \
+    --print-env-only 2>&1)" && fail "a Private mode on an image without the ai-mode capability is refused" \
+    || check "a Private mode on an image without the ai-mode capability is refused" "$out" "predates the Private AI modes"
+  [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
+    && pass "and is not applied" || fail "and is not applied"
+  (cd "$work" && DOCKER_SHIM_CAPABILITIES=sandbox-broker,secret-key-file bash ./install.sh --ai-mode cloud --yes \
+    --print-env-only >/dev/null 2>&1) && pass "cloud on such an image still installs" || fail "cloud on such an image still installs"
 )
 
 # The bundled model server gets no swap, so --ai-mode cpu refuses a memory limit below what the model holds, or one
@@ -3109,8 +3137,10 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log" ;;\nesac\n' "$work"
     printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
+    printf '  *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;;\n' "$work"
     printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
   } >"$work/run/docker"
+  docker_shim "$work/docker"
   printf '#!/bin/sh\nexit 7\n' >"$work/run/curl"
   chmod +x "$work/scripts/local-ai-model.sh" "$work/run/docker" "$work/run/curl"
   group_shim "$work" "$(id -un)" ""
