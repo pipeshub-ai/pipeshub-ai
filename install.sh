@@ -124,7 +124,7 @@ installer_download_files() { # args: the installer -> the scripts it runs beside
 # older release's installer downloads its own copy). The installer runs a helper (the model download checks the
 # model's checksum), so a downloaded helper that is none of these is never made executable or run.
 HELPER_SHA256S="
-scripts/local-ai-model.sh 6a060f21fb1b9a6b47a41f0010b06a099b0c7fe66eef74cce219b8bdcd713b82
+scripts/local-ai-model.sh f329c377514ab8316c972518ac7f252c287784289df9369bd07d9f9b1819139d
 "
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1

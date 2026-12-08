@@ -48,7 +48,36 @@ servable() {
   fi
 }
 
+# One run per model at a time, from the check below through publishing the file: two runs on one .partial would
+# truncate each other's download, and a run could publish weights another is still writing. A lock left by a run that
+# died is taken over, so the next run still resumes the interrupted download.
+lock="${target}.lock"
+cleanup() {
+  if [[ -n "${header_file:-}" ]]; then rm -f "$header_file"; fi
+  if [[ "${locked:-}" == 1 ]]; then rm -rf "$lock"; fi
+}
+trap cleanup EXIT
+running() { ps -p "$1" >/dev/null 2>&1 || kill -0 "$1" 2>/dev/null; }
+
 mkdir -p "$dir"
+told=""
+unnamed=0
+until mkdir "$lock" 2>/dev/null; do
+  owner="$(cat "$lock/pid" 2>/dev/null || true)"
+  # A run that died between taking the lock and naming itself leaves it unnamed; one moment unnamed is a run starting.
+  if [[ -z "$owner" ]]; then unnamed=$((unnamed + 1)); else unnamed=0; fi
+  if (( unnamed > 5 )); then rm -rf "$lock"; unnamed=0; continue; fi
+  if [[ -n "$owner" ]] && ! running "$owner"; then
+    # Only while it still names the dead run: another waiter may have taken it over since.
+    [[ "$(cat "$lock/pid" 2>/dev/null || true)" == "$owner" ]] && rm -rf "$lock"
+    continue
+  fi
+  [[ -n "$told" ]] || { echo "local-ai: another run is fetching ${MODEL_FILE}; waiting for it" >&2; told=1; }
+  sleep 2
+done
+locked=1
+echo $$ >"$lock/pid"
+
 if [[ -f "$target" ]]; then
   if [[ "$(sha256_of "$target")" == "$MODEL_SHA256" ]]; then
     servable
@@ -65,7 +94,6 @@ auth=()
 if [[ -n "${HF_TOKEN:-}" ]]; then
   # From a private file, so the token never appears in the process list.
   header_file="$(mktemp)"
-  trap 'rm -f "$header_file"' EXIT
   chmod 600 "$header_file"
   printf 'Authorization: Bearer %s\n' "$HF_TOKEN" > "$header_file"
   auth=(--header "@${header_file}")

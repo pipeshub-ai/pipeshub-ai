@@ -123,6 +123,11 @@ threads="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 16)"
 models_dir="${models_dir:-./models}"
 # Compose reads a volume source that does not start with / or . as a named volume, not this directory.
 case "$models_dir" in /*|.*) ;; *) models_dir="./${models_dir}" ;; esac
+# .env is written unquoted and Compose interpolates $ there, so a later `docker compose up -d` would mount another
+# directory. The same rule as install.sh's env_value_storable, checked before anything is written.
+storable='^[][A-Za-z0-9._:/?=%+,@-]*$'
+[[ "$models_dir" =~ $storable ]] || die "refusing --models-dir ${models_dir}: it holds a character that cannot be saved \
+in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this script and by Compose)"
 
 # The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
 # goes to that user, 0600. Otherwise it stays the installer's, 0640, and the server runs with a group that may read it:
