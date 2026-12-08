@@ -71,9 +71,12 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/test_*.py",
         "tests/unit/api",
     ),
-    # The Microsoft connectors' suites.
+    # The Microsoft connectors' suites, and the API's middlewares and top-level route checks, which held connectors-a
+    # over the bound.
     "connectors-ms": (
         "tests/unit/connectors/sources/microsoft",
+        "tests/unit/api/test_*.py",
+        "tests/unit/api/middlewares",
     ),
     # web, localKB and the smaller connector directories, and the graph modules' suites.
     "connectors-b": (
