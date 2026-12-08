@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.agents.agent_loop.error_classification import _USER_MESSAGES
+from app.agents.agent_loop.protocol import stream_collector
 from app.agents.agent_loop.protocol.stream_collector import (
     _ERROR_CODE_STATUS,
     NO_RESPONSE_MESSAGE,
@@ -221,6 +222,21 @@ class TestRunDeadline:
         assert _body(response)["message"] == RUN_DEADLINE_MESSAGE
         assert stream.stall_cancelled
         assert stream.closed
+
+    async def test_a_stream_whose_cleanup_stalls_does_not_hold_the_reply_past_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class _CloseStalls(_StallsAfter):
+            async def aclose(self) -> None:
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(stream_collector, "DEADLINE_CLOSE_TIMEOUT_S", 0.05)
+        stream = _CloseStalls(_frame("STEP_STARTED", {}))
+
+        outcome = await asyncio.wait_for(collect_stream_outcome(stream, deadline_s=0.05), timeout=5)
+
+        assert outcome.error is not None
+        assert outcome.error["code"] == "timeout"
 
     async def test_an_answer_already_sent_is_kept_when_the_deadline_passes(self) -> None:
         stream = _StallsAfter(_run_finished({"answer": "in time"}))

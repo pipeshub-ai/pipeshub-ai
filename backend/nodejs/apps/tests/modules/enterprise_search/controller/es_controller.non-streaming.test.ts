@@ -532,6 +532,15 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.conversation().status).to.equal('Failed')
       })
 
+      it('makes no AI call when its client disconnected while the turn was set up', async () => {
+        const r = start(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Done.')))
+        r.res.disconnect()
+        await r.done
+
+        expect(r.ai.calls, 'nobody is left to read the answer').to.have.length(0)
+        expect(r.conversation().status).to.equal('Failed')
+      })
+
       it('leaves the AI call alone when the answer is sent normally', async () => {
         const r = await run(flow, (ai) => ai.reply(exactPath(flow.aiPath), 200, answer('Done.')))
 

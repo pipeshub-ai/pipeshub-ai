@@ -32,6 +32,9 @@ RUN_DEADLINE_MESSAGE = "The answer took too long and was stopped. Please send yo
 # a reply whose headers have not arrived. A run still going by then would end
 # as an unexplained 500 there and keep running here; stopping it first sends a 504.
 NON_STREAMING_RUN_DEADLINE_S = 270.0
+# Past the deadline the stream's cleanup gets this long: a cleanup that stalls
+# must not hold the reply the deadline exists to send.
+DEADLINE_CLOSE_TIMEOUT_S = 5.0
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +262,16 @@ async def collect_stream_outcome(
     finally:
         aclose = getattr(iterator, "aclose", None)
         if aclose is not None:
-            await aclose()
+            if deadline.expired():
+                try:
+                    await asyncio.wait_for(aclose(), timeout=DEADLINE_CLOSE_TIMEOUT_S)
+                except TimeoutError:
+                    log_event(
+                        logger, "chat.run_close_timeout", level=logging.WARNING,
+                        close_timeout_s=DEADLINE_CLOSE_TIMEOUT_S,
+                    )
+            else:
+                await aclose()
     return StreamOutcome(completion=completion, error=error, events=tuple(events))
 
 

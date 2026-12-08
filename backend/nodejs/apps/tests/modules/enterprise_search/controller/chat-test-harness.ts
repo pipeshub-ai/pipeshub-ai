@@ -1147,6 +1147,8 @@ export class FakeAIBackend {
     // it logs into whichever test file runs next. The heartbeat is covered in utils.persistence.test.ts.
     if (!(searchUtils.keepRunAlive as { restore?: unknown }).restore) sinon.stub(searchUtils, 'keepRunAlive')
     sinon.stub(globalThis, 'fetch').callsFake((input: string | URL | Request, init?: RequestInit) => {
+      // As fetch does, a signal aborted beforehand sends nothing.
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason)
       const url = input instanceof Request ? input.url : input.toString()
       this.onRequest?.()
       const rawBody = typeof init?.body === 'string' ? init.body : '{}'

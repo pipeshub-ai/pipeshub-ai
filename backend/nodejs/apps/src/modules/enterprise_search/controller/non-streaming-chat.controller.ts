@@ -236,6 +236,8 @@ const nonStreamingTurn =
         if (!res.writableFinished) clientGone.abort();
       };
       res.on('close', onClose);
+      // A client that left while the turn was set up closed `res` before anyone listened.
+      if (res.destroyed) clientGone.abort();
       const turn = await completeTurn({
         target,
         conversation,
