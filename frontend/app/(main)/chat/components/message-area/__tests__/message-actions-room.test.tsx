@@ -25,14 +25,17 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('@/lib/hooks/use-chat-speech-synthesis', () => ({
   useChatSpeechSynthesis: () => ({ isSupported: true, isSpeaking: h.speaking, speak: vi.fn(), stop: vi.fn() }),
 }));
-vi.mock('@/lib/store/command-store', () => ({ useCommandStore: { getState: () => ({ dispatch: vi.fn() }) } }));
+vi.mock('@/lib/store/command-store', () => ({
+  useCommandStore: { getState: () => ({ dispatch: vi.fn(), register: vi.fn(), unregister: vi.fn() }) },
+}));
 vi.mock('@/lib/store/toast-store', () => ({ toast: { success: h.toastSuccess, error: h.toastError } }));
 vi.mock('@/app/(main)/agents/api', () => ({ AgentsApi: {} }));
 vi.mock('../../../api', () => ({
   ChatApi: { submitFeedback: h.submitFeedback, submitAgentFeedback: h.submitAgentFeedback },
 }));
 vi.mock('../../../store', () => {
-  const state = () => ({ activeSlotId: 's1', slots: { s1: h.slot } });
+  // The model label reads the configured models.
+  const state = () => ({ activeSlotId: 's1', slots: { s1: h.slot }, settings: { availableModels: [] } });
   const useChatStore = Object.assign((selector: (s: ReturnType<typeof state>) => unknown) => selector(state()), {
     getState: state,
   });
