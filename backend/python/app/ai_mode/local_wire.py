@@ -54,6 +54,17 @@ _call_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("a
 _MAX_BUFFERED_BODY: Final = 2 * 1024 * 1024
 
 
+class CallTimedOut(httpx.ReadTimeout):
+    """A Private-mode call to a local model that ran out of time: the server may still be working on what was sent, so
+    no retry sends it again (``retry_with_status`` stops on it; the SDK's own retries find the call's time used up)."""
+
+
+def _timed_out() -> CallTimedOut:
+    # The SDK's retries of this call share ``_call_deadline``: mark its time used up so none of them is sent.
+    _call_deadline.set(time.monotonic())
+    return CallTimedOut("the model call ran past its time limit")
+
+
 @dataclass(frozen=True)
 class CallPlan:
     """What one request gets. ``mode`` None: the mode could not be read, so only the salt is added."""
@@ -204,13 +215,13 @@ class _CallStream(httpx.AsyncByteStream):
         while True:
             remaining = None if self._deadline is None else self._deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
-                raise httpx.ReadTimeout("the model call ran past its time limit")
+                raise _timed_out()
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
                 break
-            except TimeoutError as exc:
-                raise httpx.ReadTimeout("the model call ran past its time limit") from exc
+            except (TimeoutError, httpx.ReadTimeout) as exc:
+                raise _timed_out() from exc
             self._scan(chunk)
             yield chunk
         if self.timings is None and _TIMINGS_MARK in self._tail:
@@ -267,7 +278,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             if first is not None:
                 deadline = first if deadline is None else min(deadline, first)
             if deadline is not None and deadline <= started:
-                raise httpx.ReadTimeout("the model call ran past its time limit")
+                raise _timed_out()
         _call_deadline.set(deadline)
         body = json.loads(await request.aread())
         if not isinstance(body, dict):
@@ -310,9 +321,9 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         try:
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
-        except TimeoutError as exc:
+        except (TimeoutError, httpx.ReadTimeout) as exc:
             done(None)
-            raise httpx.ReadTimeout("the model call ran past its time limit") from exc
+            raise _timed_out() from exc
         except BaseException:
             done(None)
             raise

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.core.exceptions import TransportError
 from app.agent_loop_lib.transport.base import RetryConfig, llm_error_class
+from app.ai_mode.local_wire import CallTimedOut
 from app.utils.logging_fields import log_event, log_fields
 from harness_core.clock import Clock, SystemClock
 from harness_core.models.retry_after import provider_wait_s
@@ -47,6 +48,19 @@ def _is_retryable(exc: TransportError, config: RetryConfig) -> bool:
         # flagged retryable by the transport — trust that classification.
         return True
     return exc.status_code in config.retryable_status_codes
+
+
+def _still_running(exc: BaseException) -> bool:
+    """A local model's call in a Private mode that timed out (``CallTimedOut`` in its chain): the server is still working
+    on the first send, so a resend only doubles its load."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, CallTimedOut):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _retry_status_message(exc: TransportError, attempt: int, max_attempts: int) -> str:
@@ -73,7 +87,6 @@ def retry_with_status(
     wait_frames: WaitFrames = _legacy_status,
     clock: Clock | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    resend_timeouts: bool = True,
 ) -> "WrapMiddleware[ModelResponse]":
     """Returns a `PRE_MODEL_CALL` wrap-middleware: retries `TransportError`s
     flagged `retryable=True` with exponential backoff + jitter (same policy
@@ -88,8 +101,8 @@ def retry_with_status(
     on AG-UI the durable path's ``waiting_provider`` snapshot, ERR-UX2). A 429 that names its wait (``Retry-After``)
     is retried after it, capped; otherwise the backoff applies.
 
-    ``resend_timeouts=False`` (a Private AI mode's local model) ends the call on a timeout instead of sending it
-    again: the server is still working on the first send, so a resend only doubles its load.
+    A Private AI mode's local model call that timed out is not sent again (``_still_running``); its other failures,
+    and every other model's timeouts, are retried as before.
 
     Each attempt runs with `attempt` (1-based) bound, so the `llm_call.end`
     line of that model call carries it; each retry logs one WARN `llm_call.retry`.
@@ -106,9 +119,7 @@ def retry_with_status(
                 with log_fields(attempt=attempt + 1):
                     return await next_fn()
             except TransportError as exc:
-                if not _is_retryable(exc, cfg) or attempt >= cfg.max_retries:
-                    raise
-                if not resend_timeouts and llm_error_class(exc) == "timeout":
+                if not _is_retryable(exc, cfg) or attempt >= cfg.max_retries or _still_running(exc):
                     raise
                 last_exc = exc
                 started = now()
