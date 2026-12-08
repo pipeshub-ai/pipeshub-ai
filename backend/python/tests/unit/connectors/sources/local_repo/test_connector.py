@@ -150,6 +150,18 @@ async def test_a_newly_gitignored_file_whose_record_cannot_be_removed_is_not_rep
     assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
 
 
+async def test_a_gitignored_file_whose_record_the_prune_cannot_remove_after_new_rules_is_not_reported_excluded_yet(env):
+    push(env.repo, **{"a.local": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    # New linguist rules reset the file list, so only the prune of unseen records can retire a.local's record.
+    push(env.repo, **{".gitignore": "*.local\n", ".gitattributes": "gen/** linguist-generated\n"})
+    with patch.object(env.c, "_delete", AsyncMock(side_effect=lambda ids: list(ids))):  # every delete fails: retried next sync
+        await env.c.run_sync()
+    assert "a.local" in env.graph.records and "a.local" not in env.repo.meta().get("excludedFiles", {})
+    await env.c.run_sync()
+    assert "a.local" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.local": "gitignore"}
+
+
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
     monkeypatch.setenv(store.BASE_ENV, str(tmp_path))
     c, _ = connector()

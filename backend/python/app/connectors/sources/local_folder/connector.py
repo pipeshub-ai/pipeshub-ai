@@ -554,7 +554,8 @@ class FolderConnector(BaseConnector):
         # Paths that failed to read this run are kept, so a transient error never deletes.
         held = unreadable | {a for u in unreadable for a in _ancestors(u)}
         keep = live | dirs | held | set(undeleted)
-        deleted_fail += len(await self._prune_unseen(keep, stored))
+        unpruned = await self._prune_unseen(keep, stored)
+        deleted_fail += len(unpruned)
         if stored is not None:
             kept = [stored[x] for x in {external_id(r) for r in held} if x in stored]
             if kept:
@@ -567,7 +568,9 @@ class FolderConnector(BaseConnector):
             self.root, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
         )
         # A path whose record could not be retired still has it: not reported as left out until the retry removes it.
-        await self._sync_finished({r: manifest[r][1] for r in live if r in manifest}, (set(manifest) | set(gitignored)) - set(undeleted))
+        still_held = {external_id(x) for x in (*undeleted, *unpruned)}
+        await self._sync_finished({r: manifest[r][1] for r in live if r in manifest},
+                                  {r for r in (*manifest, *gitignored) if external_id(r) not in still_held})
         await self.record_sync_point.update_sync_point(self._sync_key(), {
             # A JSON string: the Neo4j store refuses a list of lists as a property.
             "files": json.dumps([[r, *v] for r, v in manifest.items()]),
