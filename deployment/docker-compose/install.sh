@@ -80,7 +80,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_ENGINES HARNESS_ENGINE_RUNS PIPESHUB_APP_PINNED AGENT_HARNESS_WORKER_ENABLED \
               HARNESS_ENGINE_IMAGE_REGISTRY PIPESHUB_ENGINES_WITHOUT_GVISOR ENGINES_DOCTOR_WAIT_SECS PG_MONITOR_PASSWORD \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
-              LOCAL_LLM_THREADS LOCAL_LLM_GID \
+              LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE \
               LOCAL_LLM_MEMORY_LIMIT; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
@@ -1023,12 +1023,14 @@ Use a larger machine, or run the model on its own machine (deployment/model-serv
   fi
   # The key lives in a 0600 file the server reads as a Compose file secret (a read-only service takes no other kind),
   # and in .env for the app. An existing key is kept: the file's, else the one an earlier install put in .env.
-  key_file="${SCRIPT_DIR}/local-ai/api-key"
+  # The file is the one Compose mounts: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's) when relative.
+  key_file="${LOCAL_LLM_API_KEY_FILE:-./local-ai/api-key}"
+  [[ "$key_file" == /* ]] || key_file="${SCRIPT_DIR}/${key_file#./}"
   key=""
   [[ -s "$key_file" ]] && key="$(head -n 1 "$key_file" | tr -d '\r\n')"
   [[ -n "$key" ]] || key="$(_unquote "$(_saved_env_val LOCAL_LLM_API_KEY)")"
   [[ -n "$key" ]] || key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  mkdir -p "${SCRIPT_DIR}/local-ai"
+  mkdir -p "$(dirname "$key_file")"
   (umask 077 && printf '%s\n' "$key" > "$key_file")
   # The server runs as its own user (LOCAL_LLM_SERVER_UID), never a login user, whose shell could signal it. As root
   # the key file goes to that user, 0600; otherwise it stays the installer's, 0640, readable by a group only the

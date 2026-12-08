@@ -2970,6 +2970,30 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   [[ "$out" != *"$secret"* ]] && pass "--reconfigure never prints the remote key" || fail "--reconfigure never prints the remote key"
 )
 
+# LOCAL_LLM_API_KEY_FILE names the file Compose mounts as the server's key: that file is the one written, kept and
+# written again, not the default one.
+(
+  work="$TMP_ROOT/ai-mode-key-file"; mkdir -p "$work/scripts"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
+  group_shim "$work" "$(id -un)" ""; PATH="$work/bin:$PATH"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\nLOCAL_LLM_API_KEY_FILE=./keys/llm-key\n' >"$work/.env"
+  (cd "$work" && bash ./install.sh --ai-mode cpu --yes --print-env-only </dev/null >/dev/null 2>&1) \
+    && pass "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0" || fail "--ai-mode cpu with LOCAL_LLM_API_KEY_FILE exits 0"
+  key="$(grep '^LOCAL_LLM_API_KEY=' "$work/.env" | tail -1 | cut -d= -f2-)"
+  check_exact "the key goes to the file LOCAL_LLM_API_KEY_FILE names" "$(cat "$work/keys/llm-key" 2>/dev/null)" "$key"
+  [[ ! -e "$work/local-ai/api-key" ]] && pass "and to no other file" || fail "and to no other file"
+  want=640; [[ "$(id -u)" == 0 ]] && want=600
+  check_exact "that file gets the key file's mode" "$(stat -c %a "$work/keys/llm-key" 2>/dev/null || stat -f %Lp "$work/keys/llm-key")" "$want"
+  rm -f "$work/keys/llm-key"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "a re-run writes that file again, with the same key" "$(cat "$work/keys/llm-key" 2>/dev/null)" "$key"
+  printf 'LOCAL_LLM_API_KEY_FILE=%s/abs-key\n' "$work" >>"$work/.env"
+  (cd "$work" && bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "an absolute LOCAL_LLM_API_KEY_FILE is used as it is" "$(cat "$work/abs-key" 2>/dev/null)" "$key"
+)
+
 # Past --print-env-only, with stand-ins for Docker (it records what `up` is started with, then refuses to start),
 # the model download and the health check. .env was sourced with `set -a` before the AI mode is applied, and Compose
 # prefers the exported values to --env-file's: what the mode changes must reach `up`, not only .env.
