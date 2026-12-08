@@ -463,7 +463,7 @@
   "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_a_stub_only_the_check_opens_is_listed_exactly_where_opening_it_lists_something[not_current-twousers]": 3.33,
   "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_counts_asked_for_from_the_second_page_on_describe_the_whole_folder[current]": 0.81,
   "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_counts_asked_for_from_the_second_page_on_describe_the_whole_folder[not_current]": 0.85,
-  "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_every_world_lists_the_same_when_each_window_is_decided_by_the_classes_it_holds[current]": 632.04,
+  "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_every_world_lists_the_same_when_each_window_is_decided_by_the_classes_it_holds[current]": 870.47,
   "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_generated_worlds_list_what_the_viewer_may_read[current-adversarial-1of6]": 77.38,
   "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_generated_worlds_list_what_the_viewer_may_read[current-adversarial-2of6]": 49.86,
   "tests/integration/graph_db/postgres/test_conformance_kh_pg.py::test_generated_worlds_list_what_the_viewer_may_read[current-adversarial-3of6]": 28.46,
