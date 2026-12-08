@@ -296,7 +296,7 @@ def guard_http_client(client: Any, model_type: str, provider: str, config: Mappi
     return True
 
 
-def _own_client(client: Any, local: bool, endpoint: str | None) -> Any:  # noqa: ANN401
+def _own_client(client: Any, *, local: bool, endpoint: str | None) -> Any:  # noqa: ANN401
     """The client a model of this locality sends through. LangChain's OpenAI integration caches one default httpx
     client per base URL and timeout, so entries for one server share it, and the request hook sees only the request:
     a model whose locality differs from the one the client was guarded for gets a copy, one per locality, kept on the
@@ -328,11 +328,11 @@ def _own_client(client: Any, local: bool, endpoint: str | None) -> Any:  # noqa:
     return twin
 
 
-def _separate_shared_clients(model: Any, local: bool, endpoint: str | None) -> None:  # noqa: ANN401
+def _separate_shared_clients(model: Any, *, local: bool, endpoint: str | None) -> None:  # noqa: ANN401
     from app.services.model_identity.transport.client_paths import iter_client_slots
 
     for slot in iter_client_slots(model):
-        own = _own_client(slot.client, local, endpoint)
+        own = _own_client(slot.client, local=local, endpoint=endpoint)
         if own is not slot.client:
             slot.replace(own)
 
@@ -354,7 +354,7 @@ def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: M
         # The model runs in this process: nothing is sent anywhere, and its object graph holds tensors, not clients.
         return model
     try:
-        _separate_shared_clients(model, entry_is_local(model_type, entry), endpoint)
+        _separate_shared_clients(model, local=entry_is_local(model_type, entry), endpoint=endpoint)
         clients = find_http_clients(model)
         botos = _boto_clients(model)
     except Exception:
