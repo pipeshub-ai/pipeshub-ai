@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Badge, Box, Button, Callout, Flex, Heading, Text, TextArea } from '@radix-ui/themes';
+import { Badge, Box, Button, Callout, Flex, Heading, Link, Text, TextArea } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -15,6 +15,9 @@ import { LicenseApi, licenseErrorReason } from './api';
 import type { InstallResult, LicenseStatusView, LicenseView } from './types';
 import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+
+/** Where an admin asks for more time on a key: sales can issue one for any term. */
+const SALES_EMAIL = 'sales@pipeshub.com';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -229,6 +232,15 @@ export default function LicensePage() {
               </Detail>
               {!view.permissionSync && (
                 <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('workspace.license.notEnforced')}</Text>
+              )}
+              {(view.status === 'expiring' || view.status === 'grace' || view.status === 'expired') && (
+                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                  <Trans
+                    i18nKey="workspace.license.needMoreTime"
+                    values={{ email: SALES_EMAIL }}
+                    components={{ mail: <Link href={`mailto:${SALES_EMAIL}`} /> }}
+                  />
+                </Text>
               )}
             </SettingsSection>
           )}
