@@ -203,8 +203,8 @@ PATH="$TMP_ROOT/own-group:$PATH"
   dir="$(copy run)"; bin="$TMP_ROOT/run-bin"; mkdir -p "$bin"
   printf '#!/bin/sh\n[ -z "$FAIL_DOWNLOAD" ] || exit 1\nmkdir -p "$1" && echo weights >"$1/$2"\n' \
     >"$dir/../docker-compose/scripts/local-ai-model.sh"
-  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\necho "$BIND_ADDRESS $PORT $COMPOSE_PROFILES $MODELS_DIR" >>"%s/docker.env"\ncase "$*" in *" up "*) [ -z "$FAIL_UP" ] || exit 1 ;; esac\n' "$dir" "$dir" >"$bin/docker"
-  printf '#!/bin/sh\nexit 0\n' >"$bin/curl"
+  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\necho "$BIND_ADDRESS $PORT $COMPOSE_PROFILES $MODELS_DIR" >>"%s/docker.env"\ncase "$*" in *" up "*) [ -z "$FAIL_UP" ] || exit 1 ;; *" port "*) [ -z "$PORT_OUT" ] || echo "$PORT_OUT" ;; esac\n' "$dir" "$dir" >"$bin/docker"
+  printf '#!/bin/sh\necho "$*" >>"%s/curl.log"\n' "$dir" >"$bin/curl"
   chmod +x "$dir/../docker-compose/scripts/local-ai-model.sh" "$bin/docker" "$bin/curl"
   # The caller's umask is the strictest: the server's own user (10001) must still read the model.
   umask 077
@@ -247,6 +247,14 @@ PATH="$TMP_ROOT/own-group:$PATH"
     && pass "an exported BIND_ADDRESS, PORT, COMPOSE_PROFILES or MODELS_DIR does not reach Compose" \
     || fail "an exported BIND_ADDRESS, PORT, COMPOSE_PROFILES or MODELS_DIR does not reach Compose (got $(sort -u "$dir/docker.env" | tr '\n' '|'))"
   check "up starts the selected service" "$(grep ' up ' "$dir/docker.log")" "up -d llama-cpu"
+  # The readiness probe goes where Compose published the server: 127.0.0.1 behind a TLS proxy (README), an IPv6
+  # address in brackets, and the configured address when Compose names none.
+  for c in "127.0.0.1:8080|http://127.0.0.1:8080/health" "[fd00::5]:9090|http://[fd00::5]:9090/health" \
+           "fd00::5:9090|http://[fd00::5]:9090/health" "|http://10.0.0.5:8080/health"; do
+    : >"$dir/curl.log"; PORT_OUT="${c%%|*}" run cpu
+    check "the health check for a server published on '${c%%|*}' asks ${c#*|}" "$(cat "$dir/curl.log")" "${c#*|}"
+  done
+  check "the published address is asked of the selected service" "$(cat "$dir/docker.log")" "compose port llama-cpu 8080"
   # A relative --models-dir is a directory beside the package for both the download and the Compose mount.
   : >"$dir/docker.log"
   PATH="$bin:$PATH" bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir weights >/dev/null 2>&1
@@ -274,8 +282,29 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "an explicit --port replaces the saved one" "$(cat "$dir/.env")" "PORT=7070"
 )
 
-# The two installers share the private-address rule and the key-group rule word for word.
+# A models directory .env cannot hold as written (Compose would expand $ or cut at a blank) is refused before anything
+# is written; ordinary paths are kept.
 (
+  dir="$(copy models-dir)"
+  for d in '/srv/$MODEL/weights' '/srv/my models' "/srv/it's" '/srv/a#b' '/srv/"q"'; do
+    out="$(bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir "$d" --print-env-only 2>&1)" \
+      && fail "--models-dir '$d' is refused" || check "--models-dir '$d' is refused" "$out" "cannot be saved in .env as written"
+  done
+  [[ ! -e "$dir/.env" && ! -e "$dir/secrets/api-key" ]] && pass "a refused models directory writes nothing" \
+    || fail "a refused models directory writes nothing"
+  for d in /srv/models-1/q4_0 ../shared/models weights; do
+    bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.5 --models-dir "$d" --print-env-only >/dev/null 2>&1 \
+      && pass "--models-dir $d is accepted" || fail "--models-dir $d is accepted"
+  done
+)
+
+# The two installers share the private-address rule, the key-group rule and the .env value rule word for word.
+(
+  for name in 'env_value_storable() ' 'ENV_STORABLE_HINT='; do
+    a="$(grep -F "$name" "$SERVER_DIR/install-model-server.sh" | grep -v '^ ')"
+    b="$(grep -F "$name" "$COMPOSE_DIR/install.sh" | grep -v '^ ')"
+    [[ -n "$a" && "$a" == "$b" ]] && pass "${name%%[(=]*} is the same in both installers" || fail "${name%%[(=]*} is the same in both installers"
+  done
   extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
   for fn in private_model_address group_is_only_mine; do
     a="$(extract_fn "$fn" "$SERVER_DIR/install-model-server.sh")"; b="$(extract_fn "$fn" "$COMPOSE_DIR/install.sh")"
