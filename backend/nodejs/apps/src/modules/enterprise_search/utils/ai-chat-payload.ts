@@ -142,9 +142,13 @@ export const filtersWithRecordIds = (
   body: Record<string, unknown>,
 ): Record<string, unknown> => {
   const filters = (body.filters as Record<string, unknown> | undefined) || {};
-  const recordIds = Array.isArray(body.recordIds) ? body.recordIds : [];
+  const recordIds: unknown[] = Array.isArray(body.recordIds)
+    ? body.recordIds
+    : [];
   if (recordIds.length === 0) return filters;
-  const records = Array.isArray(filters.records) ? filters.records : [];
+  const records: unknown[] = Array.isArray(filters.records)
+    ? filters.records
+    : [];
   return { ...filters, records: [...new Set([...records, ...recordIds])] };
 };
 

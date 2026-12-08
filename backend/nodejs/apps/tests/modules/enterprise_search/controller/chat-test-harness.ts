@@ -1159,7 +1159,7 @@ export class FakeAIBackend {
       }
       if (registered?.reply.kind === 'stall') {
         return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error))
         })
       }
       const isStream = /\/stream(\?|$)/.test(url)

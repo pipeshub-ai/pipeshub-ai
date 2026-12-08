@@ -1130,7 +1130,10 @@ def _published_record_details(record_id: str, doc: dict | None) -> dict:
     record = {key: value for key, value in api_record(doc).items() if key not in ("_key", "_id", "_rev")}
     record["id"] = doc.get("_key") or doc.get("id") or record_id
     return {
-        "record": {**record, "fileRecord": None, "mailRecord": None, "ticketRecord": None},
+        "record": {
+            **dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **record,
+            "fileRecord": None, "mailRecord": None, "ticketRecord": None,
+        },
         "knowledgeBase": None,
         "folder": None,
         "metadata": None,

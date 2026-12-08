@@ -46,6 +46,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.utils.user_messages import action_failed, not_found
 from app.connectors.api.router import (
+    RECORD_FIELDS_ANSWERED_AS_NULL,
     _check_connector_not_locked,
     _check_oauth_name_conflict,
     _clean_schema_for_response,
@@ -1009,7 +1010,12 @@ class TestGetRecordByIdGaps:
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
         # No revision on the record, so no stage states (main #3270).
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================
@@ -4238,7 +4244,12 @@ class TestGetRecordByIdGapsCoverage:
 
         result = await get_record_by_id("rec-1", req, graph_provider=gp)
         # No revision on the record, so no stage states (main #3270).
-        assert result == {**await access.check_record_access_with_details("user-1", "org-1", "rec-1"), "stageStates": []}
+        expected = await access.check_record_access_with_details("user-1", "org-1", "rec-1")
+        assert result == {
+            **expected,
+            "record": {**dict.fromkeys(RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+            "stageStates": [],
+        }
 
 
 # ============================================================================

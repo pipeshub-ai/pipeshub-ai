@@ -311,19 +311,25 @@ def test_a_ticket_s_details_match_the_published_schema(
     """A ticket has no size; the generated SDKs reject a record-details answer that leaves out a field
     the schema requires (sizeInBytes, mimeType, webUrl, ...) even when its value is null."""
     ticket = next(r for r in _fixture()["records"] if r["id"] == "jira-inc-2031")
-    resp = requests.post(
-        f"{pipeshub_client.base_url}/api/v1/search",
-        headers={"Authorization": f"Bearer {personas['alice']}", "Content-Type": "application/json"},
-        json={"query": ticket["title"], "limit": 5},
-        timeout=120,
-    )
-    assert resp.status_code == 200, resp.text[:200]
-    hits = (resp.json().get("searchResponse") or {}).get("searchResults") or []
-    record_id = next(
-        (h["metadata"]["recordId"] for h in hits if (h.get("metadata") or {}).get("recordName") == ticket["title"]),
-        None,
-    )
-    assert record_id, f"{ticket['title']!r} not found by search"
+    # The ticket is indexed in the same batch as the readiness records but may become searchable later.
+    record_id = None
+    deadline = time.time() + INDEX_TIMEOUT_S
+    while record_id is None and time.time() < deadline:
+        resp = requests.post(
+            f"{pipeshub_client.base_url}/api/v1/search",
+            headers={"Authorization": f"Bearer {personas['alice']}", "Content-Type": "application/json"},
+            json={"query": ticket["title"], "limit": 5},
+            timeout=120,
+        )
+        assert resp.status_code == 200, resp.text[:200]
+        hits = (resp.json().get("searchResponse") or {}).get("searchResults") or []
+        record_id = next(
+            (h["metadata"]["recordId"] for h in hits if (h.get("metadata") or {}).get("recordName") == ticket["title"]),
+            None,
+        )
+        if record_id is None:
+            time.sleep(10)
+    assert record_id, f"{ticket['title']!r} not found by search within {INDEX_TIMEOUT_S}s"
 
     resp = requests.get(
         f"{pipeshub_client.base_url}/api/v1/knowledgeBase/record/{record_id}",

@@ -77,3 +77,10 @@ def test_the_defaulted_fields_are_the_spec_s_required_nullable_ones() -> None:
     schema = _record_schema()
     required_nullable = {k for k in schema["required"] if schema["properties"][k].get("nullable")}
     assert required_nullable == set(router_mod.RECORD_FIELDS_ANSWERED_AS_NULL)
+
+
+def test_a_ticket_read_through_a_publication_answers_every_required_field() -> None:
+    record = router_mod._published_record_details(RECORD_ID, {"_key": RECORD_ID, **TICKET})["record"]
+    missing = sorted(set(_record_schema()["required"]) - set(record))
+    assert missing == [], "GetRecordByIdResponseSchema requires these: " + ", ".join(missing)
+    assert record["sizeInBytes"] is None

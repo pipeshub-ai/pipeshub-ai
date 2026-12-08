@@ -1141,7 +1141,10 @@ class TestGetRecordById:
     """Tests for get_record_by_id route handler."""
 
     async def test_success(self):
-        from app.connectors.api.router import RECORD_FIELDS_ANSWERED_AS_NULL, get_record_by_id
+        from app.connectors.api.router import (
+            RECORD_FIELDS_ANSWERED_AS_NULL,
+            get_record_by_id,
+        )
 
         gp = AsyncMock()
         access = InMemoryRecordAccess().readable("user-1", "org-1", "rec-1")

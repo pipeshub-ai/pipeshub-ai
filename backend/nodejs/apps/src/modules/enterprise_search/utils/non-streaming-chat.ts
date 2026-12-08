@@ -75,11 +75,13 @@ const DEFAULT_RUN_DEADLINE_S = 90;
  * and a failed turn instead of the proxy's HTML page and a turn left running.
  */
 export const nonStreamingRunDeadlineMs = (): number => {
-  const seconds = Number(process.env.NON_STREAMING_RUN_DEADLINE_S);
-  return (
-    (Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_RUN_DEADLINE_S) *
-    1000
+  // AbortSignal.timeout() takes whole milliseconds and throws on a fraction.
+  const ms = Math.round(
+    Number(process.env.NON_STREAMING_RUN_DEADLINE_S) * 1000,
   );
+  return Number.isSafeInteger(ms) && ms > 0
+    ? ms
+    : DEFAULT_RUN_DEADLINE_S * 1000;
 };
 
 /** Creates the session and its first message in one short unit of work. */

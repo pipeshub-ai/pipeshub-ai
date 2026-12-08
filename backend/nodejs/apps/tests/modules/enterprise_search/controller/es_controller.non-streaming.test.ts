@@ -899,6 +899,7 @@ describe('nonStreamingRunDeadlineMs', () => {
   it('reads NON_STREAMING_RUN_DEADLINE_S in seconds', () => {
     expect(withEnv('45')).to.equal(45_000)
     expect(withEnv('2.5')).to.equal(2_500)
+    expect(withEnv('1.001')).to.equal(1_001)
   })
 
   for (const bad of ['', '0', '-5', 'abc', 'Infinity']) {
