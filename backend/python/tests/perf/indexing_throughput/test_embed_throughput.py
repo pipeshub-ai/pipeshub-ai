@@ -23,7 +23,13 @@ from pathlib import Path
 import pytest
 
 from tests.perf.indexing_throughput import driver, gates
-from tests.perf.indexing_throughput.scenarios import PARITY, SCENARIOS, T1_IDS
+from tests.perf.indexing_throughput.scenarios import (
+    CONTROL_IDS,
+    PARITY,
+    SCENARIOS,
+    T1_IDS,
+    scaled,
+)
 
 pytestmark = [
     pytest.mark.slow,
@@ -59,13 +65,46 @@ def test_t1(case: str, tmp_path: Path) -> None:
     # it starts to bite when the driver gains a redelivery path.
     assert row["deliveries_max_per_record"] <= 1, f"{case}: a record was delivered more than once"
     assert row["offered_requests"] > 0, f"{case}: the provider received nothing; the driver measured nothing"
-    expected = gates.budgets()["expected_fail_before_limiter"]
+    expected = gates.expected_failures()
     if case in expected:
         problems = gates.check_expected_fail(case, verdict, window=window)
         assert not problems, "\n".join(problems)
     else:
         assert verdict["verdict"] == "PASS", f"{case}: {verdict['reasons']} {verdict['numbers']}"
         assert window["verdict"] == "PASS", f"{case}: {window['reasons']} {window['numbers']}"
+
+
+@pytest.mark.timeout(1500)
+@pytest.mark.parametrize("case", CONTROL_IDS)
+def test_control_without_a_rate_limit(case: str, tmp_path: Path) -> None:
+    """The same row with no ``rateLimit`` configured and a provider that enforces nothing: how much of the nominal limit a process
+    of this shape can supply at all. Recorded, not judged here; the rows that depend on how many records the process holds are read
+    against it. The provider counts what it receives, so the number is tokens a minute over the row's nominal tokens a minute."""
+    sc = scaled(SCENARIOS[case], unlimited_provider=True)
+    row = driver.run_scenario(f"control-{case}", sc, DURATION, seed=SEED, work_dir=tmp_path)
+    nominal = SCENARIOS[case].tpm
+    numbers = gates.evaluate_t1(row)["numbers"]
+    share = round(100.0 * numbers["achieved_tpm"] / nominal, 1)
+    _emit(_out(tmp_path), row, control_of=case, control_pct_of_nominal=share)
+    assert row["offered_requests"] > 0 and row["records_failed"] == 0, f"{case}: the control run failed {row['failure_reasons']}"
+
+
+@pytest.mark.timeout(3000)
+@pytest.mark.parametrize("case", [c for c in CONTROL_IDS if c != "t1f"])
+def test_few_records_row_reaches_the_share_of_its_control(case: str, tmp_path: Path) -> None:
+    """The real gate of the rows whose process holds one or two records (the floors in ``budgets.json`` only guard against a
+    regression): with a limit the row reaches at least 85% of what the same process supplies with no limit and a provider that
+    enforces nothing, both read as tokens a minute over the row's nominal tokens a minute."""
+    sc = SCENARIOS[case]
+    limited = driver.run_scenario(case, sc, DURATION, seed=SEED, work_dir=tmp_path / "limited")
+    control = driver.run_scenario(f"control-{case}", scaled(sc, unlimited_provider=True), DURATION, seed=SEED, work_dir=tmp_path / "control")
+    assert limited["records_failed"] == 0 and control["records_failed"] == 0, \
+        f"{case}: failed records (limited {limited['failure_reasons']}, control {control['failure_reasons']}); a failed control is no ceiling"
+    got = gates.evaluate_t1(limited)["numbers"]["achieved_tpm"]
+    ceiling = gates.evaluate_t1(control)["numbers"]["achieved_tpm"]
+    assert ceiling > 0, f"{case}: the control supplied nothing"
+    _emit(_out(tmp_path), limited, relative_to_control=round(100.0 * got / max(1, ceiling), 1), control_tpm=ceiling)
+    assert got >= 0.85 * ceiling, f"{case}: {got} tokens a minute with the limit, {ceiling} without one"
 
 
 @pytest.mark.timeout(1500)
