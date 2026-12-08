@@ -166,12 +166,13 @@ async def test_generated_worlds_equal_the_oracle(layer: PgLayer, kind: str) -> N
 
 @pytest.mark.parametrize("variant", ["accounts", "withdrawn"])
 async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: str) -> None:
-    """Every world that links a user to a source account, with the account stored as a SourceAccount node instead of a User: the walk must still
+    """Every scenario that links a user to a source account, and the generated worlds that hold every link trait (gen.linked_cover), with the
+    account stored as a SourceAccount node instead of a User: the walk must still
     answer as the oracle does (the account's grants and badges reach the user inside the link's connector only, and nothing else; a withdrawn
     account gives nothing)."""
     layer.variant = variant
     scenarios = [s for s in load_all() if s.final_world().links]
-    generated = gen.linked(25)
+    generated = gen.linked_cover()
     assert scenarios and generated
     await layer.preload([*(s.final_world() for s in scenarios), *(w for _, w in generated)])
     runner = ConformanceRunner(layer)
@@ -188,13 +189,14 @@ async def test_linked_source_accounts_equal_the_oracle(layer: PgLayer, variant: 
 @pytest.mark.parametrize(("variant", "variant_without"), [("accounts", "no_source_org"), ("withdrawn", "unlinked")])
 async def test_linked_source_accounts_add_no_organisation_to_roles_details_or_search(layer: PgLayer, pg_provider, pg_db, variant: str,
                                                                                     variant_without: str) -> None:
-    """The context role, the record access details and the search scope, in every world that links a user to a source account stored as a
+    """The context role, the record access details and the search scope, in every scenario that links a user to a source account (and the
+    generated worlds of gen.linked_cover), the account stored as a
     SourceAccount node: the same as with the linked accounts' organisations removed (with the accounts withdrawn: as with the links removed),
     and no ability on a node ``check_access`` refuses."""
     layer.variant = variant
     without = PgLayer(pg_provider, pg_db)
     without.variant = variant_without
-    worlds = linked_worlds(4)
+    worlds = [*linked_worlds(0), *gen.linked_cover()]
     found: list[str] = []
     try:
         await layer.preload(w for _, w in worlds)

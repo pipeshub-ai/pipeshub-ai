@@ -152,3 +152,13 @@ async def test_a_withdrawn_source_account_gives_the_linked_user_nothing() -> Non
     assert await OracleLayer(VARIANTS["accounts"]).admitted(world, "u", ["r"]) == {"r"}
     assert await OracleLayer(VARIANTS["withdrawn"]).admitted(world, "u", ["r"]) == set()
     assert await OracleLayer(VARIANTS["unlinked"]).admitted(world, "u", ["r"]) == set()
+
+
+def test_the_linked_cover_holds_every_link_trait_and_every_generator_in_fewer_worlds() -> None:
+    from . import gen
+
+    every = gen.linked(gen.world_count())
+    cover = gen.linked_cover()
+    assert set().union(*(gen._link_traits(w) for _, w in cover)) == set().union(*(gen._link_traits(w) for _, w in every))
+    assert {name.split("-")[0] for name, _ in cover} == set(gen.GENERATORS)
+    assert set(cover) <= set(every) and len(cover) < len(every)
