@@ -78,6 +78,14 @@ def caps_from_models(listing: Mapping[str, Any], now: float) -> EndpointCaps:
     )
 
 
+def _json(response: httpx.Response) -> Any:  # noqa: ANN401 - whatever the server answered
+    """The answer's JSON; None for a body that is not JSON (an HTML page at that path), which is an unusable answer."""
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
 def _probe_client(url: str, entry: Mapping[str, Any] | None) -> httpx.AsyncClient:
     """A client for probing a local model: never through an ``HTTP(S)_PROXY``, and with the model client's own guard,
     so a name that resolves outside the network gets no connection (and no key). Refuses an entry that is not local."""
@@ -118,14 +126,14 @@ async def probe_endpoint(
     try:
         response = await http.get(f"{_root(url)}/props", headers=headers)
         if response.status_code == 200:
-            body = response.json()
+            body = _json(response)
             caps = caps_from_props(body, stamp) if isinstance(body, Mapping) else None
             if caps is not None:
                 return caps
         response = await http.get(_models_url(url), headers=headers)
         if response.status_code != 200:
             return None
-        body = response.json()
+        body = _json(response)
         return caps_from_models(body, stamp) if isinstance(body, Mapping) else None
     finally:
         if owned:

@@ -231,3 +231,19 @@ async def test_the_probe_never_goes_through_an_environment_proxy(monkeypatch: py
     with pytest.raises(httpx.ConnectError):
         await probe_module.probe_and_store(config, entry)
     assert dialled == ["10.0.0.5"], f"the probe dialled {dialled}"
+
+
+async def test_a_props_page_that_is_not_json_falls_back_to_the_model_list() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/props":
+            return httpx.Response(200, text="<html>not here</html>", headers={"content-type": "text/html"})
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "g", "owned_by": "vllm", "max_model_len": 32768}]})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        caps = await probe_endpoint("http://gpu:8000/v1", None, client=client, now=1.0)
+    assert caps is not None and (caps.server_kind, caps.n_ctx_per_slot) == ("vllm", 32768)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="<html/>"))) as client:
+        assert await probe_endpoint("http://gpu:8000/v1", None, client=client, now=1.0) is None
