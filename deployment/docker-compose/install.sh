@@ -555,7 +555,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -998,6 +998,13 @@ apply_ai_mode() {
       refusal="$(model_url_refusal "$url")" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${refusal}"
       env_value_storable "$url" || die "refusing the saved PIPESHUB_LOCAL_LLM_URL ${url}: ${ENV_STORABLE_HINT}"
     fi
+  fi
+  # An image from before the Private AI modes ignores the floor and calls any model: such a mode is not applied or
+  # reported on it (a cached image under --no-pull included). Cloud needs nothing of the image.
+  if [[ "$mode" != cloud ]] && ! image_can ai-mode "$(app_image_capabilities)"; then
+    die "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the Private AI modes, so it would not hold model calls to local \
+models. Use a release that has them (without --no-pull, a cached image is refreshed), or --ai-mode cloud. For a mirror \
+whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
   fi
   # The bundled server reads its key with this group: checked before anything is written.
   if [[ "$mode" == cpu && -z "$url" ]]; then

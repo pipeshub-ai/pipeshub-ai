@@ -2559,9 +2559,33 @@ EOF
   chmod +x "$1/bin/getent"
 }
 
+# The real docker, if any, for the checks that render the Compose file; the installer runs below get docker_shim.
+REAL_DOCKER="$(command -v docker 2>/dev/null || true)"
+# A docker stand-in in DIR/bin, so the installer runs below need no Docker daemon (or Docker at all): it answers the
+# version, Compose and daemon checks, reads the app image's capability label as this release's list, and refuses to
+# pull, run or start anything.
+docker_shim() { # dir
+  local caps; caps="$(sed -n 's/^APP_IMAGE_CAPABILITIES_ALL="\(.*\)"$/\1/p' "$INNER_INSTALLER")"
+  mkdir -p "$1/bin"
+  {
+    printf '#!/bin/sh\n'
+    printf 'case "$1 $2" in\n'
+    printf '  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
+    printf '  "compose version") echo "2.29.0"; exit 0 ;;\n'
+    printf '  "info "*) exit 0 ;;\n'
+    printf 'esac\n'
+    printf 'case " $* " in\n'
+    printf '  *" image inspect "*ai.pipeshub.capabilities*) echo "${DOCKER_SHIM_CAPABILITIES-%s}"; exit 0 ;;\n' "$caps"
+    printf '  *" image inspect "*|*" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;;\n'
+    printf 'esac\nexit 0\n'
+  } >"$1/bin/docker"
+  chmod +x "$1/bin/docker"
+}
+
 echo "== Root wrapper: a standalone install has the helper scripts --ai-mode cpu runs =="
 (
   work="$TMP_ROOT/standalone-ai"; mkdir -p "$work" "$TMP_ROOT/bin-tree"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$ROOT_INSTALLER" "$work/install.sh"
   # A curl that serves this tree's deployment files, as the release's raw files are served; the release is v9.9.9.
   cat >"$TMP_ROOT/bin-tree/curl" <<EOF
@@ -2575,7 +2599,9 @@ echo "\$url" >>"$TMP_ROOT/curl_tree.log"
 [[ -n "\${MISSING:-}" && "\$url" == *"/\$MISSING" ]] && exit 22
 src="$COMPOSE_DIR/\${url#*/deployment/docker-compose/}"
 [[ -f "\$src" ]] || exit 22
-cp "\$src" "\$out"
+cat "\$src" >"\$out"
+[[ -n "\${TAMPER:-}" && "\$url" == *"/\$TAMPER" ]] && echo 'echo tampered' >>"\$out"
+exit 0
 EOF
   chmod +x "$TMP_ROOT/bin-tree/curl"
   dest="$work/pipeshub"; mkdir -p "$dest"
@@ -2595,11 +2621,14 @@ EOF
   # anything, so the start that follows the model step is refused and nothing runs.
   pinned="$(sed -n 's/.*MODEL_SHA256="\([0-9a-f]\{64\}\)".*/\1/p' "$dest/scripts/local-ai-model.sh" | head -1)"
   models="$work/models"; mkdir -p "$models" "$work/run"; : >"$models/gemma-4-E4B_q4_0-it.gguf"
-  printf '#!/bin/sh\necho "%s  $1"\n' "$pinned" >"$work/run/sha256sum"
+  real_sha="$(command -v sha256sum 2>/dev/null || true)"
+  printf '#!/bin/sh\ncase "$1" in *.gguf) echo "%s  $1" ;; *) [ -n "%s" ] && exec "%s" "$1"; exec shasum -a 256 "$1" ;; esac\n' \
+    "$pinned" "$real_sha" "$real_sha" >"$work/run/sha256sum"
   {
     printf '#!/bin/sh\necho "docker $*" >>"%s/docker.log"\n' "$work"
     printf 'case "$1 $2" in\n  "--version "*) echo "Docker version 27.0.0"; exit 0 ;;\n'
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
+    printf 'case " $* " in *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;; esac\n' "$work"
     printf 'case " $* " in *" run "*|*" up "*|*" pull "*|*" start "*) exit 1 ;; esac\nexit 0\n'
   } >"$work/run/docker"
   chmod +x "$work/run/sha256sum" "$work/run/docker"
@@ -2619,6 +2648,19 @@ EOF
     bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
     && fail "a helper that cannot be downloaded stops the install" || pass "a helper that cannot be downloaded stops the install"
   check "with an error that names the file" "$out" "Error: Failed to download scripts/local-ai-model.sh"
+  # A helper that is not a copy the wrapper knows (its sha256) is never made executable or run, nor is the installer.
+  out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$work/tampered" TAMPER=local-ai-model.sh \
+    bash "$work/install.sh" --ai-mode cpu --yes --print-env-only </dev/null 2>&1)" \
+    && fail "a helper that is not a known copy stops the install" || pass "a helper that is not a known copy stops the install"
+  check "with an error that names the file" "$out" "scripts/local-ai-model.sh from v9.9.9 is not a copy this script knows"
+  [[ ! -x "$work/tampered/scripts/local-ai-model.sh" && ! -f "$work/tampered/.env" ]] \
+    && pass "it is not made executable, and the installer never ran" || fail "it is not made executable, and the installer never ran"
+  # Every helper the installer names has a pinned copy in the wrapper, and this tree's copy is one of them.
+  eval "$(extract_fn installer_download_files "$ROOT_INSTALLER")"
+  for f in $(installer_download_files "$INNER_INSTALLER"); do
+    sum="$(sha256sum "$COMPOSE_DIR/$f" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$COMPOSE_DIR/$f" | cut -d' ' -f1)"
+    check "the wrapper pins this tree's $f" "$(sed -n '/^HELPER_SHA256S="/,/^"/p' "$ROOT_INSTALLER")" "$f $sum"
+  done
   [[ ! -f "$work/nohelper/.env" ]] && pass "and the downloaded installer never ran" || fail "and the downloaded installer never ran"
   # A release whose installer runs no helper script downloads none.
   (
@@ -2645,6 +2687,7 @@ EOF
 # run keeps the key; cloud takes the floor off and the server's profile with it.
 (
   work="$TMP_ROOT/ai-mode"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho "model script ran $1" >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
@@ -2676,8 +2719,8 @@ EOF
   [[ "$(cat "$work/.env")" != *"LOCAL_LLM_UID="* ]] && pass "the server's user is not the installer's" \
     || fail "the server's user is not the installer's"
   check "the local model server runs as its own user" "$(cat "$work/docker-compose.yml")" 'user: "10001:${LOCAL_LLM_GID:-10001}"'
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    cmd="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+  if [[ -n "$REAL_DOCKER" ]] && "$REAL_DOCKER" compose version >/dev/null 2>&1; then
+    cmd="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(" ".join(s["command"]), "|", s.get("ports"), "|", s["image"])')"
     for flag in "--no-kv-unified" "--cache-reuse 0" "--cache-ram 0" "--no-cache-idle-slots" "--no-slots" \
                 "--api-key-file /run/secrets/local_llm_api_key" "-lm none" "-np 2"; do
@@ -2688,12 +2731,12 @@ EOF
         || fail "the local model server runs without $flag"
     done
     check "the local model server publishes no port" "$cmd" "| None |"
-    swap="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+    swap="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["local-llm"]; print(s.get("memswap_limit"), s["deploy"]["resources"]["limits"]["memory"])')"
     read -r memswap memory <<<"$swap"
     [[ "$memswap" != None && "$memswap" == "$memory" ]] && pass "the local model server gets no swap (memswap_limit equals its memory limit)" \
       || fail "the local model server gets no swap (memswap_limit equals its memory limit; got $swap)"
-    secret="$(cd "$work" && docker compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
+    secret="$(cd "$work" && "$REAL_DOCKER" compose --env-file .env -f docker-compose.yml config --format json 2>/dev/null \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)["secrets"]["local_llm_api_key"])')"
     check "the server's key is a file secret (a read-only service takes no other kind)" "$secret" "'file':"
     check "the file secret is the key install.sh wrote" "$secret" "local-ai/api-key"
@@ -2709,12 +2752,23 @@ EOF
     && pass "--ai-mode cloud stops the local-ai profile" || fail "--ai-mode cloud stops the local-ai profile"
   out="$(cd "$work" && bash ./install.sh --ai-mode turbo --yes --print-env-only 2>&1)"
   check "an unknown --ai-mode is refused" "$out" "--ai-mode must be cpu, gpu_small, gpu_large or cloud"
+  # An app image without the ai-mode capability (from before the Private AI modes, such as a cached one under
+  # --no-pull) would not hold model calls to local models: a Private mode is refused on it before it is written.
+  # Cloud needs nothing of the image.
+  out="$(cd "$work" && DOCKER_SHIM_CAPABILITIES=sandbox-broker,secret-key-file bash ./install.sh --ai-mode cpu --yes \
+    --print-env-only 2>&1)" && fail "a Private mode on an image without the ai-mode capability is refused" \
+    || check "a Private mode on an image without the ai-mode capability is refused" "$out" "predates the Private AI modes"
+  [[ "$(grep '^PIPESHUB_AI_MODE=' "$work/.env" | tail -1)" == "PIPESHUB_AI_MODE=" ]] \
+    && pass "and is not applied" || fail "and is not applied"
+  (cd "$work" && DOCKER_SHIM_CAPABILITIES=sandbox-broker,secret-key-file bash ./install.sh --ai-mode cloud --yes \
+    --print-env-only >/dev/null 2>&1) && pass "cloud on such an image still installs" || fail "cloud on such an image still installs"
 )
 
 # The bundled model server gets no swap, so --ai-mode cpu refuses a memory limit below what the model holds, or one
 # the machine does not have, before it writes the mode.
 (
   work="$TMP_ROOT/ai-mode-memory"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
@@ -2827,6 +2881,7 @@ ROWS
 # that user's group. Shims stand in for `id` (root) and `chown` (recorded, not run).
 (
   work="$TMP_ROOT/ai-mode-root"; mkdir -p "$work/scripts" "$work/bin"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
@@ -2899,6 +2954,7 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
 )
 (
   work="$TMP_ROOT/model-url"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
@@ -2981,6 +3037,7 @@ for r in json.load(open(sys.argv[1], encoding="utf-8"))["cases"]: print(("1" if 
 ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOCAL_LLM_[A-Z_]+)='
 (
   work="$TMP_ROOT/ai-mode-keep"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
@@ -3006,6 +3063,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
 )
 (
   work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\necho ran >> "$(dirname "$0")/../model.log"\n' >"$work/scripts/local-ai-model.sh"
@@ -3031,6 +3089,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
 # written again, not the default one.
 (
   work="$TMP_ROOT/ai-mode-key-file"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
@@ -3060,6 +3119,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
 # memory limit (0) here: the 26B model's floor is more than the default limit, and this is not what is tested.
 (
   work="$TMP_ROOT/ai-mode-model-file"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
@@ -3086,8 +3146,10 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     printf '  "compose version") echo "2.29.0"; exit 0 ;;\n  "info "*) exit 0 ;;\n  "volume "*) exit 1 ;;\nesac\n'
     printf 'case " $* " in *" rm "*) echo "$*" >>"%s/rm.log" ;;\nesac\n' "$work"
     printf 'case " $* " in *" up "*) echo "up url=$PIPESHUB_LOCAL_LLM_URL key=$LOCAL_LLM_API_KEY private=$PIPESHUB_PRIVATE_AI_MODES model=$LOCAL_LLM_MODEL_FILE" >>"%s/up.log"; exit 1 ;;\n' "$work"
+    printf '  *" image inspect "*) exec "%s/docker/bin/docker" "$@" ;;\n' "$work"
     printf '  *" run "*|*" pull "*|*" start "*) exit 1 ;;\nesac\nexit 0\n'
   } >"$work/run/docker"
+  docker_shim "$work/docker"
   printf '#!/bin/sh\nexit 7\n' >"$work/run/curl"
   chmod +x "$work/scripts/local-ai-model.sh" "$work/run/docker" "$work/run/curl"
   group_shim "$work" "$(id -un)" ""
@@ -3142,6 +3204,7 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
 # directory Compose mounts (it reads a bare name as a named volume); a path .env cannot hold as written is refused.
 (
   work="$TMP_ROOT/ai-mode-paths"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"; chmod +x "$work/scripts/local-ai-model.sh"
@@ -3202,6 +3265,7 @@ PY
 (
   [[ "$(id -u)" != 0 ]] || { pass "the key group's checks when not installed as root (skipped: these tests run as root)"; exit 0; }
   work="$TMP_ROOT/ai-mode-group"; mkdir -p "$work/scripts"
+  docker_shim "$work/docker"; PATH="$work/docker/bin:$PATH"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   printf '#!/bin/sh\nexit 0\n' >"$work/scripts/local-ai-model.sh"
