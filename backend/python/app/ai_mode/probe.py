@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from app.ai_mode.budget import STARTING_BUDGETS, EndpointBudget
 from app.ai_mode.caps import CAPS_MAX_AGE_S, CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
+from app.utils.logging_fields import log_once
 
 if TYPE_CHECKING:
     import httpx
@@ -176,7 +177,9 @@ async def probe_and_store(config_service: Any, entry: Mapping[str, Any]) -> Endp
     caps = await probe_endpoint(url, api_key, entry=entry, model=model)
     if caps is None:
         return None
-    await CapsStore(config_service).put(url, caps, model)
+    if not await CapsStore(config_service).put(url, caps, model) and log_once("ai_mode.endpoint_caps_unstored"):
+        # This service may only read the key (the query service stores it): the answer is kept in memory instead.
+        logger.warning("ai_mode.endpoint_caps_unstored", extra={"server_kind": caps.server_kind})
     logger.info(
         "ai_mode.endpoint_probed",
         extra={"server_kind": caps.server_kind, "n_ctx_per_slot": caps.n_ctx_per_slot, "total_slots": caps.total_slots},

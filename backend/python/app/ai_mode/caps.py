@@ -113,6 +113,11 @@ def caps_key(url: str, model: str | None = None) -> str:
     return f"{base}#{model}" if model else base
 
 
+# Answers this process probed but could not store (a service with read-only access to the key, or a failed write): read
+# here as if stored, so the probe is not repeated on every call until they go stale.
+_unstored: dict[str, EndpointCaps] = {}
+
+
 class CapsStore:
     """Reads and writes ``/services/aiEndpointCaps``. Writes are read-modify-write without compare-and-set: two
     probes finishing together can drop one result, which the next probe restores."""
@@ -123,12 +128,13 @@ class CapsStore:
     async def all(self) -> dict[str, EndpointCaps]:
         raw = await self._config.get_config(ENDPOINT_CAPS_KEY, use_cache=True, max_age_seconds=CAPS_MAX_AGE_S)
         endpoints = raw.get("endpoints") if isinstance(raw, dict) else None
-        if not isinstance(endpoints, dict):
-            return {}
         found: dict[str, EndpointCaps] = {}
-        for key, value in cast("dict[str, object]", endpoints).items():
+        for key, value in cast("dict[str, object]", endpoints if isinstance(endpoints, dict) else {}).items():
             caps = EndpointCaps.from_json(value)
             if caps is not None:
+                found[key] = caps
+        for key, caps in list(_unstored.items()):
+            if key not in found or found[key].probed_at < caps.probed_at:
                 found[key] = caps
         return found
 
@@ -138,14 +144,24 @@ class CapsStore:
         return (found.get(caps_key(url, model)) if model else None) or found.get(endpoint_key(url))
 
     async def put(self, url: str, caps: EndpointCaps, model: str | None = None) -> bool:
-        """Store ``caps`` for ``model`` at ``url``; a llama.cpp answer is the whole server's, stored for the endpoint."""
+        """Store ``caps`` for ``model`` at ``url``; a llama.cpp answer is the whole server's, stored for the endpoint.
+        False (or the read's error) when it was not stored: this process then keeps it in memory instead."""
+        key = caps_key(url, None if caps.server_kind == "llama_cpp" else model)
+        _unstored[key] = caps
         current = await self._config.get_config(ENDPOINT_CAPS_KEY, use_cache=False, raise_on_error=True)
         document = dict(current) if isinstance(current, dict) else {}
         endpoints = dict(document.get("endpoints") or {}) if isinstance(document.get("endpoints"), dict) else {}
-        endpoints[caps_key(url, None if caps.server_kind == "llama_cpp" else model)] = caps.to_json()
+        endpoints[key] = caps.to_json()
         document["endpoints"] = endpoints
         document["version"] = 1
-        return bool(await self._config.set_config(ENDPOINT_CAPS_KEY, document))
+        stored = bool(await self._config.set_config(ENDPOINT_CAPS_KEY, document))
+        if stored:
+            _unstored.pop(key, None)
+        return stored
+
+
+def reset_for_tests() -> None:
+    _unstored.clear()
 
 
 class StoredCapsReader:

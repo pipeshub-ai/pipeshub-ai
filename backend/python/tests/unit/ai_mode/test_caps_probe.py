@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -275,3 +277,38 @@ async def test_two_models_on_one_endpoint_each_get_their_own_budget(monkeypatch:
     # A llama.cpp answer is the whole server's: every model configured on it reads it.
     await store.put("http://llm:8080/v1", EndpointCaps("llama_cpp", 8192, 2, "gemma", None, 1e12), "gemma")
     assert (await store.get("http://llm:8080/v1", "any-name")) is not None
+
+
+async def test_a_service_that_may_not_store_the_answer_probes_once_and_uses_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The indexing service reads the stored answers but may not write them. Its model calls start a probe when the
+    answer is missing; a refused write must not start another probe on every later call."""
+    import logging
+
+    from app.ai_mode import caps as caps_module
+
+    monkeypatch.setattr(caps_module, "_unstored", {})
+    probes: list[str] = []
+
+    async def fake_probe(url: str, api_key: str | None, **_: object) -> EndpointCaps:
+        probes.append(url)
+        return EndpointCaps("llama_cpp", 4096, 2, None, None, 1e12)
+
+    monkeypatch.setattr(probe_module, "probe_endpoint", fake_probe)
+    config = ModeConfig(ai_models={"llm": [LOCAL_ENTRY]})
+
+    async def refused(key: str, value: object, **_: object) -> bool:
+        return False
+
+    monkeypatch.setattr(config, "set_config", refused)
+    caplog.set_level(logging.WARNING, logger="app.ai_mode.probe")
+    budgets = []
+    for _ in range(3):
+        budgets.append(await CapsBudgetProbe(config).probed("cpu", "k1"))
+        await asyncio.gather(*[t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-probe"])
+    assert probes == ["http://llm:8080/v1"]
+    assert budgets[0] is None  # the first call keeps the mode's starting budget while the probe runs
+    assert all(b is not None and b.max_prompt_tokens == 4096 - 500 - probe_module.CONTEXT_MARGIN_TOKENS for b in budgets[1:])
+    assert ENDPOINT_CAPS_KEY not in config.values
+    assert [r.getMessage() for r in caplog.records].count("ai_mode.endpoint_caps_unstored") == 1
