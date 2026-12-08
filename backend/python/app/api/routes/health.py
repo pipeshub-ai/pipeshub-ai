@@ -833,6 +833,7 @@ async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse |
             content={
                 "status": "error",
                 "message": _settings_wording(refused),
+                "error": _settings_wording(refused),
                 "code": "AI_MODE_MODEL_NOT_LOCAL",
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
