@@ -57,6 +57,7 @@ from app.agents.mcp.failure import (
     classify_mcp_failure,
     log_discover_end,
     mcp_error_class,
+    refused_address,
 )
 from app.agents.mcp.models import (
     DiscoveredOAuthMetadata,
@@ -279,6 +280,28 @@ def _hand_over_mcp_failure(
     mark_request_failure(request, http_exc, error_class=error_class or mcp_error_class(e), reason=reason,
                          include_error_text=False)
     return http_exc
+
+
+_ADDRESS_BLOCKED = (
+    "This MCP server's address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server URL."
+)
+_SIGN_IN_ADDRESS_BLOCKED = (
+    "This MCP server's sign-in address points to a private or internal network and is blocked. "
+    "Ask an admin to change the server's OAuth settings."
+)
+_POLICY_REFUSED = "This server's settings aren't allowed on this deployment. Ask an admin to check them."
+
+
+def _refused_by_policy(request: Request, e: BaseException, *, reason: str, sign_in: bool = False) -> HTTPException:
+    """The HTTPException for a URL the guard refused or a launch the local-command policy refused
+    (`MCPFailureReason.BLOCKED`): 403, not 502, because only an administrator can fix it and the
+    gateway passes a 4xx's reason on. Never the refused address."""
+    if refused_address(e):
+        detail = _SIGN_IN_ADDRESS_BLOCKED if sign_in else _ADDRESS_BLOCKED
+    else:
+        detail = _POLICY_REFUSED
+    return _hand_over_mcp_failure(request, e, status=HttpStatusCode.FORBIDDEN.value, detail=detail, reason=reason)
 
 
 def _get_mcp_registry(request: Request) -> MCPRegistry:
@@ -1440,6 +1463,8 @@ async def _resolve_oauth_client(
             # `DCRError`'s message embeds the registration endpoint's raw response body (see
             # `dcr.register_dynamic_client`): it goes neither to our API caller nor on the line.
             # A provider that is down is degraded; any other refusal needs an administrator.
+            if classify_mcp_failure(e) is MCPFailureReason.BLOCKED:
+                raise _refused_by_policy(request, e, reason="dcr_failed", sign_in=True) from e
             cls = mcp_error_class(e)
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.BAD_GATEWAY.value,
@@ -2067,10 +2092,13 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
             reason=classify_mcp_failure(e).value,
         ) from e
     except oauth_client_module.MCPOAuthError as e:
+        reason = classify_mcp_failure(e)
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value,
             detail="Failed to refresh the OAuth token. Please try again or reconnect this MCP server.",
-            reason=classify_mcp_failure(e).value,
+            reason=reason.value,
         ) from e
 
     return {"success": True}
@@ -2364,6 +2392,10 @@ async def _build_mcp_instance_entry(
     entry["isAuthenticated"] = bool(effective_auth is not None and (
         effective_auth == {} or effective_auth.get("isAuthenticated")
     ))
+    record = effective_auth if isinstance(effective_auth, dict) else {}
+    # Why the provider signed this credential out, so the list says "Reconnect" rather than "Connect".
+    deauth_reason = record.get("deauthReason")
+    entry["deauthReason"] = deauth_reason if isinstance(deauth_reason, str) and not entry["isAuthenticated"] else None
     entry["disabledReason"] = stdio_policy.instance_disabled_reason(instance)
     # When the sign-in was made, so a client that started another can tell it went through.
     connected_at = effective_auth.get("connectedAt") if isinstance(effective_auth, dict) else None
@@ -2377,7 +2409,11 @@ async def _build_mcp_instance_entry(
     # When the tools shown were discovered, if they came from the tool cache (epoch ms).
     entry["toolsCachedAt"] = None
 
-    if include_tools and entry["isAuthenticated"]:
+    # The provider refused to renew this sign-in: its cached tools would only hide that until the sign-out.
+    if entry["deauthReason"] or (entry["isAuthenticated"] and record.get(mcp_token_refresh.REJECTIONS_FIELD)):
+        entry["toolsErrorCode"] = MCPFailureReason.AUTH_EXPIRED.value
+        entry["toolsError"] = _REAUTH_REQUIRED
+    elif include_tools and entry["isAuthenticated"]:
         await _discover_listing_tools(
             entry, instance, effective_auth or {}, owner_id, config_service, discovery or _ListingDiscovery(),
             is_admin=is_admin, namespace=namespace,
@@ -2475,6 +2511,8 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
                 detail=_SIGN_IN_WITHOUT_AUTH if _asks_for_sign_in_without_auth(instance, e) else _REAUTH_REQUIRED,
                 reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value) from e
         # A typed refusal names its reason code; anything else gets fixed text, never the exception's (#3819).
         detail = _discovery_error(e) if typed_refusal(e) is not None else action_failed("load this MCP server's tools")
         raise _hand_over_mcp_failure(
@@ -2486,6 +2524,8 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
             raise _hand_over_mcp_failure(
                 request, e, status=HttpStatusCode.CONFLICT.value, detail=_REAUTH_REQUIRED, reason=reason.value,
             ) from e
+        if reason is MCPFailureReason.BLOCKED:
+            raise _refused_by_policy(request, e, reason=reason.value, sign_in=True) from e
         raise _hand_over_mcp_failure(
             request, e, status=HttpStatusCode.BAD_GATEWAY.value, detail=action_failed("load this MCP server's tools"),
             reason=reason.value, coded=True,

@@ -18,6 +18,10 @@ import { useClientAssertionReplayStore } from './modules/oauth_provider/services
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import {
+  HEALTH_LIVE_PATH,
+  livenessHandler,
+} from './modules/tokens_manager/routes/health-live.route';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -124,6 +128,7 @@ import {
 import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
+import { setSignInGate } from './libs/edition/sign-in-gate';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -526,6 +531,7 @@ export class Application {
 
       await editionBoot.initialize(configurationManagerConfig, appConfig);
       setSeatGuard(editionBoot.seatGuard);
+      setSignInGate(editionBoot.signInGate);
 
       this.mailServiceContainer =
         await MailServiceContainer.initialize(appConfig, configurationManagerConfig);
@@ -733,6 +739,15 @@ export class Application {
           return;
         }
 
+        // API and discovery clients parse JSON; an HTML shell with 200 reads
+        // as success to them, so an unknown path here must be a JSON 404.
+        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/i.test(_req.path)) {
+          res.status(404).json({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
+          });
+          return;
+        }
+
         if (_req.path.startsWith('/_next/') || buildAssetPath.test(_req.path)) {
           res.setHeader('Cache-Control', 'no-store');
           res.status(404).type('text/plain').send('Not Found');
@@ -851,6 +866,11 @@ export class Application {
         ),
       ),
     );
+
+    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
+    // never throttled and never waits on a store. Dependency state is on
+    // /api/v1/health.
+    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
 
     // Global rate limiter - applies to all routes
     this.app.use(

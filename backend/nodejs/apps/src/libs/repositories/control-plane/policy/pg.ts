@@ -4,6 +4,7 @@ import {
 } from '../../../../modules/control-plane/domain/errors';
 import type { PolicyLayer } from '../../../../modules/control-plane/domain/policy-alias';
 import {
+  assertStorableLayer,
   readPolicyLayer,
   scopeKindOf,
   writeEach,
@@ -120,6 +121,7 @@ export class PgPolicyStore
     if (layer !== null && readPolicyLayer(layer) === null) {
       throw new InvalidObject(`the policy layer for ${scope} does not parse`);
     }
+    assertStorableLayer(scope, layer);
     const revision = expectedRevision + 1;
     const body = layer === null ? null : JSON.stringify(layer);
     await tx.enlist(() =>

@@ -224,7 +224,13 @@ export const bindControlPlanePin: HarnessBinder = ({
       ...(membership !== null ? { membership } : {}),
       ...(labs !== undefined ? { rollout: { read: labs } } : {}),
       ...(dependencies.pin !== undefined
-        ? { stages: dependencies.pin.stages, models: dependencies.pin.models }
+        ? {
+            stages: dependencies.pin.stages,
+            models: dependencies.pin.models,
+            ...(dependencies.pin.aiMode !== undefined
+              ? { aiMode: dependencies.pin.aiMode }
+              : {}),
+          }
         : {}),
     }),
     heads,

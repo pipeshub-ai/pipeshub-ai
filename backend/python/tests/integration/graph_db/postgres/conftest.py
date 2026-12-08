@@ -15,6 +15,8 @@ from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
+from .pg_support import KG_TABLES
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
     from contextlib import AbstractContextManager
@@ -29,12 +31,18 @@ def _provider_contract_tests_skip_schema_validation(monkeypatch: pytest.MonkeyPa
 
 @pytest.fixture(autouse=True)
 def _fresh_literal_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The literals kg vouched for are kept per process (``kg.read.LITERALS_KEPT``): each test starts with none, and what it kept (from a patched statement too)
-    goes with it, as does the size gauge's value."""
+    """The literals kg vouched for, the connectors' class indexes and root facts are kept per process (``kg.read.LITERALS_KEPT``, ``CLASSES_KEPT``,
+    ``ROOT_FACTS_KEPT``): each test starts with none, and
+    what it kept (from a patched statement too) goes with it, as do the size gauges' values."""
     monkeypatch.setattr(kg_read, "LITERALS_KEPT", kg_read._Literals())
-    kg_read.LITERAL_CACHE_SIZE.set(value=0)          # the gauge follows the cache: none kept
+    monkeypatch.setattr(kg_read, "CLASSES_KEPT", kg_read._classes_kept())
+    monkeypatch.setattr(kg_read, "ROOT_FACTS_KEPT", kg_read._root_facts_kept())
+    monkeypatch.setattr(kg_read, "ROOT_SEEN", {})
+    for gauge in (kg_read.LITERAL_CACHE_SIZE, kg_read.CLASS_CACHE_SIZE, kg_read.ROOT_FACTS_SIZE):      # the gauges follow the caches: none kept
+        gauge.set(value=0)
     yield
-    kg_read.LITERAL_CACHE_SIZE.set(value=0)
+    for gauge in (kg_read.LITERAL_CACHE_SIZE, kg_read.CLASS_CACHE_SIZE, kg_read.ROOT_FACTS_SIZE):
+        gauge.set(value=0)
 
 
 @pytest.fixture(autouse=True)
@@ -118,3 +126,19 @@ def org_ctx() -> Callable[[str], AbstractContextManager]:
     def make(org: str) -> AbstractContextManager:
         return bind(OrgContext(org, None, "job", "job:test", "t"))
     return make
+
+
+@pytest.fixture
+async def kg_statistics_held() -> AsyncIterator[None]:
+    """The statistics of the kg tables change only when the test says so. The tables autoanalyze after 200 rows and 2 % of their
+    size, so the rows this test adds could be analyzed by the server at any moment between the insert and the plan check: the
+    ``after_first_load`` case then planned from statistics it had not been told about, and ``after_analyze`` from a second pass."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        for table in KG_TABLES:
+            await con.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
+        yield
+    finally:
+        for table in KG_TABLES:
+            await con.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
+        await con.close()

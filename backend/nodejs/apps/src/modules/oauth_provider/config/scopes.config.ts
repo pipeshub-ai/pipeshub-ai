@@ -460,9 +460,10 @@ export const AgentMcpScopes = [
  * both in Node and in the Python service it forwards to, plus `offline_access`
  * so MCP clients get a refresh token. Clients such as Claude Code request
  * every scope in `scopes_supported`, so discovery advertises only these.
- * MCP_SCOPES stays the cap on personal access tokens, service tokens, dynamically
- * registered clients and the device login app. An app registered in Developer
- * settings is capped by its creator's role instead (`AdminOnlyScopes`).
+ * MCP_SCOPES stays the cap on service tokens, dynamically registered clients
+ * and the device login app. An app registered in Developer settings is capped by
+ * its creator's role instead (`AdminOnlyScopes`), and so is a personal access
+ * token (less any stock DefaultMcpScopes entry MCP_SCOPES leaves out).
  */
 export const McpToolScopes = [
   'offline_access',

@@ -12,7 +12,13 @@
   "t1": {
     "min_pct_of_limit": 80.0,
     "max_429_pct": 1.0,
-    "max_failed_records": 0
+    "max_failed_records": 0,
+    "min_pct_by_case": {
+      "run4-p1": 50.0,
+      "t1e": 50.0,
+      "a_slow-r1": 18.0
+    },
+    "min_pct_by_case_note": "Rows whose process holds one or two records cannot supply 80% of the limit (the batches of two records cannot start before the bucket has spaced them); their floor is at least 3x what the code without a limiter reaches. Rows with the product's seven records, or with four processes, keep 80%."
   },
   "never_over": {
     "max_ratio_60s": 1.0
@@ -77,6 +83,14 @@
       ]
     },
     "t1e": {
+      "any_of": [
+        "under_target"
+      ],
+      "allowed": [
+        "under_target"
+      ]
+    },
+    "t1f": {
       "any_of": [
         "under_target"
       ],
