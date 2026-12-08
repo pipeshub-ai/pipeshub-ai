@@ -707,3 +707,99 @@ async def test_models_sharing_one_client_are_each_budgeted_by_their_own_capacity
         client._transport._inner = original
     sent = [(b["model"], b["max_completion_tokens"]) for b in server.bodies]
     assert sent == [("gemma-small", 256), ("gemma-big", 500)]
+
+
+OLLAMA_ENDPOINT = "http://ollama.internal:11434"
+OLLAMA_ENTRY = {
+    "provider": "ollama", "modelKey": "o1", "isDefault": True, "locality": "local",
+    "configuration": {"endpoint": OLLAMA_ENDPOINT, "model": "gemma3"},
+}
+
+
+async def _ollama_world(mode: str) -> tuple[ModeConfig, httpx.AsyncClient, list[bytes]]:
+    config = ModeConfig(mode, ai_models={"llm": [OLLAMA_ENTRY]})
+    runtime.remember_config_service(config)  # held weakly: the caller keeps it
+    sent: list[bytes] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}, "done": True})
+
+    client = httpx.AsyncClient(
+        transport=LocalRuntimeTransport(httpx.MockTransport(answer), OLLAMA_ENDPOINT, OLLAMA_ENTRY),
+    )
+    return config, client, sent
+
+
+async def test_native_ollama_chat_in_cloud_mode_sends_the_same_bytes() -> None:
+    _config, client, sent = await _ollama_world("cloud")
+    body = {"model": "gemma3", "messages": [STATIC, {"role": "user", "content": "hi"}], "options": {"num_predict": 4000}}
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
+    assert sent == [httpx.Request("POST", f"{OLLAMA_ENDPOINT}/api/chat", json=body).content]
+
+
+@pytest.mark.parametrize(("asked", "sent_limit"), [(4000, 500), (100, 100), (-1, 500), (None, 500)])
+async def test_native_ollama_chat_in_a_private_mode_is_salted_and_its_output_lowered(
+    asked: int | None, sent_limit: int,
+) -> None:
+    _config, client, sent = await _ollama_world("cpu")
+    body: dict[str, Any] = {"model": "gemma3", "messages": [STATIC, {"role": "user", "content": "what is the policy?"}]}
+    if asked is not None:
+        body["options"] = {"num_predict": asked, "temperature": 0}
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
+    out = json.loads(sent[0])
+    assert out["messages"][0] == STATIC
+    assert out["messages"][1]["content"].startswith("<conversation id=")
+    assert out["messages"][1]["content"].endswith("\nwhat is the policy?")
+    assert out["options"]["num_predict"] == sent_limit
+    assert "max_tokens" not in out and "id_slot" not in out and "cache_prompt" not in out
+
+
+async def test_native_ollama_chat_past_its_time_limit_is_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def short_budget(*_: object, **__: object) -> EndpointBudget:
+        return EndpointBudget(4000, 1200, 1200, 500, 0.05)
+
+    monkeypatch.setattr(local_wire, "budget_for", short_budget)
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    runtime.remember_config_service(config)
+
+    async def never(request: httpx.Request) -> httpx.Response:
+        await asyncio.Event().wait()  # never answers: the call's time limit ends it
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(
+        transport=LocalRuntimeTransport(httpx.MockTransport(never), OLLAMA_ENDPOINT, OLLAMA_ENTRY),
+    )
+    body = {"model": "gemma3", "messages": [{"role": "user", "content": "q"}]}
+    with bind_call_context(_ctx("u1", "x")), pytest.raises(local_wire.CallTimedOut):
+        await client.post(f"{OLLAMA_ENDPOINT}/api/chat", json=body)
+
+
+async def test_a_chat_ollama_model_built_by_the_funnel_sends_through_the_wire() -> None:
+    from app.utils.aimodels import get_generator_model
+
+    config = ModeConfig("cpu", ai_models={"llm": [OLLAMA_ENTRY]})
+    runtime.remember_config_service(config)
+    llm = get_generator_model("ollama", OLLAMA_ENTRY)
+    client = local_runtime_async_client(llm)
+    assert client is not None
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "model": "gemma3", "created_at": "2026-01-01T00:00:00Z", "done": True, "done_reason": "stop",
+            "message": {"role": "assistant", "content": "ok"},
+        })
+
+    original = client._transport._inner
+    client._transport._inner = httpx.MockTransport(answer)
+    try:
+        with bind_call_context(_ctx("u1", "x")):
+            await llm.ainvoke([("system", STATIC["content"]), ("human", "hello")])
+    finally:
+        client._transport._inner = original
+    assert sent[0]["messages"][1]["content"].startswith("<conversation id=")
+    assert sent[0]["options"]["num_predict"] == 500

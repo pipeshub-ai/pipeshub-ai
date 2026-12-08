@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 CHAT_PATH_SUFFIX: Final = "/chat/completions"
 RESPONSES_PATH_SUFFIX: Final = "/responses"
+OLLAMA_CHAT_PATH_SUFFIX: Final = "/api/chat"
 RESPONSES_REFUSED: Final = (
     "Nothing was sent: in a Private AI mode a local model is called through Chat Completions only, and this model is "
     "set up to use the Responses API."
@@ -160,6 +161,11 @@ async def plan_call(endpoint: str, entry: Mapping[str, Any] | None) -> CallPlan 
 
 def _is_chat_call(request: httpx.Request) -> bool:
     return request.method == "POST" and request.url.path.rstrip("/").endswith(CHAT_PATH_SUFFIX)
+
+
+def _is_ollama_chat_call(request: httpx.Request) -> bool:
+    """Native Ollama chat (``ChatOllama``): ``messages`` to salt, its output limit in ``options.num_predict``."""
+    return request.method == "POST" and request.url.path.rstrip("/").endswith(OLLAMA_CHAT_PATH_SUFFIX)
 
 
 def _is_responses_call(request: httpx.Request) -> bool:
@@ -296,7 +302,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        chat = _is_chat_call(request)
+        chat = _is_chat_call(request) or _is_ollama_chat_call(request)
         if not chat and not _is_responses_call(request):
             return await self._inner.handle_async_request(request)
         if request.headers.get(SDK_RETRY_HEADER, "0") == "0":
@@ -330,8 +336,12 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         messages = list(body.get("messages") or [])
         salted = cache_params.add_salt(messages, plan.salt)
         body["messages"] = messages
-        cache_params.lower_output_limit(body, plan.budget.max_output_tokens)
-        llama = plan.caps is not None and plan.caps.server_kind == "llama_cpp"
+        ollama = _is_ollama_chat_call(request)
+        if ollama:
+            cache_params.lower_ollama_output_limit(body, plan.budget.max_output_tokens)
+        else:
+            cache_params.lower_output_limit(body, plan.budget.max_output_tokens)
+        llama = not ollama and plan.caps is not None and plan.caps.server_kind == "llama_cpp"
         lease_pool = None
         lease = None
         if llama and salted and plan.caps is not None and plan.caps.total_slots:
