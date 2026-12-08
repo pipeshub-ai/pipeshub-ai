@@ -158,3 +158,43 @@ async def test_a_file_the_blob_store_refuses_is_skipped_and_the_rest_published(m
     (refusal,) = report.refused
     assert refusal.reason_code == "artifact_not_storable"
     assert [p.path for p in report.published] == ["notes.md"]
+
+
+async def test_a_version_whose_storage_document_is_gone_is_refused_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record is live but its storage document is gone (404): that file is refused, so the run's other outputs
+    still publish; a 5xx stays an outage."""
+    from app.modules.transformers.blob_storage import (
+        StorageDocumentNotFoundError,
+        TransientStorageError,
+    )
+    from harness_core.artifacts.errors import (
+        ArtifactNotStorable,
+        ArtifactPublishRefused,
+    )
+
+    world = served(registry_world(), monkeypatch)
+    stored, _ = await world.store.register_output(
+        binding(), artifact_id=artifact_id_for("pi_x"), name="a.md", mime_type="text/markdown",
+        content=b"v1", lifecycle="draft",
+    )
+
+    async def gone(**_: object) -> dict[str, object]:
+        raise StorageDocumentNotFoundError("Failed to upload artifact version (status: 404)")
+
+    monkeypatch.setattr(world.blob, "upload_artifact_version", gone)
+    with pytest.raises(ArtifactNotStorable):
+        await world.store.add_version(
+            binding(), stored.artifact_id, content=b"v2", mime_type="text/markdown",
+            expected_version=stored.version, lifecycle="draft",
+        )
+
+    async def down(**_: object) -> dict[str, object]:
+        raise TransientStorageError("Failed to upload artifact version (status: 503)")
+
+    monkeypatch.setattr(world.blob, "upload_artifact_version", down)
+    with pytest.raises(TransientStorageError) as raised:
+        await world.store.add_version(
+            binding(), stored.artifact_id, content=b"v2", mime_type="text/markdown",
+            expected_version=stored.version, lifecycle="draft",
+        )
+    assert not isinstance(raised.value, ArtifactPublishRefused)

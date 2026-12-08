@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 
+from app.exceptions.storage_exceptions import StorageRequestRejectedError
 from app.modules.transformers.blob_storage import BlobStorage, _add_custom_metadata_to_form
 
 
@@ -533,7 +534,8 @@ class TestUploadArtifactVersion:
         mock_session = _session(post_resp=post_resp)
 
         with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
-            with pytest.raises(Exception, match="cannot be versioned"):
+            # Typed as a refusal, so the harness skips the file instead of ending the run.
+            with pytest.raises(StorageRequestRejectedError, match="cannot be versioned"):
                 await bs.upload_artifact_version(
                     "org-1", "doc-1", "v2.html", b"<h1>v2</h1>"
                 )

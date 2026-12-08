@@ -4514,8 +4514,7 @@ class BlobStorage(Transformer):
                         "❌ Artifact version upload failed. Status: %d, Response: %s",
                         response.status, error_text,
                     )
-                    if response.status == HttpStatusCode.BAD_REQUEST.value and "cannot be versioned" in error_text.lower():
-                        raise Exception("This document cannot be versioned")
+                    # A 400 "cannot be versioned" is a refusal like any other 4xx: typed, so the harness skips the file.
                     raise _storage_status_error(
                         response.status, f"Failed to upload artifact version (status: {response.status})", error_text,
                     )
