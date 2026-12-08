@@ -210,15 +210,23 @@ async def suggest_code_repos(
 
     Only the closest few candidates pay for an access check, and an unreadable one is never returned.
     """
+    if not _fold(repo or ""):
+        return []
+    candidates = await _candidates(graph_provider, org_id, user_id)
+    # A ``<connector>:`` qualifier names that connector's repos, as in `_matches`.
+    connector, sep, rest = (repo or "").strip().partition(":")
+    if sep and any(r.connector_name.casefold() == connector.casefold() for r in candidates):
+        candidates = [r for r in candidates if r.connector_name.casefold() == connector.casefold()]
+        repo = rest
     wanted = _fold(repo or "")
     if not wanted:
         return []
-    candidates = await _candidates(graph_provider, org_id, user_id)
     by_key: dict[str, list[CodeRepo]] = {}
     for r in candidates:
         by_key.setdefault(_fold(r.name), []).append(r)
     close = difflib.get_close_matches(wanted, by_key, n=_SUGGESTION_POOL, cutoff=_SUGGESTION_CUTOFF)
-    pool = [r for key in close for r in by_key[key]]
+    # The budget is repos, not keys: one name synced by many connectors would otherwise check them all.
+    pool = [r for key in close for r in by_key[key]][:_SUGGESTION_POOL]
     readable = {r.group_id for r in await _keep_readable(graph_provider, org_id, user_id, pool)}
     return [r for r in pool if r.group_id in readable]
 
