@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.messaging.error_classifier import is_record_deleted, is_source_refusal
+from app.services.resource_governor.signals import get_default_lead_meter
 from app.utils import graph_call_metrics
 from app.utils.error_class import (
     OUR_BUGS,
@@ -51,6 +52,7 @@ __all__ = [
     "current_timeline",
     "end_record",
     "note",
+    "note_embed_started",
     "record_stage",
     "slow_step_seconds",
     "stage",
@@ -92,6 +94,7 @@ PARSE_REQUESTED = "parse_requested"
 PARSE_ADMITTED = "parse_admitted"
 PARSED = "parsed"
 RELEASED = "released"
+EMBED_STARTED = "embed_started"
 
 
 def timing_enabled() -> bool:
@@ -172,6 +175,13 @@ class RecordTimeline:
         if name not in self._marks:
             self._marks[name] = time.perf_counter() if at is None else at
 
+    def seconds_since(self, name: str, now: float | None = None) -> float | None:
+        """Seconds from the ``name`` boundary to ``now``; None when the record has not crossed it."""
+        at = self._marks.get(name)
+        if at is None:
+            return None
+        return max(0.0, (time.perf_counter() if now is None else now) - at)
+
     def has_mark(self, name: str) -> bool:
         return name in self._marks
 
@@ -251,6 +261,19 @@ def current_record_id() -> str | None:
     # A noted id wins, as on index.end (PostgreSQL opens the timeline before it has parsed the record).
     record_id = timeline.facts.get("record_id") or timeline.record_id
     return str(record_id) if record_id else None
+
+
+def note_embed_started() -> None:
+    """The record is about to send its first embedding batch: the time since its admission to the index pool is one lead-time sample.
+
+    Only the first call of a record counts. Never raises and changes nothing the record does."""
+    timeline = _current.get()
+    if timeline is None or timeline.has_mark(EMBED_STARTED):
+        return
+    timeline.mark(EMBED_STARTED)
+    lead = timeline.seconds_since(ADMITTED)
+    if lead is not None:
+        get_default_lead_meter().observe(lead)
 
 
 def note(**facts: object) -> bool:

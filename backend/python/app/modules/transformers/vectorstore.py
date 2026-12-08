@@ -187,7 +187,7 @@ from app.utils.embedding_retry import (
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import innermost_type, log_failure
 from app.utils.image_utils import normalize_image_to_base64
-from app.utils.indexing_timing import note, stage
+from app.utils.indexing_timing import note, note_embed_started, stage
 from app.utils.llm import (
     LLMUnavailableError,
     ModelNotAllowedError,
@@ -3246,6 +3246,7 @@ class VectorStore(Transformer):
             if self._is_local_cpu_embedding()
             else _REMOTE_EMBEDDING_BATCH_TIMEOUT_S
         )
+        note_embed_started()
         service_name = self.embedding_provider or EmbeddingProvider.DEFAULT.value
         total_chars = sum(len(text) for text in texts)
         last_error: BaseException | None = None

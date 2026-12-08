@@ -39,6 +39,7 @@ from app.exceptions.graph_db_exceptions import (
     Neo4jUnavailableError,
 )
 from app.services.graph_db.common.transaction_timeout import limited_transaction_timeout
+from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_logged
@@ -421,6 +422,7 @@ class Neo4jClient:
                 # The other classifications (deprecation, performance, hint, ...) are kept.
                 notifications_disabled_classifications=[NotificationDisabledClassification.UNRECOGNIZED],
             )
+            time_pool_acquires(driver, lambda seconds: get_default_downstream_feedback().report_pool_wait("neo4j", seconds))
             with self._drivers_lock:
                 self._drivers[self._current_loop()] = driver
 

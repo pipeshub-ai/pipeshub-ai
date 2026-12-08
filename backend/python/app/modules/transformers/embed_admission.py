@@ -147,18 +147,23 @@ async def begin_attempt(
         progress.pause()
     loop = asyncio.get_running_loop()
     started = loop.time()
+    bucket_started = started
     try:
         await take()
+        bucket_started = loop.time()
+        window.note_byte_wait(bucket_started - started)
         window.note_reserved(nbytes)
         try:
-            ticket = await adapter.bucket.admit(cost, allowance=allowance)
+            with window.bucket_wait():
+                ticket = await adapter.bucket.admit(cost, allowance=allowance)
         except BaseException:
             await give()
             raise
     finally:
         if progress is not None:
             progress.resume()
-    window.note_admitted(loop.time() - started, cost)
+    now = loop.time()
+    window.note_admitted(now - started, cost, bucket_wait_s=now - bucket_started)
     slot = _SLOT.get()
     if slot is not None:
         slot.admitted()
