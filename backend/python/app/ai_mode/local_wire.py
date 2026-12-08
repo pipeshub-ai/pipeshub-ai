@@ -121,7 +121,7 @@ def _endpoint_id(key: str) -> str:
 
 async def plan_call(endpoint: str, entry: Mapping[str, Any] | None) -> CallPlan | None:
     """The plan for a chat request to the local ``endpoint`` now; None in cloud mode (send it untouched)."""
-    from app.ai_mode.guard import NO_SECRET, LocalityRefused
+    from app.ai_mode.guard import NO_SECRET, LocalityRefused, _floor_is_private
     from app.ai_mode.probe import CapsBudgetProbe
 
     org = runtime.call_org_id()
@@ -129,6 +129,9 @@ async def plan_call(endpoint: str, entry: Mapping[str, Any] | None) -> CallPlan 
     interactive = runtime.call_is_interactive()
     config_service = runtime.process_config_service()
     if config_service is None:
+        # No stored mode can apply in this process: the deployment's floor decides, as in the request guard.
+        if not _floor_is_private():
+            return None
         return CallPlan(None, UNCHANGED, None, cache_params.random_salt(), conversation, interactive)
     try:
         resolved = await runtime.resolve_for_call(config_service, org)

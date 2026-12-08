@@ -481,6 +481,28 @@ async def test_a_restart_found_during_a_warm_up_is_not_dropped(monkeypatch: pyte
     assert calls == [False, True]
 
 
+@pytest.mark.parametrize("floor", [None, "cpu"], ids=["no-floor", "private-floor"])
+async def test_without_a_configuration_service_the_deployment_floor_decides(
+    floor: str | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process with no configuration service has no stored mode: with no Private floor it is cloud and the request
+    goes out byte for byte; under a Private floor it is salted."""
+    if floor is None:
+        monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", floor)
+    runtime.reset_for_tests()
+    server = FakeLlama()
+    client = httpx.AsyncClient(transport=LocalRuntimeTransport(server.transport(), ENDPOINT, ENTRY))
+    body = {"model": "gemma", "messages": [STATIC, {"role": "user", "content": "q"}]}
+    with bind_call_context(_ctx("u1", "x")):
+        await client.post(f"{ENDPOINT}/chat/completions", json=body)
+    if floor is None:
+        assert server.raw == [httpx.Request("POST", f"{ENDPOINT}/chat/completions", json=body).content]
+    else:
+        assert server.bodies[0]["messages"][1]["content"].startswith("<conversation id=")
+
+
 async def test_a_call_is_salted_when_the_mode_cannot_be_read() -> None:
     """The endpoint is local, so nothing leaves the network, but an unreadable mode may be a Private one: each call
     carries a fresh salt, so it reuses no other conversation's prompt past the shared prefix."""
