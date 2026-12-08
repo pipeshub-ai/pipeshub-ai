@@ -34,6 +34,14 @@ import {
 } from './model-picker';
 import { ModelCombobox } from './model-combobox';
 import { BatchProgressList } from './batch-progress-list';
+import {
+  EMPTY_RATE_LIMIT_DRAFT,
+  RateLimitFields,
+  rateLimitDraftFrom,
+  rateLimitDraftIsValid,
+  rateLimitPayload,
+  type RateLimitDraft,
+} from './rate-limit-fields';
 
 const COMPAT_FIELD_NAMES = ['isReasoning', 'isMultimodal', 'trustRemoteCode'] as const;
 
@@ -68,6 +76,14 @@ function positiveIntOrNull(v: unknown): number | null {
 // SentenceTransformer) rather than calling a remote API — these are the only
 // ones that can trigger a slow, untracked Hub download on first use.
 const LOCAL_EMBEDDING_PROVIDERS = new Set(['default', 'sentenceTransformers', 'huggingFace']);
+
+/** Form state key of the provider's rate limit; it is sent as `configuration.rateLimit`, never as typed. */
+const RATE_LIMIT_FIELD = 'rateLimit';
+
+/** Remote embedding providers take the provider's limits; the built-in ones run on this machine. */
+function takesRateLimit(provider: AIModelProvider | null, capability: string | null): boolean {
+  return capability === 'embedding' && Boolean(provider) && !LOCAL_EMBEDDING_PROVIDERS.has(provider!.providerId);
+}
 
 function resolveLocalEmbeddingModelName(
   provider: AIModelProvider,
@@ -393,6 +409,9 @@ export function ModelConfigDialog({
           initial[field.name] = field.defaultValue ?? '';
         }
       }
+      if (takesRateLimit(provider, capability)) {
+        initial[RATE_LIMIT_FIELD] = rateLimitDraftFrom(editModel.configuration?.[RATE_LIMIT_FIELD]);
+      }
       setValues(initial);
       const existingModel = String(initial.model ?? '').trim();
       if (existingModel) {
@@ -412,6 +431,7 @@ export function ModelConfigDialog({
         const field = f as AIModelProviderField;
         defaults[field.name] = field.defaultValue ?? '';
       }
+      if (takesRateLimit(provider, capability)) defaults[RATE_LIMIT_FIELD] = EMPTY_RATE_LIMIT_DRAFT;
       setValues(defaults);
     }
   }, [open, provider, capability, mode, editModel, resetDiscoveryState, resetBatch]);
@@ -525,6 +545,15 @@ export function ModelConfigDialog({
     [capability, waitForModelDownload]
   );
 
+  /**
+   * `rateLimit` for the request: untouched is left out (the server keeps the stored value); touching
+   * either input sends both keys, and both empty sends `null`, which clears it.
+   */
+  const rateLimitConfiguration = (): Record<string, unknown> =>
+    RATE_LIMIT_FIELD in values && touchedFieldsRef.current.has(RATE_LIMIT_FIELD)
+      ? { [RATE_LIMIT_FIELD]: rateLimitPayload(values[RATE_LIMIT_FIELD] as RateLimitDraft) }
+      : {};
+
   const handleSave = async () => {
     if (!provider || !capability) return;
     setError(null);
@@ -580,6 +609,7 @@ export function ModelConfigDialog({
         // Skip undefined values — JSON.stringify would silently drop them,
         // causing the backend to see a missing key instead of a clear error.
         if (val === undefined) continue;
+        if (key === RATE_LIMIT_FIELD) continue;
         // A stripped credential the user never touched is sent as an absent key,
         // which tells the backend to keep the stored value. Touching it and
         // clearing it still sends "", which clears it.
@@ -590,6 +620,8 @@ export function ModelConfigDialog({
           configuration[key] = val;
         }
       }
+
+      Object.assign(configuration, rateLimitConfiguration());
 
       if (provider.providerId === 'azureOpenAI') {
         if ('model' in configuration) {
@@ -759,15 +791,18 @@ export function ModelConfigDialog({
   }, [provider?.iconPath]);
 
   const perModelMode = mode === 'add' && picked.length > 1;
+  /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
+  const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
   const formValid = useMemo(
     () =>
-      fields.length === 0
+      rateLimitDraftOk &&
+      (fields.length === 0
         ? true
         : allRequiredFieldsValid(
             perModelMode ? fields.filter((field) => !perModelFieldNames.has(field.name)) : fields,
             values,
             hiddenCredentials,
-          ),
+          )),
     [fields, values, hiddenCredentials, perModelMode, perModelFieldNames]
   );
 
@@ -954,7 +989,7 @@ export function ModelConfigDialog({
     const timer = window.setTimeout(() => {
       const configuration: Record<string, unknown> = {};
       for (const [key, val] of Object.entries(valuesRef.current)) {
-        if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key)) continue;
+        if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key) || key === RATE_LIMIT_FIELD) continue;
         if (val === undefined || val === '') continue;
         configuration[key] = val;
       }
@@ -973,18 +1008,18 @@ export function ModelConfigDialog({
   const sharedBatchConfiguration = (): Record<string, unknown> => {
     const configuration: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(values)) {
-      if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key)) continue;
+      if (perModelFieldNames.has(key) || TOP_LEVEL_FIELD_NAMES.has(key) || key === RATE_LIMIT_FIELD) continue;
       if (hiddenCredentials.has(key) && !touchedFieldsRef.current.has(key)) continue;
       if (val === undefined) continue;
       configuration[key] = provider?.providerId === 'azureOpenAI' && key === 'deploymentName'
         ? sanitizeAzureOpenAiCommaFreeValue(val)
         : val;
     }
-    return configuration;
+    return { ...configuration, ...rateLimitConfiguration() };
   };
 
   const runBatch = async (modelType: string, models: PickedModel[], defaultModel?: string) => {
-    if (!provider || !capability) return;
+    if (!provider || !capability || !rateLimitDraftOk) return;
     const prepared = normalizePickedIds(provider.providerId, models);
     for (const item of prepared) {
       const ready = await ensureLocalEmbeddingModelReady(provider, { ...values, model: item.id });
@@ -1093,7 +1128,7 @@ export function ModelConfigDialog({
         ) : null}
         <BatchProgressList
           rows={batch.rows}
-          disabled={batch.running}
+          disabled={batch.running || !rateLimitDraftOk}
           onRetry={retryPicked}
           onRemove={(modelId) => {
             applyPicked(picked.filter((item) => item.id !== modelId));
@@ -1175,6 +1210,15 @@ export function ModelConfigDialog({
         revealing={revealState === 'loading'}
         discoverySlot={mode === 'add' ? discoverySlot : undefined}
         modelFieldSlot={modelFieldSlot}
+        rateLimitSlot={
+          RATE_LIMIT_FIELD in values ? (
+            <RateLimitFields
+              value={values[RATE_LIMIT_FIELD] as RateLimitDraft}
+              onChange={(next) => handleFieldChange(RATE_LIMIT_FIELD, next)}
+              disabled={saving || batch.running}
+            />
+          ) : undefined
+        }
         revealed={revealState === 'shown'}
         localitySlot={
           <LocalityField
@@ -1237,6 +1281,7 @@ function ModelConfigFormBody({
   revealing,
   discoverySlot,
   modelFieldSlot,
+  rateLimitSlot,
   revealed,
   localitySlot,
 }: {
@@ -1256,6 +1301,8 @@ function ModelConfigFormBody({
   discoverySlot?: React.ReactNode;
   /** Replaces the plain `model` text input in place. */
   modelFieldSlot?: React.ReactNode;
+  /** The provider's rate limit inputs, for remote embedding providers. */
+  rateLimitSlot?: React.ReactNode;
   revealed: boolean;
   /** The "runs on this network" declaration, under the connection settings it is about. */
   localitySlot?: React.ReactNode;
@@ -1419,6 +1466,7 @@ function ModelConfigFormBody({
               />
             )
           )}
+          {rateLimitSlot}
           {discoverySlot}
           {localitySlot}
         </Flex>

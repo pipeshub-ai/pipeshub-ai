@@ -4,8 +4,8 @@ from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.vetted import run_vetted
 
-revision = "graph_0037"
-down_revision = "graph_0036"
+revision = "graph_0039"
+down_revision = "graph_0038"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds five indexes and a function only; older code never reads or writes the fields they cover and does not call the function"

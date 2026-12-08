@@ -51,7 +51,7 @@ async def test_linked_source_accounts_equal_the_oracle(account_layers, withdrawn
     still answer as the oracle does (the account's grants and badges reach the user inside the link's connector only, and nothing else; a
     withdrawn account gives nothing)."""
     scenarios = [s for s in load_all() if s.final_world().links]
-    generated = gen.linked(25, adversarial=3)      # every proptest world; three of the large adversarial ones keep the run short
+    generated = gen.linked_cover(proptest=25)      # every proptest world: cheap, and random shapes the traits do not measure
     assert scenarios and generated
     for layer in withdrawn_layers if withdrawn else account_layers:
         runner = ConformanceRunner(layer)
@@ -72,7 +72,7 @@ async def test_linked_source_accounts_add_no_organisation_to_roles_details_or_se
     """The context role, the record access details and the search scope, in every world that links a user to a source account stored as a
     SourceAccount node: the same as with the linked accounts' organisations removed (with the accounts withdrawn: as with the links removed),
     and no ability on a node `check_access` refuses."""
-    worlds = linked_worlds(4, adversarial=1)      # a snapshot asks every node of a world: one adversarial world (about 200 nodes) is enough
+    worlds = linked_worlds()
     found: list[str] = []
     pairs = (withdrawn_layers, unlinked_layers) if withdrawn else (account_layers, no_source_org_layers)
     for plain, without in zip(*pairs, strict=True):

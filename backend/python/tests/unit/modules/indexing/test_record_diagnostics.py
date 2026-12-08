@@ -616,6 +616,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/pipeline/owed_repair.py", "_mark_group"): (1, "a field left out of the update it builds"),
             ("modules/pipeline/owed_repair.py", "_mark"): (1, "a match condition of a compare-and-set that writes the extraction status and the owed markers only"),
             ("modules/pipeline/parse_now.py", "parse_now_event"): (1, "an event payload"),
+            ("modules/indexing/property_projection_sweep.py", "ArtifactPropertiesReader.__call__"): (1, "a read of the revision the record is on"),
             ("modules/record_metadata/projection.py", "project_properties"): (1, "a read"),
             ("schema/arango/documents.py", "<module>"): (1, "the schema"),
         }
