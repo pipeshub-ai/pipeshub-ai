@@ -251,13 +251,18 @@ async def is_skills_enabled(config_service: Optional["ConfigurationService"] = N
     return await _platform_flag(config_service, CONFIG.ENABLE_SKILLS)
 
 
-async def is_named_entity_extraction_enabled(config_service: ConfigurationService | None = None) -> bool:
+async def is_named_entity_extraction_enabled(
+    config_service: ConfigurationService | None = None, *, raise_on_error: bool = False,
+) -> bool:
     """Gate for typed named-entity extraction and the tools that read it: on when
     the deployment sets ``HIGH_ACCURACY_MODE`` or the Labs flag is on. The flag is
-    read live and defaults to off; under ``HIGH_ACCURACY_MODE`` it is not read."""
+    read live and defaults to off; under ``HIGH_ACCURACY_MODE`` it is not read.
+    ``raise_on_error`` as in ``read_platform_feature_flag``."""
     if high_accuracy_mode():
         return True
-    return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION)
+    return await _platform_flag(
+        config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION, raise_on_error=raise_on_error,
+    )
 
 
 class KnowledgeGraphFlags(NamedTuple):

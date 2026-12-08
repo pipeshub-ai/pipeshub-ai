@@ -1,5 +1,5 @@
-"""Project taxonomy nodes and people of one org into the entity index, with
-membership read from the graph. Shared by the background rebuild
+"""Project taxonomy nodes, people and named entities of one org into the entity
+index, with membership read from the graph. Shared by the background rebuild
 (``entity_index_rebuild``) and taxonomy consolidation
 (``app.modules.entity_resolution.consolidation``), so a node is written the
 same way whichever of them touched it last.
@@ -13,6 +13,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
 from app.modules.entity_resolution.organizations import searchable_organizations
+from app.modules.named_entities.domain.kinds import gets_vector_point
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -34,6 +35,8 @@ def taxonomy_entity_type(collection: str) -> tuple[EntityType, str | None]:
         return EntityType.PERSON, None
     if collection == CollectionNames.ORGS.value:
         return EntityType.ORGANIZATION, None
+    if collection == CollectionNames.NAMED_ENTITIES.value:
+        return EntityType.NAMED_ENTITY, None
     kind = KINDS_BY_COLLECTION.get(collection)
     if kind is None:
         raise ValueError(f"{collection!r} is not a taxonomy collection")
@@ -50,7 +53,8 @@ async def project_taxonomy_nodes(
     logger: Logger,
     before_write: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
-    """Write points for ``rows`` (``{"_key"|"id", "name", "aliases"}``) that
+    """Write points for ``rows`` (``{"_key"|"id", "name", "aliases"}``; named
+    entities ``{"_key", "name", "kind", "mergedInto"}``) that
     some record of ``org_id`` reaches, and delete the points of those none
     reaches. Membership comes from the graph and replaces what a point holds.
 
@@ -62,8 +66,11 @@ async def project_taxonomy_nodes(
         key: row for row in rows
         if (key := _key_of(row)) and isinstance(row.get("name"), str) and row["name"].strip()
     }
+    failed = 0
+    if entity_type is EntityType.NAMED_ENTITY:
+        failed += await _delete_pointless_named_entities(store, org_id, nodes, logger)
     if not nodes:
-        return 0
+        return failed
     try:
         membership = await graph.get_taxonomy_entity_membership(
             [{"id": key, "type": entity_type.value} for key in nodes], org_id,
@@ -78,7 +85,7 @@ async def project_taxonomy_nodes(
             "entity_projection: membership lookup failed | org=%s collection=%s nodes=%d",
             org_id, collection, len(nodes), exc_info=True,
         )
-        return len(nodes)
+        return failed + len(nodes)
     if before_write is not None:
         await before_write()
 
@@ -93,8 +100,12 @@ async def project_taxonomy_nodes(
             unnamed.append(key)
             continue
         record_group_ids = [g for g in reach.get("recordGroupIds") or [] if g]
-        if entity_type in _LINKED_TYPES:
+        linked = None
+        if entity_type is EntityType.NAMED_ENTITY:
+            linked = EntityRecord.for_named_entity(key, row["name"], org_id, row["kind"], None, None)
+        elif entity_type in _LINKED_TYPES:
             linked = EntityRecord.for_linked(entity_type, key, row["name"], org_id, None, None)
+        if linked is not None:
             entities.append(linked.model_copy(update={
                 "connector_ids": connector_ids, "record_group_ids": record_group_ids,
             }))
@@ -106,7 +117,6 @@ async def project_taxonomy_nodes(
             record_group_ids=record_group_ids,
             type_category=EntityTypeCategory.GENERIC_SCHEMA_FREE,
         ))
-    failed = 0
     if entities:
         # The graph is the source of membership, so it replaces what the
         # point holds (repairing lost updates). A record indexed between the
@@ -143,6 +153,28 @@ async def project_taxonomy_nodes(
             )
             failed += len(unnamed)
     return failed
+
+
+async def _delete_pointless_named_entities(
+    store: EntityVectorStore, org_id: str, nodes: dict[str, dict], logger: Logger,
+) -> int:
+    """Take the merged, personal and non-embeddable named entities out of ``nodes``
+    and delete their points by id: the row says so, so no graph read. Such a point
+    may be from an older release, or the duplicate path's. Returns how many failed."""
+    pointless = [key for key, row in nodes.items() if not gets_vector_point(row.get("kind") or "", row.get("mergedInto"))]
+    for key in pointless:
+        del nodes[key]
+    if not pointless:
+        return 0
+    try:
+        await store.delete_entities(org_id, EntityType.NAMED_ENTITY.value, pointless)
+    except Exception:
+        logger.warning(
+            "entity_projection: delete of named entities without a point failed | org=%s n=%d",
+            org_id, len(pointless), exc_info=True,
+        )
+        return len(pointless)
+    return 0
 
 
 def _key_of(row: dict) -> str | None:

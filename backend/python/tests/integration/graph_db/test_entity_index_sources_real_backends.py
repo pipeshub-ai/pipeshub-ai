@@ -49,6 +49,7 @@ RECORDS = CollectionNames.RECORDS.value
 GROUPS = CollectionNames.RECORD_GROUPS.value
 TOPICS = CollectionNames.TOPICS.value
 DEPARTMENTS = CollectionNames.DEPARTMENTS.value
+NAMED = CollectionNames.NAMED_ENTITIES.value
 
 logger = logging.getLogger("entity-index-it")
 
@@ -158,7 +159,7 @@ class _Arango:
 
     async def clean(self, s: dict[str, str]) -> None:
         keys = [v for k, v in s.items() if k not in ("run", "other")]
-        for collection in (APPS, ORGS, GROUPS, TOPICS, DEPARTMENTS, RECORDS):
+        for collection in (APPS, ORGS, GROUPS, TOPICS, DEPARTMENTS, RECORDS, NAMED):
             await self.aql(
                 f"FOR d IN {collection} FILTER d._key IN @keys REMOVE d IN {collection}", keys=keys,
             )
@@ -207,16 +208,30 @@ async def backend(
         pytest.skip(f"{request.param} not available: {exc}")
     run = uuid.uuid4().hex[:10]
     names = ("app", "deleting", "org", "other", "g1", "g2", "t1", "t2", "t_legacy", "t_other",
-             "d_org", "d_global", "r1", "r2", "r3", "account")
+             "d_org", "d_global", "r1", "r2", "r3", "account", "ne_live", "ne_merged", "ne_other")
     seeded = {"run": run, **{n: f"{n}-{run}" for n in names}}
     db = helper(provider)
     await db.seed(seeded)
+    await _seed_named_entities(provider, seeded)
     try:
         yield provider, db, seeded
     finally:
         await db.clean(seeded)
         if request.param == "neo4j":
             await provider.disconnect()
+
+
+async def _seed_named_entities(provider: Neo4jProvider | ArangoHTTPProvider, s: dict[str, str]) -> None:
+    """Through the write path indexing uses; a merge then sets mergedInto on the loser."""
+    def node(key: str, org: str, name: str, kind: str) -> dict[str, Any]:
+        return {"id": key, "orgId": org, "kind": kind, "name": name, "normKey": name.lower(), "aliases": [name],
+                "normalizedAliases": [name.lower()], "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+    await provider.create_named_entities_if_absent([
+        node(s["ne_live"], s["org"], "Acme", "organization"),
+        node(s["ne_merged"], s["org"], "Acme Inc", "organization"),
+        node(s["ne_other"], s["other"], "Paris", "city"),
+    ])
+    assert await provider.update_node(s["ne_merged"], NAMED, {"mergedInto": s["ne_live"]})
 
 
 async def _page_all(provider: Neo4jProvider | ArangoHTTPProvider, source: str, scope: str, limit: int) -> list[list[str]]:
@@ -258,6 +273,29 @@ class TestSources:
         rows = await provider.page_entity_index_source(DEPARTMENTS, s["org"], None, 1000)
         names = {r["_key"]: r["name"] for r in rows}
         assert names[s["d_org"]] == "Finance" and names[s["d_global"]] == "Legal"
+
+    async def test_named_entities_of_the_org_in_key_order_merged_ones_included(self, backend) -> None:
+        """The rebuild deletes the points of merged nodes itself, so the page keeps them."""
+        provider, _, s = backend
+        assert await _page_all(provider, NAMED, s["org"], 1) == [[s["ne_live"]], [s["ne_merged"]], []]
+        rows = await provider.page_entity_index_source(NAMED, s["org"], None, 10)
+        assert [(r["_key"], r["name"], r["kind"], r.get("mergedInto")) for r in rows] == [
+            (s["ne_live"], "Acme", "organization", None),
+            (s["ne_merged"], "Acme Inc", "organization", s["ne_live"]),
+        ]
+        assert await provider.page_entity_index_source(NAMED, s["org"], s["ne_live"], 10) == [rows[1]]
+
+    async def test_the_sweep_reads_a_named_entitys_org_and_merge_by_id(self, backend) -> None:
+        provider, _, s = backend
+        found = await provider.get_nodes_by_field_in(
+            NAMED, "id", [s["ne_live"], s["ne_merged"], s["ne_other"], f"nope-{s['run']}"],
+            return_fields=["id", "orgId", "mergedInto"], raise_on_error=True,
+        )
+        assert {r["id"]: (r.get("orgId"), r.get("mergedInto")) for r in found} == {
+            s["ne_live"]: (s["org"], None),
+            s["ne_merged"]: (s["org"], s["ne_live"]),
+            s["ne_other"]: (s["other"], None),
+        }
 
     async def test_after_key_past_the_end_is_empty(self, backend) -> None:
         provider, _, s = backend

@@ -291,7 +291,7 @@ class EntityAccessMixin(PgBase):
             raise OrgMismatch("the scope names an org other than the ambient org")
         n = max(1, int(limit))
         # A connector's records are read by the vetted page of graph_0006, in byte order (the keyset the connector's index keeps), whose statement is the same filter. The other
-        # sources are small collections that the primary key pages. shortcut: record groups scan their collection past other connectors' rows, add a vetted page when one org holds
+        # sources are paged by the primary key, which seeks (org_id, coll, id > after); an org's namedEntities can run to a million rows. shortcut: record groups scan their collection past other connectors' rows, add a vetted page when one org holds
         # hundreds of thousands of them.
         records = spec.collection == CollectionNames.RECORDS.value
         if records and 0 < len(scope_id) <= 200 and len(after_key or "") <= 200 and n <= 1000:

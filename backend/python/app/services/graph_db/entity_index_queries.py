@@ -89,6 +89,10 @@ ENTITY_INDEX_SOURCES: dict[str, EntityIndexSource] = {
         EntityIndexSource(
             CollectionNames.ORGS.value, "parentOrgId", "name", required_true=("isExternal",),
         ),
+        # Merged and non-embeddable nodes are read too: the rebuild deletes their points.
+        EntityIndexSource(
+            CollectionNames.NAMED_ENTITIES.value, "orgId", "name", fields=("kind", "mergedInto"),
+        ),
         *(
             _taxonomy(c.value)
             for c in (

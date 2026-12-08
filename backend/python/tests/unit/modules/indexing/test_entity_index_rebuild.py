@@ -251,6 +251,7 @@ def _rebuilder(
     graph: FakeGraph, store: FakeStore, lock: FakeLock | None = None, *,
     page_size: int = 2, sweep_points_per_tick: int = 100,
     extra_swept_collections: dict[str, str] | None = None,
+    named_entities_enabled: AsyncMock | None = None,
 ) -> EntityIndexRebuilder:
     return EntityIndexRebuilder(
         logger=logging.getLogger("entity-index-test"),
@@ -261,6 +262,8 @@ def _rebuilder(
         sweep_points_per_tick=sweep_points_per_tick,
         now_ms=lambda: NOW,
         extra_swept_collections=extra_swept_collections or {},
+        # Off unless a test turns it on: not whatever HIGH_ACCURACY_MODE or a .env says.
+        named_entities_enabled=named_entities_enabled or AsyncMock(return_value=False),
     )
 
 
@@ -338,6 +341,13 @@ class TestMarker:
         assert entity_index_marker(FP, "s1", order="c") == f"v{ENTITY_INDEX_VERSION}@s1.c:{FP}"
         assert fingerprint_of(entity_index_marker(FP, "s1", order="c")) == FP
         assert fingerprint_of(entity_index_marker(FP, order="c")) == FP
+
+    def test_named_entities_add_a_token_only_while_on(self) -> None:
+        """Off, the org marker is byte-identical to the one before named
+        entities joined the pass, so no finished org runs again."""
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION) == f"v{ORG_PASS_VERSION}@s1:{FP}"
+        assert entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True) == f"v{ORG_PASS_VERSION}n@s1:{FP}"
+        assert fingerprint_of(entity_index_marker(FP, "s1", version=ORG_PASS_VERSION, named=True)) == FP
 
     def test_marker_carries_the_collection_stamp(self) -> None:
         assert entity_index_marker(FP, "s3fa9c21b7d0") == f"v{ENTITY_INDEX_VERSION}@s3fa9c21b7d0:{FP}"

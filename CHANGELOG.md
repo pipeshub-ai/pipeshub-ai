@@ -50,6 +50,7 @@ Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://githu
 
 ### Bug fixes
 - **Indexing:** when an embedding provider returns fewer vectors than the texts it was sent (some OpenAI-compatible servers skip empty inputs), the batch is embedded one text at a time instead of pairing the vectors with the wrong chunks, and a text the provider still cannot embed fails the attempt with its position. Chunks with no text are no longer sent for embedding.
+- **Entity search:** companies, products, places and other named things found by name come back after "Clean up embeddings", an embedding model change or an entity index emptied from outside, without reindexing every record: while named-entity extraction is on, the entity index rebuild restores their points from the graph, and its daily sweep removes the points of merged, deleted or other orgs' entities. Turning extraction on or off reruns each org's pass once ([entity-resolution.md](docs/entity-resolution.md#named-entities-in-the-rebuild)).
 - **Search & chat:** a non-streaming chat that ends on an error answer answers that error's status (429, 403, 409, 502 and others) instead of 201/200. See the upgrade note above ([#7167](https://github.com/pipeshub-ai/pipeshub-ai/pull/7167)).
 
 ### Performance & reliability
