@@ -14044,12 +14044,13 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Limit the AI's knowledge scope to specific records/documents.
-            When provided, only these records will be searched for context.
-          example: ["507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012"]
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
+          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -14516,11 +14517,12 @@ components:
           type: array
           items:
             type: string
-            format: objectId
-            pattern: '^[0-9a-fA-F]{24}$'
+            format: uuid
+          maxItems: 200
           description: |
-            Optional record ids to include as context for this turn. Each id
-            must be a 24-character MongoDB ObjectId.
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -14951,6 +14953,16 @@ components:
             The follow-up question or message content. Held to the same
             100,000-character limit as the first message of a conversation.
           example: "Can you elaborate on the revenue trends?"
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -15212,6 +15224,16 @@ components:
             User follow-up prompt to append to the existing agent conversation.
             Saved as a new `user_query` message before the upstream AI stream
             starts.
+        recordIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
+          description: |
+            Record ids (UUIDs) to limit this turn to, with everything under
+            them. The same as listing them in `filters.records`; both lists
+            are merged.
         filters:
           allOf:
             - $ref: '#/components/schemas/Filters'
@@ -20684,12 +20706,10 @@ components:
             maxLength: 100
         shareWithOrg:
           type: boolean
-          default: false
-          description: Share agent with the organization
+          description: Share agent with the organization. Left unchanged when omitted, except that setting isServiceAccount to true on a regular agent also shares it with the organization.
         isServiceAccount:
           type: boolean
-          default: false
-          description: Mark agent as a service account
+          description: Mark agent as a service account. Left unchanged when omitted.
         serviceAccountUserId:
           type: string
           nullable: true
@@ -55310,7 +55330,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -58059,7 +58085,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -65869,7 +65901,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
@@ -67243,7 +67281,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: |
-            The AI service did not answer in time. The conversation is marked
+            The AI service did not answer in time: it answered 504 itself, or
+            the answer took longer than the server's deadline for a non-streamed
+            turn (90 seconds unless the deployment sets
+            `NON_STREAMING_RUN_DEADLINE_S`), so the call was aborted. The AI
+            service stops the run when it sees the call gone, so a tool may
+            still be finishing when this response arrives. `error.code` is `HTTP_GATEWAY_TIMEOUT`. Use the streaming
+            route for questions that need longer. The conversation is marked
             `Failed`; that save is best effort, so if it fails the conversation
             keeps its previous status. The AI service may have started the turn,
             so sending the message again may repeat work it had started.
