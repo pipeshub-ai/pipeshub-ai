@@ -15,6 +15,7 @@ from app.services.model_identity.call_context import ModelCallContext, bind_call
 from app.services.model_identity.principal import service_principal, user_principal
 from app.services.model_identity.workload import Workload
 from harness_core.kernel.core.usage_source import llm_usage_source
+from tests.support.ai_mode_world import without_deployment_secret
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +78,7 @@ def test_side_calls_and_service_calls_get_random_salts() -> None:
 
 
 def test_no_secret_means_no_stable_salt(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SECRET_KEY", raising=False)
+    without_deployment_secret(monkeypatch)
     monkeypatch.delenv("SECRET_KEY_FILE", raising=False)
     cache_params.reset_for_tests()
     with bind_call_context(_chat()), pytest.raises(cache_params.SaltSecretMissing):
@@ -105,7 +106,9 @@ def test_people_in_one_org_share_only_the_org_salt_and_the_stable_block() -> Non
         salted, shared = cache_params.salt_messages(bob, cache_params.call_salt())
     a, b = alice[0]["content"], bob[0]["content"]
     common = a[: next(i for i, (x, y) in enumerate(zip(a, b)) if x != y)]
-    assert shared == [{"role": "system", "content": common.removesuffix("\n\n<conversation id=")}]
+    # Two salts can start with the same characters: the shared text ends at the salt's tag.
+    common = common[: common.index("\n\n<conversation id=")]
+    assert shared == [{"role": "system", "content": common}]
     assert common.startswith("<organization id=") and STABLE in common
     for private in ("ACME", "Alice", "Bob", "Current request"):
         assert private not in common

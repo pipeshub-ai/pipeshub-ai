@@ -94,6 +94,25 @@ under these names. With PostgreSQL, the installer also turns on the `postgres-me
 `PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
 `GRAFANA_IMAGE`.
 
+`local-llm` is named by digest, and `docker load` restores an image's tags, not the digest it was pulled by, on
+Docker's classic image store. So the offline host, and the connected host that saves the image, must use Docker's
+containerd image store (`docker info -f '{{.DriverStatus}}'` names the containerd snapshotter; [Docker: containerd
+image store](https://docs.docker.com/engine/storage/containerd/)). Save it under a tag and check the digest name on
+the offline host before you install:
+
+```bash
+# Connected host
+docker pull ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+docker tag ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373 \
+  ghcr.io/ggml-org/llama.cpp:pipeshub-local-llm
+docker save ghcr.io/ggml-org/llama.cpp:pipeshub-local-llm -o local-llm.tar
+# Offline host: the second command must print the image, not "No such image"
+docker load -i local-llm.tar
+docker image inspect -f '{{.Id}}' ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+```
+
+An image saved by its digest alone loads untagged, and the digest name does not find it.
+
 ### Helm
 
 The chart prefixes `global.imageRegistry` to every image it renders: the PipesHub image (app and sandbox broker

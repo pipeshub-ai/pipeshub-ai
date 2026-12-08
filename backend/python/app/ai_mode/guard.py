@@ -25,8 +25,9 @@ import contextlib
 import logging
 import os
 import socket
+import threading
 import weakref
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 import anyio
@@ -46,7 +47,12 @@ _TWINS: Final = "_pipeshub_ai_mode_twins"
 BUNDLED_URL_ENV: Final = "PIPESHUB_LOCAL_LLM_URL"
 BUNDLED_KEY_ENV: Final = "PIPESHUB_LOCAL_LLM_API_KEY"
 IN_PROCESS_PROVIDERS: Final = frozenset({"huggingFace", "sentenceTransformers"})
-_unguarded: weakref.WeakSet[Any] = weakref.WeakSet()
+# By identity: a model can be an unhashable pydantic object (VoyageEmbeddings), which a WeakSet cannot hold.
+_unguarded: dict[int, Callable[[], Any]] = {}
+# Models are built in worker threads (``asyncio.to_thread``), and two built for one server share LangChain's cached
+# client: choosing a model's client and guarding it for that model's locality is one step, or both models can take the
+# unmarked client and the second is guarded for the first's locality.
+_install_lock = threading.RLock()
 
 NOT_LOCAL: Final = "Nothing was sent: this workspace runs in a Private AI mode and this model is not on this network."
 MODE_UNKNOWN: Final = "Nothing was sent: this workspace's AI mode could not be read just now. Try again in a moment."
@@ -305,6 +311,11 @@ def guard_http_client(client: Any, model_type: str, provider: str, config: Mappi
     if not isinstance(client, (httpx.Client, httpx.AsyncClient)):
         return False
     local = entry_is_local(model_type, _entry(provider, config))
+    with _install_lock:
+        return _guard_locked(client, model_type, local=local)
+
+
+def _guard_locked(client: Any, model_type: str, *, local: bool) -> bool:  # noqa: ANN401
     if getattr(client, GUARD_MARKER, None) is None:
         hooks = client.event_hooks
         # A copy of a guarded client (``private_copy``) carries the original's hook, bound to the original's locality.
@@ -355,7 +366,9 @@ def _separate_shared_clients(model: Any, *, local: bool, endpoint: str | None) -
             slot.replace(own)
 
 
-def _boto_refusal(**_: object) -> None:
+def refuse_cloud_request(**_: object) -> None:
+    """Raise ``LocalityRefused`` while the org's mode is Private or cannot be decided: for a cloud request no httpx hook
+    sees (a botocore ``before-send`` handler, a ``requests`` call)."""
     private = _private_now_sync()
     if private is None:
         raise LocalityRefused(MODE_UNKNOWN)
@@ -374,20 +387,21 @@ def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: M
     if target_field(model_type, provider) == SELF and not endpoint and provider in IN_PROCESS_PROVIDERS:
         # The model runs in this process: nothing is sent anywhere, and its object graph holds tensors, not clients.
         return model
-    try:
-        _separate_shared_clients(model, local=entry_is_local(model_type, entry), endpoint=endpoint)
-        clients = find_http_clients(model)
-        botos = _boto_clients(model)
-    except Exception:
-        clients, botos = [], []
-    for client in clients:
-        guard_http_client(client, model_type, provider, entry)
+    with _install_lock:
+        try:
+            _separate_shared_clients(model, local=entry_is_local(model_type, entry), endpoint=endpoint)
+            clients = find_http_clients(model)
+            botos = _boto_clients(model)
+        except Exception:
+            clients, botos = [], []
+        for client in clients:
+            guard_http_client(client, model_type, provider, entry)
     for boto in botos:
         with contextlib.suppress(Exception):
-            boto.meta.events.register("before-send", _boto_refusal)
+            # First: the wire's own before-send handler counts the request as sent and spends the job's allowance.
+            boto.meta.events.register_first("before-send", refuse_cloud_request)
     if not clients and not botos:
-        with contextlib.suppress(TypeError):
-            _unguarded.add(model)
+        _mark_unguarded(model)
     if model_type in ("llm", "slm", "reasoning", "multiModal"):
         from app.ai_mode.local_wire import install_local_runtime
 
@@ -395,11 +409,28 @@ def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: M
     return model
 
 
-def is_unguarded(model: Any) -> bool:  # noqa: ANN401
+def _mark_unguarded(model: Any) -> None:  # noqa: ANN401
+    key = id(model)
     try:
-        return model in _unguarded
+        _unguarded[key] = weakref.ref(model, lambda _ref, key=key: _unguarded.pop(key, None))
     except TypeError:
-        return False
+        # Not weakly referenceable: held for the life of the process rather than let through unrecorded.
+        _unguarded[key] = lambda model=model: model
+
+
+def is_unguarded(model: Any) -> bool:  # noqa: ANN401
+    ref = _unguarded.get(id(model))
+    return ref is not None and ref() is model
+
+
+def ai_mode_async_client(model: Any) -> httpx.AsyncClient | None:  # noqa: ANN401
+    """The model's async client that carries the request hook, for a direct SDK transport to send through."""
+    from app.services.model_identity.transport.client_paths import iter_http_clients
+
+    for client in iter_http_clients(model):
+        if isinstance(client, httpx.AsyncClient) and getattr(client, GUARD_MARKER, None) is not None:
+            return client
+    return None
 
 
 async def refuse_unguarded(config_service: Any, model: Any, *, org_id: str | None = None) -> None:  # noqa: ANN401
