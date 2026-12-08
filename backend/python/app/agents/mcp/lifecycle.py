@@ -160,15 +160,7 @@ async def remove_owner_credentials(
     including the keys nested under them (a legacy per-owner DCR client). One listing of the
     credentials directory, filtered to this org's instances, so another org's data is never
     touched even if an id repeated."""
-    org_instances = await mcp_service.load_org_instances(config_service, org_id)
-    instance_ids = {i["_id"] for i in org_instances}
-    # A shared credential saved before it had its own slot is everyone's, though it is stored at
-    # its creator's path: removing a user must not sign the whole org out of that server.
-    legacy_shared = {
-        i["_id"] for i in org_instances
-        if i.get("createdBy") == owner_id and mcp_service.uses_shared_credential(i)
-        and not i.get(mcp_service.SHARED_CREDENTIAL_SLOT_MARKER)
-    }
+    instance_ids = {i["_id"] for i in await mcp_service.load_org_instances(config_service, org_id)}
     instance_ids |= {
         i["_id"] for i in await mcp_service.load_user_instances(config_service, org_id, owner_id)
     }
@@ -178,8 +170,6 @@ async def remove_owner_credentials(
         # /services/mcp/credentials/{instanceId}/{ownerId}[/{sub}]
         parts = key[len(_CREDENTIALS_PREFIX):].strip("/").split("/")
         if len(parts) < 2 or parts[0] not in instance_ids or parts[1] != owner_id:
-            continue
-        if len(parts) == 2 and parts[0] in legacy_shared:
             continue
         if refresh_service and len(parts) == 2:
             refresh_service.cancel_refresh_task(key)

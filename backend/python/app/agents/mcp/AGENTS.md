@@ -91,6 +91,7 @@ flowchart LR
 | `OAUTH` | Signs in in the browser | `Authorization: Bearer <access token>`, refreshed automatically |
 
 - **Shared admin credential.** For `API_TOKEN` and `HEADERS`, an admin can turn on "use admin auth" (`useAdminAuth`) and enter one token that everyone uses. It is stored under the owner `_shared`. OAuth is always per person.
+- **Old shared credential.** A shared credential saved before the `_shared` slot existed is still at its creator's path. The instance record then lacks `sharedCredentialSlot`, and `legacy_shared_credential` reads the credential there for everyone. Nothing moves it, because a move could write it back after a disconnect and the store has no compare-and-set. An admin disconnect, or turning sharing off, removes it (`_shared_aware_credential_path`, `_settle_shared_credential`). The choice to remove it comes from the record, so a retry after a partial removal still removes it. Deleting the creator also removes it, because it is stored as theirs: the control plane revokes their bindings. An admin then enters the shared credential again.
 - **Storage.** Credentials live per instance and owner at `/services/mcp/credentials/{instanceId}/{ownerId}`, and `ConfigurationService` encrypts them. They never go in a template.
 
 ## OAuth: discovery, DCR and the other ways to get a client

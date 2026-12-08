@@ -85,7 +85,7 @@ class TestRemoveUserMcpData:
 
 
     @pytest.mark.parametrize("marked", [False, True])
-    async def test_a_shared_credential_at_its_creators_path_outlives_the_creator(
+    async def test_deleting_the_creator_removes_a_credential_at_their_path_even_a_shared_one(
         self, refresh_service: MagicMock, marked: bool,
     ) -> None:
         shared = {**_instance("search"), "authMode": "api_token", "useAdminAuth": True, "createdBy": "u-alice"}
@@ -94,12 +94,15 @@ class TestRemoveUserMcpData:
         store = FakeConfigService({
             "/services/mcp/instances/search": shared,
             "/services/mcp/credentials/search/u-alice": _cred(),
+            "/services/mcp/credentials/search/_shared": _cred(),
         })
 
         await lifecycle.remove_user_mcp_data(store, "org-1", "u-alice")
 
-        # Unmarked, it is the org's shared sign-in; marked, it is only the creator's own.
-        assert ("/services/mcp/credentials/search/u-alice" in store.data) is not marked
+        # Unmarked, the creator's path holds the old shared credential: it goes with its creator, as the
+        # control plane revokes the creator's binding too. The `_shared` slot is the org's and stays.
+        assert "/services/mcp/credentials/search/u-alice" not in store.data
+        assert "/services/mcp/credentials/search/_shared" in store.data
 
 
 class TestRemoveOwnerCredentials:
