@@ -146,6 +146,28 @@ class TestNeo4j:
 
         try:
             with patch("app.services.graph_db.neo4j.neo4j_provider.asyncio.wait_for", side_effect=_expire_plan_after_start):
+                with pytest.raises(TimeoutError):
+                    await settle(cold_provider._kh_v3_accessible_rows(
+                        "user-key", ORG, ["n1"], [],
+                        access={"grantee_ids": ["user-key"], "gated_app_ids": ["app"], "by_connector": {"app": []}},
+                        transaction=None,
+                        timeout=2.0,
+                    ))
+            assert plan_started.is_set()
+            assert expired_plan is True
+        finally:
+            release_plan.set()
+            planning, _ = cold_provider._kh_plans()
+            if planning:
+                await settle(asyncio.gather(*list(planning.values()), return_exceptions=True))
+
+        # Public check_access maps a cold-plan timeout to PermissionVerificationUnavailableError.
+        plan_started.clear()
+        release_plan.clear()
+        expired_plan = False
+        cold_provider._kh_plans()[1].clear()
+        try:
+            with patch("app.services.graph_db.neo4j.neo4j_provider.asyncio.wait_for", side_effect=_expire_plan_after_start):
                 with pytest.raises(PermissionVerificationUnavailableError) as exc_info:
                     await settle(cold_provider.check_access(
                         "user-key", ORG, node_ids=["n1"],
@@ -1499,3 +1521,148 @@ def test_kg_read_profile_caps_statement_timeout_without_raising_shorter_unit_lim
     assert "LEAST(" in kg_read.PROFILE
     assert "2000" in kg_read.PROFILE
     assert "set_config('statement_timeout', '2s', true)" not in kg_read.PROFILE
+
+
+async def test_check_access_does_not_leave_unawaited_coroutine_when_positive_budget_expires() -> None:
+    import gc
+    import warnings
+
+    from app.exceptions.graph_db_exceptions import (
+        PermissionVerificationUnavailableError,
+    )
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+
+    provider = Neo4jProvider.__new__(Neo4jProvider)
+    provider.logger = MagicMock()
+    called = False
+
+    async def fake_rows(
+        user_key: str,
+        org_id: str,
+        node_ids: list[str],
+        virtual_record_ids: list[str],
+        *,
+        access: dict[str, Any] | None = None,
+        transaction: str | None = None,
+        timeout: float | None = None,
+    ) -> list[dict[str, Any]]:
+        nonlocal called
+        called = True
+        return []
+
+    provider._kh_v3_accessible_rows = fake_rows  # type: ignore[method-assign]
+    ticks = iter([100.0, 105.0])
+    with (
+        warnings.catch_warnings(record=True) as caught,
+        patch.object(tt_mod, "_monotonic", side_effect=lambda: next(ticks)),
+    ):
+        warnings.simplefilter("always", RuntimeWarning)
+        with pytest.raises(PermissionVerificationUnavailableError) as exc_info:
+            await provider.check_access("user-key", ORG, node_ids=["n1"], timeout=2.0)
+        gc.collect()
+
+    assert called is False
+    assert isinstance(exc_info.value.__cause__, TimeoutError)
+    assert not [w for w in caught if "was never awaited" in str(w.message)]
+
+
+async def test_get_selection_nodes_forwards_timeout_across_providers() -> None:
+    from app.core.org_context import for_org
+    from app.services.graph_db.postgres.permissions import PermissionsMixin
+
+    # Neo4j forwards remaining timeout to _kh_query (and None when untimed).
+    neo4j = Neo4jProvider.__new__(Neo4jProvider)
+    neo4j.logger = MagicMock()
+    neo4j_timeouts: list[float | None] = []
+
+    async def fake_kh_query(_query: str, parameters: dict | None = None, txn_id: str | None = None, *, timeout: float | None = None) -> list[dict]:
+        neo4j_timeouts.append(timeout)
+        return []
+
+    neo4j._kh_query = fake_kh_query  # type: ignore[method-assign]
+    await neo4j.get_selection_nodes(ORG, group_ids=["g1"], record_ids=["r1"], exact_record_ids=[], limit=10, timeout=3.0)
+    await neo4j.get_selection_nodes(ORG, group_ids=["g1"], record_ids=[], exact_record_ids=[], limit=10)
+    assert len(neo4j_timeouts) == 3
+    assert neo4j_timeouts[0] is not None and 0 < neo4j_timeouts[0] <= 3.0
+    assert neo4j_timeouts[1] is not None and 0 < neo4j_timeouts[1] <= neo4j_timeouts[0]
+    assert neo4j_timeouts[2] is None
+
+    # Arango forwards _kh_check_limits to execute_aql (and omits them when untimed).
+    arango = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+    arango.logger = MagicMock()
+    arango.http_client = MagicMock()
+    arango_calls: list[dict[str, Any]] = []
+
+    async def fake_execute_aql(_query: str, bind_vars: dict | None = None, **kwargs: Any) -> list[dict]:  # noqa: ANN401
+        arango_calls.append(kwargs)
+        return [{"rows": [], "truncated": False}]
+
+    arango.http_client.execute_aql = AsyncMock(side_effect=fake_execute_aql)
+    await arango.get_selection_nodes(ORG, group_ids=["g1"], record_ids=["r1"], exact_record_ids=[], limit=10, timeout=2.5)
+    await arango.get_selection_nodes(ORG, group_ids=["g1"], record_ids=[], exact_record_ids=[], limit=10)
+    assert len(arango_calls) == 3
+    assert 0 < arango_calls[0]["max_runtime"] <= 2.5
+    assert 0 < arango_calls[1]["max_runtime"] <= arango_calls[0]["max_runtime"]
+    assert "max_runtime" not in arango_calls[2] and "client_timeout" not in arango_calls[2]
+
+    # Postgres forwards timeout_ms to _q (and None when untimed).
+    class _PgSelection(PermissionsMixin):
+        def __init__(self) -> None:
+            self.seen_ms: list[int | None] = []
+
+        async def _q(self, fn: Any, txn: str | None, *, isolation: str | None = None, timeout_ms: int | None = None) -> dict:  # noqa: ANN401
+            self.seen_ms.append(timeout_ms)
+            return {"groups": [], "records": []}
+
+    pg = _PgSelection()
+    with for_org(ORG, job="test"):
+        await pg.get_selection_nodes(ORG, group_ids=["g1"], record_ids=[], exact_record_ids=[], limit=10, timeout=1.5)
+        await pg.get_selection_nodes(ORG, group_ids=["g1"], record_ids=[], exact_record_ids=[], limit=10)
+    assert len(pg.seen_ms) == 2
+    assert pg.seen_ms[0] is not None and 0 < pg.seen_ms[0] <= 1500
+    assert pg.seen_ms[1] is None
+
+
+async def test_memo_timeout_isolated_computes_remaining_timeout_when_attempt_starts() -> None:
+    from app.utils import turn_memo
+
+    now = [100.0]
+    seen_limits: list[float | None] = []
+
+    async def compute(timeout: float | None = None) -> str:
+        seen_limits.append(timeout)
+        return "ok"
+
+    real_monotonic = turn_memo.time.monotonic
+    with patch.object(turn_memo.time, "monotonic", side_effect=lambda: now[0]):
+        lookups = turn_memo.begin_turn()
+        try:
+            # Delay between spawning _run and executing it: remaining time is computed when _run starts.
+            orig_spawn = turn_memo.spawn_in_request
+
+            def advance_before_run(coro: Any) -> asyncio.Task[Any]:  # noqa: ANN401
+                async def delayed() -> Any:  # noqa: ANN401
+                    now[0] += 0.4
+                    return await coro
+                return orig_spawn(delayed())
+
+            with patch.object(turn_memo, "spawn_in_request", side_effect=advance_before_run):
+                assert await turn_memo.memo_timeout_isolated(("ns", "k1"), 2.0, compute) == "ok"
+            assert seen_limits == [pytest.approx(1.6)]
+
+            # If time expires before _run begins, raise without calling compute.
+            seen_limits.clear()
+
+            def expire_before_run(coro: Any) -> asyncio.Task[Any]:  # noqa: ANN401
+                async def delayed() -> Any:  # noqa: ANN401
+                    now[0] += 3.0
+                    return await coro
+                return orig_spawn(delayed())
+
+            with patch.object(turn_memo, "spawn_in_request", side_effect=expire_before_run):
+                with pytest.raises(TimeoutError):
+                    await turn_memo.memo_timeout_isolated(("ns", "k2"), 2.0, compute)
+            assert seen_limits == []
+        finally:
+            await turn_memo.end_turn(lookups)
+    assert real_monotonic() > 0

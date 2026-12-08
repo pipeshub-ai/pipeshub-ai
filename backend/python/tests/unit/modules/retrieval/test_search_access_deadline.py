@@ -137,6 +137,7 @@ def _trigger_access_timeout_after(
     ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
         if timeout is None:
             return await real_wait(fs, timeout=None, return_when=return_when)
+        entry_req_left = seconds_left()
         waiter = asyncio.create_task(started.wait())
         try:
             done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
@@ -144,8 +145,8 @@ def _trigger_access_timeout_after(
                 assert timeout > 0
                 if max_timeout is not None:
                     assert timeout <= max_timeout
-                if (req_left := seconds_left()) is not None:
-                    assert timeout <= req_left
+                if entry_req_left is not None:
+                    assert timeout <= entry_req_left
                 return set(), set(fs)
             return {t for t in fs if t in done}, {t for t in fs if t not in done}
         finally:
@@ -1423,8 +1424,15 @@ async def test_narrowing_blocked_notice_lookup_preserves_verified_results(
         if timeout is not None:
             seen_timeouts.append(timeout)
             if timeout == pytest.approx(0.20, abs=0.02):
-                await notice_blocked.wait()
-                return set(), set(fs)
+                waiter = asyncio.create_task(notice_blocked.wait())
+                try:
+                    done, _ = await real_wait({*fs, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                    if waiter in done and not any(t in done for t in fs):
+                        return set(), set(fs)
+                    return {t for t in fs if t in done}, {t for t in fs if t not in done}
+                finally:
+                    if not waiter.done():
+                        waiter.cancel()
             return await real_wait(fs, timeout=None, return_when=return_when)
         return await real_wait(fs, timeout=None, return_when=return_when)
 
@@ -2057,3 +2065,119 @@ async def test_get_caller_user_checks_expiry_before_early_return_and_keeps_untim
     # Timed call enforces expiry even when the provider returns a user on the first read.
     with pytest.raises(TimeoutError):
         await get_caller_user(graph, "u1", raise_on_error=True, org_id="o1", timeout=2.0)
+
+
+async def test_excluded_demo_apps_timeout_returns_permission_check_unavailable(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def hung_demo_exclusions(*_args: object, **_kwargs: object) -> frozenset[str]:
+        started.set()
+        await blocked.wait()
+        return frozenset()
+
+    try:
+        with (
+            patch.object(mod, "excluded_demo_connector_ids", side_effect=hung_demo_exclusions),
+            _trigger_access_timeout_after(started, max_timeout=5.0),
+        ):
+            res = await settle(_search(service))
+    finally:
+        blocked.set()
+        if mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+
+    assert started.is_set()
+    assert res["status_code"] == 503
+    assert res["status"] == Status.PERMISSION_CHECK_UNAVAILABLE.value
+    mock_vector_db_service.query_nearest_points.assert_not_awaited()
+
+
+async def test_published_hits_bounds_scope_overlay_check_and_fails_closed_on_timeout(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.harness.knowledge import scope_overlay
+    from app.modules.retrieval.selection_scope import SelectionScope
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "4.0")
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def hung_within_scopes(*_args: object, **_kwargs: object) -> set[str]:
+        started.set()
+        await blocked.wait()
+        return {"r1"}
+
+    try:
+        with (
+            patch.object(scope_overlay, "within_scopes_by_place", side_effect=hung_within_scopes),
+            mod._access_budget_scope(fresh=True),
+            _trigger_access_timeout_after(started, max_timeout=4.0),
+        ):
+            with pytest.raises(PermissionVerificationUnavailableError) as exc_info:
+                await settle(service._published_hits(
+                    [{"metadata": {"virtualRecordId": "vr1"}}],
+                    {"vr1": "r1"},
+                    {"vr1": MagicMock()},
+                    [SelectionScope(app_ids=frozenset({"app1"}))],
+                    "o1",
+                ))
+    finally:
+        blocked.set()
+        if mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+
+    assert started.is_set()
+    assert isinstance(exc_info.value.__cause__, TimeoutError)
+
+
+async def test_slow_location_enrichment_does_not_delay_verified_hits(
+    service: RetrievalService, mock_vector_db_service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    service.graph_provider.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app1"}))
+    )
+    service.graph_provider.check_access = AsyncMock(
+        return_value=AccessCheck(records_by_vrid={"vr1": "r1"})
+    )
+    service.graph_provider.get_records_by_record_ids = AsyncMock(
+        return_value=[dict(_RECORD)]
+    )
+    mock_vector_db_service.query_nearest_points = AsyncMock(
+        return_value=[[_point("vr1")]]
+    )
+
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+    allow_cleanup = asyncio.Event()
+
+    async def hung_locations(*_args: object, **_kwargs: object) -> dict[str, str]:
+        started.set()
+        try:
+            await blocked.wait()
+        except asyncio.CancelledError:
+            await allow_cleanup.wait()
+            raise
+        return {"r1": "Drive -> Secret"}
+
+    try:
+        with (
+            patch("app.agents.actions.knowledge_graph.location.resolve_ancestor_locations", side_effect=hung_locations),
+            patch.object(mod, "connection_bound_scope", AsyncMock(return_value=None)),
+            _trigger_access_timeout_after(started, max_timeout=mod._NOTICE_LOOKUP_TIMEOUT_SECONDS),
+        ):
+            res = await settle(_search(service))
+    finally:
+        blocked.set()
+        allow_cleanup.set()
+        if mod._BACKGROUND_NOTICE_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_NOTICE_TASKS), return_exceptions=True))
+
+    assert started.is_set()
+    assert res["status_code"] == 200
+    assert len(res["searchResults"]) == 1
+    assert "location" not in res["searchResults"][0]["metadata"]

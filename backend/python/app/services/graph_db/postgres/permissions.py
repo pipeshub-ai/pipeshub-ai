@@ -319,9 +319,11 @@ class PermissionsMixin(PgBase):
         return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms)
 
     async def get_selection_nodes(self, org_id: str, *, group_ids: list[str], record_ids: list[str],
-                                  exact_record_ids: list[str], limit: int) -> dict[str, list[dict[str, Any]]]:
+                                  exact_record_ids: list[str], limit: int,
+                                  timeout: float | None = None) -> dict[str, list[dict[str, Any]]]:
         """What a selection covers, from the hierarchy alone (see the interface). Walks down a level at a time with single-table lookups,
         through live nodes only, and stops once more than ``limit`` nodes are found (the caller reads that as too large). Another org reads nothing."""
+        deadline = deadline_after_timeout(timeout)
         org = current_org_id()
         if org_id != org:
             return {"groups": [], "records": []}
@@ -356,7 +358,7 @@ class PermissionsMixin(PgBase):
             records = await walk(tx, "records", record_ids, exact_record_ids) if record_ids or exact_record_ids else []
             return {"groups": [{"id": g["id"], "connectorId": g["cid"]} for g in groups],
                     "records": [{"id": r["id"], "vrid": r["vrid"], "connectorId": r["cid"]} for r in records]}
-        return await self._q(go, None)
+        return await self._q(go, None, timeout_ms=_timeout_ms(remaining_timeout(deadline)))
 
     # ---- who holds a grant on a node, and the writes of grants -----------------------------------------------------
     async def _users_granted_on(self, node_id: str, limit: int | None, transaction: str | None) -> list[dict]:

@@ -29,6 +29,7 @@ from app.services.graph_db.common.transaction_timeout import (
     deadline_after_timeout,
     remaining_timeout,
 )
+from app.utils import error_class
 from app.utils.request_deadline import seconds_left
 
 if TYPE_CHECKING:
@@ -219,6 +220,13 @@ async def read_within(
     except Exception as exc:
         if raise_on_error:
             raise
-        logger.error("Shared dated permission read %s failed: %s", key, exc)
+        error_class.log_failure(
+            logger,
+            "graph.provider.failed",
+            exc,
+            include_error_text=False,
+            op="dated_scope",
+            step="read_within",
+        )
         return {}
     return virtual_ids_in_range(rows, time_range)

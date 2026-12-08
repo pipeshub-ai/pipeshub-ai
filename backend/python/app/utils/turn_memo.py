@@ -159,7 +159,6 @@ async def memo_timeout_isolated(
 
     is_optional = _optional.get()
     inflight_key = (shared_key, is_optional, timeout is not None)
-    retrying = False
 
     while True:
         done_task = cache.get(shared_key)
@@ -169,14 +168,16 @@ async def memo_timeout_isolated(
         task = cache.get(inflight_key)
         started_by_me = False
         if task is None or (task.done() and (task.cancelled() or task.exception() is not None)):
-            if my_deadline is not None:
-                call_timeout: float | None = (my_deadline - time.monotonic()) if retrying else timeout
-                if call_timeout is None or call_timeout <= 0.0:
-                    raise TimeoutError("Memoized read timeout exhausted")
-            else:
-                call_timeout = None
+            if my_deadline is not None and (my_deadline - time.monotonic()) <= 0.0:
+                raise TimeoutError("Memoized read timeout exhausted")
 
-            async def _run(limit: float | None = call_timeout) -> Any:  # noqa: ANN401
+            async def _run(deadline_at: float | None = my_deadline) -> Any:  # noqa: ANN401
+                if deadline_at is None:
+                    limit: float | None = None
+                else:
+                    limit = deadline_at - time.monotonic()
+                    if limit <= 0.0:
+                        raise TimeoutError("Memoized read timeout exhausted")
                 return await _call_compute(compute, limit)
 
             task = spawn_in_request(_run())
@@ -214,7 +215,6 @@ async def memo_timeout_isolated(
             ):
                 if cache.get(inflight_key) is task:
                     del cache[inflight_key]
-                retrying = True
                 continue
             raise
 

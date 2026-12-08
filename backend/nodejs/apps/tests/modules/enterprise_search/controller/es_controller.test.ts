@@ -3228,6 +3228,43 @@ describe('Enterprise Search Controller', () => {
       expect(Object.keys(body)).to.deep.equal(['error'])
     })
 
+    it('preserves searchIncomplete on a 404 both alone and alongside accessNotices', async () => {
+      const note = 'Title matching could not finish in time; results may be incomplete.'
+      for (const withNotices of [false, true]) {
+        sinon.restore()
+        const handler = search(createMockAppConfig())
+        sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+          statusCode: 404,
+          data: {
+            status: 'accessible_records_not_found',
+            message: 'No documents are available',
+            searchIncomplete: note,
+            ...(withNotices ? { accessNotices: NOTICES } : {}),
+          },
+        } as any)
+        const next = createMockNext()
+
+        await handler(
+          createMockRequest({ body: { query: 'q', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } }),
+          createMockResponse(),
+          next,
+        )
+
+        const { status: sent, body } = bodyOf(next.firstCall.args[0], 'req-9')
+        expect(sent).to.equal(404)
+        expect(body.searchIncomplete).to.equal(note)
+        expect(body.error.requestId).to.equal('req-9')
+        expect(body.error).to.have.property('code')
+        expect(body.error).to.have.property('message')
+        if (withNotices) {
+          expect(body.accessNotices).to.deep.equal(NOTICES)
+          expect(Object.keys(body).sort()).to.deep.equal(['accessNotices', 'error', 'searchIncomplete'])
+        } else {
+          expect(Object.keys(body).sort()).to.deep.equal(['error', 'searchIncomplete'])
+        }
+      }
+    })
+
     // A proxy's HTML page in front of the AI service: the command keeps the status and drops the body.
     for (const [status, statusText] of [[404, 'Not Found'], [503, 'Service Unavailable']] as const) {
       it(`keeps the status of a ${status} whose body was not JSON`, async () => {

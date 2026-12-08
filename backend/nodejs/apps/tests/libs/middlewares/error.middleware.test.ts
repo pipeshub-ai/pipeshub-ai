@@ -684,6 +684,20 @@ describe('ErrorMiddleware', () => {
         expect(response.error.metadata).to.deep.equal(mode === 'development' ? { extra: 'info' } : undefined)
         expect(JSON.stringify(response)).to.not.contain('[Circular]')
       })
+
+      it(`sends searchIncomplete once, at the top level, in ${mode}`, () => {
+        process.env.NODE_ENV = mode
+        const note = 'Title matching could not finish in time.'
+        const error = new BadRequestError('test', { extra: 'info', searchIncomplete: note })
+        const res = createMockResponse()
+
+        handler(error, createMockRequest(), res, createMockNext())
+
+        const response = res.json.firstCall.args[0]
+        expect(response.searchIncomplete).to.equal(note)
+        expect(response.error.metadata?.searchIncomplete).to.equal(undefined)
+        expect(response.error.metadata).to.deep.equal(mode === 'development' ? { extra: 'info' } : undefined)
+      })
     }
 
     it('should include metadata in dev mode (short alias)', () => {

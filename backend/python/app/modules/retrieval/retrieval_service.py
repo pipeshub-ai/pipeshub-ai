@@ -1362,7 +1362,7 @@ class RetrievalService:
         caller_user_id: str | None = None,
         code_vector_scope: str | None = None,
         _narrowing: VectorNarrowing | None = None,
-        _chunk_sink: dict[str, Any] | None = None,
+        _chunk_sink: _ChunkSink | None = None,
     ) -> dict[str, Any]:
         """One search; ``_narrowing`` stands in for the edition's, and ``_chunk_sink`` receives a chunked narrowing (this run takes its first chunk)."""
         try:
@@ -2065,23 +2065,35 @@ class RetrievalService:
                     if not rids:
                         return {}
 
-                    # A connected app's limit trims the trail to what it shares;
-                    # past it, the trail names nothing rather than everything.
-                    try:
-                        limit_scope = await connection_bound_scope(
-                            self.graph_provider, user_key or "", org_id, filter_groups,
-                        )
-                    except Exception as limit_exc:
-                        self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                    limit = _notice_timeout()
+                    if limit <= 0.0:
                         return {}
 
-                    result = await resolve_ancestor_locations(
-                        rids,
-                        graph_provider=self.graph_provider,
-                        org_id=org_id,
-                        user_key=user_key or "",
-                        record_docs=record_id_to_record_map,
-                        connection_limit=limit_scope,
+                    async def _resolve() -> dict[str, str]:
+                        # A connected app's limit trims the trail to what it shares;
+                        # past it, the trail names nothing rather than everything.
+                        try:
+                            limit_scope = await connection_bound_scope(
+                                self.graph_provider, user_key or "", org_id, filter_groups,
+                            )
+                        except Exception as limit_exc:
+                            self.logger.warning("fetch_locations: limit unresolved — %s", limit_exc)
+                            return {}
+
+                        return await resolve_ancestor_locations(
+                            rids,
+                            graph_provider=self.graph_provider,
+                            org_id=org_id,
+                            user_key=user_key or "",
+                            record_docs=record_id_to_record_map,
+                            connection_limit=limit_scope,
+                        )
+
+                    result = await await_bounded(
+                        _resolve(),
+                        limit,
+                        timeout_message="Location enrichment timed out",
+                        task_pool=_BACKGROUND_NOTICE_TASKS,
                     )
                     self.logger.debug(
                         "fetch_locations: %d/%d trails resolved",
@@ -2089,6 +2101,9 @@ class RetrievalService:
                         len(rids),
                     )
                     return result
+                except TimeoutError as loc_exc:
+                    log_failure(self.logger, "search.location_timed_out", loc_exc, include_error_text=False)
+                    return {}
                 except Exception as loc_exc:
                     self.logger.warning("fetch_locations: skipped — %s", loc_exc, exc_info=True)
                     return {}
@@ -2337,9 +2352,13 @@ class RetrievalService:
                 "publications.caller_unresolved orgId=%s choice=empty_scope", org_id
             )
             return _PublicationScope({}, {})
+        excluded = await _run_access_call(
+            lambda _: self._excluded_demo_apps(audience_user, org_id),
+            target=self._excluded_demo_apps,
+        )
         caller_own = await self._get_accessible_virtual_ids_task(
             audience_user, org_id, filters, self.graph_provider, time_range=time_range,
-            exclude_app_ids=await self._excluded_demo_apps(audience_user, org_id),
+            exclude_app_ids=excluded,
         )
         return _PublicationScope(published, caller_own)
 
@@ -2353,7 +2372,10 @@ class RetrievalService:
     ) -> tuple[dict[str, str], dict[str, Any] | None, dict[str, Publication]]:
         """The record-id path with the union (or the caller's bound) applied: exact, so the vector filter is
         built from exactly what the principal may see."""
-        excluded = await self._excluded_demo_apps(user_id, org_id)
+        excluded = await _run_access_call(
+            lambda _: self._excluded_demo_apps(user_id, org_id),
+            target=self._excluded_demo_apps,
+        )
         own, user = await asyncio.gather(
             self._get_accessible_virtual_ids_task(
                 user_id, org_id, filters, self.graph_provider, time_range=time_range,
@@ -2472,9 +2494,13 @@ class RetrievalService:
             match = await resolver.match(org_id, raw)
             if match.error == TOO_BROAD_MESSAGE:
                 if accessible is None:
+                    excluded = await _run_access_call(
+                        lambda _: self._excluded_demo_apps(user_id, org_id),
+                        target=self._excluded_demo_apps,
+                    )
                     accessible = await self._get_accessible_virtual_ids_task(
                         user_id, org_id, filters, self.graph_provider, time_range=time_range,
-                        exclude_app_ids=await self._excluded_demo_apps(user_id, org_id),
+                        exclude_app_ids=excluded,
                     )
                 match = await resolver.match(org_id, raw, within=list(dict.fromkeys(accessible.values())))
         except EntityFilterUnavailableError as exc:
@@ -2555,7 +2581,10 @@ class RetrievalService:
         (an unbacklogged connector, a filter too large). The two are never both
         authoritative.
         """
-        excluded = await self._excluded_demo_apps(user_id, org_id)
+        excluded = await _run_access_call(
+            lambda _: self._excluded_demo_apps(user_id, org_id),
+            target=self._excluded_demo_apps,
+        )
 
         # Built on demand, never eagerly: an un-awaited coroutine is a
         # RuntimeWarning on every search, and the ON path does not want one.
@@ -3486,10 +3515,16 @@ class RetrievalService:
             if hits:
                 search_trace.note_access_check(hits, hits, via="publication")
             return hits
-        inside = await search_trace.watch_check(
-            within_scopes_by_place(self.graph_provider, org_id, scopes, [enumerated[v] for v in hits]),
-            hits, via="publication",
-        )
+        with _access_timeout_as_unavailable(charge_post_vector=True):
+            provider_kw, watch_kw = _require_post_vector_access(
+                hits, within_scopes_by_place, via="publication",
+            )
+            inside = await search_trace.watch_check(
+                within_scopes_by_place(
+                    self.graph_provider, org_id, scopes, [enumerated[v] for v in hits], **provider_kw,
+                ),
+                hits, via="publication", **watch_kw,
+            )
         admitted = {vrid: pub for vrid, pub in hits.items() if enumerated[vrid] in inside}
         search_trace.note_access_check(hits, admitted, via="publication")
         return admitted
@@ -3648,6 +3683,8 @@ class RetrievalService:
             return await excluded_demo_connector_ids(
                 self.graph_provider, self.config_service, org_id, user_id
             )
+        except TimeoutError:
+            raise
         except Exception as exc:
             # Unreadable setting: search as before rather than fail the search.
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)

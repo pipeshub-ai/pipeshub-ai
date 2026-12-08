@@ -24005,7 +24005,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         record_ids: list[str],
         exact_record_ids: list[str],
         limit: int,
+        timeout: float | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
+        deadline = deadline_after_timeout(timeout)
         hierarchy = "IN ['PARENT_CHILD', 'ATTACHMENT']"
         groups: list[dict[str, Any]] = []
         records: list[dict[str, Any]] = []
@@ -24022,6 +24024,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN g.id AS id, g.connectorId AS connectorId
                 """,
                 parameters={"group_ids": group_ids, "org_id": org_id, "limit": limit + 1},
+                timeout=remaining_timeout(deadline),
             )
         if record_ids or exact_record_ids:
             records = await self._kh_query(
@@ -24047,6 +24050,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "record_ids": record_ids, "exact_record_ids": exact_record_ids,
                     "org_id": org_id, "limit": limit + 1,
                 },
+                timeout=remaining_timeout(deadline),
             )
         return {"groups": [dict(g) for g in groups or []], "records": [dict(r) for r in records or []]}
 

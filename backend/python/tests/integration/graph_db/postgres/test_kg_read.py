@@ -504,16 +504,19 @@ async def test_a_blocked_or_slow_read_hands_the_call_to_the_walk_at_once(layer, 
     assert got == want
     assert waited < 1.5, f"the read waited {waited:.1f} s on the lock"
     # PROFILE caps statement_timeout at 2000ms without raising a shorter active unit limit.
-    async with pg_db.uow(timeout_ms=100) as tx:
-        await tx.fetchval(kg_read.PROFILE)
-        assert await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'") == 100
-    async with pg_db.uow(timeout_ms=10_000) as tx:
-        await tx.fetchval(kg_read.PROFILE)
-        assert await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'") == 2000
-    async with pg_db.uow() as tx:
-        await tx.fetchval("SELECT set_config('statement_timeout', '0', true)")
-        await tx.fetchval(kg_read.PROFILE)
-        assert await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'") == 2000
+    with _bound(c.org):
+        async with pg_db.uow(timeout_ms=100) as tx:
+            before = await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'")
+            assert 0 < before <= 100
+            await tx.fetchval(kg_read.PROFILE)
+            assert await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'") == before
+        async with pg_db.uow(timeout_ms=10_000) as tx:
+            await tx.fetchval(kg_read.PROFILE)
+            assert await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'") == 2000
+        async with pg_db.uow() as tx:
+            await tx.fetchval("SELECT set_config('statement_timeout', '0', true)")
+            await tx.fetchval(kg_read.PROFILE)
+            assert await tx.fetchval("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'") == 2000
     # a read that runs past the statement limit
     _replace(monkeypatch, "PROFILE", "2000", "100")
     _replace(monkeypatch, "CLASSES", "WHERE k.org_id = $1", "WHERE (SELECT pg_sleep(2)) IS NOT NULL AND k.org_id = $1")

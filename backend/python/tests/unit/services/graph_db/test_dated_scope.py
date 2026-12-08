@@ -411,3 +411,26 @@ async def test_shared_walk_ignores_first_search_private_timeout_and_bounds_each_
         assert await settle(long_search) == {"v2": "r2", "kv2": "kr2"}
         assert provider._get_virtual_ids_for_connector.await_count == 1
         assert provider._get_kb_virtual_ids.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_read_within_soft_failure_logs_without_cache_key_or_error_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from tests.support.log_capture import assert_text_free, failure_line
+
+    secret_key = ("connector", "alice@example.com", "org-secret-1", "conn-secret", ())
+    secret_msg = "driver-secret-body-token-999"
+
+    async def failing_walk() -> list[DatedRow]:
+        raise RuntimeError(secret_msg)
+
+    logger = logging.getLogger("test.dated_scope.soft_fail")
+    with caplog.at_level(logging.DEBUG, logger=logger.name), shared_dated_scope(SPAN) as scope:
+        got = await ds.read_within(
+            scope, secret_key, failing_walk, PERIODS[0], raise_on_error=False, logger=logger,
+        )
+
+    assert got == {}
+    failure_line(caplog.records, "graph.provider.failed", "internal", logging.ERROR, secret_msg)
+    assert_text_free(caplog.records, secret_msg, "alice@example.com", "org-secret-1", "conn-secret")

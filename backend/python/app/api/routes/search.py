@@ -76,6 +76,7 @@ from app.utils.error_class import log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
 from app.utils.request_deadline import (
+    await_bounded,
     deadline_after,
     search_deadline_seconds,
     seconds_left,
@@ -659,7 +660,7 @@ async def _unindexed_matches(
         access_deadline = time.monotonic() + access_timeout
 
         async def _load_access() -> tuple[Any, Any] | None:
-            store = await load_entity_vector_store(container, logger, org_id)
+            store = await load_entity_vector_store(container, logger, org_id, strict=True)
             if store is None:
                 return None
             source_ids = [*(filter_groups.get("apps") or []), *(filter_groups.get("kb") or [])]
@@ -703,7 +704,12 @@ async def _unindexed_matches(
             return store, context
 
         async def _lookup() -> list[UnindexedMatch]:
-            loaded = await asyncio.wait_for(_load_access(), timeout=max(0.0, access_deadline - time.monotonic()))
+            loaded = await await_bounded(
+                _load_access(),
+                max(0.0, access_deadline - time.monotonic()),
+                timeout_message="Unindexed title access lookup timed out",
+                task_pool=_BACKGROUND_TITLE_TASKS,
+            )
             if loaded is None:
                 return []
             store, context = loaded
@@ -747,7 +753,7 @@ def _with_title_lookup_gap(results: dict[str, Any]) -> dict[str, Any]:
     existing = results.get("searchIncomplete")
     note = f"{existing} {_TITLE_LOOKUP_GAP_NOTE}" if isinstance(existing, str) and existing else _TITLE_LOOKUP_GAP_NOTE
     return {**results, "searchIncomplete": note}
-  
+
 
 # Node's POST /search accepts semantic:read or semantic:write.
 @router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])

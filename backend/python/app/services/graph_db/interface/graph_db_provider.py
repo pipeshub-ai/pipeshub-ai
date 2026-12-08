@@ -8784,6 +8784,8 @@ class IGraphDBProvider(ABC):
         try:
             deadline = deadline_after_timeout(timeout)
             supports_timeout = accepts_timeout(self._kh_v3_accessible_rows)
+            use_client_wait = timeout is not None and (not supports_timeout or transaction is None)
+            rows_rem = remaining_timeout(deadline) if use_client_wait else None
             timeout_kw = {"timeout": timeout} if timeout is not None and supports_timeout else {}
             rows_coro = self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked_nodes), list(asked_vrids),
@@ -8791,8 +8793,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set and supported, so a backend written before the limit still answers the rest.
                 **timeout_kw,
             )
-            if timeout is not None and (not supports_timeout or transaction is None):
-                rows = await asyncio.wait_for(rows_coro, timeout=remaining_timeout(deadline))
+            if use_client_wait:
+                rows = await asyncio.wait_for(rows_coro, timeout=rows_rem)
             else:
                 rows = await rows_coro
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
@@ -8968,6 +8970,7 @@ class IGraphDBProvider(ABC):
         record_ids: list[str],
         exact_record_ids: list[str],
         limit: int,
+        timeout: float | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """What a selection below app level covers, read from the hierarchy alone.
 
@@ -8984,6 +8987,8 @@ class IGraphDBProvider(ABC):
         at most ``limit + 1`` entries, so the caller can tell a selection that
         is over the limit from one that is at it. ``truncated`` is true when the
         walk stopped before it could tell (the caller treats that as over).
+        ``timeout``, when set, bounds the backend hierarchy queries in seconds;
+        None keeps each backend's own limit.
         """
         raise NotImplementedError
 

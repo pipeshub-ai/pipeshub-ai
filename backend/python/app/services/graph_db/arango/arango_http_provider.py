@@ -23161,7 +23161,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         record_ids: list[str],
         exact_record_ids: list[str],
         limit: int,
+        timeout: float | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
+        deadline = deadline_after_timeout(timeout)
         if not org_id:
             # AQL compares null equal to null: never match nodes against no org.
             return {"groups": [], "records": []}
@@ -23209,6 +23211,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN {{rows: kh_rows, truncated: LENGTH(kh_raw) >= @scan AND LENGTH(kh_rows) < @limit}}
                 """,
                 bind_vars={**bind, "group_ids": group_ids},
+                **_kh_check_limits(remaining_timeout(deadline)),
             ) or [{}]
             groups = found[0].get("rows") or []
             truncated = bool(found[0].get("truncated"))
@@ -23241,6 +23244,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN {{rows: kh_rows, truncated: LENGTH(kh_under) >= @scan AND LENGTH(kh_rows) < @limit}}
                 """,
                 bind_vars={**bind, "record_ids": record_ids, "exact_record_ids": exact_record_ids},
+                **_kh_check_limits(remaining_timeout(deadline)),
             ) or [{}]
             records = found[0].get("rows") or []
             truncated = truncated or bool(found[0].get("truncated"))

@@ -6960,6 +6960,12 @@ components:
       properties:
         accessNotices:
           $ref: '#/components/schemas/AccessNotices'
+        searchIncomplete:
+          type: string
+          description: |
+            Present only on a `404` search error when optional lookup work (such as
+            unindexed title matching) could not finish, so the caller knows the
+            absence of matches may be incomplete.
         error:
           type: object
           additionalProperties: false
@@ -61489,7 +61495,9 @@ paths:
 
             The body is the usual error envelope. When a source the caller can search is still
             syncing or updating permissions, it also carries `accessNotices` (codes only, no
-            record, container or person), so a client can say why nothing was found.
+            record, container or person), so a client can say why nothing was found. When
+            optional lookup work (such as unindexed title matching) could not finish, it also
+            carries a top-level `searchIncomplete` note.
           content:
             application/json:
               schema:
