@@ -170,6 +170,7 @@ from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
+    RateLimits,
     _ambient_cloud_credentials_allowed,
     embedding_client_key,
     is_local_cpu_embedding_provider,
@@ -1676,6 +1677,8 @@ def _membership_walk_wanted(app: dict | None) -> bool:
 class VectorStore(Transformer):
     # The embedding model's input window, once known; None until then and under policy A.
     model_window: _Window | None = None
+    # The configured limits of the active client (None: no limit). A class default: a store made without ``__init__`` reads it too.
+    embedding_rate_limit: RateLimits | None = None
 
     def __init__(
         self,
@@ -1714,7 +1717,6 @@ class VectorStore(Transformer):
         self._embedding_model_lock = asyncio.Lock()
         self.api_key = None
         self.embedding_endpoint = None
-        self.embedding_rate_limit: Any = None  # the configured limits of the active client, kept with it (None: no limit)
         self.model_name = None
         self.embedding_provider = None
         self.embedding_size: int | None = None
