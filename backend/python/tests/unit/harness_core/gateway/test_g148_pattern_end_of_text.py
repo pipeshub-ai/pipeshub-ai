@@ -418,18 +418,36 @@ _BROKEN = {
 }
 
 
-def test_a_schema_with_a_broken_ref_is_judged_once_for_every_call_not_per_call() -> (
-    None
-):
-    """A call must not be able to switch the check off by sending the key that reaches the broken ``$ref``."""
+def test_a_schema_with_a_broken_ref_refuses_every_call_whatever_it_sends() -> None:
+    """A call must not be able to skip the check by sending the key that reaches the broken ``$ref``."""
     check = ArgumentCheck()
     bad = {"cmd": "rm -rf /", "n": 999, "evil": 1}
-    first = check.check("tool", _BROKEN, bad)
-    with_debug = check.check("tool", _BROKEN, {**bad, "debug": 0})
-    only_debug = check.check("tool", _BROKEN, {"debug": 0})
-    # One verdict for the schema, whatever the call: it is unreadable, as an unreadable schema always was.
-    assert first == with_debug == only_debug
+    verdicts = [
+        check.check("tool", _BROKEN, call)
+        for call in (bad, {**bad, "debug": 0}, {"debug": 0}, {"cmd": "ls"}, {})
+    ]
+    assert all(v != () for v in verdicts)
+    assert len(set(verdicts)) == 1
+    (error,) = verdicts[0]
+    assert error.field == ""
+    assert "unresolvable reference #/$defs/missing" in error.problem
+    assert "cannot be checked" in error.problem
     assert check.readable("tool", _BROKEN) is False
+
+
+def test_the_refusal_reads_clearly_when_it_reaches_the_model() -> None:
+    from harness_core.gateway.arguments import invalid_arguments_text
+
+    errors = ArgumentCheck().check("tool", _BROKEN, {"cmd": "ls"})
+    text = invalid_arguments_text("tool", errors)
+    assert "unresolvable reference #/$defs/missing" in text
+    assert "not in the arguments" in text
+
+
+def test_a_very_long_reference_is_cut_in_the_refusal() -> None:
+    schema = {"type": "object", "properties": {"r": {"$ref": "#/$defs/" + "x" * 500}}}
+    (error,) = ArgumentCheck().check("tool", schema, {})
+    assert len(error.problem) < 300 and "..." in error.problem
 
 
 @pytest.mark.parametrize(
@@ -465,13 +483,18 @@ def test_a_schema_with_a_broken_ref_is_judged_once_for_every_call_not_per_call()
         },
     ],
 )
-def test_every_kind_of_broken_ref_makes_the_schema_unreadable_up_front(
+def test_every_kind_of_broken_ref_refuses_every_call_up_front(
     schema: dict[str, Any],
 ) -> None:
     check = ArgumentCheck()
     assert check.readable("tool", schema) is False
-    for call in ({}, {"x": 1}, {"a": 1, "b": 2}, {"y": 1}, {"r": 1}, {"zzz": 1}):
-        assert check.check("tool", schema, call) == ()
+    refusals = {
+        check.check("tool", schema, call)
+        for call in ({}, {"x": 1}, {"a": 1, "b": 2}, {"y": 1}, {"r": 1}, {"zzz": 1})
+    }
+    assert len(refusals) == 1
+    (only,) = refusals
+    assert len(only) == 1 and "unresolvable reference" in only[0].problem
 
 
 def test_a_ref_that_resolves_in_its_own_scope_keeps_the_schema_readable() -> None:
@@ -526,7 +549,8 @@ def test_a_remote_ref_is_never_fetched() -> None:
         url = f"http://127.0.0.1:{server.server_port}/secret"
         schema = {"type": "object", "properties": {"r": {"$ref": url}}}
         check = ArgumentCheck()
-        assert check.check("tool", schema, {"r": "x"}) == ()
+        (error,) = check.check("tool", schema, {"r": "x"})
+        assert url in error.problem
         assert check.readable("tool", schema) is False
     finally:
         server.shutdown()

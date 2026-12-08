@@ -250,15 +250,20 @@ def _lenient(schema: Mapping[str, object], value: object) -> object:
 
 
 _REFERENCES = ("$ref", "$dynamicRef")
+_SHOWN_REF: Final = 120
 
 
-def _refs_resolve(node: object, resolver: object) -> bool:
-    """Whether every ``$ref`` and ``$dynamicRef`` in the schema resolves, in its own scope (a ``$id`` rebases it)."""
+def _unresolved_ref(node: object, resolver: object) -> str | None:
+    """The first ``$ref`` or ``$dynamicRef`` in the schema that does not resolve, in its own scope (a ``$id`` rebases
+    it), or ``None``."""
     here = cast("Any", resolver)
     if isinstance(node, list):
-        return all(_refs_resolve(item, here) for item in cast("list[object]", node))
+        for item in cast("list[object]", node):
+            if (found := _unresolved_ref(item, here)) is not None:
+                return found
+        return None
     if not isinstance(node, dict):
-        return True
+        return None
     members = cast("dict[str, object]", node)
     if "$id" in members:
         here = here.in_subresource(Resource.from_contents(members, default_specification=DRAFT202012))
@@ -268,51 +273,68 @@ def _refs_resolve(node: object, resolver: object) -> bool:
             try:
                 here.lookup(target)
             except Unresolvable:
-                return False
-    return all(
-        _refs_resolve(value, here)
-        for key, value in members.items()
-        if key not in SCHEMA_DATA_KEYWORDS
+                return target
+    for key, value in members.items():
+        if key not in SCHEMA_DATA_KEYWORDS and (found := _unresolved_ref(value, here)) is not None:
+            return found
+    return None
+
+
+def _unreadable(reference: str) -> FieldError:
+    shown = reference if len(reference) <= _SHOWN_REF else reference[:_SHOWN_REF] + "..."
+    return FieldError(
+        "",
+        f"cannot be checked: the tool's argument schema cannot be read (unresolvable reference {shown})",
+        "this is a fault in the tool's definition, not in the arguments: use another tool or tell an administrator",
     )
 
 
 class ArgumentCheck:
-    """Validators compiled once per tool schema; ``check`` answers ``()`` for valid arguments."""
+    """Validators compiled once per tool schema; ``check`` answers ``()`` for valid arguments.
+
+    A schema the validator cannot read at all (``SchemaError``) is not a reason to refuse the call: the tool's own
+    checks still run behind the gateway. A schema with a ``$ref`` that does not resolve is different: it is decided
+    here, once, and every call to that tool is refused with the same error, so no call can choose to reach the broken
+    branch and skip the rest of the check.
+    """
 
     def __init__(self) -> None:
-        self._compiled: dict[str, tuple[Mapping[str, JsonValue], Validator | None, PatternTable | None]] = {}
+        self._compiled: dict[
+            str, tuple[Mapping[str, JsonValue], Validator | None, PatternTable | None, FieldError | None]
+        ] = {}
 
     def _validator(self, name: str, schema: Mapping[str, JsonValue]) -> Validator | None:
         return self._entry(name, schema)[0]
 
     def _entry(
         self, name: str, schema: Mapping[str, JsonValue]
-    ) -> tuple[Validator | None, PatternTable | None]:
+    ) -> tuple[Validator | None, PatternTable | None, FieldError | None]:
         cached = self._compiled.get(name)
         if cached is not None and cached[0] == schema:
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3]
         document = dict(schema)
         # `pattern` and `patternProperties` are matched with the engine pydantic uses (rust_patterns).
         cls = with_rust_patterns(validator_for(document, default=Draft202012Validator))
         validator: Validator | None = None
         table: PatternTable | None = None
+        refusal: FieldError | None = None
         try:
             # Not the `regex` format: a pattern Rust reads and Python's `re` does not (`^a$*`) is still a pattern.
             cls.check_schema(document, format_checker=_SCHEMA_FORMATS)
             # An empty registry: a remote `$ref` is never fetched (it would be an outbound request made on a
             # sender's say-so, on the event loop), it is just a `$ref` that does not resolve.
             candidate = cls(document, format_checker=FormatChecker(), registry=Registry())
-            # Readable is decided here, for the schema, never per call: a call that can reach a broken `$ref` must not
-            # be able to turn the tool's argument check off by choosing to.
-            if _refs_resolve(document, cast("Any", candidate)._resolver):
+            missing = _unresolved_ref(document, cast("Any", candidate)._resolver)
+            if missing is None:
                 validator = candidate
                 table = PatternTable(schema_patterns(document), name)
             else:
+                refusal = _unreadable(missing)
                 _log.warning("gateway.schema_unreadable", extra={"tool_name": name, "reason": "unresolvable_ref"})
         except SchemaError:
             pass
-        self._compiled[name] = (schema, validator, table)
-        return validator, table
+        self._compiled[name] = (schema, validator, table, refusal)
+        return validator, table, refusal
 
     def readable(self, name: str, schema: Mapping[str, JsonValue]) -> bool:
         return self._validator(name, schema) is not None
@@ -320,7 +342,9 @@ class ArgumentCheck:
     def check(
         self, name: str, schema: Mapping[str, JsonValue], arguments: Mapping[str, JsonValue]
     ) -> tuple[FieldError, ...]:
-        validator, table = self._entry(name, schema)
+        validator, table, refusal = self._entry(name, schema)
+        if refusal is not None:
+            return (refusal,)
         if validator is None or table is None:
             return ()
         found: list[FieldError] = []

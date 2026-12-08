@@ -15,6 +15,9 @@ What is not pydantic's reading, on purpose:
   as this gateway did before, and logged with the tool's name. Python's ``$`` then still matches before a final
   newline for that pattern, which zod refuses; no first-party schema uses such a pattern.
 * A pattern neither engine compiles is not enforced (logged); every other keyword still is.
+* A schema with a ``$ref`` that does not resolve (remote ones are never fetched) is refused for every call, decided once
+  when it is compiled (``arguments.ArgumentCheck``): validation a call could switch off by reaching the broken
+  branch would protect nothing.
 * Compiled Rust patterns can be large (``\\w{209}`` is about 11 MiB), so they are held with the tool's validator and
   freed with it, and a tool may hold only a bounded estimated weight of them (``_WEIGHT_BUDGET``): the rest use
   Python's ``re``, which stores a counted repeat compactly.
