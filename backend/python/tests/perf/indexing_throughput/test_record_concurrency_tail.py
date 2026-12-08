@@ -21,6 +21,11 @@ before any run, so a failure can be replayed. Locally::
 
     cd backend/python
     RECORD_CONCURRENCY_TAIL_SEEDS=200 python -m pytest tests/perf/indexing_throughput/test_record_concurrency_tail.py -p no:cacheprovider
+
+To replay a failed night, download its seeds file (``tail-<world index>.json``) and run that world on the saved seeds under the
+same assertions (the other worlds are skipped)::
+
+    RECORD_CONCURRENCY_TAIL_REPLAY=tail-0.json python -m pytest tests/perf/indexing_throughput/test_record_concurrency_tail.py -k world0 -p no:cacheprovider
 """
 
 from __future__ import annotations
@@ -82,8 +87,12 @@ def one_seed(
 def late_result(request, tmp_path_factory) -> tuple:
     """One run per world over fresh seeds: (world, adaptive OOM runs, base OOM runs, adaptive-only seeds, seeds file)."""
     world, count = request.param
-    rng = random.SystemRandom()
-    seeds = [rng.randrange(10**7, 10**9) for _ in range(count)]
+    from tests.unit.services.resource_governor.qa import record_concurrency_world as w
+
+    seeds = w.nightly_seeds(world, count, os.environ.get("RECORD_CONCURRENCY_TAIL_REPLAY"))
+    if seeds is None:
+        pytest.skip("RECORD_CONCURRENCY_TAIL_REPLAY holds the seeds of another world")
+    count = len(seeds)
     default = tmp_path_factory.mktemp("tail") / "tail.json"
     base_out = Path(os.environ.get("RECORD_CONCURRENCY_TAIL_OUT", str(default)))
     out = base_out.with_name(

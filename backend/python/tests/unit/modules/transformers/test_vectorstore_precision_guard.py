@@ -1,6 +1,7 @@
 """An index keeps one precision: what the vector store does when the server flips under it."""
 
 import ast
+import asyncio
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,52 @@ from tests.unit.services.vector_db.test_collection_pin import _FakeDb
 
 log = logging.getLogger("guard-test")
 
+# Work the guard detaches from the test that started it (the write of an unconfirmed batch's debt entry runs as a task
+# shielded from cancellation) and the watch thread of each ConfigurationService this file builds go on after the test
+# body ends. Left running, they write to the "guard-test" logger during whichever test comes next, and its log capture
+# counts the line as its own. Every test of this file waits for the detached writes and closes the services it built.
+_config_services: list[ConfigurationService] = []
+_DETACHED_WRITE = "unconfirmed-write-debt"
+
+
+async def settle_detached_writes() -> None:
+    """Wait for the guard's detached debt writes that the current loop still has running."""
+    pending = [t for t in asyncio.all_tasks() if t.get_name() == _DETACHED_WRITE and not t.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+@pytest.fixture(autouse=True)
+async def _leave_nothing_running_behind():  # noqa: ANN202
+    yield
+    await settle_detached_writes()
+    services, _config_services[:] = list(_config_services), []
+    for service in services:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_settling_waits_for_a_detached_write_so_its_log_line_is_not_left_for_the_next_test(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Kills: a test that ends with the guard's shielded debt write still running, which then logs during the next test.
+    caplog.set_level(logging.INFO, logger="guard-test")
+    release = asyncio.Event()
+
+    async def detached_write() -> None:
+        await release.wait()
+        log.info("a debt entry was written")
+
+    task = asyncio.ensure_future(detached_write())
+    task.set_name(_DETACHED_WRITE)
+    await asyncio.sleep(0)
+    settling = asyncio.ensure_future(settle_detached_writes())
+    await asyncio.sleep(0)
+    assert not settling.done() and not caplog.records  # waiting, nothing written yet
+    release.set()
+    await settling
+    assert [r.getMessage() for r in caplog.records] == ["a debt entry was written"]
+
 
 class _Bundled(EmbeddingServerEmbeddings):
     def __init__(self) -> None:
@@ -34,7 +81,9 @@ def _store(db: _FakeDb, sequence: list[tuple[str, bool]]):  # noqa: ANN202
     store = _make_vectorstore()
     store.dense_embeddings = _Bundled()
     store.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
-    store._guard = PrecisionGuard(CollectionPinStore(ConfigurationService(log, InMemoryKeyValueStore(log)), log), db, log)
+    config = ConfigurationService(log, InMemoryKeyValueStore(log))
+    _config_services.append(config)
+    store._guard = PrecisionGuard(CollectionPinStore(config, log), db, log)
     answers = iter(sequence)
 
     async def embed(texts, record_id, witness_out=None, **_kw):  # noqa: ANN202
