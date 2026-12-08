@@ -31,7 +31,7 @@ from app.agent_loop_lib.runtime.runtime import AgentRuntime
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
     PARENT_RESULTS_INPUT_PATH,
 )
-from app.agents.agent_loop.factory import PipesHubAgentFactory
+from app.agents.agent_loop.factory import PipesHubAgentFactory, _max_turns
 from app.agents.agent_loop.lazy_tools_wiring import LAZY_ONLY_TOOL_NAMES
 from app.agents.agent_loop.loops.plan_execute import (
     PLANNING_TOOL_NAMES,
@@ -71,6 +71,32 @@ def _no_dynamic_tools() -> None:
     this file's `TestCreate` tests keep the same "factory-wiring tests
     don't depend on dynamic tool wiring" invariant documented and pinned
     to one place if `_build_dynamic_tools()`'s defaults ever change."""
+
+
+@pytest.mark.parametrize(
+    ("deep_research", "env", "expected"),
+    [
+        (False, {}, 15),
+        (True, {}, 30),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "60"}, 60),
+        (True, {"PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH": "50", "PIPESHUB_AGENT_MAX_TURNS": "60"}, 50),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH": "50"}, 15),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "0"}, 15),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "-4"}, 15),
+        (True, {"PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH": "lots"}, 30),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": " "}, 15),
+        (False, {"PIPESHUB_AGENT_MAX_TURNS": "100000"}, 200),
+    ],
+)
+def test_max_turns_reads_its_env_var(
+    monkeypatch: pytest.MonkeyPatch, deep_research: bool, env: dict[str, str], expected: int,
+) -> None:
+    monkeypatch.delenv("PIPESHUB_AGENT_MAX_TURNS", raising=False)
+    monkeypatch.delenv("PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert _max_turns(deep_research) == expected
 
 
 def test_skill_manager_config_learning_disabled_by_default():
@@ -120,6 +146,14 @@ class TestCreate:
         agent, _runtime, _goal, _clarifying = await factory.create(context, context.llm, "react", query="hello")
 
         assert agent.spec.max_turns == 15
+
+    async def test_spec_max_turns_follows_the_operator_s_setting(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AGENT_MAX_TURNS", "40")
+        context = make_context(llm=FakeChatModel())
+
+        agent, _runtime, _goal, _clarifying = await PipesHubAgentFactory().create(context, context.llm, "react", query="hello")
+
+        assert agent.spec.max_turns == 40
 
     async def test_hooks_registered_on_all_expected_events(self) -> None:
         context = make_context(llm=FakeChatModel())
