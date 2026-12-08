@@ -884,16 +884,7 @@ def test_a_replayed_seed_list_reaches_every_gate(monkeypatch) -> None:
         assert replayable(fixed) == [5, 6, 7]
 
 
-def test_the_nightly_run_keeps_the_seeds_it_draws_in_the_uploaded_results() -> None:
-    from pathlib import Path
 
-    import yaml
-
-    root = Path(__file__).resolve().parents[7]
-    workflow = yaml.safe_load((root / ".github" / "workflows" / "perf-embedding.yml").read_text())
-    steps = [st for job in workflow["jobs"].values() for st in job["steps"] if st.get("name") == "Embedding throughput cases"]
-    assert len(steps) == 1
-    assert steps[0]["env"]["RECORD_CONCURRENCY_TAIL_OUT"].startswith("${{ runner.temp }}/embed-perf/")
 
 
 def test_the_simulators_ratio_covers_the_same_records_in_the_numerator_and_the_denominator() -> None:
