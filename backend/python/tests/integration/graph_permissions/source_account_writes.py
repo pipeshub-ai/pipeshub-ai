@@ -408,31 +408,45 @@ async def an_old_account_gone_with_two_live_accounts_listed(processor: Any, prov
 async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
                                                                    emails: dict[str, str], users: dict[str, str],
                                                                    allowed: Callable[[str, str], Awaitable[bool]]) -> None:
-    """A connector that lists its users a page per call, with dup's two live accounts (one in other case) on different pages, in
-    either order, run after run: nothing is removed and every grant stays where it was."""
+    """A connector that lists its users a page per call, judged over the whole listing:
+    - dup's two live accounts (one in other case) on different pages, in either order, run after run: nothing is removed and every
+      grant stays where it was;
+    - ana's account on a later page than a new account with ana's address: nothing is removed either;
+    - cal's account gone and two new accounts with cal's address on two pages: a change of hands, judged once the listing is whole
+      (before the run's next grant write), so cal's earlier grant reaches nobody."""
     from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 
     removed = _spy_removals(processor)
     first, second = account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})
 
-    async def run(pages: tuple) -> None:
+    async def run(*pages: list[AppUser]) -> None:
         token = set_run_sync_id(str(uuid.uuid4()))
         try:
             for page in pages:
-                await processor.on_new_app_users([page, account(connector_id, emails, "s-ana")])
+                await processor.on_new_app_users(page)
         finally:
             reset_run_sync_id(token)
 
-    await run((first, second))
-    records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id")}
+    await run([first, account(connector_id, emails, "s-ana")], [second, account(connector_id, emails, "s-cal")])
+    records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id", "ana", "cal")}
     await processor.on_new_records([(records["by-address"], [grant(emails["dup"], None)]),
-                                    (records["by-id"], [grant(emails["dup"].upper(), "s-d2")])])
-    people = {p: users[p] for p in ("dup", "dup-twin")}
+                                    (records["by-id"], [grant(emails["dup"].upper(), "s-d2")]),
+                                    (records["ana"], [grant(emails["ana"], None)]),
+                                    (records["cal"], [grant(emails["cal"], None)])])
+    people = {p: users[p] for p in ("dup", "dup-twin", "ana", "cal")}
     read, held = await readers(records, people, allowed), await _holders(provider, records)
-    assert read["by-address"], "the address's user reads its grant"
+    assert read["by-address"] and read["ana"] == {"ana"} and read["cal"] == {"cal"}, f"each address's user reads its grant: {read}"
     assert held["by-id"], "the grant naming a live account is written"
 
-    for pages in ((second, first), (first, second), (second, first)):
-        await run(pages)
+    for pages in (([second], [first]), ([first], [second]), ([second], [first])):
+        await run(*pages)
+    await run([account(connector_id, emails, "s-ana-new", "ana")], [account(connector_id, emails, "s-ana")])
+    await processor.on_new_records([(_record(connector_id, org_id, "after"), [grant(emails["ben"], None)])])   # the run's next grant write
     assert removed == [], "accounts of one address on different pages of one run are no change of hands"
     assert await _holders(provider, records) == held and await readers(records, people, allowed) == read
+
+    await run([account(connector_id, emails, "s-cal2", "cal")], [account(connector_id, emails, "s-cal3", "cal")])
+    assert removed == [], "nothing is removed while the listing may go on"
+    await processor.on_new_records([(_record(connector_id, org_id, "after2"), [grant(emails["ben"], None)])])
+    assert removed == [emails["cal"].lower()], "cal's account was on no page: a change of hands, once"
+    assert (await readers(records, people, allowed))["cal"] == set(), "cal's earlier grant reaches nobody"

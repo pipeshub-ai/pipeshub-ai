@@ -228,20 +228,60 @@ async def test_a_shared_address_split_over_the_pages_of_one_run_is_no_change_of_
     assert [c for c in directory.calls if c[0] == "remove"] == []
 
 
-@pytest.mark.asyncio
-async def test_an_old_account_gone_with_its_successors_on_two_pages_is_a_change_of_hands_once(world) -> None:
-    directory, accounts, config = world
-    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
-    directory.calls.clear()
-    token = set_run_sync_id("r1")
+async def _pages(directory: _Directory, accounts: SourceAccounts, run: str, *pages: list[AppUser]) -> None:
+    """One sync run whose user listing comes a page per call."""
+    token = set_run_sync_id(run)
     try:
-        await _admit(directory, accounts, [_user("dave@x.com", "acc-b")])
-        await _admit(directory, accounts, [_user("dave@x.com", "acc-c")])
+        for page in pages:
+            await _admit(directory, accounts, page)
     finally:
         reset_run_sync_id(token)
 
+
+@pytest.mark.asyncio
+async def test_an_old_account_gone_with_its_successors_on_two_pages_is_a_change_of_hands_once(world) -> None:
+    """Judged once the listing is whole: before the run's first grant write, not at the first page."""
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], [_user("dave@x.com", "acc-c")])
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "nothing is removed while the listing may go on"
+
+    async with grant_fence().shared():
+        pass
+
     assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
     assert _saved(config)["reused"] == {"dave@x.com": ["acc-b", "acc-c"]}
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-b") and not accounts.admits("dave@x.com", "acc-old")
+
+
+@pytest.mark.asyncio
+async def test_an_account_on_a_later_page_than_a_new_one_with_its_address_keeps_it(world) -> None:
+    """The account an address had is listed on a later page than a new account with that address: no change of hands."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-a")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")], [_user("dave@x.com", "acc-a")])
+    async with grant_fence().shared():
+        pass
+    await _pages(directory, accounts, "r2", [_user("dave@x.com", "acc-b")], [_user("dave@x.com", "acc-a")])
+    async with grant_fence().shared():
+        pass
+    assert [c for c in directory.calls if c[0] == "remove"] == []
+    await accounts.ensure_loaded()
+    assert accounts.admits("dave@x.com", "acc-a") and accounts.admits("dave@x.com", "acc-b")
+
+
+@pytest.mark.asyncio
+async def test_a_listing_left_open_is_judged_when_the_next_run_lists(world) -> None:
+    """No grant written after the listing: the next run's listing judges it first, with the earlier run's accounts."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    await _pages(directory, accounts, "r2", [_user("bo@x.com", "acc-bo")])
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
 
 
 @pytest.mark.asyncio
