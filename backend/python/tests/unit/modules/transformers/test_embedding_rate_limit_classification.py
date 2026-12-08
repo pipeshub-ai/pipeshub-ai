@@ -78,7 +78,7 @@ async def test_the_retrieval_service_builds_its_client_again_when_a_limit_is_fir
     service.config_service.get_config = AsyncMock(side_effect=lambda *_a, **_k: ai_models)
     built: list[object] = []
 
-    async def build(_cs: object, config: dict[str, Any] | None) -> object:
+    async def build(_cs: object, config: dict[str, Any] | None, sdk_retries: int | None = None) -> object:
         built.append(object())
         return built[-1]
 

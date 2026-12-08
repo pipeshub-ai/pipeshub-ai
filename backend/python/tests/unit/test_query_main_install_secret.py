@@ -16,10 +16,9 @@ from app.services.llm_gateway import rate_bucket as rb
 from tests.support.embed_rate_state import (
     isolated_embed_rate_state,  # noqa: F401 - fixture
 )
-from tests.support.eventually import until
+from tests.support.eventually import done_without_waiting, until
 from tests.support.log_capture import failure_line
 from tests.support.rate_bucket_fakes import FakeStore, make_bucket
-from tests.support.settle import settle
 
 SECRET = "s" * 64
 SKIPPED = "embed_rate_debit_skipped_total{reason=no_secret}"
@@ -80,7 +79,7 @@ async def _until(predicate: Any) -> None:  # noqa: ANN401
 async def test_start_up_completes_with_the_store_down_and_binds_later() -> None:
     cfg, store = _Config(), FakeStore()
     binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.02)
-    await settle(binding.start())  # returns although the first read has not come back: it happens in the background
+    done_without_waiting(binding.start())  # returns at once, though the first read has not come back: it happens in the background
     await _until(lambda: len(cfg.reads) >= 2)  # and is retried
     assert not binding.bound and not fleet_breaker.install_secret_bound()
     assert await _debit(store) == 0
@@ -109,7 +108,7 @@ async def test_start_up_does_not_wait_for_a_store_that_never_answers() -> None:
 
     cfg = Hanging()
     binding = query_rate.QueryRateBinding(cfg, logging.getLogger("t"), retry_s=0.02)
-    await settle(binding.start())
+    done_without_waiting(binding.start())  # start-up that awaited the read would suspend here and fail
     assert not binding.bound
     cfg.release.set()
     await binding.close()
