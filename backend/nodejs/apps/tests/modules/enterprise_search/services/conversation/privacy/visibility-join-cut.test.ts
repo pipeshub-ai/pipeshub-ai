@@ -74,7 +74,7 @@ const answer = (q: Row, content: string, at: Date, parents: Row[] = [], over: Re
       ver: labelVer,
       contentHash: labelContentHash(content, parts),
       direct: { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
-      parents: parents.map((p) => ({ id: String(p._id), ver: String(p.labelVer ?? ''), mode: 'text' })),
+      parents: parents.map((p) => ({ id: String(p._id), ver: (p.labelVer as string | undefined) ?? '', mode: 'text' })),
       complete: true,
       tagset: 1,
       pub: true,

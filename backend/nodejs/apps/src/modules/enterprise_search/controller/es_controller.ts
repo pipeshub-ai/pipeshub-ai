@@ -4726,7 +4726,7 @@ export const listAllArchivesConversation =
       // Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut).
       const sharedWithBySession = new Map(
         conversations.map((c) => [
-          String(c._id),
+          c._id,
           (c as { sharedWith?: unknown }).sharedWith,
         ]),
       );
