@@ -1,13 +1,16 @@
 """``Tx._run`` judges a statement's text once per text: the kept answer is the one judging it again gives, and a refused text stays refused."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.core.db import UowUsageError, uow
 from app.core.db.uow import Tx
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 REBIND = "a statement may not change the unit's org, role or settings"
 TXN = "transaction control statements are not allowed inside a unit; use tx.savepoint()"
