@@ -525,6 +525,8 @@ class BaseServiceClient:
         last_exc: Exception | None = None
         last_status: int | None = None
         transient_attempts = 0
+        # Every failed attempt so far was a 429: a busy service, not a failing one (see the exhaustion below).
+        only_429 = True
         # Whether any attempt may have reached the service (see ``ServiceUnavailableError.delivered``).
         delivered = False
         backpressure_attempts = 0
@@ -644,6 +646,7 @@ class BaseServiceClient:
                         return response
                     # Transient 5xx / bare 429 (no Retry-After) — retryable.
                     transient_attempts += 1
+                    only_429 = only_429 and response.status_code == HTTP_TOO_MANY_REQUESTS
                     # Transient 5xx / 429 — retryable. Keep body message for final raise.
                     last_error_message = _extract_service_error_message(response)
                     self.logger.debug(
@@ -657,6 +660,7 @@ class BaseServiceClient:
                     httpx.WriteError,
                 ) as exc:
                     transient_attempts += 1
+                    only_429 = False
                     # A connection that was never made carried no request; any later failure may have.
                     delivered = delivered or not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
                     self.logger.debug(
@@ -715,8 +719,11 @@ class BaseServiceClient:
             "[%s] %s failed after %d attempt(s): %s",
             self.service_name, operation, attempted, summary,
         )
-        self.circuit_breaker.record_failure()
-        get_default_downstream_feedback().report_unavailable(self.service_name)
+        if not only_429:
+            # A service that answered 429 on every attempt is saturated, not failing: counting it would open the circuit
+            # after a few exhausted calls and reject the very callers that are waiting their turn.
+            self.circuit_breaker.record_failure()
+            get_default_downstream_feedback().report_unavailable(self.service_name)
 
         if last_exc is not None:
             raise ServiceUnavailableError(
