@@ -98,7 +98,7 @@ async def the_release_of_an_abandoned_copy_leaves_nothing(provider: Any, bind: B
         assert world.vectors.deletes == 1 and world.blobs.purges == [(ORG, vrid)]
         assert await _row(world, bind, vrid) is None
     timings.sort()
-    print(f"release_abandoned_virtual_record p50={statistics.median(timings) * 1000:.1f}ms p95={timings[int(len(timings) * 0.95) - 1] * 1000:.1f}ms n={len(timings)}")  # noqa: T201
+    print(f"release_abandoned_virtual_record p50={statistics.median(timings) * 1000:.1f}ms p95={timings[int(len(timings) * 0.95) - 1] * 1000:.1f}ms n={len(timings)}")
 
 
 async def a_failed_purge_leaves_a_tombstone(provider: Any, bind: Bind) -> None:  # noqa: ANN401

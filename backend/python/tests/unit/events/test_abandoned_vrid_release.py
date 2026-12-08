@@ -19,7 +19,7 @@ from app.events.processor import Processor
 from app.modules.indexing import run as run_module
 from app.modules.indexing import vrid_guard
 from app.modules.indexing.vrid_guard import guard_virtual_record
-from app.modules.transformers.vectorstore import VectorStore, VirtualRecordBusy
+from app.modules.transformers.vectorstore import VirtualRecordBusy
 from app.services.vector_db import membership
 from tests.support.vrid_release_world import MAPPING, World
 
@@ -285,7 +285,7 @@ def _sources() -> list[tuple[str, str, ast.Module]]:
     out = []
     for path in sorted(APP.rglob("*.py")):
         rel = path.relative_to(APP).as_posix()
-        if rel.startswith("services/graph_db/") or rel.startswith("scripts/"):
+        if rel.startswith("services/graph_db/") or rel.startswith("scripts/"):  # noqa: PIE810
             continue
         text = path.read_text(encoding="utf-8-sig")
         interesting = "rewrite_or_delete_virtual_record" in text or "VIRTUAL_RECORD_TO_DOC_ID_MAPPING" in text
@@ -304,10 +304,10 @@ def test_one_owner_releases_an_abandoned_copy() -> None:
             if not isinstance(node, ast.Call):
                 continue
             name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            if name.endswith("rewrite_or_delete_virtual_record") and not rel.endswith("services/vector_db/membership.py"):
+            if name.endswith("rewrite_or_delete_virtual_record") and not rel.endswith("services/vector_db/membership.py"):  # noqa: SIM102
                 if len(node.args) + len([k for k in node.keywords if k.arg == "release_mapping"]) < 6:
                     bare.append(f"{rel}:{node.lineno}")
-            if name in _DELETERS and any(
+            if name in _DELETERS and any(  # noqa: SIM102
                 isinstance(n, ast.Attribute) and n.attr == "VIRTUAL_RECORD_TO_DOC_ID_MAPPING"
                 for arg in [*node.args, *[k.value for k in node.keywords]] for n in ast.walk(arg)
             ):

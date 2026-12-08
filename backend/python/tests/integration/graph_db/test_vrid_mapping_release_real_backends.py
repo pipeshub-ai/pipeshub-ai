@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator  # noqa: TC003
 from unittest.mock import AsyncMock
 
 import pytest
@@ -69,17 +69,17 @@ def provider(request: pytest.FixtureRequest):  # noqa: ANN201
     return request.getfixturevalue(request.param)
 
 
-async def test_an_abandoned_mapping_row_is_removed(provider) -> None:  # noqa: ANN001
+async def test_an_abandoned_mapping_row_is_removed(provider) -> None:
     await cases.an_abandoned_mapping_row_is_removed(provider, cases.unscoped)
 
 
-async def test_removing_by_a_key_field_is_refused(provider) -> None:  # noqa: ANN001
+async def test_removing_by_a_key_field_is_refused(provider) -> None:
     await cases.removing_by_a_key_field_is_refused(provider, cases.unscoped)
 
 
-async def test_release_of_an_abandoned_copy_leaves_nothing(provider, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+async def test_release_of_an_abandoned_copy_leaves_nothing(provider, monkeypatch: pytest.MonkeyPatch) -> None:
     await cases.the_release_of_an_abandoned_copy_leaves_nothing(provider, cases.unscoped, monkeypatch)
 
 
-async def test_a_failed_purge_leaves_a_tombstone(provider) -> None:  # noqa: ANN001
+async def test_a_failed_purge_leaves_a_tombstone(provider) -> None:
     await cases.a_failed_purge_leaves_a_tombstone(provider, cases.unscoped)

@@ -36,12 +36,12 @@ class FakeGraph:
         row = self.rows.get(key)
         return dict(row) if row else None
 
-    async def update_node(self, key: str, collection: str, fields: dict, transaction: Any = None) -> bool:
+    async def update_node(self, key: str, collection: str, fields: dict, transaction: Any = None) -> bool:  # noqa: ANN401
         self.records.setdefault(key, {}).update(fields)
         return True
 
     async def get_records_by_virtual_record_id(
-        self, virtual_record_id: str, accessible_record_ids: Any = None, transaction: Any = None, *,
+        self, virtual_record_id: str, accessible_record_ids: Any = None, transaction: Any = None, *,  # noqa: ANN401
         raise_on_error: bool = False, visibility: RecordVisibility = RecordVisibility.LIVE,
     ) -> list[str]:
         out = []
@@ -53,10 +53,10 @@ class FakeGraph:
             out.append(key)
         return out
 
-    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], return_fields: Any = None, transaction: Any = None, *, raise_on_error: bool = False) -> list[dict]:
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], return_fields: Any = None, transaction: Any = None, *, raise_on_error: bool = False) -> list[dict]:  # noqa: ANN401
         return [{"id": k, "orgId": self.records[k].get("orgId")} for k in values if k in self.records]
 
-    async def create_node_if_absent(self, key: str, collection: str, node: dict, transaction: Any = None) -> bool:
+    async def create_node_if_absent(self, key: str, collection: str, node: dict, transaction: Any = None) -> bool:  # noqa: ANN401
         assert collection == MAPPING
         self.events.append("tombstone")
         if key in self.rows:
@@ -67,13 +67,13 @@ class FakeGraph:
             await self.after_tombstone()
         return True
 
-    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: Any = None) -> bool:
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: Any = None) -> bool:  # noqa: ANN401
         table = self.records if collection == RECORDS else self.rows
         for node in nodes:
             table[node["id"]] = {k: v for k, v in node.items() if k != "id"} if collection == RECORDS else dict(node)
         return True
 
-    async def remove_nodes_by_field(self, collection: str, field_name: str, *, field_value: Any, transaction: Any = None) -> int:
+    async def remove_nodes_by_field(self, collection: str, field_name: str, *, field_value: Any, transaction: Any = None) -> int:  # noqa: ANN401
         from app.services.graph_db.interface.graph_db_provider import refuse_key_field
 
         refuse_key_field(field_name)
@@ -82,7 +82,7 @@ class FakeGraph:
             del self.rows[key]
         return len(gone)
 
-    async def delete_nodes(self, keys: list[str], collection: str, transaction: Any = None) -> bool:
+    async def delete_nodes(self, keys: list[str], collection: str, transaction: Any = None) -> bool:  # noqa: ANN401
         if collection == RECORDS:
             for key in keys:
                 self.records.pop(key, None)
