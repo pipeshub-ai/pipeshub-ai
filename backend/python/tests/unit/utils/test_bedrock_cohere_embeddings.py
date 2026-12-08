@@ -303,3 +303,21 @@ async def test_the_throttle_is_the_cause_even_when_another_failure_comes_first()
         finally:
             release.set()
     assert isinstance(raised.value.__cause__, _Throttled)
+
+
+async def test_a_batch_that_finishes_raises_the_throttle_even_when_a_server_error_comes_first() -> None:
+    """A 500 sits before a 429 in the batch and every send finishes: the error raised is the 429, so the consumer's
+    pause is signalled for it."""
+
+    class ServerErrorThenThrottle(FakeBedrockRuntime):
+        def invoke_model(self, body, modelId, accept, contentType) -> dict:
+            text = json.loads(body)["texts"][0]
+            if text.startswith("doc-0 "):
+                raise RuntimeError("500")
+            if text.startswith("doc-1 "):
+                raise _Throttled("429")
+            return super().invoke_model(body, modelId, accept, contentType)
+
+    model = _model("cohere.embed-english-v3", ServerErrorThenThrottle())
+    with pytest.raises(_Throttled):
+        await model.aembed_documents(_documents(3))

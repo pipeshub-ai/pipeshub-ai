@@ -601,9 +601,11 @@ def _bedrock_embeddings_class() -> type:
                 if failures and cancelled.__cause__ is None:
                     cancelled.__cause__ = next((f for f in failures if _is_throttle(f)), failures[0])
                 raise
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
+            failures = [r for r in results if isinstance(r, BaseException)]
+            if failures:
+                # A throttle is the failure the caller sees when any send was throttled: the consumer's pause reads only
+                # the error it is handed, and a 500 listed before the 429 would otherwise hide it.
+                raise next((f for f in failures if _is_throttle(f)), failures[0])
             return list(results)
 
     # Keeps the library's class name, which tools that inspect a model's SDK settings key on.
