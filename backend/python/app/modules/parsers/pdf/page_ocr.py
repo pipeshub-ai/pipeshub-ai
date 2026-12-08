@@ -8,6 +8,7 @@ each page's text regions with the OCR text (pictures stay), so page order, page 
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -32,14 +33,14 @@ from app.modules.parsers.pdf.pdf_inspection import (
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
 from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
+from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
 from app.utils.llm import LLMUnavailableError
+from app.utils.logging_fields import log_event
 from app.utils.spool import SpoolHandle
 
 if TYPE_CHECKING:
-    import logging
-
     from app.config.configuration_service import ConfigurationService
     from app.modules.parsers.pdf.layout_pages import ParsedPageData
 
@@ -249,7 +250,7 @@ class PageOcrPlan:
             if isinstance(raised, MultimodalModelNotConfiguredError):
                 unread(extracted, "no_model")
             else:
-                logger.warning("Page OCR failed, the pages stay as parsed: %s", type(raised).__name__)
+                # Logged once, below, as the failure of every selected page.
                 unread(extracted, "error")
         for number in causes:
             PAGES_UNREAD.inc(causes[number])
@@ -258,12 +259,20 @@ class PageOcrPlan:
         if asked and not (set(replaced) - set(causes)):
             record_id = _record_id()
             if set(extracted) <= set(causes):
-                # Every selected page failed: an alert, with the class that failed.
-                classes = [type(raised).__name__] if raised is not None else sorted(set(failure_classes))
-                extra: dict[str, Any] = {"pages": len(extracted), "error_classes": classes}
-                if record_id:
-                    extra["record_id"] = record_id
-                logger.error("page_ocr.all_pages_failed", extra=extra)
+                # Every selected page failed: one ERROR line (an alert), here, where the failure is handled (the pages
+                # stay as parsed). Never the error's text: a model's answer can quote the page.
+                if raised is not None:
+                    error_class.log_failure(
+                        logger, "page_ocr.all_pages_failed", raised, level=logging.ERROR, include_error_text=False,
+                        pages=len(extracted), error_classes=type(raised).__name__, record_id=record_id,
+                    )
+                else:
+                    # Each page failed on its own and the strategy contained it: no one exception, so the line names
+                    # the classes that failed (comma-separated: a log field is a scalar).
+                    log_event(
+                        logger, "page_ocr.all_pages_failed", level=logging.ERROR, outcome="failure",
+                        error_classes=",".join(sorted(set(failure_classes))), pages=len(extracted), record_id=record_id,
+                    )
             else:
                 # The model answered, but found no text on these pages (a drawing with no words): nothing failed.
                 note: dict[str, Any] = {"pages": len(extracted), "reason": "model_returned_no_text"}

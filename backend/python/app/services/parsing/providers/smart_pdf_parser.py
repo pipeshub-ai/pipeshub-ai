@@ -21,7 +21,6 @@ from app.modules.parsers.pdf.ocr_handler import OCRStrategy
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.services.docling.client import (
     MAX_PAGES_ENV,
-    DoclingNotServing,
     DoclingUnavailableError,
     docling_max_pages,
     docling_takes,
@@ -264,11 +263,11 @@ class SmartPDFParser:
                 # Docling may read what PdfPlumber could not: retry once it serves again, not a verdict on the file.
                 raise exc  # noqa: B904 - keeps its ServiceCallError cause
             except (ParseAdmissionTimeout, ParseAbandonedError):
-                # The local parser had no pool slot, so nothing here is a verdict on the file: the record waits for
-                # Docling, uncounted, whichever way Docling was unavailable.
-                if isinstance(exc, DoclingNotServing):
-                    raise exc  # noqa: B904 - keeps its ServiceCallError cause
-                raise DoclingNotServing(str(exc), status_code=exc.status_code) from exc
+                # The local parser had no pool slot, which says nothing about the file: Docling's own error decides how
+                # the record is counted, as when the local parser fails. One that never reached Docling waits for it,
+                # uncounted (DoclingNotServing); one after Docling took the file stays counted, since the file may have
+                # caused it.
+                raise exc  # noqa: B904 - keeps its ServiceCallError cause
         except ParseError as exc:
             if self._large is None or primary is self._large or exc.code in _NOT_RETRIED:
                 return await self._ocr_after(exc, content, record_name, config, ocr_fallback=ocr_fallback)

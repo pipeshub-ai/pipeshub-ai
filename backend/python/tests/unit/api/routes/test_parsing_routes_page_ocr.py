@@ -22,13 +22,9 @@ from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
 from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
 from app.services.parsing.registry import ParserRegistry
 from app.utils.llm import LLMUnavailableError
+from tests.support import page_ocr_fixtures as fx
+from tests.support.page_ocr_model import PHRASE, ai_config, fake_vlm
 from tests.unit.api.routes.test_parsing_routes import _build_app
-from tests.unit.modules.parsers import page_ocr_fixtures as fx
-from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import (
-    PHRASE,
-    _config,
-    _model,
-)
 
 FORM = {"mime_type": "application/pdf", "extension": "pdf", "provider": "default"}
 
@@ -49,9 +45,9 @@ def _raising(error: Exception) -> MagicMock:
 def test_the_parse_route_reads_outlined_pages() -> None:
     ocr = MagicMock()
     ocr.parse = AsyncMock()
-    plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=_config()))
+    plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config()))
     smart = SmartPDFParser(MagicMock(), ocr, large_pdf_parser=plumber)
-    with _model(), patch("app.services.parsing.providers.smart_pdf_parser._detect_needs_ocr", return_value=(False, 40)), \
+    with fake_vlm(), patch("app.services.parsing.providers.smart_pdf_parser._detect_needs_ocr", return_value=(False, 40)), \
          patch("app.services.parsing.providers.smart_pdf_parser.docling_takes", return_value=False):
         response = _post(smart, fx.outlined_40())
     assert response.status_code == 200, response.text
@@ -63,7 +59,7 @@ def test_the_parse_route_reads_outlined_pages() -> None:
 
 
 def test_unreadable_ai_settings_answer_424_before_any_parse() -> None:
-    processor = PDFPlumberOpenCVProcessor(logger=MagicMock(), config=_config(error=ConnectionError("down")))
+    processor = PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config(error=ConnectionError("down")))
     with patch.object(PDFPlumberOpenCVProcessor, "parse_document", AsyncMock()) as layout:
         response = _post(PdfPlumberParser(processor), fx.outlined_40())
     assert response.status_code == 424
@@ -74,8 +70,8 @@ def test_a_provider_outage_during_page_ocr_answers_424() -> None:
     from app.services.llm_gateway.gateway import ProviderUnavailableError
 
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=True)
-    plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=_config()))
-    with _model(dict.fromkeys(range(1, 9), outage)):
+    plumber = PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config()))
+    with fake_vlm(dict.fromkeys(range(1, 9), outage)):
         response = _post(plumber, fx.outlined_40())
     assert response.status_code == 424
 
@@ -100,7 +96,7 @@ def _post_smart(parser: SmartPDFParser, *, docling_takes: bool = False) -> objec
     ids=["not-serving", "plain-unavailable"],
 )
 @pytest.mark.parametrize("wait", [lambda: ParseAdmissionTimeout("parsing", 30.0), lambda: ParseAbandonedError("gone")], ids=["admission", "abandoned"])
-def test_pool_waits_answer_backpressure_and_docling_waits_keep_424(wait, docling_down) -> None:
+def test_pool_waits_answer_backpressure_and_keep_doclings_verdict_when_it_is_down(wait, docling_down) -> None:
     # Primary route (the layout parser is primary): 429 with the reason, counted, and OCR never starts.
     smart, ocr = _smart(wait(), None)
     before = parsing.parse_admission_stats()
@@ -112,12 +108,16 @@ def test_pool_waits_answer_backpressure_and_docling_waits_keep_424(wait, docling
     ocr.parse.assert_not_awaited()
     assert parsing.parse_admission_stats() != before, "the rejection is counted"
 
-    # Docling is primary and down: the pool wait keeps the 424 that waits for Docling.
-    smart, ocr = _smart(wait(), docling_down())
+    # Docling is primary and down: the pool wait answers what Docling's error answers when the local parser fails, so
+    # the record is counted as Docling's error says (a wait when Docling never took the file, an attempt when it did).
+    error = docling_down()
+    smart, ocr = _smart(wait(), error)
     response = _post_smart(smart, docling_takes=True)
-    assert response.status_code == 424
-    assert response.json()["error"]["details"]["reason"] == "docling_unavailable"
-    # Not the 429 of the primary route: the record waits for Docling, as when the local parser fails.
+    failed, _ = _smart(ParseError(ParseErrorCode.PARSE_FAILED, "layout parse failed"), docling_down())
+    expected = _post_smart(failed, docling_takes=True)
+    assert response.status_code == expected.status_code
+    assert response.status_code == (424 if isinstance(error, DoclingNotServing) else 500)
+    # Not the 429 of the primary route.
     ocr.parse.assert_not_awaited()
 
 

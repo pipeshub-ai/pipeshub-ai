@@ -4,7 +4,7 @@ Every document is built with reportlab's ``invariant=1`` (no timestamps, no rand
 same structure everywhere. The two files the integration journeys upload are committed under
 ``integration-tests/parsers/fixtures/`` (that suite has no reportlab); run this module to rebuild them:
 
-    python -m tests.unit.modules.parsers.page_ocr_fixtures <directory>
+    python -m tests.support.page_ocr_fixtures <directory>
 
 ``test_page_ocr_fixtures.py`` keeps them equal to what this module builds.
 """

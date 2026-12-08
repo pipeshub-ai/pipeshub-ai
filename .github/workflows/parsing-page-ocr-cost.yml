@@ -12,7 +12,7 @@ on:
       - 'backend/python/app/services/parsing/**'
       - 'backend/python/tests/perf/test_parsing_page_ocr_cost.py'
       - 'backend/python/tests/perf/parsing_page_ocr_cost_driver.py'
-      - 'backend/python/tests/unit/modules/parsers/page_ocr_fixtures.py'
+      - 'backend/python/tests/support/page_ocr_fixtures.py'
       - 'integration-tests/perf/fake_ai/**'
       - 'deployment/docker-compose/integration/docker-compose.integration.parsing.yml'
       - 'deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml'
@@ -71,7 +71,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/page-ocr-pdfs"
           python - <<'PY'
           import os, pathlib
-          from tests.unit.modules.parsers import page_ocr_fixtures as fx
+          from tests.support import page_ocr_fixtures as fx
           out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "page-ocr-pdfs"
           for name in ("image_100", "long_3000", "many_candidates_400"):
               (out / f"{name}.pdf").write_bytes(fx.build_big(name))

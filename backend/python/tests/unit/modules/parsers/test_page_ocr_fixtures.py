@@ -10,7 +10,7 @@ import pytest
 from app.modules.parsers.pdf import pdf_inspection as pi
 from app.modules.parsers.pdf.untrusted_pdf import ocr_sample_pages
 from app.services.parsing.providers.smart_pdf_parser import _detect_needs_ocr
-from tests.unit.modules.parsers import page_ocr_fixtures as fx
+from tests.support import page_ocr_fixtures as fx
 
 COMMITTED = Path(__file__).resolve().parents[6] / "integration-tests" / "parsers" / "fixtures"
 
@@ -87,5 +87,5 @@ def test_committed_journey_fixtures_match_the_generator(name: str, make) -> None
     committed = (COMMITTED / f"{name}.pdf").read_bytes()
     assert _structure(committed) == _structure(make()), (
         f"{name}.pdf differs from the generator; rebuild with: "
-        f"python -m tests.unit.modules.parsers.page_ocr_fixtures {COMMITTED}"
+        f"python -m tests.support.page_ocr_fixtures {COMMITTED}"
     )

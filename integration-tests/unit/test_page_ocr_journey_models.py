@@ -28,3 +28,23 @@ def test_the_multimodal_variant_seeds_an_llm_that_reads_images() -> None:
         assert llm.call_args.kwargs.get("is_multimodal") is True
         setup.setup_test_indexing_models(client)
         assert llm.call_args.kwargs.get("is_multimodal") is False
+
+
+def test_a_kb_whose_indexing_fails_is_deleted_by_the_setup_that_made_it() -> None:
+    import asyncio
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("page_ocr_journeys", JOURNEYS)
+    journeys = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(journeys)
+    kb_client = MagicMock()
+    kb_client.create_kb.return_value = {"id": "kb-1"}
+    kb_client.upload_file.return_value = {"summary": {"failed": 0}, "records": [{"recordId": "r-1"}]}
+    with patch.object(journeys, "wait_for_virtual_id", side_effect=TimeoutError("not indexed")):
+        try:
+            asyncio.run(journeys._index(kb_client, MagicMock(), MagicMock(), "org-1", "x.pdf", b"%PDF"))
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("the failure was swallowed")
+    kb_client.delete_kb.assert_called_once_with("kb-1")

@@ -267,6 +267,20 @@ def _parsed_like(twin: dict[str, Any]) -> dict[str, str]:
     return {"parsingStatus": status} if status in _PARSE_DONE else {}
 
 
+def _parse_note_like(twin: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, str | None]:
+    """A copy of a finished twin says what its twin's parse says about how the file was read (pages not read, read as text).
+
+    The twin's parse note is copied; with none on the twin, a parse note the copy kept from an earlier parse of its own is
+    cleared. Any other note on the copy stays.
+    """
+    note = twin.get(INDEXING_NOTE_FIELD)
+    if is_clearable_parse_note(note):
+        return {INDEXING_NOTE_FIELD: note}
+    if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
+        return {INDEXING_NOTE_FIELD: None}
+    return {}
+
+
 def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's data is any JSON value
     """Whether a block's ``data`` holds something to compare: a blank Notion line has ``""``."""
     if isinstance(data, str):
@@ -2684,6 +2698,7 @@ class EventProcessor:
                         "lastIndexTimestamp": indexed_at,
                         # The copy was read the way its twin was.
                         "isVLMOcrProcessed": twin.get("isVLMOcrProcessed") is True,
+                        **_parse_note_like(twin, doc),
                         # EMPTY duplicates never ran extraction, so this can be
                         # missing/None on the source record — don't propagate None.
                         "extractionStatus": (

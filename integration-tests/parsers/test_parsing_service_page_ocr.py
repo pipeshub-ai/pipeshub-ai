@@ -72,13 +72,18 @@ def _stored_blocks_text(blob_store: Any, files: list[str]) -> str:
 async def _index(kb_client: Any, vector_store: Any, mongo_store: Any, org_id: str, name: str, content: bytes) -> dict[str, Any]:
     kb = kb_client.create_kb(f"page-ocr-{uuid.uuid4().hex[:8]}")
     kb_id = kb["id"]
-    upload = kb_client.upload_file(kb_id, name, content, mimetype="application/pdf")
-    assert upload["summary"]["failed"] == 0, f"Upload failed: {upload}"
-    record_id = upload["records"][0]["recordId"]
-    virtual_record_id = await wait_for_virtual_id(kb_client, record_id)
-    await wait_until_enriched(kb_client, record_id, timeout=INDEXING_TIMEOUT)
-    prefix = await mongo_store.envelope_path(org_id, virtual_record_id, within=records_folder(org_id, kb_id))
-    vendor = await mongo_store.storage_vendor_under_path(prefix) or "local"
+    try:
+        upload = kb_client.upload_file(kb_id, name, content, mimetype="application/pdf")
+        assert upload["summary"]["failed"] == 0, f"Upload failed: {upload}"
+        record_id = upload["records"][0]["recordId"]
+        virtual_record_id = await wait_for_virtual_id(kb_client, record_id)
+        await wait_until_enriched(kb_client, record_id, timeout=INDEXING_TIMEOUT)
+        prefix = await mongo_store.envelope_path(org_id, virtual_record_id, within=records_folder(org_id, kb_id))
+        vendor = await mongo_store.storage_vendor_under_path(prefix) or "local"
+    except BaseException:
+        # The journeys clean up only what this returns: a KB it created and failed to index would be left behind.
+        kb_client.delete_kb(kb_id)
+        raise
     return {"kb_id": kb_id, "record_id": record_id, "prefix": prefix, "vendor": vendor}
 
 

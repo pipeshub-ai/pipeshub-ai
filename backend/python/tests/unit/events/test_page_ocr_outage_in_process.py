@@ -26,11 +26,8 @@ from app.utils.user_errors import (
     WAITING_FOR_PARSING_CAPACITY,
     retry_reason,
 )
-from tests.unit.modules.parsers import page_ocr_fixtures as fx
-from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import (
-    MODELS,
-    _model,
-)
+from tests.support import page_ocr_fixtures as fx
+from tests.support.page_ocr_model import MODELS, fake_vlm
 
 
 def _processor() -> Processor:
@@ -63,14 +60,14 @@ async def test_page_ocr_errors_wait_or_complete_never_fail_the_document(small_12
     classify = MessageErrorClassifier.classify_by_exception
     outage = ProviderUnavailableError("down", provider="p", retry_after=30.0, sent=True)
     for error, wait in ((outage, True), (AISettingsUnavailableError("store down"), True)):
-        with _model(dict.fromkeys(range(1, 5), error)), pytest.raises(Exception) as raised:
+        with fake_vlm(dict.fromkeys(range(1, 5), error)), pytest.raises(Exception) as raised:
             await _index(_processor(), small_12)
         # Unwrapped or wrapped with the outage as its cause: either way the consumer reads it as a wait.
         assert raised.value is error or raised.value.__cause__ is error
         assert wait and classify(raised.value) != MessageErrorType.TERMINAL
     # A page the model refuses completes the record; only that page is listed.
     proc = _processor()
-    with _model({2: NonRetryableError("refused")}):
+    with fake_vlm({2: NonRetryableError("refused")}):
         events = await _index(proc, small_12)
     assert "indexing_complete" in events
     note = [c.args[2]["indexingNote"] for c in proc.graph_provider.update_node.await_args_list if "indexingNote" in c.args[2]]
@@ -123,7 +120,7 @@ async def test_a_parse_slot_wait_in_page_ocr_reaches_the_consumer_as_the_hand_ba
             raise ParseAdmissionTimeout("parsing", 30.0)
         return await real_submit(*args, **kwargs)
 
-    with _model(), patch.object(page_ocr.parse_pool, "submit", side_effect=submit), pytest.raises(ParseAdmissionTimeout) as raised:
+    with fake_vlm(), patch.object(page_ocr.parse_pool, "submit", side_effect=submit), pytest.raises(ParseAdmissionTimeout) as raised:
         await _index(_processor(), small_12)
     assert type(raised.value) is ParseAdmissionTimeout
     assert retry_reason(raised.value) == WAITING_FOR_PARSING_CAPACITY

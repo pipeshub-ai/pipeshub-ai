@@ -165,14 +165,9 @@ async def test_the_note_is_written_before_apply_and_survives_resume() -> None:
         plumber.return_value.parse_document_with_page_ocr = AsyncMock(return_value=parsed)
         plumber.return_value.create_blocks = AsyncMock(return_value=MagicMock(blocks=[], block_groups=[]))
         pipeline.return_value.apply = apply
-        try:
-            async for _ in proc.process_pdf_with_pdf_plumber("x.pdf", "r1", b"%PDF-1.4", "vr1"):
-                pass
-        except Exception:
+        async for _ in proc.process_pdf_with_pdf_plumber("x.pdf", "r1", b"%PDF-1.4", "vr1"):
             pass
-    assert order and order[0] == "note"
-    if "apply" in order:
-        assert order.index("note") < order.index("apply")
+    assert order == ["note", "apply"]
     # A resume does not touch the note.
     resumer = _processor()
     resumer.graph_provider.get_document.return_value = {"_key": "rec-1", "recordType": "FILE"}

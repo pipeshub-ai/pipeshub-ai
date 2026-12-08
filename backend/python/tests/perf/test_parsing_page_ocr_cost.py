@@ -18,9 +18,6 @@ REQUIRED = os.environ.get("PIPESHUB_REQUIRE_PARSING_PAGE_OCR_COST") == "1"
 CAP = 25
 # The workflow measures each arm this many times; fewer means a run failed.
 EXPECTED_RUNS = 3
-OVER_CAP_PAGES = 175
-# The stage deadline the budgets are shares of: the record's PDF budget.
-DEFAULT_STAGE_DEADLINE_S = 3600.0
 
 pytestmark = pytest.mark.skipif(not REQUIRED, reason="runs in parsing-page-ocr-cost.yml (PIPESHUB_REQUIRE_PARSING_PAGE_OCR_COST=1)")
 
@@ -39,7 +36,19 @@ def _median(runs: list[dict], case: str, field: str) -> float:
 
 
 def _deadline() -> float:
-    return float(os.environ.get("PDF_RECORD_PROCESSING_TIMEOUT") or DEFAULT_STAGE_DEADLINE_S)
+    """The stage deadline the budgets are shares of: the record's PDF budget, as the indexing side reads it."""
+    from app.services.messaging.config import messaging_env
+
+    return messaging_env.pdf_record_processing_timeout
+
+
+def _expected_over_cap_note(ocr_pages: list[int]) -> str:
+    """The note on many_candidates_400: every page without a text layer that OCR did not read, named in full."""
+    from app.utils.user_errors import unreadable_pages_note
+    from tests.support.page_ocr_fixtures import planned_big
+
+    _, textless = planned_big("many_candidates_400")
+    return unreadable_pages_note(sorted(set(textless) - set(ocr_pages)))
 
 
 @pytest.fixture(scope="module")
@@ -60,12 +69,19 @@ def test_every_case_took_the_page_ocr_route(branch: list[dict], case: str) -> No
             assert len(parse["ocr_pages"]) == CAP, f"{case}: {len(parse['ocr_pages'])} pages read, cap {CAP}"
 
 
-def test_the_heavy_ceiling_stays_inside_the_container_memory(branch: list[dict], baseline: list[dict]) -> None:
+def test_the_baseline_reads_no_page_by_ocr(baseline: list[dict]) -> None:
+    """The arms are told apart by what they read: with the cap at 0 nothing is read and no page is named as left."""
+    for run in baseline:
+        for case in run["cases"].values():
+            for parse in case["runs"]:
+                assert parse["ocr_pages"] == [] and not parse["note"], "the baseline arm read pages: check the arms"
+
+
+def test_the_heavy_ceiling_stays_inside_the_container_memory(branch: list[dict]) -> None:
     limit = branch[0]["memory_max"]
     assert limit, "the container has no memory limit to measure against"
     peak = _median(branch, "image_100", "memory_peak")
     assert peak <= 0.9 * limit, f"peak {peak} is over 90% of the {limit} limit"
-    assert peak >= (_median(baseline, "image_100", "memory_peak") or 0), "the baseline peak is not above the branch's: check the arms"
 
 
 def test_a_long_document_adds_at_most_a_tenth_of_the_stage_deadline(branch: list[dict], baseline: list[dict]) -> None:
@@ -78,6 +94,4 @@ def test_many_candidates_cost_detection_time_within_five_percent_of_the_deadline
     assert added <= 0.05 * _deadline(), f"added {added:.1f}s"
     for run in branch:
         for parse in run["cases"]["many_candidates_400"]["runs"]:
-            note = parse["note"] or ""
-            assert note, "the pages over the cap are not named on the record"
-            assert OVER_CAP_PAGES >= 1
+            assert parse["note"] == _expected_over_cap_note(parse["ocr_pages"]), "the pages over the cap are not all named"

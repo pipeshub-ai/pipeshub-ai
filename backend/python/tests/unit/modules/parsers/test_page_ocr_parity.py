@@ -11,11 +11,8 @@ from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
 from app.services.parsing.providers.pdfplumber_parser import PdfPlumberParser
-from tests.unit.modules.parsers import page_ocr_fixtures as fx
-from tests.unit.services.parsing.providers.test_pdfplumber_page_ocr import (
-    _config,
-    _model,
-)
+from tests.support import page_ocr_fixtures as fx
+from tests.support.page_ocr_model import ai_config, fake_vlm
 
 APP = Path(__file__).resolve().parents[4] / "app"
 
@@ -31,7 +28,7 @@ async def _in_process(content: bytes) -> object:
     from tests.unit.events.test_processor_deep import _make_processor
 
     proc = _make_processor()
-    proc.config_service = _config()
+    proc.config_service = ai_config()
     proc.graph_provider.get_document = AsyncMock(return_value={"_key": "r1"})
     captured = MagicMock()
     proc._convert_record = lambda r: captured
@@ -49,9 +46,9 @@ async def _in_process(content: bytes) -> object:
 @pytest.mark.parametrize("make", [fx.small_12, lambda: fx.build([fx.TEXT] * 12)], ids=["small_12", "text_only_12"])
 async def test_both_paths_read_the_same_pages_with_the_pdfplumber_provider(make) -> None:
     content = make()
-    with _model():
+    with fake_vlm():
         in_process = await _in_process(content)
-        service = await PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=_config())).parse(
+        service = await PdfPlumberParser(PDFPlumberOpenCVProcessor(logger=MagicMock(), config=ai_config())).parse(
             content, "x.pdf", {"skip_table_enrichment": False},
         )
     assert _page_texts(in_process) == _page_texts(service.block_container)

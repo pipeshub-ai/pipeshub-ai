@@ -16,7 +16,10 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 PORT = 8092
 CGROUP_PEAK = Path("/sys/fs/cgroup/memory.peak")
@@ -31,9 +34,34 @@ def _read_int(path: Path) -> int | None:
         return None
 
 
-def _reset_peak() -> None:
-    with contextlib.suppress(OSError):
-        CGROUP_PEAK.write_text("0")
+@contextlib.contextmanager
+def _case_peak() -> Iterator[dict[str, Any]]:
+    """The container's memory peak over one case, filled in when the block ends: ``memory_peak`` and ``peak_scope``.
+
+    A reset of ``memory.peak`` holds only for reads through the descriptor that wrote it (cgroup v2, Linux 6.12+), so
+    one descriptor resets and reads. ``peak_scope`` says what the number covers: ``case`` after a reset, ``container``
+    (the peak since the container started, an upper bound) when the kernel refused the reset, None with no
+    ``memory.peak``.
+    """
+    out: dict[str, Any] = {"memory_peak": None, "peak_scope": None}
+    try:
+        fd = os.open(CGROUP_PEAK, os.O_RDWR)
+    except OSError:
+        yield out
+        return
+    try:
+        try:
+            os.write(fd, b"0")
+            scope = "case"
+        except OSError:
+            scope = "container"
+        yield out
+        os.lseek(fd, 0, os.SEEK_SET)
+        text = os.read(fd, 64).decode().strip()
+        out["memory_peak"] = None if text == "max" else int(text)
+        out["peak_scope"] = scope
+    finally:
+        os.close(fd)
 
 
 async def _client() -> Any:  # noqa: ANN401
@@ -70,16 +98,12 @@ async def main(directory: Path, concurrency: int) -> dict:
     out: dict = {"memory_max": _read_int(CGROUP_MAX), "cases": {}}
     for name in ("image_100", "long_3000", "many_candidates_400"):
         path = directory / f"{name}.pdf"
-        _reset_peak()
-        started = time.monotonic()
         n = concurrency if name == "image_100" else 1
-        runs = await asyncio.gather(*[_parse_once(client, path, org_id) for _ in range(n)])
-        out["cases"][name] = {
-            "parses": n,
-            "wall_seconds": time.monotonic() - started,
-            "memory_peak": _read_int(CGROUP_PEAK),
-            "runs": runs,
-        }
+        with _case_peak() as peak:
+            started = time.monotonic()
+            runs = await asyncio.gather(*[_parse_once(client, path, org_id) for _ in range(n)])
+            wall = time.monotonic() - started
+        out["cases"][name] = {"parses": n, "wall_seconds": wall, **peak, "runs": runs}
     return out
 
 
