@@ -700,6 +700,47 @@ env_unquoted() {
   printf '%s' "${val:-${2:-}}"
 }
 
+# A value the operator typed into .env, written so that this script can source it and Compose reads the same
+# value: as it is when it is plain, otherwise in single quotes, where neither expands anything. Fails, printing
+# nothing, for a value that cannot be written that way: one with a quote, a $ or a backtick inside, a
+# backslash between double quotes, a trailing comment, or an odd number of trailing backslashes (the last one
+# escapes Compose's closing quote: "unterminated quoted value").
+sourceable_env_value() {
+  local v="$1"
+  if [[ ${#v} -ge 2 && "$v" == \'*\' ]]; then
+    v="${v:1:${#v}-2}"
+  elif [[ ${#v} -ge 2 && "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"
+    [[ "$v" != *\\* ]] || return 1
+  else
+    [[ "$v" != *[[:space:]]#* ]] || return 1
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+  fi
+  [[ "$v" != *[\'\"\$\`]* ]] || return 1
+  local trailing="${v##*[!\\]}"
+  (( ${#trailing} % 2 == 0 )) || return 1
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
+}
+
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+env_assignments() {
+  awk '
+    q != "" { if (index($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
+# Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
+# the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
+# is the installer's too and needs no entry here.
+INSTALLER_OWNED_ENV_KEYS=(
+  PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_ENGINES HARNESS_ENGINE_RUNS
+  PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED ARANGO_MEMORY_LIMIT PROJECT_NAME
+)
+
 # Render an optional knob for .env: the operator's value when one is set,
 # otherwise a commented hint. .env is rewritten from scratch whenever the wizard
 # runs, so a knob documented only in env.template is invisible after a fresh
@@ -4001,6 +4042,32 @@ ENVFILE
     done < "$PIPESHUB_ENV_EXTRA"
     { printf '\n# From %s\n' "$PIPESHUB_ENV_EXTRA"; cat "$PIPESHUB_ENV_EXTRA"; } >> "$ENV_FILE"
   fi
+  # Keys added to the old .env by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) are not in the template above: carry
+  # them over, last value wins. After PIPESHUB_ENV_EXTRA, so a key set there is already in the new .env and wins.
+  if [[ -n "${_backup:-}" ]]; then
+    _carried=""
+    # A multi-line value of the old .env has a quote, so it is refused below; the lines inside it are not keys.
+    _old_lines="$(env_assignments "$_backup")"
+    _new_lines="$(env_assignments "$ENV_FILE")"
+    for _old_key in $(printf '%s\n' "$_old_lines" | grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' | tr -d = | awk '!seen[$0]++'); do
+      [[ " ${INSTALLER_OWNED_ENV_KEYS[*]} " != *" ${_old_key} "* ]] || continue
+      ! grep -qE "^${_old_key}=" <<<"$_new_lines" && ! grep -qE "^# ${_old_key}=" "$ENV_FILE" || continue
+      # A name this shell already holds (PATH, UID, the installer's own FLAG_* and settings, ...): the summary sources
+      # the new .env, so the old value would replace the installer's, or stop it for a readonly name.
+      if declare -p "$_old_key" >/dev/null 2>&1; then
+        warn "${_old_key} was not carried over to the new .env (the installer uses that name itself); copy it from $(basename "$_backup") by hand if you need it."
+        continue
+      fi
+      _old_val="$(printf '%s\n' "$_old_lines" | grep -E "^${_old_key}=" | tail -1 | cut -d= -f2-)"
+      if ! _old_val="$(sourceable_env_value "$_old_val")"; then
+        # Never print the value: these are secrets.
+        warn "${_old_key} was not carried over to the new .env (its value has a quote, \$, backtick, comment or trailing backslash); copy it from $(basename "$_backup") by hand."
+        continue
+      fi
+      [[ -z "$_old_val" ]] || _carried+="${_old_key}=${_old_val}"$'\n'
+    done
+    [[ -z "$_carried" ]] || printf '\n# Kept from the previous .env\n%s' "$_carried" >> "$ENV_FILE"
+  fi
 
   success ".env written to $ENV_FILE (permissions: owner read/write only)"
 
@@ -4026,9 +4093,13 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 # ==============================================================================
 header "Deployment summary"
 
+# PROJECT_NAME is this script's: a line of that name in .env must not change the -p the launch uses (.env records it
+# as COMPOSE_PROJECT_NAME, persisted above), so it is put back after the source below.
+_project_name="$PROJECT_NAME"
 # Source .env so all variables are available for display (and for launch)
 set -a; . "$ENV_FILE"; set +a
 export_requested_image_source
+PROJECT_NAME="$_project_name"
 
 # Docker requires memswap_limit >= memory (or -1 for unlimited swap); if a user
 # raises APP_MEMORY_LIMIT without also raising APP_MEMSWAP_LIMIT, that would
