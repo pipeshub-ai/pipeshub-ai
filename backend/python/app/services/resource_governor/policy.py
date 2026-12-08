@@ -36,6 +36,7 @@ _logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from collections.abc import Set as AbstractSet
 
     from app.services.resource_governor.feedback import FeedbackWindow
 
@@ -803,6 +804,25 @@ def _target_for(
     raise AssertionError(f"unhandled pool {pool!r}")  # exhaustive over Pool StrEnum
 
 
+def memory_target(
+    pool: Pool, snap: ResourceSnapshot, ceilings: Ceilings, worker_count: int = 1, heavy_working_set_gb: float | None = None,
+) -> int:
+    """The most records *pool* may hold by the memory rules right now (the value the policy's growth ramps toward)."""
+    return _target_for(pool, snap, ceilings, worker_count, heavy_working_set_gb)
+
+
+#: The rules under which the policy itself holds an index pool's growth for a reason that outlives a sample; the record-concurrency
+#: controller holds with it, under the rule's name.
+GROW_HOLD_RULES = frozenset({
+    LimitRule.CONFIRMING, LimitRule.DOWNSTREAM_HOLDOFF, LimitRule.LATENCY_HOLD, LimitRule.YIELD_HOLDOFF, LimitRule.PRESSURE_UNKNOWN,
+})
+
+
+def growth_hold(rule: LimitRule) -> str | None:
+    """The reason the policy holds growth after a sample that ended in *rule*, or ``None`` when it does not hold."""
+    return rule.value if rule in GROW_HOLD_RULES else None
+
+
 def _growth_step(
     pool: Pool, ceiling: int, state: PoolState, snap: ResourceSnapshot,
 ) -> tuple[int, PoolState]:
@@ -1113,6 +1133,8 @@ def _next_pool_limit(
     heavy_working_set_gb: float | None = None,
     *,
     host_yield: bool = False,
+    may_raise: bool = True,
+    throttles_handled: bool = False,
 ) -> tuple[int, PoolState]:
     ceiling = ceiling_for(pool, ceilings)
     floor = pressure_floor(pool, ceiling, worker_count)
@@ -1139,6 +1161,8 @@ def _next_pool_limit(
     # the services that reported, and the parse pools sit *behind* an index
     # permit, so narrowing index alone is what reduces the load.
     downstream = _feedback_for(pool, feedback) if _is_index_pool(pool) and feedback is not None else None
+    if throttles_handled and downstream is not None:
+        downstream = downstream.without_throttles()  # another controller reacts to this pool's throttles
     # The holdoff is judged on its value *entering* this sample, so a clean
     # window counts toward growth only from the next sample on: two clean
     # samples means two full intervals with no symptoms before the pool grows.
@@ -1265,6 +1289,9 @@ def _next_pool_limit(
             and demand.has_demand(current, interval, threshold=demand_threshold)
         ):
             next_state = replace(state, healthy_streak=healthy_streak)
+            if not may_raise:
+                # The record-concurrency controller raises this pool; the policy keeps its brakes, cooldowns and holds.
+                return current, _with_rule(next_state, LimitRule.RECORD_CONTROL, now, limit=current, ceiling=ceiling)
             grow_step, grow_state = _growth_step(pool, ceiling, next_state, snap)
             if grow_step <= 0:
                 # Large resource impact from the last grow — hold this
@@ -1313,6 +1340,8 @@ def next_limits(
     heavy_working_set_gb: float | None = None,
     *,
     host_yield: bool = False,
+    record_controlled: AbstractSet[Pool] = frozenset(),
+    throttles_handled: AbstractSet[Pool] = frozenset(),
 ) -> tuple[Limits, ControllerState]:
     """Advance every pool's limit by at most one step toward its target.
 
@@ -1327,6 +1356,13 @@ def next_limits(
     and deterministic given its inputs — the caller supplies ``now`` and the
     sampled ``demand`` so this can be exercised in tests without a clock or
     a running event loop.
+
+    ``throttles_handled`` names the pools whose throttles another controller reacts to (the record tick stepped them since the last
+    sample): their downstream window loses its throttles, so one throttle is answered once. Exhausted pools and unavailable
+    services still halve them.
+
+    ``record_controlled`` names the pools some other controller raises (the record-concurrency controller owns the index pools it has
+    signals for): they keep every shrink, cooldown and hold but never grow here.
     """
     new_values: dict[Pool, int] = {}
     new_states: dict[Pool, PoolState] = {}
@@ -1335,7 +1371,7 @@ def next_limits(
         new_limit, new_state = _next_pool_limit(
             pool, current.get(pool), snap, ceilings, state.get(pool), pool_demand, now, interval,
             feedback=feedback, worker_count=worker_count, heavy_working_set_gb=heavy_working_set_gb,
-            host_yield=host_yield,
+            host_yield=host_yield, may_raise=pool not in record_controlled, throttles_handled=pool in throttles_handled,
         )
         new_values[pool] = new_limit
         new_states[pool] = new_state

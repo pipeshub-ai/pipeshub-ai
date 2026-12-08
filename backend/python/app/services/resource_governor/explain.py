@@ -50,6 +50,13 @@ _RULE_REASON = {
     "mem_target": BrakeReason.MEMORY_TARGET,
     "pressure_unknown": BrakeReason.FROZEN,
     "at_ceiling": BrakeReason.NONE,
+    # The record-concurrency controller's own reasons for a cut (``record_concurrency.REASONS``); its holds and growth are not brakes.
+    "ledger": BrakeReason.MEMORY_TARGET,
+    "memory_target": BrakeReason.MEMORY_TARGET,
+    "vector_store": BrakeReason.DOWNSTREAM,
+    "write_pressure": BrakeReason.DOWNSTREAM,
+    "graph_wait": BrakeReason.DOWNSTREAM,
+    "rate_throttled": BrakeReason.DOWNSTREAM,
 }
 _CAUSE_REASON = {"mem_hard": BrakeReason.MEMORY_HARD, "mem_soft": BrakeReason.MEMORY_SOFT, "cpu": BrakeReason.CPU,
                  "downstream": BrakeReason.DOWNSTREAM, "mem_incident": BrakeReason.MEMORY_HARD}
@@ -87,7 +94,7 @@ IDENTITY_KEYS = frozenset(
 # The scalar identity keys by the type `load_signal_v1.schema.json` gives them; the rest are numbers.
 _IDENTITY_STRINGS = frozenset({"memberId", "pod"})
 _IDENTITY_INTEGERS = frozenset({"pid", "seq"})
-SIGNAL_KEYS = frozenset({"v", "workerCount", "cpu", "mem", "pools", "waiting", "downstream"}) | IDENTITY_KEYS
+SIGNAL_KEYS = frozenset({"v", "workerCount", "cpu", "mem", "pools", "waiting", "downstream", "records"}) | IDENTITY_KEYS
 CPU_KEYS = frozenset({"quota", "util", "psiSomeAvg10", "psiSomeAvg60", "throttledRatio", "saturated"})
 MEM_KEYS = frozenset(
     {"pressureRaw", "workingSetRatio", "limitBytes", "psiSomeAvg60", "psiFullAvg60", "oomKillsTotal", "saturated"}
@@ -256,8 +263,35 @@ def project(
         },
         "downstream": _downstream(_downstream_window(stats, admission)),
     }
+    records = _records(stats.get("records"))
+    if records is not None:
+        out["records"] = records
     out.update(_clean_identity(identity))
     return out
+
+
+#: The index pools the record controller moves; the only pools that carry a ``records`` row.
+RECORD_POOL_NAMES = ("index_heavy", "index_light")
+
+
+def _records(block: object) -> dict[str, Any] | None:
+    """The record-concurrency part of the signal: the index pools' limits, their total, and why (as an operator reason).
+
+    Absent (not null) when the governor reports none, so a reader of a build without it sees the signal it always saw. A pool whose
+    figures are not numbers is left out, and nothing at all is reported without a pool.
+    """
+    block = _dict(block)
+    pools: dict[str, dict[str, Any]] = {}
+    for name, row in _dict(block.get("pools")).items():
+        limit = _num(_dict(row).get("limit"))
+        if name in RECORD_POOL_NAMES and limit is not None:
+            reason = _dict(row).get("reason")
+            pools[name] = {"limit": limit, "reason": brake_reason(reason).value if isinstance(reason, str) else None}
+    if not pools:
+        return None
+    lead = _num(block.get("leadSeconds"))
+    widest = max(pools.values(), key=lambda row: row["limit"])
+    return {"limit": sum(row["limit"] for row in pools.values()), "reason": widest["reason"], "pools": pools, "leadSeconds": lead}
 
 
 def _downstream_window(stats: Mapping[str, Any], admission: Mapping[str, Any]) -> Mapping[str, Any]:

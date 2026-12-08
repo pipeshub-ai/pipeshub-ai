@@ -72,7 +72,7 @@ from app.services.resource_governor.memory_domain import (
 from app.services.resource_governor.models import ParseTier, Pool
 from app.services.resource_governor.policy import SERVICE_POOL
 from app.services.resource_governor.probe import memory_domain_id
-from app.services.resource_governor.signals import LeaseWaitMeter
+from app.services.resource_governor.signals import LeaseWaitMeter, LeaseWaitReading
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from app.services.messaging.config import StreamMessage
     from app.services.messaging.lease import LeaseHandle, LeaseRenewer
     from app.services.resource_governor import ResourceGovernor
+    from app.services.resource_governor.gate import Permit
     from app.services.resource_governor.shared_slots import SlotHold
 
 logger = logging.getLogger(__name__)
@@ -360,6 +361,19 @@ def _counted(
             if lease_token is not None:
                 backlog.lease_meter.left(lease_token)  # type: ignore[union-attr]
             backlog.remove(tier, phase, pool, message)  # type: ignore[union-attr]
+
+
+class HostLeaseWait:
+    """``SignalSource`` over one consumer's lease waits: reads the host's meter when asked, so a meter the host replaces is still the one read.
+
+    ``snapshot()`` is ``None`` while the host measures nothing (a missing signal, never a wait of zero)."""
+
+    def __init__(self, host: object) -> None:
+        self._host = host
+
+    def snapshot(self) -> LeaseWaitReading | None:
+        meter = lease_meter_of(self._host)
+        return None if meter is None else meter.snapshot()
 
 
 def lease_meter_of(host: object) -> LeaseWaitMeter | None:
@@ -1582,6 +1596,8 @@ class Admission:
     tier: ParseTier | None = None
     cost: int = 1
     released: bool = False
+    # The gate's permit, for an index admission: the record's identity from admission to landing (``Permit.land``).
+    permit: Permit | None = None
 
 
 def _priority_kwargs(host: ConcurrencyHost) -> dict[str, bool]:
@@ -1618,12 +1634,12 @@ async def acquire_index_slot(
         # No timeout is passed here, so False is unreachable today — the point
         # is that adding one can't silently corrupt the gate's accounting.
         try:
-            granted = await gate.acquire(**_priority_kwargs(host))
+            permit = await gate.acquire(**_priority_kwargs(host))
         except BaseException:
             if ordered is not None:
                 ordered.release()
             raise
-        if not granted:
+        if permit is None:
             if ordered is not None:
                 ordered.release()
             raise RuntimeError(
@@ -1633,7 +1649,8 @@ async def acquire_index_slot(
         if ordered is not None:
             admission = Admission(
                 tier=resolved_tier,
-                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at), ordered.release()),
+                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit), ordered.release()),
+                permit=permit,
             )
             # Not a dataclass field: the class gate's permit, so the index permit can move to its class in place.
             admission.ordered = ordered  # type: ignore[attr-defined]
@@ -1643,7 +1660,8 @@ async def acquire_index_slot(
         # few very large records would drag up (policy._track_hold_time).
         return Admission(
             tier=resolved_tier,
-            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at),
+            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit),
+            permit=permit,
         )
 
     legacy_semaphore = host.indexing_semaphore

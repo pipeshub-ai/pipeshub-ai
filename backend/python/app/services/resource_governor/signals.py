@@ -50,12 +50,14 @@ LEAD_QUANTILE = 0.9
 
 @dataclass(frozen=True)
 class LeadReading:
-    """``seconds``: the estimate (the prior until ``samples`` reaches ``LEAD_MIN_SAMPLES``). ``total`` counts records since the start."""
+    """``seconds``: the estimate (the prior until ``samples`` reaches ``LEAD_MIN_SAMPLES``). ``total`` counts records since the start; ``recent`` holds the
+    window's samples, oldest first (a reader that saw ``seen`` records takes the last ``total - seen`` of them)."""
 
     seconds: float
     samples: int
     total: int
     prior: bool
+    recent: tuple[float, ...] = ()
 
 
 class RecordLeadMeter:
@@ -76,12 +78,13 @@ class RecordLeadMeter:
 
     def snapshot(self) -> LeadReading:
         with self._lock:
-            samples = sorted(self._samples)
+            recent = tuple(self._samples)
             total = self._total
+        samples = sorted(recent)
         if len(samples) < LEAD_MIN_SAMPLES:
-            return LeadReading(self._prior_s, len(samples), total, True)
+            return LeadReading(self._prior_s, len(samples), total, True, recent)
         index = min(len(samples) - 1, math.ceil(LEAD_QUANTILE * len(samples)) - 1)
-        return LeadReading(samples[index], len(samples), total, False)
+        return LeadReading(samples[index], len(samples), total, False, recent)
 
 
 # -- cluster lease wait --------------------------------------------------------------------------------------------------

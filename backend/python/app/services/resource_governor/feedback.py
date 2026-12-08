@@ -68,6 +68,12 @@ class FeedbackWindow:
     def is_empty(self) -> bool:
         return not (self.incident or self.timeouts)
 
+    def without_throttles(self) -> FeedbackWindow:
+        """The same window with the throttles taken out: exhausted pools, unavailable services and timeouts stay."""
+        return FeedbackWindow(
+            timeouts=self.timeouts, pool_exhaustions=self.pool_exhaustions, unavailable=self.unavailable,
+        )
+
     def without(self, services: AbstractSet[str]) -> FeedbackWindow:
         """This window minus what *services* reported."""
         if not services:
