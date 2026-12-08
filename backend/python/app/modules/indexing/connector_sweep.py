@@ -69,6 +69,22 @@ def key_of(doc: dict[str, Any]) -> str | None:
     return key if isinstance(key, str) and key else None
 
 
+async def bound_org_apps(graph: IGraphDBProvider) -> list[dict[str, Any]]:
+    """Every connector the bound org reads. A failed read raises: Neo4j and ArangoDB answer
+    ``get_all_documents`` with no rows on a failure, which would read as an org with
+    nothing left to sweep and could end a sweep as idle."""
+    apps: list[dict[str, Any]] = []
+    after: str | None = None
+    while True:
+        page = await graph.get_documents_paginated(
+            _APPS, limit=_APPS_PAGE, sort_field="_key", after_key=after, raise_on_error=True,
+        )
+        apps.extend(page)
+        after = key_of(page[-1]) if page else None
+        if len(page) < _APPS_PAGE or after is None:
+            return apps
+
+
 class ConnectorSweep(ABC):
     name: str
     version: str
@@ -139,19 +155,7 @@ class ConnectorSweep(ABC):
         return "idle" if any_apps else "no_apps"
 
     async def _connectors(self) -> list[dict[str, Any]]:
-        """Every connector the bound org reads. A failed read raises: Neo4j and ArangoDB answer
-        ``get_all_documents`` with no rows on a failure, which would read as an org with
-        nothing left to sweep and could end the sweep as idle."""
-        apps: list[dict[str, Any]] = []
-        after: str | None = None
-        while True:
-            page = await self.graph.get_documents_paginated(
-                _APPS, limit=_APPS_PAGE, sort_field="_key", after_key=after, raise_on_error=True,
-            )
-            apps.extend(page)
-            after = key_of(page[-1]) if page else None
-            if len(page) < _APPS_PAGE or after is None:
-                return apps
+        return await bound_org_apps(self.graph)
 
     async def _page(self, app: dict[str, Any]) -> str:
         fields = self.fields

@@ -122,11 +122,16 @@ export const loginWithOTPRequest = (templateData: Record<string,any>): string =>
 export const suspiciousLoginAttempt = (templateData: Record<string,any>): string => compileTemplate(suspiciousLoginTemplate, templateData);
 export const resetPassword = (templateData: Record<string,any>): string => compileTemplate(resetPasswordTemplate, templateData);
 export const resetEmail = (templateData: Record<string,any>): string => compileTemplate(resetEmailTemplate, templateData);
+// A security notice must still go out to a person who never set a name, or
+// whose org has no name on file: the template greets them generically and
+// leaves the org out. Only the new address is essential to the notice.
 export interface EmailChangeNoticeData {
-  name: string;
-  orgName: string;
+  name?: string | null;
+  orgName?: string | null;
   newEmail: string;
 }
+const isOptionalString = (value: unknown): boolean =>
+  value === undefined || value === null || typeof value === 'string';
 export const isEmailChangeNoticeData = (
   data: unknown,
 ): data is EmailChangeNoticeData => {
@@ -135,9 +140,10 @@ export const isEmailChangeNoticeData = (
   }
   const record = data as Record<string, unknown>;
   return (
-    typeof record.name === 'string' &&
-    typeof record.orgName === 'string' &&
-    typeof record.newEmail === 'string'
+    isOptionalString(record.name) &&
+    isOptionalString(record.orgName) &&
+    typeof record.newEmail === 'string' &&
+    record.newEmail.trim() !== ''
   );
 };
 export const emailChangeNotice = (

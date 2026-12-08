@@ -2,6 +2,8 @@ import { apiClient } from '@/lib/api';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { streamSSEGet, streamSSERequest, type SSEEvent, type SSEStreamingOptions } from '@/lib/api/streaming';
 import { REVEAL_PARAMS } from '@/lib/hooks/use-secret-reveal-available';
+import { apiErrorBody, apiErrorStatus } from '@/lib/api/caught-api-error';
+import { StreamError, readableServerMessage } from '@/lib/api/stream-errors';
 import type {
   AllModelsResponse,
   DiscoveryResponse,
@@ -14,6 +16,18 @@ import type {
   IdentityPreview,
   RegistryResponse,
 } from './types';
+import {
+  readAiModePreview,
+  readAiModeRefusal,
+  readAiModeStatus,
+  readStep,
+  type AiModeApplyOutcome,
+  type AiModePreview,
+  type AiModeProgress,
+  type AiModeRefusal,
+  type AiModeRequest,
+  type AiModeStatus,
+} from './ai-mode-types';
 
 const BASE = '/api/v1/configurationManager';
 
@@ -64,6 +78,8 @@ export const AIModelsApi = {
       }>;
       defaultModel?: string;
       connectionId?: string;
+      /** One declaration for the endpoint every model in the batch shares. */
+      locality?: 'local';
     },
     options: SSEStreamingOptions,
     // Rows fail one by one through onError while others are saved, so refresh however it ends.
@@ -146,6 +162,7 @@ export const AIModelsApi = {
     isReasoning?: boolean;
     isDefault?: boolean;
     contextLength?: number | null;
+    locality?: 'local';
   }) => {
     const { modelName, ...rest } = payload;
     const body =
@@ -171,6 +188,8 @@ export const AIModelsApi = {
       isReasoning?: boolean;
       isDefault?: boolean;
       contextLength?: number | null;
+      /** Omitted keeps the stored mark; null removes it. */
+      locality?: 'local' | null;
     }
   ) => {
     const { data } = await apiClient.put(
@@ -230,5 +249,132 @@ export const AIModelsApi = {
   updateRoles: async (roles: Record<string, ModelRoleAssignment>) => {
     const { data } = await apiClient.put(`${BASE}/ai-models/roles`, { roles });
     return data;
+  },
+};
+
+/** A refused AI-mode call, already read into a code this build knows or `unavailable`. */
+export class AiModeRefusalError extends Error {
+  constructor(readonly refusal: AiModeRefusal) {
+    super(refusal.message ?? refusal.rawCode ?? refusal.code);
+    this.name = 'AiModeRefusalError';
+  }
+}
+
+function refusalFromApiError(err: unknown): AiModeRefusal {
+  const body = apiErrorBody(err);
+  return readAiModeRefusal(body, readableServerMessage(body), apiErrorStatus(err));
+}
+
+function refusalFromStreamError(error: Error): AiModeRefusal | null {
+  if (!(error instanceof StreamError) || error.status === undefined) return null;
+  const body = error.body ?? (error.code ? { error: { code: error.code, details: error.details } } : null);
+  return readAiModeRefusal(body, error.serverText ? error.message : readableServerMessage(body), error.status);
+}
+
+export interface AiModeApplyHandlers {
+  onProgress?: (progress: AiModeProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * How long `PUT /ai-mode` may stay silent before the client gives up on it. The server writes
+ * `: keep-alive` well inside this while a health check runs, so silence means a lost connection.
+ */
+export const AI_MODE_IDLE_TIMEOUT_MS = 45_000;
+
+export const AiModeApi = {
+  /** The page shows its own load failure, so the global toast stays quiet. */
+  getStatus: async (): Promise<AiModeStatus> => {
+    const { data } = await apiClient.get(`${BASE}/ai-mode`, { suppressErrorToast: true });
+    return readAiModeStatus(data);
+  },
+
+  /** Throws `AiModeRefusalError` for a refusal, and for an answer without a hash to confirm. */
+  preview: async (request: AiModeRequest, signal?: AbortSignal): Promise<AiModePreview> => {
+    let data: unknown;
+    try {
+      ({ data } = await apiClient.post(`${BASE}/ai-mode/preview`, request, { suppressErrorToast: true, signal }));
+    } catch (err: unknown) {
+      throw new AiModeRefusalError(refusalFromApiError(err));
+    }
+    const preview = readAiModePreview(data);
+    if (!preview) throw new AiModeRefusalError({ code: 'unavailable', message: null, reasons: [] });
+    return preview;
+  },
+
+  /**
+   * `PUT /ai-mode`: a 4xx JSON refusal before the stream, else an event stream of `progress`
+   * then `done` or `error` (with `: keep-alive` comments between). Resolves with how it ended;
+   * a stream that stops without `done` or `error` is `interrupted`, since the save may or may
+   * not have happened.
+   */
+  apply: async (
+    request: AiModeRequest & { confirmDiffHash: string },
+    handlers: AiModeApplyHandlers = {},
+  ): Promise<AiModeApplyOutcome> => {
+    let outcome: AiModeApplyOutcome | null = null;
+    let failure: Error | null = null;
+    let idle = false;
+    let sent = false;
+    const controller = new AbortController();
+    const abortFromCaller = () => controller.abort();
+    if (handlers.signal?.aborted) controller.abort();
+    handlers.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stillAlive = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        idle = true;
+        controller.abort();
+      }, AI_MODE_IDLE_TIMEOUT_MS);
+    };
+    stillAlive();
+    await streamSSERequest(`${BASE}/ai-mode`, { ...request }, {
+      method: 'PUT',
+      signal: controller.signal,
+      // A request whose signal is already aborted is never sent.
+      onRequest: () => {
+        sent = !controller.signal.aborted;
+      },
+      onResponse: stillAlive,
+      onChunk: stillAlive,
+      onError: (error) => {
+        failure = error;
+      },
+      onEvent: (event) => {
+        if (outcome) return;
+        const data = (event.data ?? {}) as Record<string, unknown>;
+        if (event.event === 'progress') {
+          const step = readStep(data.step);
+          handlers.onProgress?.({
+            step,
+            ...(step === 'unavailable' && typeof data.step === 'string' ? { rawStep: data.step } : {}),
+            message: readableServerMessage(data),
+          });
+        } else if (event.event === 'done') {
+          outcome = {
+            kind: 'done',
+            changed: data.changed === true,
+            mode: typeof data.mode === 'string' ? data.mode : null,
+            reconciled: data.reconciled === true,
+          };
+        } else if (event.event === 'error') {
+          outcome = { kind: 'refused', refusal: readAiModeRefusal(data, readableServerMessage(data)) };
+        }
+      },
+    }).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+      handlers.signal?.removeEventListener('abort', abortFromCaller);
+      invalidateModelConfig();
+    });
+    if (outcome) return outcome;
+    // Failed before the PUT went out (the session could not be refreshed, say): nothing can have been saved.
+    if (!sent) {
+      return { kind: 'refused', refusal: { code: 'unavailable', message: failure ? (failure as Error).message : null, reasons: [] } };
+    }
+    if (idle) return { kind: 'interrupted', cause: 'idle', message: null };
+    const refused = failure ? refusalFromStreamError(failure) : null;
+    if (refused) return { kind: 'refused', refusal: refused };
+    return { kind: 'interrupted', cause: 'dropped', message: failure ? (failure as Error).message : null };
   },
 };

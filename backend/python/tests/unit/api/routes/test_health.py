@@ -2162,7 +2162,7 @@ class TestLlmHealthCheckNeedsOutbound:
         ) is True
 
     def test_openai_compatible_unique_local_ipv6_is_private(self):
-        from app.api.routes.health import _endpoint_is_local
+        from app.ai_mode.locality import endpoint_is_local as _endpoint_is_local
         # Must not treat ``::1`` as a substring of ``fd00::1234``.
         assert _endpoint_is_local("http://[fd00::1234]:8000") is True
         assert _endpoint_is_local("http://[::1]:8000") is True
@@ -2202,7 +2202,7 @@ class TestLlmHealthCheckNeedsOutbound:
         ) is True
 
     def test_endpoint_host_classification(self):
-        from app.api.routes.health import _endpoint_is_local
+        from app.ai_mode.locality import endpoint_is_local as _endpoint_is_local
         assert _endpoint_is_local("http://host.docker.internal:11434") is True
         assert _endpoint_is_local("https://api.openai.com") is False
         assert _endpoint_is_local("http://8.8.8.8:8000") is False

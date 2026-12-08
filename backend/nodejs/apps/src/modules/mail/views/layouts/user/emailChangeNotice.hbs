@@ -38,9 +38,9 @@
                       margin: 0 0 24px 0;
                     "
                   >
-                    <div>Hi {{name}},</div>
+                    <div>{{#if name}}Hi {{name}},{{else}}Hi,{{/if}}</div>
                     <div style="height: 22px; line-height: 22px;">&nbsp;</div>
-                    <div>Someone signed in to your {{orgName}} PipesHub account
+                    <div>Someone signed in to your {{#if orgName}}{{orgName}} {{/if}}{{productName}} account
                       and asked to change its email address to
                       <strong>{{newEmail}}</strong>. A confirmation link was sent
                       to that address; the change happens only when it is

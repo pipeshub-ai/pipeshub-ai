@@ -116,8 +116,10 @@ import {
   ConfigurationManagerService,
   GOOGLE_AUTH_CONFIG_PATH,
   MICROSOFT_AUTH_CONFIG_PATH,
+  SSO_AUTH_CONFIG_PATH,
 } from '../services/cm.service';
 import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
+import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import {
@@ -641,8 +643,11 @@ export class UserAccountController {
       // method already offers password, before the migration writes it.
       const isPasswordAuthEnabled =
         !!orgAuthConfig &&
-        withoutRemovedSignInMethods(orgAuthConfig.authSteps).steps.some(
-          (step) => step.allowedMethods.some((m) => m.type === 'password'),
+        withoutRemovedSignInMethods(
+          orgAuthConfig.authSteps,
+          await getSignInGate().unavailable(),
+        ).steps.some((step) =>
+          step.allowedMethods.some((m) => m.type === 'password'),
         );
       res.json({
         isPasswordAuthEnabled,
@@ -675,9 +680,10 @@ export class UserAccountController {
       const newUser = { orgId: org?._id, email: '', _id: '' };
 
       // A policy saved before 1.0 may still name a removed method until the
-      // startup migration rewrites it.
+      // startup migration rewrites it; one the edition holds back stays saved.
       const authSteps = withoutRemovedSignInMethods(
         orgAuthConfig?.authSteps,
+        await getSignInGate().unavailable(),
       ).steps;
       const dbMethods = authSteps[0]?.allowedMethods.map((m) => m.type) ?? [];
 
@@ -689,6 +695,7 @@ export class UserAccountController {
       const configMethodMap: Record<string, { path: string; key: string }> = {
         google: { path: GOOGLE_AUTH_CONFIG_PATH, key: 'google' },
         microsoft: { path: MICROSOFT_AUTH_CONFIG_PATH, key: 'microsoft' },
+        samlSso: { path: SSO_AUTH_CONFIG_PATH, key: 'saml' },
       };
 
       if (orgAuthConfig) {
@@ -714,10 +721,18 @@ export class UserAccountController {
               );
 
             const configData = configResponse.data;
+            const samlData = configData as
+              { entryPoint?: unknown; samlPlatform?: unknown } | undefined;
+            // The SAML settings answer even when nothing is saved yet.
+            if (method === 'samlSso' && !samlData?.entryPoint) continue;
 
             // Always add to allowed list if config exists
             allowedMethods.push(method);
-            authProviders[mapping.key] = configData;
+            // SAML needs only the button's label; the rest stays on the server.
+            authProviders[mapping.key] =
+              method === 'samlSso'
+                ? { samlPlatform: samlData?.samlPlatform }
+                : configData;
 
             if (configData?.enableJit === true) {
               jitEnabledMethods.push(method);
@@ -1037,11 +1052,14 @@ export class UserAccountController {
       if (!orgAuthConfig) {
         throw new NotFoundError('Organisation config not found');
       }
+      const unavailableMethods = await getSignInGate().unavailable();
       const authMethod = withoutRemovedSignInMethods(
         orgAuthConfig.authSteps,
+        unavailableMethods,
       ).steps;
 
-      res.status(200).json({ authMethods: authMethod });
+      // The page hides what is held back, so a save cannot turn it on.
+      res.status(200).json({ authMethods: authMethod, unavailableMethods });
     } catch (error) {
       next(error);
     }
@@ -2543,7 +2561,9 @@ export class UserAccountController {
           'email_taken',
         );
       }
-      const user = await getUserRepository().changeEmail(userId, email);
+      const user = await getUserRepository().changeEmail(userId, email, {
+        onlyLive: true,
+      });
       if (!user) {
         throw new NotFoundError('User not found');
       }

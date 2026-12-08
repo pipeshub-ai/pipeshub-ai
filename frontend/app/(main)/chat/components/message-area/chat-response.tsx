@@ -172,6 +172,7 @@ import { CitationMessageRowKeyContext } from './response-tabs/citations/citation
 import { useInlineCitationPopoverStore } from './response-tabs/citations/citation-popover-store';
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
+import { useChatPageOptions } from '../../chat-page-options';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
@@ -378,6 +379,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const ext = chatSlots.useResponseExtension({ pair, layout, question, isStreaming, isLastMessage, unanswered });
   // From 1024px a chat's own list has the column beside it, which takes the answer's tabs whether it is open or shut.
   const panelScope = useContext(AnswerPanelScope);
+  const { embedded } = useChatPageOptions();
   const panelTakesTabs = panelScope?.column === true;
   // From 1024px the tabs are not drawn under the question (the right column, or a room's own panel, holds them), so the
   // answer starts 16px under the question, with no line between them. Below that the inline tabs follow the question.
@@ -1833,7 +1835,8 @@ export const ChatResponse = React.memo(function ChatResponse({
           chunks that are suppressed. */}
       {!unanswered && !answerHidden && !ext.hideTabs && !panelTakesTabs && (
         <ResponseTabs
-          spread={panelScope?.column === false}
+          // Embedded, the tabs hug their labels: spread across a frame they sit too far apart.
+          spread={panelScope?.column === false && !embedded}
           activeTab={activeTab}
           onTabChange={setActiveTab}
           idBase={tabIdBase}
@@ -1859,6 +1862,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       {!unanswered && answerHidden && (
         <Flex
           data-testid="answer-hidden"
+          // No tabs sit above the notice, so it needs its own gap from the question and its time.
+          mt="3"
           align="center"
           justify="between"
           gap="3"

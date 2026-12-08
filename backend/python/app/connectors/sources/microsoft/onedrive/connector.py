@@ -83,6 +83,7 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
     UserListing,
+    list_deleted_users,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     ListUniquePermissions,
@@ -547,6 +548,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         self.user_sync_point = _create_sync_point(SyncDataPointType.USERS)
         self.user_group_sync_point = _create_sync_point(SyncDataPointType.GROUPS)
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(
+            connector_id, deleted_users=lambda: list_deleted_users(self.msgraph_client.client)
+        )
 
         # Batch processing configuration
         self.batch_size = 100
@@ -951,7 +955,14 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 if unresolved_access is not None:
                     unresolved_access.append(item.id)
 
-            new_permissions = await self._convert_to_permissions(permission_result)
+            try:
+                new_permissions = await self._convert_to_permissions(permission_result)
+            except Exception as state_error:
+                # The account state could not be read, so no grant can be judged: the page is read again rather than
+                # moved past an item it did not save, which an unchanged item never brings back.
+                if hold_page_on_incomplete_walk:
+                    raise DrivePageIncompleteError(f"account state for item {item.id} could not be read") from state_error
+                raise
 
             if permission_failure is None:
                 # Graph's list is the item's whole effective access and does not say which
@@ -1302,8 +1313,10 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                             description=f"OneDrive for {display_name or user_email}",
                         )
 
+                        # The object id lets a re-used address's new holder keep their own drive (see SourceAccounts).
                         owner_permission = Permission(
                             email=user_email,
+                            external_id=user_id,
                             type=PermissionType.OWNER,
                             entity_type=EntityType.USER
                         )
@@ -2147,7 +2160,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     if record_update.permissions_changed:
                         await self.data_entities_processor.on_updated_record_permissions(
                             record_update.record,
-                            record_update.new_permissions
+                            await self.source_accounts.recheck(record_update.new_permissions or []),
                         )
 
             self.logger.info(f"Completed reindex for record {record_id}")
@@ -2430,6 +2443,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             # Update DB only for records that changed at source
             if updated_records:
+                # judged while the batch was read; an account admitted meanwhile must not be handed them
+                updated_records = [(r, await self.source_accounts.recheck(p)) for r, p in updated_records]
                 await self.data_entities_processor.on_new_records(updated_records)
                 self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
 
