@@ -340,8 +340,9 @@ async def test_container_query_failed_uses_bounded_record_id_fallback_and_respec
         await settle(cancelled.wait())
     finally:
         never.set()
-        if mod._BACKGROUND_ACCESS_TASKS:
+        while mod._BACKGROUND_ACCESS_TASKS:
             await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+            await asyncio.sleep(0)
     assert mod._BACKGROUND_ACCESS_TASKS == set()
 
     # Container scope_mismatch keeps strict fallback with filters and exclusions.
@@ -421,8 +422,9 @@ async def test_container_backfill_gap_passes_timeout_to_vrid_and_fails_fast_on_t
         assert mock_vector_db_service.query_nearest_points.await_count == 0
     finally:
         never.set()
-        if mod._BACKGROUND_ACCESS_TASKS:
+        while mod._BACKGROUND_ACCESS_TASKS:
             await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+            await asyncio.sleep(0)
     assert mod._BACKGROUND_ACCESS_TASKS == set()
 
 
@@ -472,18 +474,35 @@ async def test_hung_post_vector_check_access_returns_503_with_access_span(
 async def test_hung_search_lexical_access_budget_raises_permission_unavailable(
     service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "0.05")
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
     service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
+    started = asyncio.Event()
     never = asyncio.Event()
+    cancelled = asyncio.Event()
 
     async def hung_containers(*_args: object, **_kwargs: object) -> AccessibleContainers:
-        await never.wait()
+        started.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return AccessibleContainers()
 
     service.graph_provider.get_accessible_containers = AsyncMock(side_effect=hung_containers)
 
-    with pytest.raises(PermissionVerificationUnavailableError):
-        await settle(service.search_lexical(["rollback"], user_id="u1", org_id="o1"))
+    try:
+        with _trigger_access_timeout_after(started, max_timeout=5.0):
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await settle(service.search_lexical(["rollback"], user_id="u1", org_id="o1"))
+        assert started.is_set()
+        await settle(cancelled.wait())
+    finally:
+        never.set()
+        while mod._BACKGROUND_ACCESS_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+            await asyncio.sleep(0)
+    assert mod._BACKGROUND_ACCESS_TASKS == set()
 
 
 async def test_search_lexical_does_not_charge_sparse_embedding_to_access_budget(
@@ -553,8 +572,9 @@ async def test_resolve_selection_cold_caller_timeout_returns_503_permission_unav
         assert "access" in spans
     finally:
         never.set()
-        if mod._BACKGROUND_ACCESS_TASKS:
+        while mod._BACKGROUND_ACCESS_TASKS:
             await settle(asyncio.gather(*list(mod._BACKGROUND_ACCESS_TASKS), return_exceptions=True))
+            await asyncio.sleep(0)
     assert mod._BACKGROUND_ACCESS_TASKS == set()
 
 
@@ -606,11 +626,13 @@ async def test_record_id_notices_do_not_starve_or_fail_search_on_timeout(
 ) -> None:
     from app.utils import request_deadline as deadline_mod
 
-    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "2.0")
-    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    monkeypatch.setattr(mod, "_NOTICE_LOOKUP_TIMEOUT_SECONDS", 2.0)
 
     order: list[str] = []
+    started = asyncio.Event()
     never = asyncio.Event()
+    cancelled = asyncio.Event()
 
     async def check_then_record(*_args: object, **_kwargs: object) -> AccessCheck:
         order.append("check_access")
@@ -618,7 +640,12 @@ async def test_record_id_notices_do_not_starve_or_fail_search_on_timeout(
 
     async def hung_notice_gate(*_args: object, **_kwargs: object) -> dict[str, object]:
         order.append("notice_gate")
-        await never.wait()
+        started.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return {"gated_app_ids": ["app1"]}
 
     service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"vr1": "rec1"})
@@ -626,18 +653,26 @@ async def test_record_id_notices_do_not_starve_or_fail_search_on_timeout(
     service.graph_provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=hung_notice_gate)
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point("vr1")]])
 
-    with deadline_mod.deadline_after(15.0):
-        result = await settle(service.search_with_filters(
-            queries=["how do I roll back"],
-            user_id="u1",
-            org_id="o1",
-            time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
-        ))
-
-    assert result["status"] == Status.SUCCESS.value
-    assert len(result["searchResults"]) == 1
-    assert "accessNotices" not in result
-    assert order == ["check_access", "notice_gate"]
+    try:
+        with deadline_mod.deadline_after(15.0), _trigger_access_timeout_after(started, max_timeout=2.0):
+            result = await settle(service.search_with_filters(
+                queries=["how do I roll back"],
+                user_id="u1",
+                org_id="o1",
+                time_range={"source_created_after_ms": 1, "source_created_before_ms": 2},
+            ))
+        assert started.is_set()
+        await settle(cancelled.wait())
+        assert result["status"] == Status.SUCCESS.value
+        assert len(result["searchResults"]) == 1
+        assert "accessNotices" not in result
+        assert order == ["check_access", "notice_gate"]
+    finally:
+        never.set()
+        while mod._BACKGROUND_NOTICE_TASKS:
+            await settle(asyncio.gather(*list(mod._BACKGROUND_NOTICE_TASKS), return_exceptions=True))
+            await asyncio.sleep(0)
+    assert mod._BACKGROUND_NOTICE_TASKS == set()
 
 
 async def test_optional_notice_hung_cleanup_detaches_outside_response_path(
@@ -1946,14 +1981,56 @@ async def test_post_vector_timeout_draws_from_one_shared_allowance_across_serial
         assert budget is not None
         # Spend the entire 4.0s primary access budget before post-vector checks begin.
         now[0] += 4.0
-        first = budget.post_vector_timeout()
-        assert first == pytest.approx(1.0)  # min(2.0, 4.0 * 0.25)
-        now[0] += 0.6
-        second = budget.post_vector_timeout()
-        assert second == pytest.approx(0.4)
-        now[0] += 0.4
-        # Once the single shared floor is exhausted, subsequent serial calls get 0.0, not a fresh floor.
+        with mod._access_timeout_as_unavailable(charge_post_vector=True):
+            first = budget.post_vector_timeout()
+            assert first == pytest.approx(1.0)  # min(2.0, 4.0 * 0.25)
+            now[0] += 0.6  # Charged: spent inside post-vector check 1.
+
+        # Time spent awaiting a retry's vector search is NOT deducted from post_vector_remaining.
+        now[0] += 3.0
+        with mod._access_timeout_as_unavailable(charge_post_vector=True):
+            second = budget.post_vector_timeout()
+            assert second == pytest.approx(0.4)
+            now[0] += 0.4  # Exhausts the remaining shared allowance.
+
+        # Once the single shared allowance is exhausted, subsequent serial calls get 0.0, not a fresh floor.
         assert budget.post_vector_timeout() == 0.0
+
+
+async def test_resolve_selection_forwards_remaining_deadline_to_check_access(
+    service: RetrievalService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.retrieval import selection_scope as sel_mod
+    from app.services.graph_db.common import transaction_timeout as tx_timeout_mod
+
+    monkeypatch.setenv("SEARCH_ACCESS_DEADLINE_SECONDS", "5.0")
+    sel_mod._memo.clear()
+    now = [100.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], time=mod.time.time)
+    monkeypatch.setattr(mod, "time", fake_time)
+    monkeypatch.setattr(tx_timeout_mod, "_monotonic", lambda: now[0])
+
+    seen_check_timeouts: list[float | None] = []
+
+    async def check_with_timeout(*_a: object, timeout: float | None = None, **_kw: object) -> AccessCheck:
+        seen_check_timeouts.append(timeout)
+        return AccessCheck(node_ids=frozenset({"rg-timeout-test"}))
+
+    service.graph_provider.check_access = AsyncMock(side_effect=check_with_timeout)
+    service.graph_provider.get_selection_nodes = AsyncMock(
+        return_value={"groups": [{"id": "rg-timeout-test", "connectorId": "app1"}], "records": []},
+    )
+    service.graph_provider.check_apps_vector_membership_ready = AsyncMock(return_value=set())
+
+    try:
+        with mod._access_budget_scope(fresh=True):
+            resolved = await service._resolve_selection(
+                "u1", "o1", {}, {"recordGroups": ["rg-timeout-test"]},
+            )
+        assert isinstance(resolved, tuple)
+        assert seen_check_timeouts == [pytest.approx(5.0)]
+    finally:
+        sel_mod._memo.clear()
 
 
 async def test_get_caller_user_checks_expiry_before_early_return_and_keeps_untimed_direct(

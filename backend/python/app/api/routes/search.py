@@ -567,6 +567,10 @@ _ONLY_BY_NAME_MESSAGE = (
     "No indexed content matched; {n} record(s) matched by name only, content not indexed yet. "
     "They are in unindexedMatches."
 )
+_TITLE_LOOKUP_GAP_NOTE = (
+    "The lookup of records by name did not finish, so a record whose content is not "
+    "indexed yet may exist even though none is listed here."
+)
 
 
 # Time reserved for graph access resolution inside the optional title-only
@@ -662,9 +666,19 @@ async def _unindexed_matches(
             if limits_rows(filter_groups):
                 # Apps a selection or limit reaches only through folders or records
                 # are not in ``apps``; without them a strict scope reaches nothing.
-                user_key = await resolve_user_key(graph_provider, user_id, org_id)
+                rem_user = access_deadline - time.monotonic()
+                if rem_user <= 0:
+                    raise TimeoutError("No time left for unindexed title access lookup")
+                user_kw = {"timeout": rem_user} if accepts_timeout(resolve_user_key) else {}
+                user_key = await resolve_user_key(graph_provider, user_id, org_id, **user_kw)
                 if user_key:
-                    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, filter_groups)
+                    rem_scope = access_deadline - time.monotonic()
+                    if rem_scope <= 0:
+                        raise TimeoutError("No time left for unindexed title access lookup")
+                    scope_kw = {"timeout": rem_scope} if accepts_timeout(resolve_request_scopes) else {}
+                    _, scopes = await resolve_request_scopes(
+                        graph_provider, user_key, org_id, filter_groups, **scope_kw,
+                    )
                     source_ids += unreached_source_ids(scopes)
             excluded_app_ids = await demo_exclusions_for_run(graph_provider, container.config_service(), user, logger)
             remaining_access = access_deadline - time.monotonic()
@@ -724,6 +738,15 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
         n = len(by_name)
         payload.update(status="success", status_code=200, message=_ONLY_BY_NAME_MESSAGE.format(n=n))
     return payload
+
+
+def _with_title_lookup_gap(results: dict[str, Any]) -> dict[str, Any]:
+    """Attach a gap note when optional title matching could not finish, preserving verified content."""
+    if results.get("status_code") not in (200, 404):
+        return results
+    existing = results.get("searchIncomplete")
+    note = f"{existing} {_TITLE_LOOKUP_GAP_NOTE}" if isinstance(existing, str) and existing else _TITLE_LOOKUP_GAP_NOTE
+    return {**results, "searchIncomplete": note}
 
 
 @router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
@@ -825,7 +848,9 @@ async def search(
                                 TimeoutError("Title lookup timed out"),
                                 include_error_text=False,
                             )
-                        if matches:
+                        if matches is None:
+                            results = _with_title_lookup_gap(results)
+                        elif matches:
                             results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,

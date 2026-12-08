@@ -17697,10 +17697,10 @@ components:
         searchIncomplete:
           type: string
           description: |
-            Present only when part of the search index could not be searched, so the
-            results may miss documents: says how many parts failed, for example
-            `1 of 3 parts of the search index could not be searched, so this search may
-            have missed documents.`
+            Present only when part of the search index could not be searched or optional
+            by-name title matching did not finish, so the results may miss documents: for
+            example `1 of 3 parts of the search index could not be searched, so this search
+            may have missed documents.`
     AccessNotices:
       type: array
       description: |

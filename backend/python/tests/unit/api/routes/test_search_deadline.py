@@ -203,6 +203,7 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
 
     real_wait = asyncio.wait
     timed_out_once = False
+    observed_access_timeout: float | None = None
 
     async def _wait_until_access_blocked(
         fs: set[asyncio.Task[object]],
@@ -210,8 +211,8 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
         timeout: float | None = None,
         return_when: str = asyncio.FIRST_COMPLETED,
     ) -> tuple[set[asyncio.Task[object]], set[asyncio.Task[object]]]:
-        nonlocal timed_out_once
-        if not timed_out_once and timeout is not None and timeout <= 5.0:
+        nonlocal timed_out_once, observed_access_timeout
+        if not timed_out_once and timeout is not None:
             gate = asyncio.create_task(access_blocked.wait())
             try:
                 done, _ = await real_wait({*fs, gate}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
@@ -219,6 +220,8 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
                 if not gate.done():
                     gate.cancel()
             if gate in done and not (done & set(fs)):
+                assert 0 < timeout <= 5.0
+                observed_access_timeout = timeout
                 timed_out_once = True
                 return set(), set(fs)
             return done & set(fs), set(fs) - done
@@ -226,7 +229,7 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
 
     try:
         with (
-            patch.object(search_route, "_unindexed_matches", AsyncMock(return_value=None)),
+            patch.object(search_route, "_unindexed_matches", AsyncMock(return_value=[])),
             patch.object(asyncio, "wait", side_effect=_wait_until_access_blocked),
         ):
             response = await settle(search_route.search(
@@ -236,6 +239,8 @@ async def test_slow_access_budget_returns_permission_unavailable_before_route_de
                 graph_provider=mock_graph_provider,
             ))
         assert access_blocked.is_set()
+        assert timed_out_once is True
+        assert observed_access_timeout is not None and 0 < observed_access_timeout <= 5.0
         assert response.status_code == 503
         payload = json.loads(response.body)
         assert payload["status"] == "permission_check_unavailable"

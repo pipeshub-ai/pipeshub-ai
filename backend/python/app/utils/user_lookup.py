@@ -24,6 +24,7 @@ from app.services.graph_db.common.transaction_timeout import (
 from app.utils import error_class
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_deadline import await_bounded
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -92,7 +93,11 @@ async def get_caller_user(
             return await graph_provider.get_user_by_user_id(user_id, **read)
         rem = remaining_timeout(deadline)
         kw = {**read, "timeout": rem} if supports_timeout else read
-        found = await asyncio.wait_for(graph_provider.get_user_by_user_id(user_id, **kw), timeout=rem)
+        found = await await_bounded(
+            graph_provider.get_user_by_user_id(user_id, **kw),
+            rem,
+            timeout_message="Caller user lookup timed out",
+        )
         # Enforce expiry even if the provider returned just as or after the deadline passed.
         remaining_timeout(deadline)
         return found

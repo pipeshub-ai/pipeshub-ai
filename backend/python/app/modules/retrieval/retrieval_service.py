@@ -219,7 +219,7 @@ class _AccessBudget:
     cap_deadline: float | None = None
     timed_out: bool = False
     completed_answer: dict[str, Any] | None = None
-    post_vector_deadline: float | None = None
+    post_vector_remaining: float | None = None
 
     @classmethod
     def from_request(cls, *, cap_seconds: float | None = None) -> "_AccessBudget":
@@ -263,14 +263,18 @@ class _AccessBudget:
     def post_vector_timeout(self) -> float | None:
         if self.deadline is None or self.total is None:
             return None
-        now = time.monotonic()
-        if self.post_vector_deadline is None:
+        if self.post_vector_remaining is None:
             floor = min(_POST_VECTOR_CHECK_MIN_SECONDS, self.total * 0.25)
-            # One shared post-vector allowance for the search: whatever remains of the
-            # primary access deadline, or one bounded floor once that deadline is spent.
-            self.post_vector_deadline = max(self.deadline, now + floor)
-        left = max(0.0, self.post_vector_deadline - now)
-        return self._bound_by_deadlines(left, with_reserve=True)
+            # One shared post-vector permission-check allowance for the search:
+            # whatever remains of the primary access deadline, or one bounded floor
+            # once that deadline is spent. Time spent awaiting vector retries is not
+            # charged here; request and narrowing deadlines remain enforced below.
+            self.post_vector_remaining = max(max(0.0, self.deadline - time.monotonic()), floor)
+        return self._bound_by_deadlines(max(0.0, self.post_vector_remaining), with_reserve=True)
+
+    def spend_post_vector(self, elapsed: float) -> None:
+        if self.post_vector_remaining is not None and elapsed > 0.0:
+            self.post_vector_remaining = max(0.0, self.post_vector_remaining - elapsed)
 
     def fallback_timeout(self) -> tuple[float | None, bool]:
         """Return ``(allowance, bounded)`` for a ``query_failed`` record-id fallback.
@@ -358,8 +362,9 @@ def _with_access_budget(fn: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitab
 
 
 @contextmanager
-def _access_timeout_as_unavailable() -> Iterator[None]:
+def _access_timeout_as_unavailable(*, charge_post_vector: bool = False) -> Iterator[None]:
     """Map an access-wait ``TimeoutError`` to ``PermissionVerificationUnavailableError``."""
+    started = time.monotonic() if charge_post_vector else 0.0
     try:
         yield
     except TimeoutError as exc:
@@ -368,6 +373,9 @@ def _access_timeout_as_unavailable() -> Iterator[None]:
     except PermissionVerificationUnavailableError as exc:
         _mark_access_budget_timed_out(exc)
         raise
+    finally:
+        if charge_post_vector and (budget := _ACCESS_BUDGET.get()) is not None:
+            budget.spend_post_vector(time.monotonic() - started)
 
 
 def _require_post_vector_access(
@@ -414,7 +422,7 @@ async def _run_access_call(
     if budget_share is not None:
         limit = min(limit, limit * budget_share)
     timeout_kw = {"timeout": limit} if target is None or accepts_timeout(target) else {}
-    with _access_timeout_as_unavailable():
+    with _access_timeout_as_unavailable(charge_post_vector=post_vector):
         return await await_bounded(
             call(timeout_kw),
             limit,
@@ -2507,7 +2515,7 @@ class RetrievalService:
                         PERMISSION_CHECK_UNAVAILABLE_MESSAGE, Status.PERMISSION_CHECK_UNAVAILABLE
                     )
                 selection, scopes = await _run_access_call(
-                    lambda _: resolve_request_scopes(self.graph_provider, user_key, org_id, requested),
+                    lambda kw: resolve_request_scopes(self.graph_provider, user_key, org_id, requested, **kw),
                     target=resolve_request_scopes,
                 )
                 if selection is not None:
@@ -3038,7 +3046,7 @@ class RetrievalService:
                 break
 
             try:
-                with span("access"), _access_timeout_as_unavailable():
+                with span("access"), _access_timeout_as_unavailable(charge_post_vector=True):
                     provider_kw, watch_kw = _require_post_vector_access(
                         returned_vids, self.graph_provider.check_access,
                     )
@@ -3277,7 +3285,7 @@ class RetrievalService:
             }
             user_key = ((user or {}).get("_key") or (user or {}).get("id")) or ""
             if containers is not None and returned and scopes:
-                with span("access"), _access_timeout_as_unavailable():
+                with span("access"), _access_timeout_as_unavailable(charge_post_vector=True):
                     provider_kw, watch_kw = _require_post_vector_access(
                         returned, self.graph_provider.check_access,
                     )
@@ -3299,7 +3307,7 @@ class RetrievalService:
             elif containers is not None:
                 accessible = {}
                 if returned:
-                    with span("access"), _access_timeout_as_unavailable():
+                    with span("access"), _access_timeout_as_unavailable(charge_post_vector=True):
                         provider_kw, watch_kw = _require_post_vector_access(
                             returned, self.graph_provider.filter_accessible_virtual_record_ids,
                         )
@@ -3420,7 +3428,7 @@ class RetrievalService:
         if scopes:
             # The enumerated record may lie outside the selection, and asking
             # for it by id would keep it: cite only what the scopes admit.
-            with _access_timeout_as_unavailable():
+            with _access_timeout_as_unavailable(charge_post_vector=True):
                 provider_kw, watch_kw = _require_post_vector_access(
                     hits, self.graph_provider.check_access,
                 )
@@ -3435,7 +3443,7 @@ class RetrievalService:
             permitted = {vrid: check.records_by_vrid[vrid] for vrid in hits if vrid in check.records_by_vrid}
             search_trace.note_access_check(hits, permitted)
             return permitted
-        with _access_timeout_as_unavailable():
+        with _access_timeout_as_unavailable(charge_post_vector=True):
             provider_kw, watch_kw = _require_post_vector_access(
                 hits, self.graph_provider.check_access, form="node", nodes=hits.values(),
             )
@@ -3509,7 +3517,7 @@ class RetrievalService:
                     permitted, (), via="caller", form="node", nodes=permitted.values(), issued=False,
                 )
                 return {}
-            with _access_timeout_as_unavailable():
+            with _access_timeout_as_unavailable(charge_post_vector=True):
                 provider_kw, watch_kw = _require_post_vector_access(
                     permitted, self.graph_provider.check_access,
                     via="caller", form="node", nodes=permitted.values(),

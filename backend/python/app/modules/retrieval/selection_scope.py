@@ -8,6 +8,7 @@ record that lies inside the selection.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from dataclasses import dataclass, field
@@ -16,6 +17,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.edition import EXTRA_REQUEST_FILTER_KEYS
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
+    deadline_after_timeout,
+    remaining_timeout,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     AGENT_BOUND_FILTER_KEYS,
     ALLOWED_FILTER_KEYS,
@@ -104,10 +110,17 @@ async def _answered(read: Awaitable[_T]) -> _T:
         raise PermissionVerificationUnavailableError(unavailable_message()) from exc
 
 
-async def resolve_user_key(graph_provider: IGraphDBProvider, user_id: str, org_id: str) -> str | None:
+async def resolve_user_key(
+    graph_provider: IGraphDBProvider,
+    user_id: str,
+    org_id: str,
+    *,
+    timeout: float | None = None,
+) -> str | None:
     """The user's graph key in ``org_id`` (a person in two orgs has a node in each); None when no such user exists.
     Raises when the lookup fails."""
-    user = await _answered(get_caller_user(graph_provider, user_id, raise_on_error=True, org_id=org_id))
+    timeout_kw = {"timeout": timeout} if timeout is not None else {}
+    user = await _answered(get_caller_user(graph_provider, user_id, raise_on_error=True, org_id=org_id, **timeout_kw))
     return (user.get("_key") or user.get("id")) if user else None
 
 
@@ -276,6 +289,7 @@ async def resolve_selection_scope(
     filters: Mapping[str, Any] | None,
     *,
     readable_only: bool = True,
+    timeout: float | None = None,
 ) -> SelectionScope | None:
     """The scope ``filters`` selects, or None when they select whole apps only.
 
@@ -298,10 +312,17 @@ async def resolve_selection_scope(
     if cached and cached[0] > time.monotonic():
         return cached[1]
 
+    deadline = await _answered(_deadline_for(timeout))
+
     if readable_only:
-        readable = (await _answered(graph_provider.check_access(
-            user_key, org_id, node_ids=[*group_ids, *record_ids, *exact_ids],
-        ))).node_ids
+        rem = await _answered(_remaining_for(deadline))
+        check_kw = {"timeout": rem} if rem is not None and accepts_timeout(graph_provider.check_access) else {}
+        check_coro = graph_provider.check_access(
+            user_key, org_id, node_ids=[*group_ids, *record_ids, *exact_ids], **check_kw,
+        )
+        readable = (
+            await _answered(asyncio.wait_for(check_coro, timeout=rem) if rem is not None else check_coro)
+        ).node_ids
         group_ids = [i for i in group_ids if i in readable]
         record_ids = [i for i in record_ids if i in readable]
         exact_ids = [i for i in exact_ids if i in readable]
@@ -309,10 +330,13 @@ async def resolve_selection_scope(
     limit = max_selection_nodes()
     nodes: dict[str, list[dict[str, Any]]] = {"groups": [], "records": []}
     if group_ids or record_ids or exact_ids:
-        nodes = await _answered(graph_provider.get_selection_nodes(
+        rem = await _answered(_remaining_for(deadline))
+        nodes_kw = {"timeout": rem} if rem is not None and accepts_timeout(graph_provider.get_selection_nodes) else {}
+        nodes_coro = graph_provider.get_selection_nodes(
             org_id, group_ids=group_ids, record_ids=record_ids,
-            exact_record_ids=exact_ids, limit=limit,
-        ))
+            exact_record_ids=exact_ids, limit=limit, **nodes_kw,
+        )
+        nodes = await _answered(asyncio.wait_for(nodes_coro, timeout=rem) if rem is not None else nodes_coro)
     if nodes.get("truncated") or len(nodes["groups"]) + len(nodes["records"]) > limit:
         raise SelectionTooLargeError
 
@@ -349,25 +373,47 @@ def unreached_source_ids(scopes: Iterable[Any]) -> list[str]:
     return [c for scope in selection_scopes(scopes) for c in sorted(scope.connector_ids - scope.app_ids)]
 
 
+async def _deadline_for(timeout: float | None) -> float | None:
+    return deadline_after_timeout(timeout)
+
+
+async def _remaining_for(deadline: float | None) -> float | None:
+    return remaining_timeout(deadline)
+
+
 async def resolve_request_scopes(
     graph_provider: IGraphDBProvider,
     user_key: str,
     org_id: str,
     filters: Mapping[str, Any] | None,
+    *,
+    timeout: float | None = None,
 ) -> tuple[SelectionScope | None, list[SelectionScope]]:
     """The request's selection below app level (None without one) and every
     scope a cited record must lie in: the selection, a saved agent's sources,
     a project's sources, and any scope an edition adds (``extra_request_scopes``)."""
     from app import edition_services
 
-    selection = await resolve_selection_scope(graph_provider, user_key, org_id, filters)
-    bounds = [
-        await resolve_selection_scope(graph_provider, user_key, org_id, bound, readable_only=False)
-        or SelectionScope(app_ids=frozenset(bound["apps"]))
-        for bound in allowed_filters(filters)
-    ]
-    extra = await edition_services.extra_request_scopes(graph_provider, user_key, org_id, filters)
+    deadline = await _answered(_deadline_for(timeout))
+    selection = await resolve_selection_scope(
+        graph_provider, user_key, org_id, filters, **(await _answered(_rem_kw_async(deadline))),
+    )
+    bounds: list[SelectionScope] = []
+    for bound in allowed_filters(filters):
+        resolved = await resolve_selection_scope(
+            graph_provider, user_key, org_id, bound, readable_only=False, **(await _answered(_rem_kw_async(deadline))),
+        )
+        bounds.append(resolved or SelectionScope(app_ids=frozenset(bound["apps"])))
+    rem = await _answered(_remaining_for(deadline))
+    extra_kw = {"timeout": rem} if rem is not None and accepts_timeout(edition_services.extra_request_scopes) else {}
+    extra_coro = edition_services.extra_request_scopes(graph_provider, user_key, org_id, filters, **extra_kw)
+    extra = await _answered(asyncio.wait_for(extra_coro, timeout=rem) if rem is not None else extra_coro)
     return selection, [*([selection] if selection is not None else []), *bounds, *extra]
+
+
+async def _rem_kw_async(deadline: float | None) -> dict[str, float]:
+    rem = remaining_timeout(deadline)
+    return {"timeout": rem} if rem is not None else {}
 
 
 def connection_sources_of(filters: Mapping[str, Any] | None) -> dict[str, list[str]] | None:

@@ -336,7 +336,12 @@ async def get_entity_access_context(
                     graph_provider, org_id, user_id, scope, excluded, timeout=rem,
                 )
                 if limited:
-                    ctx = replace(ctx, row_scopes=await _row_scopes(graph_provider, ctx, filters))
+                    ctx = replace(
+                        ctx,
+                        row_scopes=await _row_scopes(
+                            graph_provider, ctx, filters, timeout=remaining_timeout(deadline),
+                        ),
+                    )
                 return ctx
 
             rem = remaining_timeout(deadline)
@@ -413,10 +418,17 @@ async def _load_access_context(
 
 
 async def _row_scopes(
-    graph_provider: "IGraphDBProvider", context: EntityAccessContext, filters: Mapping[str, Any] | None,
+    graph_provider: "IGraphDBProvider",
+    context: EntityAccessContext,
+    filters: Mapping[str, Any] | None,
+    *,
+    timeout: float | None = None,
 ) -> tuple[RowScope, ...]:
     try:
-        _, scopes = await resolve_request_scopes(graph_provider, context.user_key, context.org_id, filters)
+        timeout_kw = {"timeout": timeout} if timeout is not None and accepts_timeout(resolve_request_scopes) else {}
+        _, scopes = await resolve_request_scopes(
+            graph_provider, context.user_key, context.org_id, filters, **timeout_kw,
+        )
     except PermissionVerificationUnavailableError as exc:
         raise EntityAccessError("Could not resolve the conversation's selected sources") from exc
     if not scopes:

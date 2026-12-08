@@ -720,8 +720,12 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short
     from unittest.mock import AsyncMock
 
     from app.core.org_context import for_org
+    from app.services.graph_db.common import transaction_timeout as tt_mod
     from app.utils import turn_memo
     from app.utils.turn_memo import begin_turn, end_turn
+
+    now = [100.0]
+    monkeypatch.setattr(tt_mod, "_monotonic", lambda: now[0])
 
     provider = _make_neo4j_access_provider()
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "id": "uk1"})  # type: ignore[method-assign]
@@ -748,7 +752,7 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short
     async def timeout_sensitive_query(*_args: object, **kwargs: object) -> list[dict[str, object]]:
         t = kwargs.get("timeout")
         seen_timeouts.append(t if isinstance(t, float) else None)
-        if isinstance(t, float) and t < 0.2:
+        if isinstance(t, float) and t < 3.0:
             short_started.set()
             await release_short.wait()
             raise TimeoutError("short caller budget exhausted")
@@ -760,12 +764,12 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short
         turn_tasks = begin_turn()
         try:
             short_task = asyncio.create_task(
-                provider.get_accessible_containers("u1", "org1", timeout=0.05),
+                provider.get_accessible_containers("u1", "org1", timeout=2.0),
             )
             await settle(short_started.wait())
 
             long_task = asyncio.create_task(
-                provider.get_accessible_containers("u1", "org1", timeout=5.0),
+                provider.get_accessible_containers("u1", "org1", timeout=10.0),
             )
             await settle(long_joined.wait())
             release_short.set()
@@ -776,7 +780,7 @@ async def test_neo4j_memoized_accessible_containers_longer_joiner_survives_short
             assert short.fallback_reason == "query_failed"
             assert long_result.app_ids == frozenset({"a"})
             assert len(seen_timeouts) == 2
-            assert seen_timeouts[1] is not None and seen_timeouts[1] > 0.2
+            assert seen_timeouts[1] is not None and seen_timeouts[1] > 3.0
         finally:
             await end_turn(turn_tasks)
 
@@ -960,8 +964,12 @@ async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_co
     from neo4j.exceptions import Neo4jError
 
     from app.core.org_context import for_org
+    from app.services.graph_db.common import transaction_timeout as tt_mod
     from app.utils import turn_memo
     from app.utils.turn_memo import begin_turn, end_turn
+
+    now = [100.0]
+    monkeypatch.setattr(tt_mod, "_monotonic", lambda: now[0])
 
     provider = _make_neo4j_access_provider()
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "id": "uk1"})  # type: ignore[method-assign]
@@ -988,7 +996,7 @@ async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_co
     async def server_timed_out(*_args: object, **kwargs: object) -> list[dict[str, object]]:
         nonlocal calls
         calls += 1
-        if isinstance(kwargs.get("timeout"), float) and kwargs["timeout"] < 0.2:
+        if isinstance(kwargs.get("timeout"), float) and kwargs["timeout"] < 3.0:
             short_started.set()
             await release_short.wait()
             raise Neo4jError._hydrate_neo4j(code=code, message="The transaction has been terminated.")
@@ -1000,12 +1008,12 @@ async def test_neo4j_memoized_accessible_containers_classifies_server_timeout_co
         turn_tasks = begin_turn()
         try:
             short_task = asyncio.create_task(
-                provider.get_accessible_containers("u1", "org1", timeout=0.05),
+                provider.get_accessible_containers("u1", "org1", timeout=2.0),
             )
             await settle(short_started.wait())
 
             long_task = asyncio.create_task(
-                provider.get_accessible_containers("u1", "org1", timeout=5.0),
+                provider.get_accessible_containers("u1", "org1", timeout=10.0),
             )
             await settle(long_joined.wait())
             release_short.set()
@@ -1457,6 +1465,31 @@ async def test_check_access_legacy_adapter_enforces_client_timeout_and_filter_fo
     out = await provider.filter_accessible_virtual_record_ids(["vr1"], "u1", ORG, timeout=3.0)
     assert out == {"vr1": "r1"}
     assert len(seen_user_timeouts) == 1 and seen_user_timeouts[0] is not None and 0 < seen_user_timeouts[0] <= 3.0
+
+    # filter_accessible_virtual_record_ids validates deadline before returning {} for a missing user.
+    from app.services.graph_db.common import transaction_timeout as tt_mod
+
+    now = [100.0]
+
+    async def missing_user_after_expiry(
+        user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, timeout: float | None = None,
+    ) -> dict[str, str] | None:
+        now[0] += 4.0  # Exceeds the 3.0s deadline before returning None.
+        return None
+
+    async def missing_user_before_expiry(
+        user_id: str, *, raise_on_error: bool = False, org_id: str | None = None, timeout: float | None = None,
+    ) -> dict[str, str] | None:
+        now[0] += 0.5
+        return None
+
+    with patch.object(tt_mod, "_monotonic", side_effect=lambda: now[0]):
+        provider.get_user_by_user_id = missing_user_before_expiry  # type: ignore[method-assign]
+        assert await provider.filter_accessible_virtual_record_ids(["vr1"], "u1", ORG, timeout=3.0) == {}
+        provider.get_user_by_user_id = missing_user_after_expiry  # type: ignore[method-assign]
+        with pytest.raises(PermissionVerificationUnavailableError) as expired_exc:
+            await provider.filter_accessible_virtual_record_ids(["vr1"], "u1", ORG, timeout=3.0)
+        assert isinstance(expired_exc.value.__cause__, TimeoutError)
 
 
 def test_kg_read_profile_caps_statement_timeout_without_raising_shorter_unit_limit() -> None:

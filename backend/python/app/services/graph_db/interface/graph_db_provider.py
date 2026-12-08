@@ -8695,8 +8695,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set and supported, so a backend written before the limit still answers the rest.
                 **timeout_kw,
             )
-            if timeout is not None and not supports_timeout:
-                rows = await asyncio.wait_for(rows_coro, timeout=timeout)
+            if timeout is not None and (not supports_timeout or transaction is None):
+                rows = await asyncio.wait_for(rows_coro, timeout=remaining_timeout(deadline))
             else:
                 rows = await rows_coro
             # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
@@ -9631,10 +9631,10 @@ class IGraphDBProvider(ABC):
                 self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id, **user_timeout_kw),
                 user_rem,
             )
+            rem = remaining_timeout(deadline)
             user_key = (user or {}).get("id") or (user or {}).get("_key")
             if not user_key:
                 return {}
-            rem = remaining_timeout(deadline)
         except Exception as exc:
             raise PermissionVerificationUnavailableError() from exc
         check_kw: dict[str, Any] = (

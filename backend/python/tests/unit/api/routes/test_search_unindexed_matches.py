@@ -99,7 +99,7 @@ async def _search(
 class TestTheAdditiveField:
     @pytest.mark.asyncio
     async def test_matches_are_added_and_the_content_fields_are_unchanged(self) -> None:
-        status, plain, _ = await _search(_content(), None)
+        status, plain, _ = await _search(_content(), [])
         status_with, body, _ = await _search(_content(), [_match()])
 
         assert status == status_with == 200
@@ -110,6 +110,7 @@ class TestTheAdditiveField:
         }]
         assert body == plain
         assert "unindexedMatches" not in plain
+        assert "searchIncomplete" not in plain
 
     @pytest.mark.asyncio
     async def test_a_record_the_passages_already_cite_is_not_listed_again(self) -> None:
@@ -118,16 +119,25 @@ class TestTheAdditiveField:
 
     @pytest.mark.asyncio
     async def test_nothing_to_add_leaves_the_response_as_it_was(self) -> None:
-        _, plain, _ = await _search(_content(), None)
         _, body, _ = await _search(_content(), [])
-        assert body == plain
+        assert "unindexedMatches" not in body
+        assert "searchIncomplete" not in body
 
     @pytest.mark.asyncio
-    async def test_a_failed_lookup_leaves_the_response_as_it_was(self) -> None:
-        _, plain, _ = await _search(_content(), None)
+    async def test_a_failed_lookup_adds_gap_note_and_preserves_content(self) -> None:
+        _, plain, _ = await _search(_content(), [])
         status, body, lookup = await _search(_content(), None)
         lookup.assert_awaited_once()
-        assert status == 200 and body == plain
+        assert status == 200
+        assert body.pop("searchIncomplete") == search_route._TITLE_LOOKUP_GAP_NOTE
+        assert body == plain
+
+        # Existing searchIncomplete text is preserved alongside the title-lookup gap note.
+        partial = {**_content(), "searchIncomplete": "1 of 2 parts could not be searched."}
+        _, partial_body, _ = await _search(partial, None)
+        assert partial_body["searchIncomplete"] == (
+            f"1 of 2 parts could not be searched. {search_route._TITLE_LOOKUP_GAP_NOTE}"
+        )
 
 
 class TestNothingIndexedMatched:
@@ -162,6 +172,7 @@ class TestNothingIndexedMatched:
     async def test_a_failed_lookup_keeps_the_404(self) -> None:
         status, body, _ = await _search(_nothing_indexed(), None)
         assert status == 404 and "unindexedMatches" not in body
+        assert body["searchIncomplete"] == search_route._TITLE_LOOKUP_GAP_NOTE
 
     @pytest.mark.asyncio
     async def test_an_error_is_never_turned_into_an_answer(self) -> None:
@@ -434,6 +445,7 @@ async def test_hung_by_name_task_never_triggers_search_timed_out() -> None:
     assert response.status_code == 200
     body = json.loads(response.body)
     assert body["status"] == "success"
+    assert body["searchIncomplete"] == search_route._TITLE_LOOKUP_GAP_NOTE
     await settle(cancelled.wait())
 
 
@@ -449,8 +461,12 @@ async def test_failed_content_search_cancels_by_name_task_immediately() -> None:
     req.state.user = {"userId": "u1", "orgId": "o1"}
     req.app.container.logger.return_value = MagicMock()
 
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+    cancelled = asyncio.Event()
+
     async def fail_fast(*_args: object, **_kwargs: object) -> dict[str, object]:
-        await asyncio.sleep(0)
+        await started.wait()
         return {
             "status_code": 503,
             "status": "permission_check_unavailable",
@@ -460,10 +476,8 @@ async def test_failed_content_search_cancels_by_name_task_immediately() -> None:
     retrieval = MagicMock()
     retrieval.search_with_filters = AsyncMock(side_effect=fail_fast)
 
-    blocked = asyncio.Event()
-    cancelled = asyncio.Event()
-
     async def slow_by_name(*_args: object, **_kwargs: object) -> None:
+        started.set()
         try:
             await blocked.wait()
         except asyncio.CancelledError:
@@ -613,7 +627,9 @@ async def test_hung_by_name_cleanup_after_success_returns_200_and_detaches_task(
 
     assert search_route._BACKGROUND_TITLE_TASKS == set()
     assert response.status_code == 200
-    assert json.loads(response.body)["status"] == "success"
+    payload = json.loads(response.body)
+    assert payload["status"] == "success"
+    assert payload["searchIncomplete"] == search_route._TITLE_LOOKUP_GAP_NOTE
 
 
 @pytest.mark.asyncio
@@ -669,6 +685,6 @@ async def test_external_route_cancellation_during_by_name_cleanup_propagates(
                 await settle(route_task)
     finally:
         allow_cleanup.set()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        if search_route._BACKGROUND_TITLE_TASKS:
+            await settle(asyncio.gather(*list(search_route._BACKGROUND_TITLE_TASKS), return_exceptions=True))
     assert search_route._BACKGROUND_TITLE_TASKS == set()

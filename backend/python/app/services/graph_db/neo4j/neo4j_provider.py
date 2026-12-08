@@ -225,6 +225,7 @@ from app.services.graph_db.common.team_grant_role import (
     cypher_team_grant_role,
 )
 from app.services.graph_db.common.transaction_timeout import (
+    accepts_timeout,
     close_unscheduled,
     deadline_after_timeout,
     is_neo4j_transaction_timeout,
@@ -9689,10 +9690,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if marked < batch_size:
                 return total
 
-    async def _asking_user(self, user_id: str, org_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+    async def _asking_user(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        raise_on_error: bool = False,
+        timeout: float | None = None,
+    ) -> dict[str, Any] | None:
         """The user node a virtual-record-id read is for, in ``org_id``: a person in two orgs has one user node in
         each. Extension point: a subclass may resolve it otherwise."""
-        return await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
+        timeout_kw = {"timeout": timeout} if timeout is not None else {}
+        return await self.get_user_by_user_id(
+            user_id, raise_on_error=raise_on_error, org_id=org_id, **timeout_kw,
+        )
 
     def _user_anchor(self, var: str) -> str:
         """The match a virtual-record-id query anchors on the asking user (``$userId``) in the request org
@@ -10718,7 +10729,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             async def _fetch() -> AccessibleContainers | list[dict[str, Any]]:
                 # A failed lookup raises into query_failed below, which the turn memo does not keep.
-                user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
+                user = await self.get_user_by_user_id(
+                    user_id, raise_on_error=True, org_id=org_id,
+                    **({"timeout": remaining_timeout(deadline)} if deadline is not None else {}),
+                )
                 user_key = (user or {}).get("id") or (user or {}).get("_key")
                 if not user_key:
                     return AccessibleContainers(fallback_reason="user_not_found")
@@ -10814,10 +10828,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             deadline = deadline_after_timeout(timeout)
 
             # Step 1: Get user and accessible apps (with type information)
+            user_rem = remaining_timeout(deadline)
+            user_kw = {"timeout": user_rem} if user_rem is not None and accepts_timeout(self._asking_user) else {}
             user = await run_with_read_timeout(
-                self._asking_user(user_id, org_id, raise_on_error=raise_on_error),
-                remaining_timeout(deadline),
+                self._asking_user(user_id, org_id, raise_on_error=raise_on_error, **user_kw),
+                user_rem,
             )
+            _ = remaining_timeout(deadline)
             if not user:
                 self.logger.warning(f"User not found for userId: {user_id}")
                 return {}
@@ -22802,12 +22819,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         call_deadline = deadline_after_timeout(timeout)
         if txn_id is not None:
             # Inside a transaction the statement shares that transaction's session and limit.
-            rem = remaining_timeout(call_deadline)
             coro = self.client.execute_query(
                 query, parameters=parameters, txn_id=txn_id, plain=True,
-                **({"timeout": rem} if rem is not None else {}),
+                **({"timeout": timeout} if timeout is not None else {}),
             )
-            return await run_with_read_timeout(coro, rem)
+            return await run_with_read_timeout(coro, timeout)
         if self._kh_time_left(None) == 0:
             raise KnowledgeHubListingBusy(timed_out=True)
         await self._kh_server_restarted(remaining_timeout(call_deadline))
@@ -22824,17 +22840,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if call_deadline is not None
             else time.monotonic() + self._KH_PLAN_WAIT_S
         )
+        waited_on_plan = False
         # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
         # from a running server is planned again by every request at once (bounded by the query timeout).
         text = self._kh_text(query)
         while key not in planned:
             task = planning.get(key)
             if task is None or task.done():
-                stmt_limit = (
-                    self._KH_QUERY_TIMEOUT_S
-                    if call_deadline is None
-                    else remaining_timeout(call_deadline)
-                )
+                if call_deadline is None:
+                    # A listing's background planner keeps its own full limit so the plan finishes caching for retries.
+                    task = spawn_in_request(
+                        self.client.execute_query(
+                            text, parameters=parameters, plain=True, timeout=self._KH_QUERY_TIMEOUT_S,
+                        ),
+                        name="kh-plan",
+                    )
+                    planning[key] = task
+                    task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
+                    return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                stmt_limit = remaining_timeout(call_deadline) if waited_on_plan else timeout
                 task = spawn_in_request(
                     self.client.execute_query(
                         text, parameters=parameters, plain=True, timeout=self._kh_time_left(stmt_limit),
@@ -22843,31 +22867,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
                 planning[key] = task
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
-                # The planner's own request waits for it until its deadline (or caller's timeout when set):
-                # giving up sooner would free nothing, since the planning runs on, and past the deadline nobody reads the answer.
-                if call_deadline is not None:
-                    return await self._kh_timed(self._kh_until_deadline(
-                        asyncio.wait_for(asyncio.shield(task), timeout=remaining_timeout(call_deadline))
-                    ))
-                return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                return await self._kh_timed(self._kh_until_deadline(
+                    asyncio.wait_for(asyncio.shield(task), timeout=remaining_timeout(call_deadline))
+                ))
             try:
                 wait_s = (
                     remaining_timeout(call_deadline)
                     if call_deadline is not None
                     else max(plan_deadline - time.monotonic(), 0)
                 )
+                waited_on_plan = True
                 await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(wait_s))
-            except TimeoutError:
-                if call_deadline is not None and self._kh_time_left(None) != 0:
-                    raise
-                raise KnowledgeHubListingBusy(timed_out=self._kh_time_left(None) == 0) from None
+            except TimeoutError as exc:
+                raise KnowledgeHubListingBusy(
+                    timed_out=call_deadline is not None or self._kh_time_left(None) == 0,
+                ) from exc
             except Exception:
                 # The planner's own request reports its failure; this one plans the statement itself.
                 continue
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline whichever it is doing, and a statement already sent ends at that limit on the server.
         if call_deadline is not None:
-            rem = remaining_timeout(call_deadline)
+            rem = remaining_timeout(call_deadline) if waited_on_plan else timeout
             return await self._kh_timed(self._kh_until_deadline(
                 run_with_read_timeout(
                     self.client.execute_query(

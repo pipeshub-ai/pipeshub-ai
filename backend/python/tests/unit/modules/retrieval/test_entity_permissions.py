@@ -2100,8 +2100,22 @@ def test_every_graph_provider_takes_the_grants_read_timeout() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_error() -> None:
+async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.graph_db.common import transaction_timeout as tx_timeout_mod
+
     seen: list[float | None] = []
+    now = [100.0]
+    clock_reads = 0
+
+    def _controlled_monotonic() -> float:
+        nonlocal clock_reads
+        clock_reads += 1
+        # Advance the deadline clock by 0.75s between deadline creation and _load_access_context.
+        if clock_reads == 3:
+            now[0] += 0.75
+        return now[0]
 
     async def fast_context(
         user_id: str,
@@ -2120,10 +2134,11 @@ async def test_get_entity_access_context_forwards_timeout_and_wraps_timeout_erro
 
     graph = MagicMock()
     graph.get_entity_access_context = AsyncMock(side_effect=fast_context)
-    ctx = await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=4.5)
+    with monkeypatch.context() as mp:
+        mp.setattr(tx_timeout_mod, "_monotonic", _controlled_monotonic)
+        ctx = await get_entity_access_context({}, graph, org_id=ORG, user_id=USER, timeout=4.5)
     assert ctx.user_key == "ukey"
-    assert len(seen) == 1 and seen[0] is not None and 0 < seen[0] <= 4.5
-    assert seen[0] == pytest.approx(4.5, abs=0.2)
+    assert seen == [pytest.approx(3.75)]
 
     started = asyncio.Event()
     blocked = asyncio.Event()

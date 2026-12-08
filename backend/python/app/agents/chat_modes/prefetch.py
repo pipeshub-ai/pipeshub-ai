@@ -69,9 +69,9 @@ _SEARCH_FAILED_STATUSES = frozenset({
 })
 # The raised exception's text describes our infrastructure, not the search.
 _SEARCH_RAISED_NOTICE = "The search could not run."
-# Explicit notice when a chunked narrowing search hit its deadline before finishing every chunk.
+# Explicit notice when a narrowed search did not cover every part of the scope.
 _NARROWING_INCOMPLETE_NOTICE = (
-    "The search timed out before finishing every part of the scope, so results may be incomplete."
+    "Only part of the requested scope could be searched, so results may be incomplete."
 )
 
 
