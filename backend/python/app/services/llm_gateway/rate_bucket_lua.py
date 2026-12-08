@@ -204,7 +204,15 @@ if op == 'ADMIT' then
   redis.call('ZADD', mkey, now, member)
   reply = admit()
 elseif op == 'SETTLE' then
-  for _, d in ipairs(limited()) do tat[d] = math.max(now, tat[d] + cost[d] * unit[d]) end
+  for _, d in ipairs(limited()) do
+    local u = unit[d]
+    if cost[d] < 0 then
+      local own = rpm
+      if d == 't' then own = tpm end
+      if own == 0 then u = 0 else u = math.min(u, MIN / (own * target)) end
+    end
+    tat[d] = math.max(now, tat[d] + cost[d] * u)
+  end
   if ok == 1 and epoch == pe then pn = 0 end
   reply = trailer(head())
 elseif op == 'THROTTLE' then

@@ -360,7 +360,7 @@ def step(state: BucketState, op: str | dict[str, str], args: dict[str, str] | No
     elif a.op == "SETTLE":
         for d in _limited(c):
             delta = a.cost_r if d == "r" else a.cost_t
-            c.tat[d] = max(now, c.tat[d] + delta * c.unit[d])
+            c.tat[d] = max(now, c.tat[d] + delta * _settle_unit(c, d, delta))
         if a.ok and a.epoch == c.pe:
             c.pn = 0.0
         reply = _head(c) + _trailer(c)
@@ -392,6 +392,18 @@ def step(state: BucketState, op: str | dict[str, str], args: dict[str, str] | No
 
     _write(out.fields, c)
     return out, reply
+
+
+def _settle_unit(c: _Ctx, d: str, delta: float) -> float:
+    """Time per unit for a settlement. A refund is converted at no more than the settler's own limit: its reservation was
+    charged at the lowest limit then, which is never above its own, while a lower limit recorded since by another caller would
+    turn the refund into time that other callers reserved. A settler with no limit of its own on ``d`` refunds nothing there."""
+    if delta >= 0:
+        return c.unit[d]
+    own = c.a.rpm if d == "r" else c.a.tpm
+    if own == 0:
+        return 0.0
+    return min(c.unit[d], MINUTE_US / (own * (c.a.target / US)))
 
 
 def _admit(c: _Ctx) -> list[object]:
