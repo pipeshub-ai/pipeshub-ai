@@ -29,3 +29,13 @@ def test_importing_the_service_wires_the_router() -> None:
 
 def test_the_next_test_finds_the_router_unwired() -> None:
     assert not _router_is_wired()
+
+
+def test_importing_the_knowledge_hub_read_service_wires_the_router() -> None:
+    kh_read_main = importlib.import_module("app.kh_read_main")  # its container is a second ConnectorAppContainer
+    kh_read_main.container.wire(modules=["app.connectors.api.router"])
+    assert _router_is_wired()
+
+
+def test_the_next_test_finds_the_router_unwired_after_the_read_service() -> None:
+    assert not _router_is_wired()

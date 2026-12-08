@@ -464,7 +464,7 @@
     },
     "stepAiMode": {
       "title": "AI 呼叫應在哪裡執行？",
-      "intro": "除非你切換到私有模式，否則將繼續使用雲端模型。CPU 模式用於評估；正式環境請使用 GPU 模式。你可以稍後在 設定 → AI 模型 中變更。"
+      "intro": "除非此部署指定了私有模式或你切換到私有模式，否則將繼續使用雲端模型。CPU 模式用於評估；正式環境請使用 GPU 模式。你可以稍後在 設定 → AI 模型 中變更。"
     }
   },
   "nav": {
@@ -952,6 +952,7 @@
       "fileTypeNotSupported": "不支援的檔案類型",
       "notStarted": "尚未開始",
       "queued": "已排入佇列",
+      "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",
@@ -3381,7 +3382,7 @@
         "advanced": "進階",
         "use": "使用此模式",
         "propagation": "30 秒內對新請求生效。",
-        "privateGuarantee": "每次 AI 呼叫都只使用你標記為本機的模型。預設關閉網頁搜尋。",
+        "privateGuarantee": "每次 AI 呼叫都只使用你標記為本機的模型。",
         "modes": {
           "cloud": {
             "name": "雲端模型",
@@ -3505,7 +3506,7 @@
           "defaults": "改用本機模型的預設項目",
           "blocked": "此模式下不會使用的模型",
           "policy": "隨模式變化的設定",
-          "unresolved": "沒有本機模型的角色（此模式下關閉）",
+          "unresolved": "沒有本機模型的角色（改用預設模型）",
           "noChanges": "其他內容不變。",
           "change": "{{name}}：{{from}} → {{to}}",
           "confirm": "套用",

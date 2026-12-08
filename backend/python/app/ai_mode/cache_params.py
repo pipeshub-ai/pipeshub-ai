@@ -115,6 +115,18 @@ def lower_output_limit(body: dict[str, Any], limit: int | None) -> None:
         body["max_tokens"] = limit
 
 
+def lower_ollama_output_limit(body: dict[str, Any], limit: int | None) -> None:
+    """Native Ollama (``/api/chat``) takes its output limit as ``options.num_predict``; a negative one is unlimited."""
+    if limit is None:
+        return
+    options = body.get("options")
+    options = dict(options) if isinstance(options, dict) else {}
+    current = options.get("num_predict")
+    has_limit = isinstance(current, int) and not isinstance(current, bool) and current >= 0
+    options["num_predict"] = min(current, limit) if has_limit else limit
+    body["options"] = options
+
+
 def static_prefix_messages(messages: list[Any]) -> list[Any]:
     """The leading system (and developer) messages: the part every conversation shares."""
     prefix: list[Any] = []

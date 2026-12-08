@@ -2013,6 +2013,7 @@ async def _probe_image_embedding(
                 model_name=model_name,
                 api_key=configuration.get("apiKey"),
                 base_url=configuration.get("endpoint") or configuration.get("baseUrl"),
+                locality=embedding_config.get("locality"),
                 region_name=configuration.get("region"),
                 aws_access_key_id=configuration.get("awsAccessKeyId"),
                 aws_secret_access_key=configuration.get("awsAccessSecretKey"),
@@ -2257,7 +2258,9 @@ def _raise_for_probe_status(resp: httpx.Response, probe: str) -> None:
         )
 
 
-async def _probe_openai_listed_model(configuration: dict, model_name: str, provider: str | None = None) -> None:
+async def _probe_openai_listed_model(
+    configuration: dict, model_name: str, provider: str | None = None, *, model: tuple[str, dict] | None = None,
+) -> None:
     """Confirm ``model_name`` exists on an OpenAI-compatible ``/v1/models`` API.
 
     ``models.retrieve`` is the cheap check. Servers that don't implement it
@@ -2273,6 +2276,15 @@ async def _probe_openai_listed_model(configuration: dict, model_name: str, provi
     )
 
     kwargs = openai_async_client_kwargs(configuration)
+    if model is not None:
+        # The AI mode's guards for this model (``app/ai_mode/guard.py``): no probe to a non-local model, or through a
+        # proxy, in a Private mode.
+        from app.ai_mode.guard import guard_http_client
+        from app.services.model_identity.transport.instrument import model_http_client
+
+        model_type, entry = model
+        client = kwargs.setdefault("http_client", model_http_client("", None))
+        guard_http_client(client, model_type, str(provider or entry.get("provider") or ""), entry)
     # Keyless OpenAI-compatible servers (LocalAI, Kokoro, vLLM) have no key.
     # The image, TTS, and STT builders use this same placeholder. A configured
     # key wins. OPENAI_API_KEY from the environment is only sent to OpenAI
@@ -2344,7 +2356,7 @@ async def perform_image_generation_health_check(
                 ImageGenerationProvider.OPENAI.value,
                 ImageGenerationProvider.OPENAI_COMPATIBLE.value,
             ):
-                await _probe_openai_listed_model(configuration, model_name, provider)
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("imageGeneration", model_config))
             elif provider == ImageGenerationProvider.GEMINI.value:
                 from google import genai
 
@@ -2434,7 +2446,7 @@ async def perform_tts_health_check(
                 TTSProvider.OPENAI.value,
                 TTSProvider.OPENAI_COMPATIBLE.value,
             ):
-                await _probe_openai_listed_model(configuration, model_name, provider)
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("tts", model_config))
             elif provider == TTSProvider.GEMINI.value:
                 # The adapter only calls Gemini when it synthesizes, so check the key and model here.
                 from google import genai
@@ -2528,7 +2540,7 @@ async def perform_stt_health_check(
                 STTProvider.OPENAI.value,
                 STTProvider.OPENAI_COMPATIBLE.value,
             ):
-                await _probe_openai_listed_model(configuration, model_name, provider)
+                await _probe_openai_listed_model(configuration, model_name, provider, model=("stt", model_config))
             elif provider == STTProvider.WHISPER.value:
                 try:
                     import importlib.util

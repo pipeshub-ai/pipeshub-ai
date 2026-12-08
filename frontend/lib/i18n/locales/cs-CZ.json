@@ -504,7 +504,7 @@
     },
     "stepAiMode": {
       "title": "Kde mají běžet volání AI?",
-      "intro": "Cloudové modely se používají i nadále, pokud nepřepnete na soukromý režim. Režim CPU slouží k hodnocení; v produkci použijte režim s GPU. Později to můžete změnit v Nastavení → Modely AI."
+      "intro": "Cloudové modely se používají i nadále, pokud toto nasazení neurčuje soukromý režim a vy na něj nepřepnete. Režim CPU slouží k hodnocení; v produkci použijte režim s GPU. Později to můžete změnit v Nastavení → Modely AI."
     }
   },
   "nav": {
@@ -1003,6 +1003,7 @@
       "fileTypeNotSupported": "Nepodporovaný typ souboru",
       "notStarted": "Nezahájeno",
       "queued": "Ve frontě",
+      "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",
@@ -3548,7 +3549,7 @@
         "advanced": "Pokročilé",
         "use": "Použít tento režim",
         "propagation": "Pro nové požadavky platí do 30 sekund.",
-        "privateGuarantee": "Každé volání AI zůstává u modelů, které označíte jako místní. Vyhledávání na webu je ve výchozím stavu vypnuté.",
+        "privateGuarantee": "Každé volání AI zůstává u modelů, které označíte jako místní.",
         "modes": {
           "cloud": {
             "name": "Cloudové modely",
@@ -3672,7 +3673,7 @@
           "defaults": "Výchozí hodnoty přesunuté na místní modely",
           "blocked": "Modely, které se v tomto režimu nepoužijí",
           "policy": "Nastavení, která se mění s režimem",
-          "unresolved": "Role bez místního modelu (v tomto režimu vypnuté)",
+          "unresolved": "Role bez místního modelu (místo něj se použije výchozí model)",
           "noChanges": "Nic dalšího se nemění.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Použít",

@@ -464,7 +464,7 @@
     },
     "stepAiMode": {
       "title": "AI 调用应在哪里运行？",
-      "intro": "除非你切换到私有模式，否则将继续使用云端模型。CPU 模式用于评估；生产环境请使用 GPU 模式。你可以稍后在 设置 → AI 模型 中更改。"
+      "intro": "除非此部署指定了私有模式或你切换到私有模式，否则将继续使用云端模型。CPU 模式用于评估；生产环境请使用 GPU 模式。你可以稍后在 设置 → AI 模型 中更改。"
     }
   },
   "nav": {
@@ -952,6 +952,7 @@
       "fileTypeNotSupported": "不支持的文件类型",
       "notStarted": "未开始",
       "queued": "已排队",
+      "waitingForParsingCapacity": "正在等待解析容量。索引会自动继续。",
       "manualIndexing": "手动索引",
       "empty": "空",
       "paused": "已暂停",
@@ -3381,7 +3382,7 @@
         "advanced": "高级",
         "use": "使用此模式",
         "propagation": "30 秒内对新请求生效。",
-        "privateGuarantee": "每次 AI 调用都只使用你标记为本地的模型。默认关闭网页搜索。",
+        "privateGuarantee": "每次 AI 调用都只使用你标记为本地的模型。",
         "modes": {
           "cloud": {
             "name": "云端模型",
@@ -3505,7 +3506,7 @@
           "defaults": "改用本地模型的默认项",
           "blocked": "此模式下不会使用的模型",
           "policy": "随模式变化的设置",
-          "unresolved": "没有本地模型的角色（此模式下关闭）",
+          "unresolved": "没有本地模型的角色（改用默认模型）",
           "noChanges": "其他内容不变。",
           "change": "{{name}}：{{from}} → {{to}}",
           "confirm": "应用",

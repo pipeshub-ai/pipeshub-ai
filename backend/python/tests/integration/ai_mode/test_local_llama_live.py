@@ -14,6 +14,7 @@ from the model; the canary checks content.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -24,7 +25,8 @@ from typing import Any
 import httpx
 import pytest
 
-from app.ai_mode import cache_params, runtime
+from app.ai_mode import cache_params, local_wire, runtime, slots
+from app.ai_mode import caps as caps_module
 from app.ai_mode.caps import CapsStore
 from app.ai_mode.probe import probe_endpoint
 from app.services.model_identity.call_context import ModelCallContext, bind_call_context
@@ -78,6 +80,11 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
 
     yield {"config": config, "llm": get_generator_model("openAICompatible", entry), "url": url, "key": key,
            "caps": caps}
+    # The unit suite's reset does not run here: finish the background warm-ups, then drop this fixture's AI-mode state.
+    while warming := [t for t in asyncio.all_tasks() if t.get_name() == "ai-mode-warm"]:
+        await asyncio.gather(*warming, return_exceptions=True)
+    for module in (runtime, slots, local_wire, cache_params, caps_module):
+        module.reset_for_tests()
 
 
 def _ctx(user: str, conversation: str) -> ModelCallContext:

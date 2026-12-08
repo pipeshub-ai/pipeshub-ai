@@ -49,6 +49,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CHAT_PATH_SUFFIX: Final = "/chat/completions"
+RESPONSES_PATH_SUFFIX: Final = "/responses"
+OLLAMA_CHAT_PATH_SUFFIX: Final = "/api/chat"
+RESPONSES_REFUSED: Final = (
+    "Nothing was sent: in a Private AI mode a local model is called through Chat Completions only, and this model is "
+    "set up to use the Responses API."
+)
 # A lease outlives its call by this much before it is taken back; without a call timeout, this long in total.
 LEASE_GRACE_S: Final = 30.0
 LEASE_TTL_WITHOUT_TIMEOUT_S: Final = 900.0
@@ -68,6 +74,17 @@ class ModelSlotsBusy(httpx.PoolTimeout):
     ``error_class.provider_code`` reads through the SDK's own timeout error, so the chat can say the model was busy."""
 
     code: Final = "model_busy"
+
+
+class CallTimedOut(httpx.ReadTimeout):
+    """A Private-mode call to a local model that ran out of time: the server may still be working on what was sent, so
+    no retry sends it again (``retry_with_status`` stops on it; the SDK's own retries find the call's time used up)."""
+
+
+def _timed_out() -> CallTimedOut:
+    # The SDK's retries of this call share ``_call_deadline``: mark its time used up so none of them is sent.
+    _call_deadline.set(time.monotonic())
+    return CallTimedOut("the model call ran past its time limit")
 
 
 @dataclass(frozen=True)
@@ -121,7 +138,7 @@ def _endpoint_id(key: str) -> str:
 
 async def plan_call(endpoint: str, entry: Mapping[str, Any] | None) -> CallPlan | None:
     """The plan for a chat request to the local ``endpoint`` now; None in cloud mode (send it untouched)."""
-    from app.ai_mode.guard import NO_SECRET, LocalityRefused
+    from app.ai_mode.guard import NO_SECRET, LocalityRefused, _floor_is_private
     from app.ai_mode.probe import CapsBudgetProbe
 
     org = runtime.call_org_id()
@@ -129,6 +146,9 @@ async def plan_call(endpoint: str, entry: Mapping[str, Any] | None) -> CallPlan 
     interactive = runtime.call_is_interactive()
     config_service = runtime.process_config_service()
     if config_service is None:
+        # No stored mode can apply in this process: the deployment's floor decides, as in the request guard.
+        if not _floor_is_private():
+            return None
         return CallPlan(None, UNCHANGED, None, cache_params.random_salt(), conversation, interactive)
     try:
         resolved = await runtime.resolve_for_call(config_service, org)
@@ -157,6 +177,23 @@ async def plan_call(endpoint: str, entry: Mapping[str, Any] | None) -> CallPlan 
 
 def _is_chat_call(request: httpx.Request) -> bool:
     return request.method == "POST" and request.url.path.rstrip("/").endswith(CHAT_PATH_SUFFIX)
+
+
+def _is_ollama_chat_call(request: httpx.Request) -> bool:
+    """Native Ollama chat (``ChatOllama``): ``messages`` to salt, its output limit in ``options.num_predict``."""
+    return request.method == "POST" and request.url.path.rstrip("/").endswith(OLLAMA_CHAT_PATH_SUFFIX)
+
+
+def _is_responses_call(request: httpx.Request) -> bool:
+    """A Responses API request: its body has no ``messages`` to salt and no ``max_tokens`` to lower, so a Private
+    mode refuses it rather than send it without them."""
+    return request.method == "POST" and request.url.path.rstrip("/").endswith(RESPONSES_PATH_SUFFIX)
+
+
+def _refuse_responses() -> None:
+    from app.ai_mode.guard import LocalityRefused
+
+    raise LocalityRefused(RESPONSES_REFUSED)
 
 
 def _rebuilt(request: httpx.Request, body: dict[str, Any]) -> httpx.Request:
@@ -220,13 +257,13 @@ class _CallStream(httpx.AsyncByteStream):
         while True:
             remaining = None if self._deadline is None else self._deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
-                raise httpx.ReadTimeout("the model call ran past its time limit")
+                raise _timed_out()
             try:
                 chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
             except StopAsyncIteration:
                 break
-            except TimeoutError as exc:
-                raise httpx.ReadTimeout("the model call ran past its time limit") from exc
+            except (TimeoutError, httpx.ReadTimeout) as exc:
+                raise _timed_out() from exc
             self._scan(chunk)
             yield chunk
         if self.timings is None and _TIMINGS_MARK in self._tail:
@@ -253,6 +290,22 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         self._endpoint = endpoint
         self._key = endpoint_key(endpoint)
         self._entry = dict(entry) if entry is not None else None
+        # LangChain shares one client between models at one endpoint: each request is planned with the entry of the
+        # model it names, so one model's capacity never budgets another's calls.
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    def add_model(self, model_name: str | None, entry: Mapping[str, Any]) -> None:
+        if model_name:
+            self._entries[model_name] = dict(entry)
+
+    async def _entry_for(self, request: httpx.Request) -> dict[str, Any] | None:
+        if len(self._entries) <= 1:
+            return next(iter(self._entries.values()), self._entry)
+        try:
+            named = json.loads(await request.aread()).get("model")
+        except (ValueError, AttributeError):
+            named = None
+        return self._entries.get(named, self._entry) if isinstance(named, str) else self._entry
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - whatever the wrapped transport holds
         return getattr(self.__dict__["_inner"], name)
@@ -265,11 +318,21 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if not _is_chat_call(request):
+        chat = _is_chat_call(request) or _is_ollama_chat_call(request)
+        if not chat and not _is_responses_call(request):
             return await self._inner.handle_async_request(request)
-        plan = await plan_call(self._endpoint, self._entry)
+        if request.headers.get(SDK_RETRY_HEADER, "0") == "0":
+            _call_deadline.set(None)  # a new call: an earlier call's time limit is not its own
+        elif (first := _call_deadline.get()) is not None and first <= time.monotonic():
+            if _call_found_slots_busy.get():
+                raise ModelSlotsBusy("no model slot freed in time")  # nothing was sent: the slots stayed busy
+            # A retry of a call whose time ran out, whatever the mode is now: the server may still be working on it.
+            raise _timed_out()
+        plan = await plan_call(self._endpoint, await self._entry_for(request))
         if plan is None:
             return await self._inner.handle_async_request(request)
+        if not chat:
+            _refuse_responses()
         return await self._send_planned(request, plan)
 
     async def _send_planned(self, request: httpx.Request, plan: CallPlan) -> httpx.Response:
@@ -282,9 +345,13 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         messages = list(body.get("messages") or [])
         salted = cache_params.add_salt(messages, plan.salt)
         body["messages"] = messages
-        cache_params.lower_output_limit(body, plan.budget.max_output_tokens)
-        llama = plan.caps is not None and plan.caps.server_kind == "llama_cpp"
-        thinking = _apply_thinking(body, plan.budget, llama=llama)
+        ollama = _is_ollama_chat_call(request)
+        if ollama:
+            cache_params.lower_ollama_output_limit(body, plan.budget.max_output_tokens)
+        else:
+            cache_params.lower_output_limit(body, plan.budget.max_output_tokens)
+        llama = not ollama and plan.caps is not None and plan.caps.server_kind == "llama_cpp"
+        thinking = _apply_thinking(body, plan.budget, llama=llama) if not ollama else None
         timeout = plan.budget.call_timeout_s
         if timeout is not None and thinking is not None:
             timeout += thinking / THINKING_DECODE_TOKENS_PER_S
@@ -296,7 +363,7 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             if deadline is not None and deadline <= started:
                 if _call_found_slots_busy.get():
                     raise ModelSlotsBusy("no model slot freed in time")
-                raise httpx.ReadTimeout("the model call ran past its time limit")
+                raise _timed_out()
         else:
             _call_found_slots_busy.set(False)
         _call_deadline.set(deadline)
@@ -304,11 +371,11 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         lease = None
         if llama and salted and plan.caps is not None and plan.caps.total_slots:
             ttl = (timeout + LEASE_GRACE_S) if timeout is not None else LEASE_TTL_WITHOUT_TIMEOUT_S
-            lease_pool = lease_for(self._key, plan.caps.total_slots, ttl_s=ttl)
+            lease_pool = lease_for(self._key, plan.caps.total_slots)
             try:
                 lease = await lease_pool.acquire(
                     plan.conversation_id, interactive=plan.interactive,
-                    timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()),
+                    timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()), ttl_s=ttl,
                 )
             except TimeoutError as exc:
                 _call_found_slots_busy.set(True)
@@ -335,9 +402,9 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         try:
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
-        except TimeoutError as exc:
+        except (TimeoutError, httpx.ReadTimeout) as exc:
             done(None)
-            raise httpx.ReadTimeout("the model call ran past its time limit") from exc
+            raise _timed_out() from exc
         except BaseException:
             done(None)
             raise
@@ -416,6 +483,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         with _prefix_lock:
             current = _prefixes.get(self._key)
             if current is not None and current.digest == digest:
+                # The same prefix keeps its warm slots, but warm-ups go out with this request's key (it may have rotated).
+                current.headers, current.transport = kept, self
                 return digest
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
@@ -444,8 +513,10 @@ def _apply_thinking(body: dict[str, Any], budget: EndpointBudget, *, llama: bool
 
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):
-    """The blocking twin, for a model called without ``await``. It cannot read the mode, so it follows the mode the
-    org's last model check saw: Private adds the salt (nothing else), anything else sends the request untouched."""
+    """The blocking twin, for a model called without ``await``. It acts on the mode the client's request hook decided
+    for this request (``_private_now_sync``): only a confirmed cloud sends the request untouched. Private adds the
+    conversation salt; an undecided mode adds a random one, as the async wire does. Either refuses a Responses
+    request."""
 
     def __init__(self, inner: httpx.BaseTransport) -> None:
         self._inner = inner
@@ -457,21 +528,33 @@ class LocalRuntimeSyncTransport(httpx.BaseTransport):
         self._inner.close()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if not _is_chat_call(request):
+        chat = _is_chat_call(request)
+        if not chat and not _is_responses_call(request):
             return self._inner.handle_request(request)
-        org = runtime.call_org_id()
-        if runtime.last_known_private(org) is not True:
+        from app.ai_mode.guard import (
+            NO_SECRET,
+            PRIVATE_DECISION,
+            LocalityRefused,
+            _private_now_sync,
+        )
+
+        # A client without the guard's hook has no decision on the request: make the same one here.
+        private = request.extensions[PRIVATE_DECISION] if PRIVATE_DECISION in request.extensions else _private_now_sync()
+        if private is False:
             return self._inner.handle_request(request)
+        if not chat:
+            _refuse_responses()
         body = json.loads(request.read())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
         messages = list(body.get("messages") or [])
-        try:
-            salt = cache_params.call_salt()
-        except cache_params.SaltSecretMissing as exc:
-            from app.ai_mode.guard import NO_SECRET, LocalityRefused
-
-            raise LocalityRefused(NO_SECRET) from exc
+        if private is None:
+            salt = cache_params.random_salt()
+        else:
+            try:
+                salt = cache_params.call_salt()
+            except cache_params.SaltSecretMissing as exc:
+                raise LocalityRefused(NO_SECRET) from exc
         cache_params.add_salt(messages, salt)
         body["messages"] = messages
         return self._inner.handle_request(_rebuilt(request, body))
@@ -500,12 +583,12 @@ async def _warm(key: str, *, restarted: bool = False) -> int:
     caps = await CapsStore(config_service).get(key) if config_service is not None else None
     if caps is None or caps.server_kind != "llama_cpp" or not caps.total_slots:
         return 0
-    pool = lease_for(key, caps.total_slots, ttl_s=WARM_TIMEOUT_S + LEASE_GRACE_S)
+    pool = lease_for(key, caps.total_slots)
     warmed = 0
     for slot in range(caps.total_slots):
         if slot in prefix.warmed:
             continue
-        lease = pool.try_take(slot, unused_only=not restarted)
+        lease = pool.try_take(slot, unused_only=not restarted, ttl_s=WARM_TIMEOUT_S + LEASE_GRACE_S)
         if lease is None:
             continue
         try:
@@ -514,11 +597,13 @@ async def _warm(key: str, *, restarted: bool = False) -> int:
                 "POST", f"{key}/v1/chat/completions",
                 headers={**prefix.headers, "content-type": "application/json"}, content=body,
             )
-            response = await asyncio.wait_for(prefix.transport.inner.handle_async_request(request), WARM_TIMEOUT_S)
-            try:
-                await asyncio.wait_for(response.aread(), WARM_TIMEOUT_S)
-            finally:
-                await response.aclose()
+            # One limit for the headers and the body, inside the lease's time to live; closed before the slot is freed.
+            async with asyncio.timeout(WARM_TIMEOUT_S):
+                response = await prefix.transport.inner.handle_async_request(request)
+                try:
+                    await response.aread()
+                finally:
+                    await response.aclose()
             if response.status_code == 200:
                 prefix.warmed.add(slot)
                 warmed += 1
@@ -570,13 +655,18 @@ def _schedule_warm(key: str, *, restarted: bool = False) -> None:
 
 
 async def warm_endpoint(url: str, api_key: str | None, caps: EndpointCaps) -> int:
-    """After a probe: warm every free slot with the last shared prefix this process sent to ``url``."""
-    del api_key  # the prefix keeps the headers its requests were sent with
+    """After a probe: warm every free slot with the last shared prefix this process sent to ``url``, with the key the
+    probe just used (the prefix's own may have been rotated since)."""
+    from app.ai_mode.guard import bundled_server_key
+
     if caps.server_kind != "llama_cpp":
         return 0
     key = endpoint_key(url)
+    server_key = bundled_server_key(url) or api_key
     with _prefix_lock:
         prefix = _prefixes.get(key)
+        if prefix is not None and server_key:
+            prefix.headers = {"authorization": f"Bearer {server_key}"}
     # The warmed set is kept: a probe cannot tell a restart, and a slot a conversation used is not warmed again here.
     # Forgetting it would hide a cold slot from the first call that finds one, which is what warms every slot again.
     return await _warm(key) if prefix is not None else 0
@@ -594,9 +684,12 @@ def install_local_runtime(model: Any, provider: str, config: Mapping[str, Any] |
     endpoint = target_address("llm", entry["provider"], entry.get("configuration"))
     if not isinstance(endpoint, str) or not endpoint:
         return model
+    model_name = getattr(model, "model_name", None) or getattr(model, "model", None)
     for client in iter_http_clients(model):
-        if isinstance(client, httpx.AsyncClient) and not isinstance(client._transport, LocalRuntimeTransport):
-            client._transport = LocalRuntimeTransport(client._transport, endpoint, entry)
+        if isinstance(client, httpx.AsyncClient):
+            if not isinstance(client._transport, LocalRuntimeTransport):
+                client._transport = LocalRuntimeTransport(client._transport, endpoint, entry)
+            client._transport.add_model(model_name if isinstance(model_name, str) else None, entry)
         elif isinstance(client, httpx.Client) and not isinstance(client._transport, LocalRuntimeSyncTransport):
             client._transport = LocalRuntimeSyncTransport(client._transport)
     return model

@@ -388,7 +388,7 @@
     },
     "stepAiMode": {
       "title": "¿Dónde deben ejecutarse las llamadas de IA?",
-      "intro": "Se siguen usando los modelos en la nube salvo que cambies a un modo privado. El modo CPU es para evaluación; usa un modo con GPU en producción. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
+      "intro": "Se siguen usando los modelos en la nube salvo que esta implementación fije un modo privado o cambies a uno. El modo CPU es para evaluación; usa un modo con GPU en producción. Puedes cambiarlo más tarde en Configuración → Modelos de IA."
     }
   },
   "nav": {
@@ -878,6 +878,7 @@
       "fileTypeNotSupported": "Tipo de archivo no compatible",
       "notStarted": "No iniciado",
       "queued": "En cola",
+      "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",
@@ -3285,7 +3286,7 @@
         "advanced": "Avanzado",
         "use": "Usar este modo",
         "propagation": "Se aplica a las nuevas solicitudes en 30 segundos.",
-        "privateGuarantee": "Cada llamada de IA se queda en los modelos que marques como locales. Búsqueda web desactivada de forma predeterminada.",
+        "privateGuarantee": "Cada llamada de IA se queda en los modelos que marques como locales.",
         "modes": {
           "cloud": {
             "name": "Modelos en la nube",
@@ -3409,7 +3410,7 @@
           "defaults": "Valores predeterminados movidos a modelos locales",
           "blocked": "Modelos que no se usarán en este modo",
           "policy": "Ajustes que cambian con el modo",
-          "unresolved": "Roles sin modelo local (desactivados en este modo)",
+          "unresolved": "Roles sin modelo local (se usa el modelo predeterminado en su lugar)",
           "noChanges": "No cambia nada más.",
           "change": "{{name}}: {{from}} → {{to}}",
           "confirm": "Aplicar",

@@ -13,8 +13,8 @@ embeddings model is decorated, ``app/utils/aimodels.py``), and the embedding-ser
 - **for a local model, a dial guard** that resolves the name when a connection opens and refuses it unless every
   address is on this machine or a private network. A name that looks local but resolves to a public address never
   gets a connection, in any mode;
-- **for a botocore client**, a ``before-send`` refusal while the org's last resolved mode was Private (botocore
-  cannot await a read). Such clients only ever serve cloud models.
+- **for a botocore client**, a ``before-send`` refusal while the org's mode is Private or cannot be decided
+  (``_private_now_sync``: botocore cannot await a read). Such clients only ever serve cloud models.
 
 A model that has no client to hook is recorded; the funnel refuses it in a Private mode (``refuse_unguarded``).
 """
@@ -39,6 +39,10 @@ from app.ai_mode.provider_targets import SELF, entry_is_local, target_field
 logger = logging.getLogger(__name__)
 
 GUARD_MARKER: Final = "_pipeshub_ai_mode_guard"
+# The blocking hook's mode decision for one request (True Private, False cloud, None undecided), read by the local
+# model's blocking wire so both act on the same decision rather than reading the mode twice.
+PRIVATE_DECISION: Final = "pipeshub_ai_mode_private"
+_TWINS: Final = "_pipeshub_ai_mode_twins"
 BUNDLED_URL_ENV: Final = "PIPESHUB_LOCAL_LLM_URL"
 BUNDLED_KEY_ENV: Final = "PIPESHUB_LOCAL_LLM_API_KEY"
 IN_PROCESS_PROVIDERS: Final = frozenset({"huggingFace", "sentenceTransformers"})
@@ -123,46 +127,72 @@ def _floor_is_private() -> bool:
         return True
 
 
-def _private_now_sync() -> bool:
-    """The org's mode as last resolved in this process, for code that cannot await: unknown reads as the
-    deployment's floor."""
-    known = runtime.last_known_private(runtime.call_org_id())
-    return known if known is not None else _floor_is_private()
+def _private_now_sync() -> bool | None:
+    """The org's mode for code that cannot await: the last read while no change was announced since, else a read
+    made on the process's event loop. None when it cannot be decided; with no configuration service, the floor."""
+    from app.ai_mode.errors import AiModeUnavailable
+
+    if runtime.process_config_service() is None:
+        return _floor_is_private()
+    org = runtime.call_org_id()
+    known = runtime.last_known_private(org)
+    if known is not None:
+        return known
+    try:
+        return runtime.resolve_blocking(org)
+    except AiModeUnavailable:
+        return None
 
 
 def bundled_server_key(url: str) -> str | None:
-    """The key of the local model server the deployment bundles (``PIPESHUB_LOCAL_LLM_URL``), for a request to it.
-    Only the Python services hold it, so a model entry for that server needs no key of its own."""
+    """The key of the local model server the deployment bundles (``PIPESHUB_LOCAL_LLM_URL``), for its URL or a request
+    under its base path. Only the Python services hold it, so a model entry for that server needs no key of its own."""
     from app.ai_mode.caps import endpoint_key
 
     bundled = os.getenv(BUNDLED_URL_ENV, "").strip()
     key = os.getenv(BUNDLED_KEY_ENV, "").strip()
     if not bundled or not key:
         return None
-    return key if endpoint_key(url) == endpoint_key(bundled) else None
+    target, base = endpoint_key(url), endpoint_key(bundled)
+    return key if target == base or target.startswith(f"{base}/") else None
 
 
 def _authorize_bundled(request: httpx.Request) -> None:
-    root = str(request.url.copy_with(path="/", query=None, fragment=None))
-    key = bundled_server_key(root)
+    key = bundled_server_key(str(request.url.copy_with(query=None, fragment=None)))
     if key is not None:
         request.headers["authorization"] = f"Bearer {key}"
 
 
-def _request_hooks(client: Any, *, local: bool) -> Any:  # noqa: ANN401
+def _request_hooks(client: Any) -> Any:  # noqa: ANN401
     ref = weakref.ref(client)
+
+    def local_now() -> bool:
+        # Read per request: a shared client that cannot be copied is downgraded to not local (``_own_client``).
+        return getattr(ref(), GUARD_MARKER, None) is True
+
     if isinstance(client, httpx.AsyncClient):
         async def hook(request: httpx.Request) -> None:
+            local = local_now()
             await check_request(ref(), request, local=local)
             if local:
                 _authorize_bundled(request)
+        setattr(hook, GUARD_MARKER, True)
         return hook
 
     def sync_hook(request: httpx.Request) -> None:
-        if _private_now_sync():
+        local = local_now()
+        private = _private_now_sync()
+        request.extensions[PRIVATE_DECISION] = private
+        if private is None:
+            # As ``check_request`` does for a mode it cannot read.
+            if not local:
+                raise LocalityRefused(MODE_UNKNOWN)
+            _refuse_proxied(ref(), request)
+        elif private:
             _refuse_private(ref(), request, local=local)
         if local:
             _authorize_bundled(request)
+    setattr(sync_hook, GUARD_MARKER, True)
     return sync_hook
 
 
@@ -277,7 +307,9 @@ def guard_http_client(client: Any, model_type: str, provider: str, config: Mappi
     local = entry_is_local(model_type, _entry(provider, config))
     if getattr(client, GUARD_MARKER, None) is None:
         hooks = client.event_hooks
-        hooks["request"] = [_request_hooks(client, local=local), *hooks.get("request", [])]
+        # A copy of a guarded client (``private_copy``) carries the original's hook, bound to the original's locality.
+        inherited = [hook for hook in hooks.get("request", []) if getattr(hook, GUARD_MARKER, None) is not True]
+        hooks["request"] = [_request_hooks(client), *inherited]
         client.event_hooks = hooks
         setattr(client, GUARD_MARKER, local)
     if local and not _install_dial_guard(client):
@@ -286,8 +318,48 @@ def guard_http_client(client: Any, model_type: str, provider: str, config: Mappi
     return True
 
 
+def _own_client(client: Any, *, local: bool, endpoint: str | None) -> Any:  # noqa: ANN401
+    """The client a model of this locality sends through. LangChain's OpenAI integration caches one default httpx
+    client per base URL and timeout, so entries for one server share it, and the request hook sees only the request:
+    a model whose locality differs from the one the client was guarded for gets a copy, one per locality, kept on the
+    shared client."""
+    from app.services.llm_gateway.wire import WIRE_MARKER
+    from app.services.model_identity.transport.private_client import private_copy
+
+    marked = getattr(client, GUARD_MARKER, None)
+    if marked is None or marked == local:
+        return client
+    twins = getattr(client, _TWINS, None)
+    if twins is None:
+        twins = {}
+        setattr(client, _TWINS, twins)
+    twin = twins.get(local)
+    if twin is None:
+        twin = private_copy(client, endpoint)
+        if twin is client:
+            # Not copyable (a transport someone built for it): neither model may count as local through it.
+            setattr(client, GUARD_MARKER, False)
+            return client
+        if getattr(client, WIRE_MARKER, False) is True:
+            setattr(twin, WIRE_MARKER, True)  # the copy carries the wire hooks already
+        twins[local] = twin
+    return twin
+
+
+def _separate_shared_clients(model: Any, *, local: bool, endpoint: str | None) -> None:  # noqa: ANN401
+    from app.services.model_identity.transport.client_paths import iter_client_slots
+
+    for slot in iter_client_slots(model):
+        own = _own_client(slot.client, local=local, endpoint=endpoint)
+        if own is not slot.client:
+            slot.replace(own)
+
+
 def _boto_refusal(**_: object) -> None:
-    if _private_now_sync():
+    private = _private_now_sync()
+    if private is None:
+        raise LocalityRefused(MODE_UNKNOWN)
+    if private:
         raise LocalityRefused(NOT_LOCAL)
 
 
@@ -303,6 +375,7 @@ def install_ai_mode_guards(model: Any, model_type: str, provider: str, config: M
         # The model runs in this process: nothing is sent anywhere, and its object graph holds tensors, not clients.
         return model
     try:
+        _separate_shared_clients(model, local=entry_is_local(model_type, entry), endpoint=endpoint)
         clients = find_http_clients(model)
         botos = _boto_clients(model)
     except Exception:

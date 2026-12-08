@@ -6,9 +6,9 @@
 #
 #   --mode            the Private AI mode PipesHub runs in; it sets the model, slots, context and threads
 #   --bind            the private address PipesHub reaches this machine on (default: this machine's first private
-#                     IPv4 address). A public, wildcard or loopback address is refused
-#   --port            the port on that address (default 8080)
-#   --models-dir      where the model file is kept (default ./models)
+#                     IPv4 address, or the saved one). A public, wildcard or loopback address is refused
+#   --port            the port on that address (default: the saved one, else 8080)
+#   --models-dir      where the model file is kept (default: the saved one, else ./models)
 #   --print-env-only  write .env and the key, download nothing, start nothing
 #
 # It writes .env and secrets/api-key (0600, generated once and kept), downloads the model and checks its pinned
@@ -22,7 +22,7 @@ DOWNLOAD="${here}/../docker-compose/scripts/local-ai-model.sh"
 
 die() { echo "model-server: $*" >&2; exit 1; }
 
-mode="" bind="" port="8080" models_dir="" print_only=false
+mode="" bind="" port="" models_dir="" print_only=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode) [[ $# -ge 2 ]] || die "--mode needs a value"; mode="$2"; shift ;;
@@ -64,13 +64,14 @@ sys.exit(0 if ip not in metadata and any(ip.version == n.version and ip in n for
 # primary group), and it is no common group. A group that cannot be looked up counts as shared.
 # shortcut: accounts a directory service does not list (getent passwd) are not seen; ask for sudo if that matters.
 group_is_only_mine() {
-  local gid="$1" me line m
+  local gid="$1" me line m accounts
   me="$(id -un)" || return 1
   [[ " $(id -G) " == *" ${gid} "* ]] || return 1
   line="$(getent group "$gid" 2>/dev/null)" || return 1
   case "${line%%:*}" in ""|users|staff|wheel|admin|adm|sudo|docker|everyone) return 1 ;; esac
   for m in $(printf '%s' "${line##*:}" | tr ',' ' '); do [[ "$m" == "$me" ]] || return 1; done
-  getent passwd 2>/dev/null | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
+  accounts="$(getent passwd 2>/dev/null)" || return 1
+  printf '%s\n' "$accounts" | awk -F: -v g="$gid" -v me="$me" '$4 == g && $1 != me { o = 1 } END { exit !o }' && return 1
   return 0
 }
 
@@ -81,6 +82,22 @@ first_private_ipv4() {
   done
   return 1
 }
+
+# A re-run (a key rotation passes only --mode) keeps the saved address, port, models directory and every setting this
+# script does not write (MEMORY_LIMIT, ...); --mode writes its own settings again. Read as data, never sourced.
+saved_bind="" saved_port="" saved_models="" kept=()
+if [[ -f "$ENV_FILE" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      BIND_ADDRESS=*) saved_bind="${line#*=}" ;;
+      PORT=*) saved_port="${line#*=}" ;;
+      MODELS_DIR=*) saved_models="${line#*=}" ;;
+      COMPOSE_PROFILES=*|AI_MODE=*|MODEL_FILE=*|SLOTS=*|CTX=*|THREADS=*|REASONING=*|MODEL_SERVER_GID=*) ;;
+      [A-Za-z_]*=*) kept+=("$line") ;;
+    esac
+  done <"$ENV_FILE"
+fi
+bind="${bind:-$saved_bind}" port="${port:-${saved_port:-8080}}" models_dir="${models_dir:-$saved_models}"
 
 case "$mode" in
   cpu)       model="gemma-4-E4B_q4_0-it.gguf"; slots=2; ctx=16384;  profile=cpu ;;
@@ -104,6 +121,8 @@ private_model_address "$bind" \
 
 threads="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 16)"
 models_dir="${models_dir:-./models}"
+# Compose reads a volume source that does not start with / or . as a named volume, not this directory.
+case "$models_dir" in /*|.*) ;; *) models_dir="./${models_dir}" ;; esac
 
 # The server runs as its own user (10001), never a login user, whose shell could signal it. As root the key file
 # goes to that user, 0600. Otherwise it stays the installer's, 0640, and the server runs with a group that may read it:
@@ -117,11 +136,14 @@ which you are not in, or which cannot be checked. Re-run with sudo (the key then
 0600), or set MODEL_SERVER_GID to a group only you are in."
 fi
 
-umask 077
-mkdir -p "${here}/secrets"
+# Only the key and .env are kept from other accounts: the model is downloaded readable by the server's user (10001).
+(umask 077 && mkdir -p "${here}/secrets")
+# Kept until a server has started with the new key, so a run that fails or is stopped first still recreates it.
+PENDING="${here}/secrets/.key-not-applied"
 if [[ ! -s "$KEY_FILE" ]]; then
+  (umask 077 && : >"$PENDING")
   key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  printf '%s\n' "$key" > "$KEY_FILE"
+  (umask 077 && printf '%s\n' "$key" > "$KEY_FILE")
   unset key
 fi
 if [[ "$(id -u)" == 0 ]]; then
@@ -132,19 +154,12 @@ else
   chmod 640 "$KEY_FILE"
 fi
 
-cat > "$ENV_FILE" <<EOF
-# Written by install-model-server.sh --mode ${mode}. Edit and run docker compose up -d to change a value.
-COMPOSE_PROFILES=${profile}
-AI_MODE=${mode}
-MODEL_FILE=${model}
-MODELS_DIR=${models_dir}
-SLOTS=${slots}
-CTX=${ctx}
-THREADS=${threads}
-BIND_ADDRESS=${bind}
-PORT=${port}
-MODEL_SERVER_GID=${server_gid}
-EOF
+# Also passed to every Compose call: Compose takes a variable from the shell before .env, so an exported BIND_ADDRESS
+# would otherwise publish the port on an address that was never checked.
+settings=(COMPOSE_PROFILES="$profile" AI_MODE="$mode" MODEL_FILE="$model" MODELS_DIR="$models_dir" SLOTS="$slots"
+  CTX="$ctx" THREADS="$threads" BIND_ADDRESS="$bind" PORT="$port" MODEL_SERVER_GID="$server_gid")
+(umask 077 && { echo "# Written by install-model-server.sh --mode ${mode}. Edit and run docker compose up -d to change a value."
+  printf '%s\n' "${settings[@]}" ${kept[@]+"${kept[@]}"}; } >"$ENV_FILE")
 chmod 600 "$ENV_FILE"
 
 host="$bind"
@@ -153,8 +168,17 @@ url="http://${host}:${port}/v1"
 
 if ! $print_only; then
   case "$models_dir" in /*) abs_models="$models_dir" ;; *) abs_models="${here}/${models_dir#./}" ;; esac
-  "$DOWNLOAD" "$abs_models" "$model" || die "the model could not be downloaded or checked; see above"
-  (cd "$here" && docker compose up -d) || die "docker compose up failed"
+  (umask 022 && "$DOWNLOAD" "$abs_models" "$model") || die "the model could not be downloaded or checked; see above"
+  # Both profiles' servers publish the same address and port, and Compose leaves a service of a profile that is not
+  # selected running: the other mode's server is removed (stopped alone, restart: always brings it back with Docker).
+  other=gpu; [[ "$profile" == gpu ]] && other=cpu
+  (cd "$here" && env "${settings[@]}" docker compose --profile "$other" rm -f -s "llama-${other}") || die "could not remove the ${other} server"
+  # Compose recreates a container when its configuration changes, not its secret file's contents, and llama.cpp reads
+  # the key once at start: a new key needs a new container.
+  recreate=()
+  [[ -e "$PENDING" ]] && recreate=(--force-recreate)
+  (cd "$here" && env "${settings[@]}" docker compose up -d ${recreate[@]+"${recreate[@]}"} "llama-${profile}") || die "docker compose up failed"
+  rm -f "$PENDING"
   echo "model-server: waiting for the server to load the model"
   for _ in $(seq 1 120); do
     if curl -fsS --max-time 5 "http://${host}:${port}/health" >/dev/null 2>&1; then ok=1; break; fi

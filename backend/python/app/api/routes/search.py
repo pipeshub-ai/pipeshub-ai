@@ -645,7 +645,8 @@ async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
     return profile.side_call("rewrite") and profile.side_call("expansion")
 
 
-@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE))])
+# Node's POST /search accepts semantic:read or semantic:write.
+@router.post("/search", dependencies=[Depends(require_scopes(OAuthScopes.SEMANTIC_WRITE, OAuthScopes.SEMANTIC_READ))])
 @inject
 async def search(
     request: Request,

@@ -32,7 +32,8 @@ def _ai_mode_of_a_mock_config_is_cloud(monkeypatch):  # noqa: ANN202
 
     monkeypatch.setattr(runtime, "resolve_for_call", resolve_for_call)
     yield
-    for name in ("app.ai_mode.runtime", "app.ai_mode.slots", "app.ai_mode.local_wire", "app.ai_mode.cache_params"):
+    for name in ("app.ai_mode.runtime", "app.ai_mode.slots", "app.ai_mode.local_wire", "app.ai_mode.cache_params",
+                 "app.ai_mode.caps"):
         module = sys.modules.get(name)
         if module is not None:
             module.reset_for_tests()
