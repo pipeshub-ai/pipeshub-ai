@@ -134,6 +134,8 @@ async def test_a_gitignore_that_was_pushed_is_honoured_at_index_time(env):
     push(env.repo, **{".gitignore": "secrets/\n*.local\n", "secrets/key.py": "K = 1\n", "a.local": "x\n", "app.py": "a = 1\n"})
     await env.c.run_sync()
     assert sorted(env.graph.records) == [".gitignore", "app.py"]
+    # not indexed, but reported: a file the client pushed is never silently missing
+    assert env.repo.meta()["excludedFiles"] == {"secrets/key.py": "gitignore", "a.local": "gitignore"}
 
 
 def test_the_root_resolution_refuses_a_missing_mirror(tmp_path, monkeypatch):
