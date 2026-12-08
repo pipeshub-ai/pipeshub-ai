@@ -346,24 +346,29 @@ class PointWriter:
     # ------------------------------------------------------------------ the flush
 
     async def _run_flush(self, flush: _Flush) -> None:
-        started: float | None = None  # set once the flush holds its slot and its wire bytes: queueing is not the store's time
+        started: float | None = None  # set once the flush holds its slot: queueing and the up-front build are not the store's time
         outcome = "ok"
         try:
-            async with self._sem:
-                if self._failure is not None:
-                    outcome = "skipped"  # an earlier flush failed: nothing more is written for this record
-                    return
-                async with self._wire.take(flush.take):
+            if self._failure is not None:
+                outcome = "skipped"  # an earlier flush failed: nothing more is written for this record
+                return
+            async with self._wire.take(flush.take):
+                # What the store builds up front (Qdrant gRPC protos, on its own threads) is built before the slot is taken, so the
+                # build of the next flush overlaps the write of the one in flight instead of waiting behind it.
+                prepared = await self._store.prepare_points(flush.points) if self._builds else flush.points
+                async with self._sem:
+                    if self._failure is not None:
+                        outcome = "skipped"
+                        return
                     started = time.monotonic()
                     if flush.key.precision and self._verify is not None:
                         await self._verify(flush.key)
-                    prepared = await self._store.prepare_points(flush.points) if self._builds else flush.points
                     await self._store.upsert_points(collection_name=self._collection, points=prepared)
                     if flush.key.precision and self._confirm is not None:
                         await self._confirm(flush.key, flush.docs)
-                VECTOR_WRITE_POINTS.inc(value=float(len(flush.points)))
-                if self._on_ack is not None:
-                    await self._on_ack(flush.points)
+            VECTOR_WRITE_POINTS.inc(value=float(len(flush.points)))
+            if self._on_ack is not None:
+                await self._on_ack(flush.points)
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise

@@ -493,3 +493,34 @@ async def test_a_flip_between_push_and_flush_hands_only_that_flushs_documents_to
             await w.push(points(4, 10), docs_b, await gates[0].reserve(charge(points(4, 10))), kb)
             await w.drain()
     assert seen == [docs_a, docs_b]
+
+
+async def test_the_build_of_the_next_flush_overlaps_the_write_of_the_one_in_flight(gates):
+    # One flush in flight per record: the store's up-front build of flush 2 must not wait behind flush 1's write, or a store whose
+    # build costs as much as a half of its write runs at the sum of the two instead of the larger.
+    from app.services.vector_db.interface.vector_db import IVectorDBService  # noqa: F401
+
+    events: list[tuple[str, int, float]] = []
+
+    class Builds(FakeStore):
+        async def prepare_points(self, pts):
+            n = len([e for e in events if e[0] == "prep_start"]) + 1
+            events.append(("prep_start", n, asyncio.get_running_loop().time()))
+            await asyncio.sleep(0.05)
+            events.append(("prep_end", n, asyncio.get_running_loop().time()))
+            return pts
+
+        async def upsert_points(self, **kw):
+            n = len([e for e in events if e[0] == "up_start"]) + 1
+            events.append(("up_start", n, asyncio.get_running_loop().time()))
+            await asyncio.sleep(0.2)
+            events.append(("up_end", n, asyncio.get_running_loop().time()))
+
+    store = Builds()
+    async with writer(store, gates, batch_points=10, inflight=1) as w:
+        for i in range(2):
+            await push(w, gates[0], points(10, i * 10))
+        await w.drain()
+    when = {(k, n): t for k, n, t in events}
+    assert when[("prep_start", 2)] < when[("up_end", 1)], "flush 2 was built while flush 1 was being written"
+    assert when[("up_start", 2)] >= when[("up_end", 1)], "still one write at a time per record"
