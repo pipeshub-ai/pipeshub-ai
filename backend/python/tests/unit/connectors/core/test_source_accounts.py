@@ -23,7 +23,9 @@ from app.connectors.core.base.data_processor.source_accounts import (
     grant_fence,
     source_accounts_key,
 )
+from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+from app.core.org_context import for_org
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
 from tests.support.settle import settle
@@ -78,7 +80,7 @@ class _Directory:
         node = self.nodes.get(email.lower())
         return SimpleNamespace(id=node, email=email) if node else None
 
-    async def _remove(self, connector_id: str, email: str) -> int:
+    async def _remove(self, connector_id: str, email: str, **_: object) -> int:
         self.calls.append(("remove", email))
         return 3
 
@@ -304,6 +306,49 @@ async def test_a_listing_left_open_is_judged_when_the_next_run_lists(world) -> N
 
 
 @pytest.mark.asyncio
+async def test_a_listing_left_open_is_judged_only_under_its_own_org() -> None:
+    """A grant write bound to another org does not judge this org's open listing; one bound to its own org does."""
+    directory, config = _Directory(), _Config()
+    directory.processor.org_id = "org-a"
+    accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+
+    with for_org("org-b", job="test"):
+        async with grant_fence().shared():
+            pass
+    assert [c for c in directory.calls if c[0] == "remove"] == [], "another org's write leaves it open"
+
+    with for_org("org-a", job="test"):
+        async with grant_fence().shared():
+            pass
+    assert [c for c in directory.calls if c[0] == "remove"] == [("remove", "dave@x.com")]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_left_open_is_judged_before_the_sync_point_moves_past_it(world) -> None:
+    """A restart after the sync point is saved would lose the open listing: it is judged first."""
+    directory, accounts, _ = world
+    await _admit(directory, accounts, [_user("dave@x.com", "acc-old")])
+    directory.calls.clear()
+    await _pages(directory, accounts, "r1", [_user("dave@x.com", "acc-b")])
+    directory.calls.clear()
+    tx = MagicMock(update_sync_point=AsyncMock(side_effect=lambda *_: directory.calls.append(("sync point",))))
+    provider = MagicMock()
+    provider.transaction.return_value.__aenter__ = AsyncMock(return_value=tx)
+    provider.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    other = SyncPoint("another-connector", "o1", SyncDataPointType.USERS, provider)
+    mine = SyncPoint(CONNECTOR, "o1", SyncDataPointType.USERS, provider)
+
+    await other.update_sync_point("users", {"cursor": "1"})
+    assert directory.calls == [("sync point",)], "another connector's sync point leaves it open"
+    await mine.update_sync_point("users", {"cursor": "2"})
+
+    assert directory.calls == [("sync point",), ("remove", "dave@x.com"), ("sync point",)]
+
+
+@pytest.mark.asyncio
 async def test_a_restored_account_keeps_its_grants(world) -> None:
     directory, accounts, config = world
     await _admit(directory, accounts, [_user("ana@x.com", "ana-oid")])
@@ -468,6 +513,19 @@ def _processor(config: _Config) -> tuple[DataSourceEntitiesProcessor, MagicMock]
 
 
 @pytest.mark.asyncio
+async def test_a_change_of_hands_removes_the_grants_of_every_user_with_the_address() -> None:
+    """Two PipesHub users whose addresses differ only in case: a grant naming the address may have reached either, so
+    both lose the connector's grants, each once."""
+    processor, tx = _processor(_Config())
+    processor.skips_permission_writes = AsyncMock(return_value=False)
+    tx.get_user_by_email = AsyncMock(return_value=SimpleNamespace(id="u-dave"))
+    tx.remove_user_access_to_connector = AsyncMock(return_value=2)
+
+    assert await processor.remove_user_access_to_connector(CONNECTOR, "dave@x.com", also=["u-twin", "u-dave"]) == 4
+    assert [c.args for c in tx.remove_user_access_to_connector.await_args_list] == [(CONNECTOR, "u-dave"), (CONNECTOR, "u-twin")]
+
+
+@pytest.mark.asyncio
 async def test_linking_a_source_account_checks_who_held_its_address_first() -> None:
     config = _Config()
     processor, tx = _processor(config)
@@ -476,7 +534,7 @@ async def test_linking_a_source_account_checks_who_held_its_address_first() -> N
 
     await processor.on_new_app_users([_user("ana@x.com", "new")])
 
-    processor.remove_user_access_to_connector.assert_awaited_once_with(CONNECTOR, "ana@x.com")
+    processor.remove_user_access_to_connector.assert_awaited_once_with(CONNECTOR, "ana@x.com", also=["u-ana"])
     tx.batch_upsert_app_users.assert_awaited_once()
     assert processor.source_accounts(CONNECTOR).reused == {"ana@x.com": "new"}
 

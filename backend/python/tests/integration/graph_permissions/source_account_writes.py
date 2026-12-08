@@ -343,15 +343,27 @@ async def two_live_accounts_of_one_address_keep_their_grants(processor: Any, pro
     assert (await readers(records, people, allowed))["by-address"] == set(), "the earlier accounts' address grant is gone"
 
 
+async def _link_twin(provider: Any, connector_id: str, users: dict[str, str], source_id: str) -> None:  # noqa: ANN401
+    """dup-twin's own link to the connector, naming ``source_id``: each of the two users is linked to its own account."""
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    now = get_epoch_timestamp_in_ms()
+    assert await provider.batch_create_edges(
+        [{"from_id": users["dup-twin"], "from_collection": CollectionNames.USERS.value, "to_id": connector_id,
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": source_id, "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+
+
 def _spy_removals(processor: Any) -> list[str]:  # noqa: ANN401
     """The addresses ``remove_user_access_to_connector`` is called for, in order; the call still runs."""
     from unittest.mock import AsyncMock
 
     remove, removed = processor.remove_user_access_to_connector, []
 
-    async def spy(connector: str, email: str) -> int:
+    async def spy(connector: str, email: str, **kw: Any) -> int:  # noqa: ANN401
         removed.append(email.lower())
-        return await remove(connector, email)
+        return await remove(connector, email, **kw)
 
     processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
     return removed
@@ -381,6 +393,7 @@ async def an_old_account_gone_with_two_live_accounts_listed(processor: Any, prov
     listings remove nothing more and change no grant."""
     removed = _spy_removals(processor)
     await processor.on_new_app_users([account(connector_id, emails, "s-d1")])
+    await _link_twin(provider, connector_id, users, "s-d1")    # both users were linked to the account the address had
     records = {name: _record(connector_id, org_id, name) for name in ("old-by-address", "old-by-id", "by-b", "by-c", "new-by-address")}
     await processor.on_new_records([(records["old-by-address"], [grant(emails["dup"], None)]),
                                     (records["old-by-id"], [grant(emails["dup"], "s-d1")])])

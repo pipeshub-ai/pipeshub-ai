@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.sync.run_context import get_run_sync_id
+from app.core.org_context import bound_org_id, for_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -93,6 +94,15 @@ def _lower(values: dict | None) -> dict:
     return {e.lower(): sid for e, sid in (values or {}).items()}
 
 
+def _users_by_address(links: list) -> dict[str, set[str]]:
+    """The linked PipesHub users (graph node ids) of each address; addresses that differ only in case are one."""
+    users: dict[str, set[str]] = {}
+    for link in links:
+        if getattr(link, "email", None) and link.id:
+            users.setdefault(link.email.lower(), set()).add(link.id)
+    return users
+
+
 def _holder_set(value: str | list[str]) -> set[str]:
     return set(value) if isinstance(value, list) else {value}
 
@@ -136,8 +146,7 @@ class GrantFence:
         if self._held.get():       # nested in a write this task already counts
             yield
             return
-        for accounts in list(self.unsettled):
-            await accounts.settle()
+        await settle_listings()
         async with self._cond:
             await self._cond.wait_for(lambda: not self._admitting)
             self._writes += 1
@@ -170,6 +179,19 @@ class GrantFence:
                 self._admission_running = False
                 self._admitting -= 1
                 self._cond.notify_all()
+
+
+async def settle_listings(*, connector_id: str | None = None, org_id: str | None = None) -> None:
+    """Judge the user listings left open (``SourceAccounts.settle``) of ``org_id`` (else the bound org; every org when
+    none is bound) and, when given, of ``connector_id``: before a grant write starts, and before a connector saves the
+    sync point that would move it past the listing. Another org's listing waits for a write or listing of its own."""
+    fence = grant_fence()
+    if fence._held.get():          # inside a grant write: its admission would wait for itself
+        return
+    org = org_id or bound_org_id()
+    for accounts in list(fence.unsettled):
+        if (connector_id is None or accounts.connector_id == connector_id) and (org is None or accounts.org_id in (None, org)):
+            await accounts.settle()
 
 
 _FENCES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, GrantFence]" = weakref.WeakKeyDictionary()
@@ -233,6 +255,7 @@ class SourceAccounts:
         # over several calls is judged as one: an address whose accounts fall on different pages is no change of hands.
         self._run: tuple[str | None, dict[str, set[str]]] = (None, {})
         self._pending: set[str] = set()   # addresses of that run whose remembered accounts were not listed yet
+        self._link_users: dict[str, set[str]] = {}   # address -> the PipesHub users linked with it, as last read
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -516,6 +539,7 @@ class SourceAccounts:
         for link in links:
             if getattr(link, "email", None) and (sid := _account_id(link.source_user_id)):
                 stored_links.setdefault(link.email.lower(), set()).add(sid)
+        self._link_users = _users_by_address(links)
         run, seen = self._seen_this_run(listed)
         for email in dict.fromkeys(email for _, email in listed):
             bucket = _bucket(email)
@@ -574,7 +598,9 @@ class SourceAccounts:
         shared = self._shared.setdefault(bucket, {})
         holders = self._holders(email)
         if moved:
-            removed = await self.processor.remove_user_access_to_connector(self.connector_id, email)
+            # Every linked PipesHub user with the address: a grant naming the address may have reached any of them.
+            removed = await self.processor.remove_user_access_to_connector(
+                self.connector_id, email, also=sorted(self._link_users.get(email, ())))
             reused[email] = _holder_value(live)
             changed.add(bucket)
             self.logger.info(
@@ -599,6 +625,11 @@ class SourceAccounts:
                 shared.pop(email, None)
             changed.add(bucket)
 
+    @property
+    def org_id(self) -> str | None:
+        org = getattr(self.processor, "org_id", None)
+        return org if isinstance(org, str) and org else None
+
     async def settle(self) -> None:
         """Judge the addresses a sync run's listing left open: one whose remembered accounts were not listed by the end
         of the listing changed hands, and its earlier grants go. The processor calls it before a grant is written, and
@@ -607,6 +638,12 @@ class SourceAccounts:
         if not self._pending:
             fence.unsettled.discard(self)
             return
+        # Under this connector's own org, whichever path asked (``settle_listings`` never asks across bound orgs).
+        own = for_org(self.org_id, job="source_accounts.settle") if self.org_id and bound_org_id() is None else contextlib.nullcontext()
+        with own:
+            await self._settle_locked(fence)
+
+    async def _settle_locked(self, fence: GrantFence) -> None:
         async with fence.exclusive(), self._lock:
             for _ in range(_SAVE_ATTEMPTS):
                 if not self._pending:
@@ -620,6 +657,7 @@ class SourceAccounts:
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
 
     async def _settle_pending(self) -> None:
+        self._link_users = _users_by_address(await self.processor.get_app_user_links(self.connector_id))
         seen = self._run[1]
         touched = {_bucket(e) for e in self._pending}
         deleted = await self._load(touched)
