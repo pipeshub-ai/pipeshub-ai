@@ -761,6 +761,13 @@ config:
 # The worker is a separate process supervised inside each app pod and uses the
 # same broker abstraction as indexing, so Kafka and Redis Streams have identical
 # semantics. Leases, relay timing and the worker group are code constants.
+# Knowledge Hub read workers: processes in each app pod that serve Knowledge Hub browsing and listing on an internal port
+# (8089), beside the connector service, which keeps serving the same routes. Blank picks by the pod's limits: 2 when the
+# graph is PostgreSQL and the pod has at least 4 CPUs and 12Gi (the limits above give 2), else 0. 0 runs none; at most 8.
+# Each worker is a few hundred MB and opens up to 6 PostgreSQL connections as the connector login.
+khRead:
+  workers: ""
+
 agentHarness:
   # The agent harness (Beta) and its switch (ADR-OPS-06, amended 2026-11-20), on
   # by default: the relay, worker and gateways run idle until an org admin turns

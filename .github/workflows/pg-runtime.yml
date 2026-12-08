@@ -19,6 +19,7 @@ on:
       - 'backend/python/app/core/**'
       - 'backend/python/app/services/vector_db/collection_pin.py'
       - 'backend/python/app/services/pg_*.py'
+      - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
       - 'backend/python/app/services/paid_cache/**'
@@ -155,11 +156,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates):
-        # 2 (tests/integration/pg_runtime), 4 and 5 (tests/integration/graph_db/postgres). The failures seen on 17 alone were in those
-        # gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard. Moving a plan test
-        # to another shard means dropping that shard from this list.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":1},{"pg":"17","shard":3},{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13}]' || '[]') }}
+        # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
+        # run EXPLAIN or read plan_gate): shards 1 to 5 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
+        # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
+        # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
@@ -391,7 +393,9 @@ jobs:
           path: junit
 
       - name: Every shard stays within its budget
-        run: python3 scripts/pg_runtime_shards.py report --write "$RUNNER_TEMP/durations.json" --source "pg-runtime run ${{ github.run_id }}" junit/*
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/pg_runtime_shards.py report --event "$EVENT_NAME" --write "$RUNNER_TEMP/durations.json" --source "pg-runtime run ${{ github.run_id }}" junit/*
 
       - name: Upload refreshed per-test times
         if: ${{ !cancelled() }}
