@@ -201,8 +201,9 @@ PATH="$TMP_ROOT/own-group:$PATH"
 # A full run, with stand-ins for the download, Docker (it records each call) and the health check.
 (
   dir="$(copy run)"; bin="$TMP_ROOT/run-bin"; mkdir -p "$bin"
-  printf '#!/bin/sh\nmkdir -p "$1" && echo weights >"$1/$2"\n' >"$dir/../docker-compose/scripts/local-ai-model.sh"
-  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\n' "$dir" >"$bin/docker"
+  printf '#!/bin/sh\n[ -z "$FAIL_DOWNLOAD" ] || exit 1\nmkdir -p "$1" && echo weights >"$1/$2"\n' \
+    >"$dir/../docker-compose/scripts/local-ai-model.sh"
+  printf '#!/bin/sh\necho "$*" >>"%s/docker.log"\ncase "$*" in *" up "*) [ -z "$FAIL_UP" ] || exit 1 ;; esac\n' "$dir" >"$bin/docker"
   printf '#!/bin/sh\nexit 0\n' >"$bin/curl"
   chmod +x "$dir/../docker-compose/scripts/local-ai-model.sh" "$bin/docker" "$bin/curl"
   # The caller's umask is the strictest: the server's own user (10001) must still read the model.
@@ -229,6 +230,35 @@ PATH="$TMP_ROOT/own-group:$PATH"
   check "then starts the gpu one" "$(sed -n 2p <<<"$log")" "compose up -d"
   rm "$dir/secrets/api-key"; run gpu_small
   check "rotating the key (README) recreates the server" "$(cat "$dir/docker.log")" "compose up -d --force-recreate"
+  # A rotation whose run stops before the server starts (download or Compose failed) still recreates it next time,
+  # until a server has started with the new key.
+  rm "$dir/secrets/api-key"
+  FAIL_DOWNLOAD=1 run gpu_small && fail "a rotation whose download fails exits non-zero" || pass "a rotation whose download fails exits non-zero"
+  FAIL_UP=1 run gpu_small && fail "a rotation whose docker compose up fails exits non-zero" || pass "a rotation whose docker compose up fails exits non-zero"
+  run gpu_small
+  check "the next run after a failed rotation recreates the server" "$(cat "$dir/docker.log")" "compose up -d --force-recreate"
+  run gpu_small
+  refute "once the new key is applied, a re-run does not recreate the server" "$(cat "$dir/docker.log")" "--force-recreate"
+)
+
+# A re-run keeps the saved address, port, models directory and the settings the installer does not write; --mode
+# writes its own again. Explicit arguments still win. Saved values are read as data, never run.
+(
+  dir="$(copy rerun)"
+  bash "$dir/install-model-server.sh" --mode cpu --bind 10.0.0.6 --port 9090 --models-dir /srv/models --print-env-only >/dev/null 2>&1
+  printf 'MEMORY_LIMIT=40G\nCOMPOSE_PROJECT_NAME=llm\nEXTRA=$(touch %s/ran)\n' "$dir" >>"$dir/.env"
+  rm "$dir/secrets/api-key"
+  bash "$dir/install-model-server.sh" --mode gpu_small --print-env-only >/dev/null 2>&1 \
+    && pass "a rotation with only --mode exits 0" || fail "a rotation with only --mode exits 0"
+  env_text="$(cat "$dir/.env")"
+  for want in BIND_ADDRESS=10.0.0.6 PORT=9090 MODELS_DIR=/srv/models MEMORY_LIMIT=40G COMPOSE_PROJECT_NAME=llm \
+              COMPOSE_PROFILES=gpu SLOTS=4; do
+    check "a rotation keeps or sets $want" "$env_text" "$want"
+  done
+  [[ "$(grep -c '^PORT=' "$dir/.env")" == 1 ]] && pass "each setting is written once" || fail "each setting is written once"
+  [[ ! -e "$dir/ran" ]] && pass "saved settings are not run" || fail "saved settings are not run"
+  bash "$dir/install-model-server.sh" --mode cpu --port 7070 --print-env-only >/dev/null 2>&1
+  check "an explicit --port replaces the saved one" "$(cat "$dir/.env")" "PORT=7070"
 )
 
 # The two installers share the private-address rule and the key-group rule word for word.

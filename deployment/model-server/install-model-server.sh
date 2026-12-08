@@ -6,9 +6,9 @@
 #
 #   --mode            the Private AI mode PipesHub runs in; it sets the model, slots, context and threads
 #   --bind            the private address PipesHub reaches this machine on (default: this machine's first private
-#                     IPv4 address). A public, wildcard or loopback address is refused
-#   --port            the port on that address (default 8080)
-#   --models-dir      where the model file is kept (default ./models)
+#                     IPv4 address, or the saved one). A public, wildcard or loopback address is refused
+#   --port            the port on that address (default: the saved one, else 8080)
+#   --models-dir      where the model file is kept (default: the saved one, else ./models)
 #   --print-env-only  write .env and the key, download nothing, start nothing
 #
 # It writes .env and secrets/api-key (0600, generated once and kept), downloads the model and checks its pinned
@@ -22,7 +22,7 @@ DOWNLOAD="${here}/../docker-compose/scripts/local-ai-model.sh"
 
 die() { echo "model-server: $*" >&2; exit 1; }
 
-mode="" bind="" port="8080" models_dir="" print_only=false
+mode="" bind="" port="" models_dir="" print_only=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode) [[ $# -ge 2 ]] || die "--mode needs a value"; mode="$2"; shift ;;
@@ -83,6 +83,22 @@ first_private_ipv4() {
   return 1
 }
 
+# A re-run (a key rotation passes only --mode) keeps the saved address, port, models directory and every setting this
+# script does not write (MEMORY_LIMIT, ...); --mode writes its own settings again. Read as data, never sourced.
+saved_bind="" saved_port="" saved_models="" kept=()
+if [[ -f "$ENV_FILE" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      BIND_ADDRESS=*) saved_bind="${line#*=}" ;;
+      PORT=*) saved_port="${line#*=}" ;;
+      MODELS_DIR=*) saved_models="${line#*=}" ;;
+      COMPOSE_PROFILES=*|AI_MODE=*|MODEL_FILE=*|SLOTS=*|CTX=*|THREADS=*|REASONING=*|MODEL_SERVER_GID=*) ;;
+      [A-Za-z_]*=*) kept+=("$line") ;;
+    esac
+  done <"$ENV_FILE"
+fi
+bind="${bind:-$saved_bind}" port="${port:-${saved_port:-8080}}" models_dir="${models_dir:-$saved_models}"
+
 case "$mode" in
   cpu)       model="gemma-4-E4B_q4_0-it.gguf"; slots=2; ctx=16384;  reasoning=off;  profile=cpu ;;
   gpu_small) model="gemma-4-26B_q4_0-it.gguf"; slots=4; ctx=65536;  reasoning=auto; profile=gpu ;;
@@ -120,12 +136,13 @@ fi
 
 # Only the key and .env are kept from other accounts: the model is downloaded readable by the server's user (10001).
 (umask 077 && mkdir -p "${here}/secrets")
-new_key=false
+# Kept until a server has started with the new key, so a run that fails or is stopped first still recreates it.
+PENDING="${here}/secrets/.key-not-applied"
 if [[ ! -s "$KEY_FILE" ]]; then
+  (umask 077 && : >"$PENDING")
   key="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   (umask 077 && printf '%s\n' "$key" > "$KEY_FILE")
   unset key
-  new_key=true
 fi
 if [[ "$(id -u)" == 0 ]]; then
   chown "10001:${server_gid}" "$KEY_FILE"
@@ -149,6 +166,7 @@ BIND_ADDRESS=${bind}
 PORT=${port}
 MODEL_SERVER_GID=${server_gid}
 EOF
+[[ ${#kept[@]} -eq 0 ]] || printf '%s\n' "${kept[@]}" >>"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
 host="$bind"
@@ -165,8 +183,9 @@ if ! $print_only; then
   # Compose recreates a container when its configuration changes, not its secret file's contents, and llama.cpp reads
   # the key once at start: a new key needs a new container.
   recreate=()
-  $new_key && recreate=(--force-recreate)
+  [[ -e "$PENDING" ]] && recreate=(--force-recreate)
   (cd "$here" && docker compose up -d ${recreate[@]+"${recreate[@]}"}) || die "docker compose up failed"
+  rm -f "$PENDING"
   echo "model-server: waiting for the server to load the model"
   for _ in $(seq 1 120); do
     if curl -fsS --max-time 5 "http://${host}:${port}/health" >/dev/null 2>&1; then ok=1; break; fi
