@@ -394,7 +394,10 @@ without having run.
 **What happens if nobody answers.** A run waits for a person for `HARNESS_WAIT_FOR_PERSON_DAYS` (7 days by
 default, at most 365; an org's policy can only shorten it). While it waits, its deadline moves to the end of that
 window and its remaining working time is kept. When the window ends the sweeper fails it `deadline_exceeded`,
-and nothing it asked about was done.
+and nothing it asked about was done. An approval waits less: `HARNESS_APPROVAL_WAIT_HOURS` (8 hours by default,
+never longer than the person wait). When it passes the sweeper expires the approval (`run.approval_expired`) and the
+run resumes with its working time: a coding engine that already answered completes with that answer, and a loop run
+reads the call as refused and finishes. The call was never made; a decision sent later is refused.
 
 **Act.**
 

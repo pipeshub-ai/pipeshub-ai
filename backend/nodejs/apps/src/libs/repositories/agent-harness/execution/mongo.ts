@@ -70,7 +70,10 @@ import {
   TERMINAL_RUN_STATUSES,
   transitionEffects,
   validateCommitBatch,
-  waitForPersonMs,
+  deploymentWaitMs,
+  SuspendReason,
+  expiresApprovals,
+  approvalWaitExpired,
   waitsForPerson,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
@@ -263,9 +266,12 @@ export class MongoExecutionStore
    * A run that begins waiting for a person keeps its working time left and stays
    * answerable for the wait window (`personWaitDeadline`, in DB time).
    */
-  private personWaitFields(): Record<string, unknown> {
+  private personWaitFields(
+    suspendedFor: SuspendReason | null | undefined,
+    openInteractions: readonly string[],
+  ): Record<string, unknown> {
     const now = this.time.expr();
-    const deployment = waitForPersonMs();
+    const deployment = deploymentWaitMs(suspendedFor, openInteractions);
     // C4.10 `interactions.waitS`: the run's pin may only shorten the deployment's window.
     const window = {
       $min: [
@@ -974,6 +980,26 @@ export class MongoExecutionStore
     return this.throwAttemptFailure(command.orgId, command.runId);
   }
 
+  async approvalWaitsDue(limit: number): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const documents = await AgentRunModel.find({
+      status: 'waiting_approval',
+      suspendedFor: 'approval',
+      harnessMajor: 2,
+      workLeftMs: { $ne: null },
+      'openInteractions.0': { $exists: true },
+      // Only tool approvals expire: a connect or an unknown outcome among them keeps the person wait.
+      openInteractions: { $not: { $elemMatch: { $not: /^ix\.approve\./ } } },
+      $expr: { $lte: ['$absoluteDeadlineAt', this.time.expr()] },
+    })
+      .sort({ absoluteDeadlineAt: 1 })
+      .limit(limit)
+      .lean();
+    return documents
+      .map((document) => this.toRun(document))
+      .filter((run) => approvalWaitExpired(run, run.absoluteDeadlineAt));
+  }
+
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
     if (limit <= 0) return [];
     const documents = await AgentRunModel.find({
@@ -1197,7 +1223,12 @@ export class MongoExecutionStore
                     ...(effects.suspendedFor !== undefined
                       ? { suspendedFor: { $literal: effects.suspendedFor } }
                       : {}),
-                    ...(holds ? this.personWaitFields() : {}),
+                    ...(holds
+                      ? this.personWaitFields(effects.suspendedFor, [
+                          ...(current.openInteractions ?? []),
+                          ...requested,
+                        ])
+                      : {}),
                     ...(releasesWorker
                       ? {
                           workerId: null,
@@ -1499,7 +1530,10 @@ export class MongoExecutionStore
             for (const interactionId of resolving)
               assertResolvable(current, interactionId);
             if (RESUMABLE_RUN_STATUSES.has(current.status)) {
-              if (current.absoluteDeadlineAt <= (await this.time.read())) {
+              if (
+                current.absoluteDeadlineAt <= (await this.time.read()) &&
+                !expiresApprovals(command)
+              ) {
                 throw new HarnessConflictError(
                   'DEADLINE_EXCEEDED',
                   'Run deadline has elapsed',

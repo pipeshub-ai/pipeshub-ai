@@ -716,6 +716,95 @@ export function waitForPersonMs(
   return Math.round(days * DAY_MS);
 }
 
+/** `HARNESS_APPROVAL_WAIT_HOURS`: how long a run suspended on an approval waits before the approval expires. */
+export const APPROVAL_WAIT_ENV = 'HARNESS_APPROVAL_WAIT_HOURS';
+/** A working day: the schedules' own approval deadline (8 hours), long enough for an approver away from the screen. */
+export const DEFAULT_APPROVAL_WAIT_HOURS = 8;
+const MAX_APPROVAL_WAIT_HOURS = 365 * 24;
+const HOUR_MS = 3_600_000;
+
+/**
+ * How long a run suspended on an approval stays decidable (APPROVAL-DEADLINE). Unlike the person wait it does not
+ * end the run: the sweeper expires the approval and the run resumes to finish with what it has
+ * (`ExecutionService.expireApprovalWaits`). Never longer than the person wait; a value that is not a number of
+ * hours in (0, 8760] is refused at boot.
+ */
+export function approvalWaitMs(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  const raw = env[APPROVAL_WAIT_ENV]?.trim();
+  if (raw === undefined || raw === '') {
+    return DEFAULT_APPROVAL_WAIT_HOURS * HOUR_MS;
+  }
+  const hours = Number(raw);
+  if (
+    !Number.isFinite(hours) ||
+    hours <= 0 ||
+    hours > MAX_APPROVAL_WAIT_HOURS
+  ) {
+    throw new Error(
+      `${APPROVAL_WAIT_ENV} must be a number of hours above 0 and at most ${String(MAX_APPROVAL_WAIT_HOURS)}, got "${raw}"`,
+    );
+  }
+  return Math.round(hours * HOUR_MS);
+}
+
+/**
+ * The deployment's window for a person wait a run enters: an approval's (only a v2 run suspends with a reason) is the
+ * shorter approval wait, which expires instead of ending the run.
+ */
+export const deploymentWaitMs = (
+  suspendedFor: SuspendReason | null | undefined,
+  openInteractions: readonly string[],
+): number =>
+  suspendedFor === 'approval' && onlyToolApprovals(openInteractions)
+    ? Math.min(approvalWaitMs(), waitForPersonMs())
+    : waitForPersonMs();
+
+/**
+ * Only a tool approval (`ix.approve.`) expires at the approval wait: the driver also suspends for `approval` on a
+ * connect (`ix.connect.`) and an unknown outcome (`ix.unknown.`), and an unknown outcome expired would fold as a
+ * refusal of a call that may have run. A wait holding either keeps the person wait.
+ */
+const onlyToolApprovals = (ids: readonly string[]): boolean =>
+  ids.length > 0 && ids.every((id) => id.startsWith('ix.approve.'));
+
+/**
+ * A run whose approval wait passed with nobody deciding (APPROVAL-DEADLINE): the sweeper resolves its open
+ * interactions `expired` instead of failing it. Only a held chat wait (a scheduled firing keeps its own deadline,
+ * AP-1) on a v2 run, whose worker folds the expiry, and only when every open interaction is a tool approval.
+ */
+export const approvalWaitExpired = (
+  run: Pick<
+    HarnessRun,
+    | 'harnessMajor'
+    | 'status'
+    | 'suspendedFor'
+    | 'workLeftMs'
+    | 'absoluteDeadlineAt'
+    | 'openInteractions'
+  >,
+  now: number,
+): boolean =>
+  run.harnessMajor === 2 &&
+  run.status === 'waiting_approval' &&
+  run.suspendedFor === 'approval' &&
+  typeof run.workLeftMs === 'number' &&
+  onlyToolApprovals(run.openInteractions ?? []) &&
+  run.absoluteDeadlineAt <= now;
+
+/** Who resolves an approval nobody decided in time (APPROVAL-DEADLINE), on the `system` channel. */
+export const APPROVAL_EXPIRY_PRINCIPAL = 'p_system_expiry';
+
+/** Only the sweeper's expiry resolves a run past its deadline: it gives the run its held working time back. */
+export const expiresApprovals = (
+  command: Pick<ControlRun, 'action' | 'resolution' | 'resolutions'>,
+): boolean => {
+  if (command.action !== 'resolve') return false;
+  const all = controlResolutions(command);
+  return all.length > 0 && all.every((r) => r.decision === 'expired');
+};
+
 /**
  * A run waits for a person when it is suspended for a decision: an approval or
  * an answer (both suspend it as `waiting_approval`). Join, timer and event

@@ -101,6 +101,30 @@ every turn). Decided, the person's job first and the provider's spend bounded:
 As built: `app/web/tools/web_search.py` (`scope`, `FIRST_PAUSE_S`, `MAX_PAUSE_S`), the tool loader passes the
 budget's scope. Tests: `tests/unit/web/test_r47_run_search_pauses.py` (RES3-1..6, the engine's tool set and the step card included).
 
+### Amendment APPROVAL-DEADLINE (2026-12-08): an approval left undecided expires, the answer stands
+
+A Codex run asked to fetch a repository; nobody answered, the call came back deferred after the hold, and the engine
+finished its turn with an answer. D2's "a turn that ends before the decision suspends" then held that answer for the
+whole person wait (`HARNESS_WAIT_FOR_PERSON_DAYS`, 7 days). The kernel cannot tell "finished without the call" from
+"stopped to wait for it", so it still suspends (D2 unchanged), but:
+
+- **D6.** A wait suspended on an approval lasts `HARNESS_APPROVAL_WAIT_HOURS` (default 8, the schedules' own approval
+  deadline; never longer than the person wait). A decision within it resumes the run exactly as before. Past it, the
+  sweeper resolves each open interaction `expired` (`channel: system`, `by: p_system_expiry`;
+  `ExecutionService.expireApprovalWaits`) and the run resumes with its held working time. A late decision is refused
+  (`INTERACTION_NOT_OPEN`).
+- **D7.** An engine run resumed with every deferred call `expired` and no queued input completes with its last turn's
+  answer, without another turn (`_next` → `_Finish`); a mix with a person's decision is told to the engine as before.
+  A loop run folds `expired` as a refusal and takes its next turn. Only tool approvals (`ix.approve.`) expire: the
+  driver also suspends for `approval` on a connect and on an unknown outcome, and an unknown outcome folded as a
+  refusal could repeat a call that ran; a wait holding either keeps the person wait.
+
+Not chosen: completing the run in Node (Node does not hold the answer); failing it sooner (loses the answer);
+telling the engine in a next turn (costs a turn and can ask again, restarting the wait). Scheduled firings keep their
+own deadline (AP-1). Tests: the ExecutionStore contract's `person-wait.ts` (PW-2, PW-8, AD-1, AD-2, AD-5),
+`run-policy.ts` (C410-W1), the run state machine model (`run-machine.ts`), and `test_effects_and_approvals.py`
+(`test_approval_deadline_*`).
+
 ## Owner amendments
 
 None. Decided by the package on the owner's direction of 2026-11-12 (first principles, the person's experience first).

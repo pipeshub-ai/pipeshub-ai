@@ -264,7 +264,7 @@ Every run uses the release's run settings:
 |---|---|---|
 | **Runs at once** | For the whole organization, for each person | 200 and 10 |
 | **Tool results** | Longest tool result read in full, the search detail agents may use, the default | Each executor's own cap (64,000 characters in the built-in loop, 24,000 in an engine); concise |
-| **Waiting for people** | How long a run waits for an answer; allow answers for the whole conversation | `HARNESS_WAIT_FOR_PERSON_DAYS` (7 days); on |
+| **Waiting for people** | How long a run waits for an answer; allow answers for the whole conversation | `HARNESS_WAIT_FOR_PERSON_DAYS` (7 days); an approval expires sooner, `HARNESS_APPROVAL_WAIT_HOURS` (8 hours), and the run finishes without the call; on |
 | **Recovery** | Resume interrupted runs | On |
 | **Sandbox resources** | CPUs, memory, processes, scratch space, largest input file | The engine's template; `HARNESS_INPUT_MAX_MB` (100 MiB) |
 | **What conversations show** | Model reasoning, terminal output | On |

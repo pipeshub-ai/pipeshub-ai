@@ -73,6 +73,7 @@ import {
   T_CLAIM_MS,
   INTERACTIVE_CLAIM_DEADLINE_MS,
   NOT_STARTED,
+  APPROVAL_EXPIRY_PRINCIPAL,
   TERMINAL_RUN_STATUSES,
   transitionJournalEvents,
   transitionOutbox,
@@ -2413,7 +2414,10 @@ export class ExecutionService {
               expired(run, reason);
             },
           };
-    const swept = await this.store.sweep(bound, observed);
+    // First: an expired approval resumes its run, which the store's sweep would otherwise fail at the same deadline.
+    const approvals = await this.expireApprovalWaits(bound);
+    const swept =
+      approvals + (await this.store.sweep(bound - approvals, observed));
     const orphans =
       bound - swept > 0 ? await this.cancelOrphans(bound - swept) : 0;
     const left = bound - swept - orphans;
@@ -2432,6 +2436,55 @@ export class ExecutionService {
       );
     }
     return swept + orphans + promoted + unstranded + notStarted;
+  }
+
+  /**
+   * APPROVAL-DEADLINE: an approval nobody decided within `HARNESS_APPROVAL_WAIT_HOURS` expires, and the run resumes
+   * with its working time back, as a decision would resume it: the worker folds `expired` as a refusal, and a coding
+   * engine that already answered completes with that answer. A run that moved meanwhile is left to the store's sweep.
+   */
+  private async expireApprovalWaits(limit: number): Promise<number> {
+    if (limit <= 0) return 0;
+    let expired = 0;
+    for (const run of await this.store.approvalWaitsDue(limit)) {
+      const commandId = `approval-expired:${run.runId}:${String(run.revision)}`;
+      try {
+        await forEnumeratedOrg(run.orgId, SWEEP_JOB, () =>
+          this.control({
+            commandId,
+            dispatchCommandId: `${commandId}:dispatch`,
+            orgId: run.orgId,
+            runId: run.runId,
+            expectedRevision: run.revision,
+            expectedStatus: run.status,
+            action: 'resolve',
+            by: APPROVAL_EXPIRY_PRINCIPAL,
+            resolutions: (run.openInteractions ?? []).map((interactionId) => ({
+              interactionId,
+              decision: 'expired' as const,
+              channel: 'system' as const,
+            })),
+          }),
+        );
+        expired += 1;
+        this.logger.info(
+          'run.approval_expired',
+          harnessLogMeta('run.approval_expired', {
+            ...runLogFields(run),
+            interactions: run.openInteractions?.length ?? 0,
+          }),
+        );
+      } catch (error) {
+        this.logger.info(
+          'run.approval_expiry_skipped',
+          harnessLogMeta('run.approval_expiry_skipped', {
+            ...runLogFields(run),
+            reason: refusalCode(error),
+          }),
+        );
+      }
+    }
+    return expired;
   }
 
   /**

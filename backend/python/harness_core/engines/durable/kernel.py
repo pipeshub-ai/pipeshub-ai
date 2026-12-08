@@ -1066,6 +1066,10 @@ class _EngineAttemptRun:
         undecided = state.undecided(deferred)
         if undecided:
             return _Wait(undecided[0])
+        if deferred and not state.queued_inputs and all(state.decision(ix) == "expired" for ix in deferred):
+            # APPROVAL-DEADLINE: nobody decided in time; the turn already answered without the calls, so that answer
+            # stands. Telling the engine would cost a turn and could ask again.
+            return _Finish(last)
         parts: list[str] = []
         if deferred:
             parts.append(
