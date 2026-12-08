@@ -1504,6 +1504,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            {{- if ne (toString ((.Values.khRead).workers)) "" }}
+            - name: KH_READ_WORKERS
+              value: {{ .Values.khRead.workers | quote }}
+            {{- end }}
             - name: CONNECTOR_SYNC_STALE_AFTER_SEC
               value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
