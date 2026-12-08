@@ -6,13 +6,14 @@ machine with access, copies the folder, and points ``OCR_MODEL_DIR`` at it. A fi
 never loaded: the engine that needs it is reported unavailable and the next engine in the chain reads the page.
 
 RapidOCR's PP-OCRv6 small models ship inside its (hash-locked) wheel, and Tesseract's come from the OS packages, so
-neither is listed here.
+neither is fetched here; ``engines`` checks at build time that every engine an image needs is there.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import sys
 import urllib.request
 from dataclasses import dataclass
@@ -42,6 +43,8 @@ ONNXTR_REC: Final = ModelFile(
     "bded4d49b3e91dac24591ed4f0af3de4c3baab1f9cc07e8e7dc07c9ba66b3b33",
 )
 SHIPPED: Final[tuple[ModelFile, ...]] = (ONNXTR_DET, ONNXTR_REC)
+# RapidOCR's PP-OCRv6 small models, inside its wheel (``rapidocr/models``).
+RAPIDOCR_BUNDLED: Final[tuple[str, ...]] = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx")
 
 
 class ModelUnavailable(RuntimeError):
@@ -97,13 +100,34 @@ def fetch(directory: Path) -> list[Path]:
     return out
 
 
+def engine_problems(directory: Path) -> list[str]:
+    """What keeps a CPU OCR engine from running here: Tesseract (the fallback) on PATH, OnnxTR's pinned models in
+    ``directory``, RapidOCR's models in its wheel. Empty when every engine can run."""
+    problems = [] if shutil.which("tesseract") else ["tesseract is not on PATH"]
+    for model in SHIPPED:
+        try:
+            checked_path(model, directory)
+        except ModelUnavailable:
+            problems.append(f"OnnxTR model {model.name} is missing or altered")
+    try:
+        import rapidocr
+    except ImportError:
+        return [*problems, "RapidOCR is not installed"]
+    bundled = Path(rapidocr.__file__).with_name("models")
+    problems.extend(f"RapidOCR model {name} is missing" for name in RAPIDOCR_BUNDLED if not (bundled / name).is_file())
+    return problems
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("fetch", "verify"):
-        sys.exit("usage: python -m app.modules.ocr.models fetch|verify [DIR]")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("fetch", "verify", "engines"):
+        sys.exit("usage: python -m app.modules.ocr.models fetch|verify|engines [DIR]")
     folder = Path(sys.argv[2]) if len(sys.argv) > 2 else model_dir()
     if sys.argv[1] == "fetch":
         for path in fetch(folder):
             sys.stdout.write(f"{path}\n")
+    elif sys.argv[1] == "engines":
+        if missing := engine_problems(folder):
+            sys.exit("OCR engines missing: " + "; ".join(missing))
     else:
         for model in SHIPPED:
             sys.stdout.write(f"{checked_path(model, folder)}\n")

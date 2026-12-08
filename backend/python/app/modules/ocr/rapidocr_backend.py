@@ -13,6 +13,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from app.modules.ocr.models import RAPIDOCR_BUNDLED
 from app.modules.ocr.provider import OcrBackendError
 from app.modules.ocr.render import page_images
 from app.modules.ocr.result import (
@@ -30,8 +31,7 @@ if TYPE_CHECKING:
     from app.modules.ocr.limits import OcrLimits
 
 ENGINE: Final = "rapidocr"
-DET_FILE: Final = "PP-OCRv6_det_small.onnx"
-REC_FILE: Final = "PP-OCRv6_rec_small.onnx"
+DET_FILE, REC_FILE = RAPIDOCR_BUNDLED
 
 
 @cache
