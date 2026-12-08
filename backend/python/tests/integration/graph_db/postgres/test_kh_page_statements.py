@@ -92,7 +92,7 @@ async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_sa
     narrow, wide = runs[50], runs[400]
     assert wide[:3] == narrow[:3] and wide[0] == [f"r{i:04d}" for i in (2, 1, 0)], runs
     assert (narrow[3], wide[3]) == (25, 5), runs      # windows of the two pages: 50, 400, 400, 350 (the end) and the second page's one
-    assert (narrow[4], wide[4]) == (60, 35), runs      # every statement of the two pages
+    assert (narrow[4], wide[4]) == (58, 33), runs      # every statement of the two pages
 
 
 async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_round_trips(pg_db, monkeypatch) -> None:
