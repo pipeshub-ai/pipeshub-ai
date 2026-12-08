@@ -25,6 +25,18 @@ from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
+
+@pytest.fixture(autouse=True)
+def _windows() -> Any:  # noqa: ANN401
+    """The window of this module's key is process-wide: start and leave with none."""
+    from app.services.llm_gateway.embed_window import reset_windows_for_tests
+
+    reset_windows_for_tests()
+    try:
+        yield
+    finally:
+        reset_windows_for_tests()
+
 TPM = 5_000
 
 

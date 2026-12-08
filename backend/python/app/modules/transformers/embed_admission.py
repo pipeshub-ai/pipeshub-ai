@@ -126,9 +126,14 @@ async def begin_attempt(
     slept_s: float,
     exact_tokens: int | None = None,
     progress: Any = None,  # noqa: ANN401 - the record's progress (pause/resume the stall clock)
+    bytes_held: bool = False,
 ) -> Attempt:
     """Reserve bytes, then wait in the key's queue for an admission. Raises what admission raises (hand-backs, ``RepackNeeded``,
-    ``EmbeddingRequestTooLarge``) with nothing held. The stall clock is paused for the whole wait."""
+    ``EmbeddingRequestTooLarge``) with nothing held. The stall clock is paused for the whole wait.
+
+    ``bytes_held``: the caller's own reservation already covers what this attempt holds in memory (the recovery of a short answer
+    sends single texts of a batch whose bytes are held), so the attempt reserves none and gives none back while it waits: a wait
+    for new bytes could never end, because the bytes it waits for are the ones its own batch holds."""
     nbytes = batch_bytes(len(texts), dims, text_bytes_of(texts)) + max(0, extra_bytes)
     cost = adapter.cost(list(texts), exact_tokens)
     window = window_for(adapter.key, lambda: adapter.limits)
@@ -139,7 +144,8 @@ async def begin_attempt(
     holder: list[Reservation | None] = [None]
 
     async def take() -> None:
-        holder[0] = await vector_budget().reserve(nbytes)
+        if not bytes_held:
+            holder[0] = await vector_budget().reserve(nbytes)
 
     async def give() -> None:
         if holder[0] is not None:
@@ -155,7 +161,8 @@ async def begin_attempt(
     started = loop.time()
     try:
         await take()
-        window.note_reserved(nbytes)
+        if not bytes_held:
+            window.note_reserved(nbytes)
         try:
             ticket = await adapter.bucket.admit(cost, allowance=allowance)
         except BaseException:
@@ -186,7 +193,8 @@ def configured_concurrency() -> int | None:
 
 
 class RecordSlots:
-    """Per-record batch concurrency. Without a limit: ``default`` slots, as before. With one: the key's window decides."""
+    """Per-record batch concurrency. Without a limit: ``default`` slots, as before. With one: the key's window decides, and an
+    operator's ``EMBEDDING_BATCH_CONCURRENCY`` still fixes the record's own count; the process-wide window applies either way."""
 
     def __init__(self, adapter: Any, default: int) -> None:  # noqa: ANN401
         self._default = default
@@ -197,8 +205,8 @@ class RecordSlots:
         self._gate: RecordGate | None = None
 
     def __enter__(self) -> RecordSlots:
-        if self._window is not None and self._fixed is None:
-            self._gate = self._stack.enter_context(self._window.record())
+        if self._window is not None:
+            self._gate = self._stack.enter_context(self._window.record(fixed=self._fixed))
         return self
 
     def __exit__(self, *exc: object) -> None:
