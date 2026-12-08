@@ -198,3 +198,33 @@ async def test_a_version_whose_storage_document_is_gone_is_refused_not_raised(mo
             expected_version=stored.version, lifecycle="draft",
         )
     assert not isinstance(raised.value, ArtifactPublishRefused)
+
+
+@pytest.mark.parametrize("site", ["register_output", "add_version"])
+async def test_a_storage_size_refusal_is_too_large_not_unstorable(site: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Storage refused the file for its size (413): the refusal says too large, which the user can act on."""
+    from app.exceptions.storage_exceptions import StorageRequestRejectedError
+    from harness_core.artifacts.errors import ArtifactTooLarge
+
+    world = served(registry_world(), monkeypatch)
+    stored, _ = await world.store.register_output(
+        binding(), artifact_id=artifact_id_for("pi_x"), name="a.md", mime_type="text/markdown",
+        content=b"v1", lifecycle="draft",
+    )
+
+    async def too_big(**_: object) -> dict[str, object]:
+        raise StorageRequestRejectedError("upload failed: the storage service refused it (HTTP 413)", 413, too_large=True)
+
+    monkeypatch.setattr(world.blob, "save_versioned_artifact_to_storage", too_big)
+    monkeypatch.setattr(world.blob, "upload_artifact_version", too_big)
+    with pytest.raises(ArtifactTooLarge):
+        if site == "register_output":
+            await world.store.register_output(
+                binding(), artifact_id=artifact_id_for("pi_y"), name="b.md", mime_type="text/markdown",
+                content=b"v1", lifecycle="draft",
+            )
+        else:
+            await world.store.add_version(
+                binding(), stored.artifact_id, content=b"v2", mime_type="text/markdown",
+                expected_version=stored.version, lifecycle="draft",
+            )

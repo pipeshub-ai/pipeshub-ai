@@ -11,7 +11,7 @@ import aiohttp
 import pytest
 
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
-from app.modules.transformers.blob_storage import BlobStorage, _add_custom_metadata_to_form
+from app.modules.transformers.blob_storage import BlobStorage, TransientStorageError, _add_custom_metadata_to_form
 
 
 def _make_blob_storage(config_service=None, graph_provider=None, logger=None):
@@ -602,6 +602,44 @@ class TestUploadArtifactVersion:
 
         assert result["storageVersion"] == 0
         assert result["priorStorageVersion"] is None
+
+
+class TestArtifactUploadErrorsAreTyped:
+    """A refused artifact upload (4xx) is told apart from an outage (5xx): the harness skips the one file on a
+    refusal and keeps the outage an outage. Both used to raise a bare Exception."""
+
+    @staticmethod
+    async def _upload(site: str, status: int, body: str) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "local"))
+        with patch(f"{MODULE}.get_shared_session", return_value=_session(post_resp=_resp(status, text_value=body))):
+            if site == "new":
+                await bs.save_versioned_artifact_to_storage("org-1", "conv-1", "fix.patch", b"--- a\n+++ b\n")
+            else:
+                await bs.upload_artifact_version("org-1", "doc-1", "fix.patch", b"--- a\n+++ b\n")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("site", ["new", "version"])
+    async def test_a_400_is_a_refusal_carrying_the_storage_reason(self, site: str) -> None:
+        body = json.dumps({"error": {"code": "HTTP_BAD_REQUEST", "message": "unsupported file extension"}})
+        with pytest.raises(StorageRequestRejectedError) as raised:
+            await self._upload(site, 400, body)
+        assert raised.value.status == 400
+        assert not raised.value.too_large
+        assert raised.value.detail == "unsupported file extension"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("site", ["new", "version"])
+    async def test_a_413_is_a_refusal_for_size(self, site: str) -> None:
+        with pytest.raises(StorageRequestRejectedError) as raised:
+            await self._upload(site, 413, "")
+        assert raised.value.too_large
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("site", ["new", "version"])
+    async def test_a_503_is_transient(self, site: str) -> None:
+        with pytest.raises(TransientStorageError):
+            await self._upload(site, 503, "unavailable")
 
 
 # ============================================================================

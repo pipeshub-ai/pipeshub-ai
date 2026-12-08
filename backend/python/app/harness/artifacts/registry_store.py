@@ -78,6 +78,13 @@ def _outcome(version: ArtifactVersion | None) -> PublishOutcome:
     return "unchanged" if version.deduplicated else "versioned"
 
 
+def _refused(exc: Exception, message: str) -> ArtifactNotStorable | ArtifactTooLarge:
+    """A storage refusal of this file: too large when storage said so, else not storable."""
+    if isinstance(exc, StorageRequestRejectedError) and exc.too_large:
+        return ArtifactTooLarge(f"{message}: too large for the blob store")
+    return ArtifactNotStorable(f"{message} ({type(exc).__name__})")
+
+
 class RegistryArtifactStore:
     def __init__(self, registry: ArtifactRegistryService, actor: Actor) -> None:
         self._registry = registry
@@ -117,7 +124,7 @@ class RegistryArtifactStore:
             raise ArtifactNotWritable(f"artifact named in scope {binding.scope} is not writable") from exc
         except (StorageRequestRejectedError, StorageDocumentNotFoundError) as exc:
             # A 404 here is a storage document gone under a live record: this file only, never the run.
-            raise ArtifactNotStorable(f"the blob store refused {name!r} ({type(exc).__name__})") from exc
+            raise _refused(exc, f"the blob store refused {name!r}") from exc
         return _stored(metadata), _outcome(version)
 
     async def add_version(
@@ -141,7 +148,7 @@ class RegistryArtifactStore:
             current = await self._writable(binding, artifact_id)
             raise ArtifactVersionConflict(artifact_id, expected=expected_version, current=current.version) from exc
         except (StorageRequestRejectedError, StorageDocumentNotFoundError) as exc:
-            raise ArtifactNotStorable(f"the blob store refused a version of {artifact_id} ({type(exc).__name__})") from exc
+            raise _refused(exc, f"the blob store refused a version of {artifact_id}") from exc
         outcome = _outcome(version)
         if outcome == "versioned":
             metadata = await self._registry.set_lifecycle(
