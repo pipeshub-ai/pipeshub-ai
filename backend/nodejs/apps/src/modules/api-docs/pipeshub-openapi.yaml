@@ -7442,8 +7442,8 @@ components:
         client_secret:
           type: string
           description: |
-            Client secret, here or in the `Authorization: Basic` header. Introspection needs it for public and
-            confidential clients alike: missing or wrong - `401 invalid_client`.
+            Client secret, here or in the `Authorization: Basic` header. Required for a confidential client
+            (missing or wrong - `401 invalid_client`); a public client sends only `client_id`.
       required:
         - token
     OAuthIntrospectResponse:
@@ -7713,8 +7713,8 @@ components:
           type: array
           items:
             type: string
-          description: Client authentication methods the introspection endpoint accepts.
-          example: ["client_secret_basic", "client_secret_post"]
+          description: Client authentication methods the introspection endpoint accepts. `none` is a public client that sends only `client_id`.
+          example: ["none", "client_secret_basic", "client_secret_post"]
         subject_types_supported:
           type: array
           items:
@@ -35653,7 +35653,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/oauth-authorization-server:
     get:
@@ -35697,7 +35697,7 @@ paths:
                 grant_types_supported: ["authorization_code", "client_credentials", "refresh_token"]
                 token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
                 revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
-                introspection_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"]
+                introspection_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"]
                 code_challenge_methods_supported: ["S256"]
   /.well-known/jwks.json:
     get:
